@@ -1,0 +1,146 @@
+"""Tests of app/guard.py, the PreToolUse and SessionStart hook that refuses git writes and checks tool calls.
+
+    python3 -m unittest discover -s tests -p 'test_guard.py'
+
+guard.py imports no Lab module, so these tests run it directly as a subprocess against a fresh temporary folder
+containing only minimal lab/lab.json and lab/cast.json files.
+"""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+
+APP = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+GUARD = os.path.join(APP, "app", "guard.py")
+PROFILES = ("archmage", "open", "librarian", "arithmancer-check", "duelist", "steward")
+TMP = tempfile.TemporaryDirectory(prefix="lab-test-guard-")
+ROOT = os.path.join(TMP.name, "proj")
+
+
+def setup_root():
+    lab = os.path.join(ROOT, "lab")
+    os.makedirs(lab, exist_ok=True)
+    with open(os.path.join(lab, "lab.json"), "w", encoding="utf-8") as f:
+        f.write("{}")
+    with open(os.path.join(lab, "cast.json"), "w", encoding="utf-8") as f:
+        f.write('{"cast": []}')
+
+
+setup_root()
+
+
+def bash(cmd, agent=None):
+    """Build a Claude Code PreToolUse payload for a Bash tool call."""
+    payload = {
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Bash",
+        "tool_input": {"command": cmd},
+        "cwd": ROOT,
+    }
+    if agent is not None:
+        # guard.py checks agent_id for helper status and records agent_type in the note.
+        payload["agent_id"] = "agent-1"
+        payload["agent_type"] = agent
+    return payload
+
+
+def read_notes(path):
+    if not os.path.exists(path):
+        return []
+    with open(path, encoding="utf-8") as f:
+        return [json.loads(line) for line in f if line.strip()]
+
+
+def run_guard(payload, profile="archmage"):
+    text = payload if isinstance(payload, str) else json.dumps(payload)
+    # Give each invocation its own notes file so checks see only what that call wrote.
+    with tempfile.TemporaryDirectory(dir=TMP.name) as folder:
+        notes_path = os.path.join(folder, "notes.jsonl")
+        proc = subprocess.run(
+            [sys.executable, GUARD, ROOT, "lab", notes_path, profile],
+            input=text,
+            text=True,
+            capture_output=True,
+        )
+        return proc.returncode, proc.stderr, read_notes(notes_path)
+
+
+class Guard(unittest.TestCase):
+    def test_git_writes_are_refused_in_every_profile(self):
+        cmds = (
+            "git commit -m x",
+            "git push",
+            "git add .",
+            "git reset --hard",
+            "bash -c 'git push origin main'",
+            "git -C . commit -m x",
+        )
+        for profile in PROFILES:
+            for cmd in cmds:
+                with self.subTest(profile=profile, cmd=cmd):
+                    code, stderr, notes = run_guard(bash(cmd), profile)
+                    self.assertEqual(code, 2)
+                    self.assertIn("only the owner commits", stderr)
+                    self.assertEqual(len(notes), 1)
+                    self.assertIs(notes[0].get("git"), True)
+
+    def test_force_forms_of_git_are_refused(self):
+        cmds = (
+            "git push --force",
+            "git branch -D x",
+            "git branch --force x",
+            "git checkout -f",
+            "git switch --force x",
+            "git tag -f x",
+        )
+        # Profile "open" leaves only the git check active, proving git_refusal catches each form.
+        for cmd in cmds:
+            with self.subTest(cmd=cmd):
+                code, stderr, notes = run_guard(bash(cmd), "open")
+                self.assertEqual(code, 2)
+                self.assertIn("only the owner commits", stderr)
+                self.assertEqual(len(notes), 1)
+                self.assertIs(notes[0].get("git"), True)
+
+    def test_archmage_helper_may_run_make_but_not_git_push(self):
+        code, stderr, notes = run_guard(bash("git push", agent="hand"), "archmage")
+        self.assertEqual(code, 2)
+        self.assertIn("only the owner commits", stderr)
+        self.assertEqual(len(notes), 1)
+        self.assertEqual(notes[0].get("agent"), "hand")
+        self.assertIs(notes[0].get("git"), True)
+
+        code, _, notes = run_guard(bash("make", agent="hand"), "archmage")
+        self.assertEqual(code, 0)
+        self.assertEqual(notes, [])
+
+    def test_read_only_git_commands_are_allowed_without_a_note(self):
+        for profile in PROFILES:
+            for cmd in ("git status", "git log"):
+                with self.subTest(profile=profile, cmd=cmd):
+                    code, _, notes = run_guard(bash(cmd), profile)
+                    self.assertEqual(code, 0)
+                    self.assertEqual(notes, [])
+
+    def test_session_start_arms_the_guard(self):
+        code, _, notes = run_guard({"hook_event_name": "SessionStart"}, "archmage")
+        self.assertEqual(code, 0)
+        self.assertEqual(len(notes), 1)
+        self.assertIs(notes[0].get("armed"), True)
+
+    def test_invalid_json_on_stdin_is_refused(self):
+        code, stderr, notes = run_guard("not json", "archmage")
+        # The message pins the 2 to the unreadable input, not to a rule further down.
+        self.assertEqual(code, 2)
+        self.assertIn("could not read this call", stderr)
+        self.assertEqual(notes, [])
+
+
+def tearDownModule():
+    TMP.cleanup()
+
+
+if __name__ == "__main__":
+    unittest.main()
