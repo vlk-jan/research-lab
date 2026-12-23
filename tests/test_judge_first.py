@@ -17,6 +17,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 warnings.simplefilter("ignore", ResourceWarning)
 APP = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -424,6 +425,7 @@ class NotesOnly(Base):
 class FixerLoop(Base):
     """(d) on "not yet" a Hand answers, for at most three rounds a day; then one item says "stuck"."""
 
+    @mock.patch.object(X, "today", lambda: "2026-01-02")   # the rounds of "today" must not depend on the clock
     def test_three_rounds_then_stuck(self):
         ready()
         for n in (1, 2, 3):

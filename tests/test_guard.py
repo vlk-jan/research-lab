@@ -14,7 +14,7 @@ import unittest
 
 APP = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 GUARD = os.path.join(APP, "app", "guard.py")
-PROFILES = ("archmage", "open", "librarian", "arithmancer-check", "duelist", "steward")
+PROFILES = ("archmage", "open", "librarian", "librarian-check", "arithmancer", "arithmancer-check", "duelist", "duelist-check", "steward")
 TMP = tempfile.TemporaryDirectory(prefix="lab-test-guard-")
 ROOT = os.path.join(TMP.name, "proj")
 
@@ -95,14 +95,15 @@ class Guard(unittest.TestCase):
             "git switch --force x",
             "git tag -f x",
         )
-        # Profile "open" leaves only the git check active, proving git_refusal catches each form.
-        for cmd in cmds:
-            with self.subTest(cmd=cmd):
-                code, stderr, notes = run_guard(bash(cmd), "open")
-                self.assertEqual(code, 2)
-                self.assertIn("only the owner commits", stderr)
-                self.assertEqual(len(notes), 1)
-                self.assertIs(notes[0].get("git"), True)
+        # The git check runs before any profile, so every profile refuses each form the same way.
+        for profile in PROFILES:
+            for cmd in cmds:
+                with self.subTest(profile=profile, cmd=cmd):
+                    code, stderr, notes = run_guard(bash(cmd), profile)
+                    self.assertEqual(code, 2)
+                    self.assertIn("only the owner commits", stderr)
+                    self.assertEqual(len(notes), 1)
+                    self.assertIs(notes[0].get("git"), True)
 
     def test_archmage_helper_may_run_make_but_not_git_push(self):
         code, stderr, notes = run_guard(bash("git push", agent="hand"), "archmage")

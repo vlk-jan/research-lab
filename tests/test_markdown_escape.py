@@ -96,7 +96,9 @@ class Escape(unittest.TestCase):
         self.assertIn("<strong>go</strong>", out)
 
     def test_briefing(self):
-        with mock.patch.object(server.chat, "briefings", return_value=["2026-01-02"]), mock.patch.object(server, "read_text", return_value=BAD + GOOD):
+        real = server.read_text
+        only_briefing = lambda path, *a, **k: BAD + GOOD if path.endswith("2026-01-02.md") else real(path, *a, **k)
+        with mock.patch.object(server.chat, "briefings", return_value=["2026-01-02"]), mock.patch.object(server, "read_text", side_effect=only_briefing):
             page, code = server.briefing_page()
         self.assertEqual(code, 200)
         body = page.split("<h1>Briefing of")[1].split("</article>")[0]   # the page's own scripts come after
