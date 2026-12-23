@@ -149,6 +149,8 @@ if __name__ == "__main__":
     a = ap.parse_args()
     me = cast.registry().get("writer") or {}
     family = me.get("family") or "chatgpt"
+    if me.get("family") not in (None, "", *cast.FAMILIES):
+        sys.exit("The Writer cannot write: " + cast.family_problem(me.get("family")) + " Nothing was written.")
     a.by = a.by or ("opus" if family == "claude" else "chatgpt")
     setting = str((me.get("settings") or {}).get("model") or "")
     own = (family == "claude") == (a.by == "opus")   # the model setting belongs to the path that writes

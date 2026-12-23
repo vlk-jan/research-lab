@@ -1112,9 +1112,10 @@ def ask_owl(page, selection, question, history):
     if selection:
         parts.append("They selected this passage on the page:\n<<<\n" + selection[:4000] + "\n>>>")
     parts.append("Their question now:\n" + (question or "Explain this passage."))
-    if (castlib.registry().get("owl") or {}).get("family") == "claude":
+    family = (castlib.registry().get("owl") or {}).get("family")
+    if family == "claude":
         return ask_owl_claude("\n\n".join(parts))
-    problem = castlib.codex_problem()
+    problem = castlib.family_problem(family)
     if problem:   # said in her chat; no run is recorded, because nothing ran
         return None, problem
     out = os.path.join(STATE, f"owl_{threading.get_ident()}.md")
@@ -8745,6 +8746,9 @@ def check():
     bad = 0
     for p in project.config()["problems"]:
         print(f"CONFIG {LABREL}/lab.json: {p}"); bad += 1
+    for cid, c in castlib.registry().items():
+        if c.get("family") not in (None, "", *castlib.FAMILIES):
+            print(f"CAST {LABREL}/cast.json: {cid}: family {c['family']!r} is not \"claude\" or \"chatgpt\""); bad += 1
     for rel in sorted(all_pages()):
         try:
             body, _, _ = render_md(rel)

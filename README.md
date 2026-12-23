@@ -55,7 +55,7 @@ Set `"family": "claude"` for the Writer, the Herald and the owl in `cast.json`, 
 "second_model": {"family": "claude", "model": "claude-opus-5-6"}
 ```
 
-The second model makes the two calls that belong to no character: the reading check for open flags before a launch, and the second derivation of the equations of a report file. Without the key it is ChatGPT through Codex. `model` may be left out; it is then `claude-opus-5-6` for Claude, and the default of Codex for ChatGPT. The Herald's family also decides who writes the morning briefing. `lab doctor` then shows Codex as “not used”.
+The second model makes the two calls that belong to no character: the reading check for open flags before a launch, and the second derivation of the equations of a report file. Without the key it is ChatGPT through Codex. `model` may be left out; it is then `claude-opus-5-6` for Claude, and the default of Codex for ChatGPT. The Herald's family also decides who writes the morning briefing. `lab doctor` then shows Codex as “not used”. The Herald, the owl and the Writer's texts take the `family` `"claude"` or `"chatgpt"` (a missing one means `"chatgpt"`) and refuse any other value, so nothing is sent; `lab check` reports an unknown `family` of any character.
 
 ## The screen
 

@@ -6,6 +6,8 @@ check for flags and the second derivation of equations (second_model in lab.json
 Small scripts named `claude` and `codex` stand in for the two command lines, in a folder that is put first on PATH.
 Each writes down how it was called, and answers with the file named in STUB_ANSWER.
 """
+import contextlib
+import io
 import json
 import os
 import shutil
@@ -79,11 +81,13 @@ def second(value):
     project._CACHE["mtime"] = None
 
 
-def herald(family, **settings):
+def herald(family, cid="herald", **settings):
     data = json.load(open(cast.REGISTRY, encoding="utf-8"))
     for c in data["cast"]:
-        if c["id"] == "herald":
+        if c["id"] == cid:
             c["family"] = family
+            if family is None:
+                c.pop("family")
             c["settings"] = dict(c["settings"], **settings)
     cast.write_atomic(cast.REGISTRY, json.dumps(data))
 
@@ -188,6 +192,20 @@ class Herald(Base):
         self.assertEqual([c["name"] for c in calls()], ["codex"])
         self.assertEqual(set(server.herald_load()), set(self.keys))
 
+    def test_an_unknown_family_sends_nothing(self):
+        herald("gemini")
+        server.herald_once()
+        self.assertEqual(calls(), [])
+        d = server.herald_load()
+        self.assertEqual(set(d), set(self.keys))
+        self.assertTrue(all(x["unjudged"] for x in d.values()))
+
+    def test_without_a_family_codex_is_called(self):
+        herald(None)
+        write(json.dumps(dict(items=[self.item(k) for k in range(3)])))
+        server.herald_once()
+        self.assertEqual([c["name"] for c in calls()], ["codex"])
+
     def test_the_briefing_follows_her_family(self):
         herald("claude")
         answer(result="## Today\n\nNothing waits.")
@@ -216,6 +234,31 @@ class Herald(Base):
         reg["herald"]["family"] = "chatgpt"
         self.assertIn("Round boxes run on ChatGPT", server.diagram(reg))
         self.assertEqual(server.diagram(reg).count('class="gpt"'), 1)
+
+
+class Unknown(Base):
+    def test_the_owl_refuses(self):
+        herald("gemini", cid="owl")
+        text, error = server.ask_owl("", "", "What is this?", [])
+        self.assertIsNone(text)
+        self.assertIn("gemini", error)
+        self.assertEqual(calls(), [])
+
+    def test_the_writer_refuses(self):
+        herald("gemini", cid="writer")
+        r = subprocess.run([sys.executable, os.path.join(APP, "tools", "write.py"), "Write one line.", "--quiet"], capture_output=True, text=True,
+                           env=dict(os.environ, LAB_DIR=project.LAB))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("gemini", r.stderr); self.assertIn("Nothing was written", r.stderr)
+        self.assertEqual(calls(), [])
+
+    def test_lab_check_names_it(self):
+        herald("gemini")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            bad = server.check()
+        self.assertGreaterEqual(bad, 1)
+        self.assertEqual(len([ln for ln in out.getvalue().splitlines() if "herald" in ln and "'gemini'" in ln]), 1)
 
 
 class Reading(Base):
