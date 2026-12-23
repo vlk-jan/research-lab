@@ -943,6 +943,8 @@ if(!has(k))k="questions";window.nbTab(k,keep);}})();</script>"""
 def shell(title, cur, body, toc=(), extra="", chat=None):
     """The frame of every page: the bar, the drawer, the left panel, the page. chat: the id of the chat that this page
     shows by itself (/chat/<id>), which then fills the window."""
+    import websec   # the server's own scripts carry the nonce of the request; body never does
+    nc, n = websec.nonced, websec.nonce()
     pname = project.config()["project"]
     lab = dict(project=pname, machines=machines_client(), poll=POLL_S, portraits=portraits()[0])
     reg = castlib.registry(); face_of = lambda cid, default: (reg.get(cid) or {}).get("portrait") or default  # noqa: E731
@@ -968,7 +970,7 @@ def shell(title, cur, body, toc=(), extra="", chat=None):
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
 <link rel="icon" type="image/svg+xml" href="/assets/favicon.svg">
 <link rel="stylesheet" href="/assets/app.css?v={asset_v()}">
-{READ_JS}
+{nc(READ_JS)}
 </head>
 <body{f' class="chat-page" data-chat="{E(chat)}"' if chat else ""}><header class="bar"><a class="brand" href="/">Research <span>Lab</span></a>{'<span class="proj">' + html.escape(pname) + "</span>" if pname else ""}
 <span class="grow"></span><span id="need"></span>
@@ -978,11 +980,11 @@ def shell(title, cur, body, toc=(), extra="", chat=None):
 <button class="bar-mt" id="bar-mt" type="button" aria-expanded="false" aria-controls="bar-more" title="The advisors and the owl" aria-label="More: the advisors and the owl" hidden><span aria-hidden="true">•••</span></button><span class="bar-more" id="bar-more">{advisors_bar}<button class="pp round" data-open="owl" type="button" title="Ask the owl to explain something">{pic(face_of("owl", "owl"), 44)}<span class="pp-t">Owl<small>ask</small></span></button></span></header>
 <aside id="drawer" class="drawer" hidden><header><h2 id="drawer-t"></h2><span class="dw-b"><a id="drawer-tab" target="_blank" rel="opener" hidden title="Open this chat in a tab of its own, for a second window or monitor"><span class="w">Own tab </span>↗</a><button id="drawer-size" type="button">Half</button><button id="drawer-x" class="chat-tog" type="button" title="Hide the chat (])" aria-label="Hide the chat" aria-expanded="true" aria-controls="drawer">{mark("pane-r")}</button></span></header><div id="drawer-b"></div></aside>
 <button id="chat-handle" class="chat-tog" type="button" title="Show the chat (])" aria-label="Show the chat" aria-expanded="false" aria-controls="drawer">{mark("pane-r")}</button><div id="owl-sel" class="sel-menu" hidden><button type="button" data-sel="owl">{pic(face_of("owl", "owl"), 18, 'class="round" alt=""')}Ask the owl</button>{sel_more}</div>
-<div class="frame"><aside class="side" id="side">{nav_html(cur)}</aside>{PANEL_JS}<main class="main{' wide' if not toc else ''}">{body}</main>{tocs}</div>
-<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
-<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"></script>
-<script>window.NB_CAST = {json.dumps(cast_client()).replace("</", "<\\/")}; window.NB_LAB = {json.dumps(lab).replace("</", "<\\/")};</script>
-<script defer src="/assets/app.js?v={asset_v()}"></script>{extra}</body></html>"""
+<div class="frame"><aside class="side" id="side">{nav_html(cur)}</aside>{nc(PANEL_JS)}<main class="main{' wide' if not toc else ''}">{body}</main>{tocs}</div>
+<script nonce="{n}" defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script nonce="{n}" defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"></script>
+<script nonce="{n}">window.NB_CAST = {json.dumps(cast_client()).replace("<", "\\u003c")}; window.NB_LAB = {json.dumps(lab).replace("<", "\\u003c")};</script>
+<script nonce="{n}" defer src="/assets/app.js?v={asset_v()}"></script>{nc(extra)}</body></html>"""
 
 
 def machines_client():
@@ -8198,7 +8200,7 @@ def look_page(cid):
                  + f'{badge}<span class="small"><b>{E(n[:-4] if n.endswith(".png") else n)}</b> {E(p.get("what") or "")}</span></button>')
     o.append("</div>")
     o.append('<p class="form-msg small" id="chk-msg"></p></div>')
-    look = json.dumps(dict(pics=data_p, finds=data_f)).replace("</", "<\\/")
+    look = json.dumps(dict(pics=data_p, finds=data_f)).replace("<", "\\u003c")   # every "<": "<!--<script>" in a finding would swallow the closing tag
     return shell(title, "/look/" + cid, "".join(o), toc=[("findings", "Findings"), ("pictures", "All pictures")] if fs else (),
                  extra=f'<script>window.NB_CHECK = {json.dumps(dict(id=cid, kind="look"))}; window.NB_LOOK = {look};</script>')
 
@@ -8421,6 +8423,11 @@ def approve_refusal(handler, name, token):
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
+
+    def end_headers(self):
+        import websec
+        websec.headers(self)
+        super().end_headers()
 
     def send(self, body, ctype="text/html; charset=utf-8", code=200, keep=0):
         """keep: for how many seconds the browser may use its copy; 0 for everything that can change at any moment."""
@@ -8758,7 +8765,10 @@ class H(BaseHTTPRequestHandler):
                 body = page_extras(rel, body, out)
                 return self.send(shell(title, "/" + rel, f'<article class="prose">{body}</article>', list(toc) + out.get("toc", [])))
             if os.path.isfile(full):
-                return self.send(open(full, "rb").read(), mimetypes.guess_type(full)[0] or "application/octet-stream")
+                ctype = mimetypes.guess_type(full)[0] or "application/octet-stream"
+                b = open(full, "rb").read()
+                self.raw_file = ctype   # all but the inert types (HTML, SVG, web archives, ...) sandboxed: their scripts never run as the Lab
+                return self.send(b, ctype)
             return self.send(shell("Not found", "", "<h1>Not found</h1><p>No such page.</p>"), code=404)
         except Exception as e:  # noqa: BLE001
             return self.send(shell("Error", "", f"<h1>Error</h1><pre>{html.escape(repr(e))}</pre>"), code=500)
