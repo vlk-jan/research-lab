@@ -10,6 +10,7 @@ Started through the `lab` command at the top of this repository:
 Everything that belongs to the project (pages, cast.json, lab.json, state) is read from the Lab folder, see
 tools/project.py. This folder holds only what is the same for every project.
 """
+import calendar
 import html
 import json
 import mimetypes
@@ -3346,9 +3347,10 @@ RULE_DIR = os.path.join(STATE, "rules")
 RULE_LIVE = {}   # id of an entry: the thread that follows it
 
 
-def pid_alive(pid, token=None):
+def pid_alive(pid, token=None, since=None):
     """Is this process running? With a token, it must also carry the token in its environment (Linux), so that a
-    process id that was given to another program after a restart is not taken for ours."""
+    process id that was given to another program after a restart is not taken for ours. Without /proc (macOS), a
+    process that began more than a minute before or after `since` is not ours, nor one whose start cannot be read."""
     try:
         os.kill(int(pid), 0)
     except (OSError, TypeError, ValueError):
@@ -3358,7 +3360,16 @@ def pid_alive(pid, token=None):
             return False   # ended and not yet collected
         return token is None or token.encode() in open(f"/proc/{int(pid)}/environ", "rb").read()
     except OSError:
-        return True
+        if os.path.isdir("/proc"):
+            return False   # ended since, or not ours to read
+        if since is None:
+            return True
+    try:   # ponytail: a process id reused within the minute still passes
+        ps = subprocess.run(["ps", "-o", "state=,lstart=", "-p", str(int(pid))], capture_output=True, text=True, timeout=5, env=dict(os.environ, LC_ALL="C", TZ="UTC"))
+        state, start = ps.stdout.strip().split(None, 1)   # nothing printed: ended since
+        return not state.startswith("Z") and abs(calendar.timegm(time.strptime(start, "%a %b %d %H:%M:%S %Y")) - since) <= 60
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False   # what cannot be checked is not taken for ours: the caller may stop its process group
 
 
 def stop_group(pid):
@@ -3517,8 +3528,9 @@ def job_stop(jid, by="the owner"):
         return "The job has already ended."
     JOB_STOP[jid] = by
     rules.change(lambda items: [i.update(stop=by) for i in items if i.get("id") == jid])
-    pid = (joblib.find(jid) or it).get("pid")   # read after JOB_STOP is set: a pid published meanwhile is seen here or by rule_follow
-    if pid:
+    now = joblib.find(jid) or it   # read after JOB_STOP is set: a pid published meanwhile is seen here or by rule_follow
+    pid = now.get("pid")
+    if pid and (not pid_alive(pid) or pid_alive(pid, "LAB_JOB=" + jid, now.get("started"))):   # a leader that ended may leave children in its group; a live stranger holding the id is not signalled
         threading.Thread(target=stop_group, args=(pid,), daemon=True).start()
     return None
 
@@ -3621,7 +3633,7 @@ def rule_follow(item, adopt=False):
         deadline = (item.get("started") or time.time()) + (item.get("limit_s") or 1200)
         notes, armed = rule_notes(item, c), False
         while err is None:
-            if not (proc.poll() is None if proc else pid_alive(pid, ("LAB_JOB=" if job else "") + rid)):
+            if not (proc.poll() is None if proc else pid_alive(pid, ("LAB_JOB=" if job else "") + rid, item.get("started"))):
                 break
             if notes and not armed and '"type":"assistant"' in read_text(out).replace('": "', '":"'):   # its first step: the guard must have written its line by now
                 armed = guard_notes(notes)[0]
@@ -4079,7 +4091,7 @@ def exp_tick():
                 print(f"rules: settle {name}: {e!r}", flush=True)
             if rd.get("argv"):
                 lab_launch(name)
-        if isinstance(ln, dict) and ln.get("by") == "lab" and ln.get("pid") and not ln.get("exit_t") and name not in EXP_PROCS and not pid_alive(ln["pid"]):
+        if isinstance(ln, dict) and ln.get("by") == "lab" and ln.get("pid") and not ln.get("exit_t") and name not in EXP_PROCS and not pid_alive(ln["pid"], "LAB_EXPERIMENT=" + name):
             exp_exited(name, None)   # started by a server before this one, and gone
 
 
