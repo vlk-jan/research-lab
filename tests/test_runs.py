@@ -14,6 +14,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import warnings
@@ -41,6 +42,10 @@ args = sys.argv[1:]
 if os.environ.get("FAKE_ARM") == "1" and "--settings" in args:
     cmd = json.loads(args[args.index("--settings") + 1])["hooks"]["SessionStart"][0]["hooks"][0]["command"]
     subprocess.run(cmd, shell=True, input=json.dumps(dict(hook_event_name="SessionStart")), text=True)   # it ends with "|| exit 2": a shell
+if os.environ.get("FAKE_CHILD") == "1":   # a step that started a program of its own: it holds the pipe too
+    open(os.environ["FAKE_CHILD_PID"], "w").write(str(subprocess.Popen(["sleep", "60"]).pid))
+    print(json.dumps(dict(type="system", subtype="init")), flush=True)
+    time.sleep(60)
 print(json.dumps(dict(type="assistant", message=dict(content=[]))), flush=True)
 time.sleep(float(os.environ.get("FAKE_SLEEP", "30")))
 print(json.dumps(dict(type="result", is_error=False, result="done")), flush=True)
@@ -82,6 +87,89 @@ class Runs(unittest.TestCase):
                                    os.path.join(project.STATE, "guard_absent.jsonl"), "UNARMED")
         self.assertLess(time.time() - t0, 15)
         self.assertEqual(got["err"], "UNARMED")
+
+
+class Stop(unittest.TestCase):
+    setUp = Runs.setUp
+
+    def test_stop_ends_the_turn_and_what_it_started(self):
+        pidf = os.path.join(TMP, "child.pid")
+        os.environ.update(FAKE_CHILD="1", FAKE_CHILD_PID=pidf)
+        t = server.adv_new("writer", "a test")
+        run = server.ADV_RUNS[t["id"]] = dict(busy=True, partial="", proc=None, stopped=False)
+        self.addCleanup(server.ADV_RUNS.pop, t["id"], None)
+        self.addCleanup(server.adv_change, "writer", lambda d: d.update(threads=[x for x in d["threads"] if x["id"] != t["id"]]))
+        th = threading.Thread(target=server.claude_follow, args=(["claude", "-p", "hi"], dict(os.environ), run, server.Trace("t", time.time()), None, "UNARMED"), daemon=True)
+        th.start()
+        self.addCleanup(th.join, 20)
+        self.addCleanup(lambda: run["proc"] and server.stop_group(run["proc"].pid))   # also when an assertion below fails
+        for _ in range(100):
+            if run["proc"] and os.path.exists(pidf) and open(pidf).read():
+                break
+            time.sleep(0.1)
+        child = int(open(pidf).read())
+        self.assertEqual(server.adv_post("writer", "stop", dict(thread=t["id"])), dict(ok=True))
+        th.join(20)
+        self.assertFalse(th.is_alive())
+        for _ in range(100):
+            if not server.pid_alive(child):
+                break
+            time.sleep(0.1)
+        self.assertFalse(server.pid_alive(child))
+
+    def test_a_program_that_ignores_the_first_signal_goes_too(self):
+        ready = os.path.join(TMP, "ignores.ready")
+        code = f"import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); open({ready!r}, 'w').write('1'); time.sleep(60)"
+        p = subprocess.Popen(["sh", "-c", f"{sys.executable} -c \"{code}\" & echo $! > {ready}.pid; wait"], start_new_session=True)
+        self.addCleanup(lambda: subprocess.run(["kill", "-9", f"-{p.pid}"], capture_output=True))
+        threading.Thread(target=p.wait, daemon=True).start()   # the leader is collected as soon as it ends, as a chat turn's is
+        for _ in range(100):
+            if os.path.exists(ready) and os.path.exists(ready + ".pid") and open(ready + ".pid").read().strip():
+                break
+            time.sleep(0.1)
+        child = int(open(ready + ".pid").read())
+        server.stop_group(p.pid)
+        for _ in range(50):
+            if not server.pid_alive(child):
+                break
+            time.sleep(0.1)
+        self.assertFalse(server.pid_alive(child))
+
+    def test_a_stop_before_the_process_started_is_kept(self):
+        os.environ.update(FAKE_ARM="1", FAKE_SLEEP="30")
+        t0 = time.time()
+        run = dict(partial="", stopped=True)
+        server.claude_follow(["claude", "-p", "hi"], dict(os.environ), run, server.Trace("t", time.time()), None, "UNARMED")
+        self.assertLess(time.time() - t0, 15)
+        self.assertIsNotNone(run.get("proc"))   # it was started, not refused before
+        self.assertIsNotNone(run["proc"].returncode)
+        self.assertRaises(OSError, os.killpg, run["proc"].pid, 0)   # nothing of its group is left
+
+    def test_a_job_stopped_before_its_pid_was_known_is_stopped(self):
+        p = mock.patch.object(server, "arch_inbox", lambda: None)   # no turn of the Archmage for the ended job
+        p.start(); self.addCleanup(p.stop)
+        os.environ.update(FAKE_ARM="1", FAKE_SLEEP="30")
+        change = server.rules.change
+        for before in (True, False):
+            item = dict(id=cast.new_run(), kind="job", who="maintainability", request="Do x.", page=None, limit_s=120, status="running", started=time.time(), queued=time.time(), pid=None)
+            change(lambda items: items.append(dict(item)))
+            if before:   # Stop came after the queue took it, before it was started
+                server.JOB_STOP[item["id"]] = "the owner"
+                server.rule_follow(item)
+            else:   # Stop came while its pid was being written: job_stop saw no pid
+                def publish(fn, rid=item["id"]):
+                    out = change(fn)
+                    server.JOB_STOP.setdefault(rid, "the owner")
+                    return out
+                with mock.patch.object(server.rules, "change", publish):
+                    t0 = time.time()
+                    server.rule_follow(item)
+                self.assertLess(time.time() - t0, 15)
+            got = server.joblib.find(item["id"])
+            self.assertEqual((got["status"], got["note"]), ("stopped", "stopped by the owner"))
+            self.assertEqual(bool(got.get("pid")), not before)
+            if got.get("pid"):
+                self.assertRaises(OSError, os.killpg, got["pid"], 0)
 
 
 class Archmage(unittest.TestCase):

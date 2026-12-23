@@ -1837,14 +1837,18 @@ def claude_follow(cmd, env, run, trace, notes, unarmed):
     try:
         if not shutil.which("claude"):
             raise FileNotFoundError("claude")
-        proc = subprocess.Popen(cmd, cwd=ROOT, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        proc = subprocess.Popen(cmd, cwd=ROOT, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
         run.update(proc=proc)
+        if run.get("stopped"):   # Stop came before there was a process to signal
+            threading.Thread(target=stop_group, args=(proc.pid,), daemon=True).start()
         for ln in proc.stdout:
             if dump:
                 dump.write(ln); dump.flush()
             try:
                 ev = json.loads(ln)
             except ValueError:
+                continue
+            if not isinstance(ev, dict):
                 continue
             try:   # the trace of the turn; a mistake in it must not stop the turn
                 if ev.get("type") in ("assistant", "user") and not ev.get("parent_tool_use_id") and not ev.get("agent_id"):
@@ -1864,7 +1868,10 @@ def claude_follow(cmd, env, run, trace, notes, unarmed):
                 checked = True
                 if not guard_notes(notes)[0]:
                     err = unarmed
-                    proc.kill()
+                    try:   # the whole group: a program it started would hold the pipe; the wait below collects it
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    except OSError:
+                        pass
                     break
             if ev.get("type") == "assistant" and not ev.get("parent_tool_use_id"):
                 for b in ev.get("message", {}).get("content", []):
@@ -1902,6 +1909,8 @@ def claude_follow(cmd, env, run, trace, notes, unarmed):
         err = "Claude Code is not installed on this computer, so there is no answer. Install it and sign in (run `claude` once in a terminal), then send the message again."
     except Exception as e:  # noqa: BLE001
         err = repr(e)[:300]
+        if run.get("proc") and run["proc"].returncode is None:   # nobody follows it any more
+            threading.Thread(target=stop_group, args=(run["proc"].pid,), daemon=True).start()
     if dump:
         dump.close()
     return dict(answer=answer, err=err, model=model, tin=tin, tout=tout, cost=cost)
@@ -2499,8 +2508,9 @@ def adv_post(cid, act, q):
         run = ADV_RUNS.get(tid) or {}
         if run.get("busy"):
             run["stopped"] = True
-            if run.get("proc"):
-                run["proc"].terminate()
+            proc = run.get("proc")   # read once: the run may end meanwhile
+            if proc and proc.returncode is None:   # what his steps started goes too; stop_group waits, so not in the request
+                threading.Thread(target=stop_group, args=(proc.pid,), daemon=True).start()
         return dict(ok=True)
     if act == "rename":
         title = " ".join(str(q.get("title") or "").split())[:100]
@@ -3367,7 +3377,9 @@ def stop_group(pid):
         except (OSError, TypeError, ValueError):
             return
         for _ in range(50):
-            if not pid_alive(pid):
+            try:
+                os.killpg(int(pid), 0)   # the leader may be gone while a program it started still ends
+            except OSError:
                 return
             time.sleep(0.1)
 
@@ -3514,8 +3526,9 @@ def job_stop(jid, by="the owner"):
         return "The job has already ended."
     JOB_STOP[jid] = by
     rules.change(lambda items: [i.update(stop=by) for i in items if i.get("id") == jid])
-    if it.get("pid"):
-        threading.Thread(target=stop_group, args=(it["pid"],), daemon=True).start()
+    pid = (joblib.find(jid) or it).get("pid")   # read after JOB_STOP is set: a pid published meanwhile is seen here or by rule_follow
+    if pid:
+        threading.Thread(target=stop_group, args=(pid,), daemon=True).start()
     return None
 
 
@@ -3599,6 +3612,8 @@ def rule_follow(item, adopt=False):
                 err = "there is no such reviewer in cast.json"
             elif not os.environ.get("LAB_RULE_STUB") and not shutil.which("claude"):
                 err = "Claude Code is not installed on this computer"
+            elif job and JOB_STOP.get(rid):   # stopped after it was taken from the queue: it is not started at all
+                err = "stopped before it started"
             else:
                 os.makedirs(os.path.dirname(out), exist_ok=True)
                 env = {k: v for k, v in child_env().items() if k not in ("LAB_TURN", "LAB_SUMMON")}
@@ -3610,6 +3625,8 @@ def rule_follow(item, adopt=False):
                     proc = subprocess.Popen(rule_cmd(item, c), cwd=ROOT, env=env, stdin=subprocess.DEVNULL, stdout=fo, stderr=fe, start_new_session=True)
                 pid = proc.pid
                 rules.change(lambda items: [i.update(pid=pid) for i in items if i.get("id") == rid])
+                if job and JOB_STOP.get(rid):   # a Stop that came before there was a pid to signal
+                    stop_group(pid)
         deadline = (item.get("started") or time.time()) + (item.get("limit_s") or 1200)
         notes, armed = rule_notes(item, c), False
         while err is None:
@@ -8561,8 +8578,9 @@ class H(BaseHTTPRequestHandler):
                 return self.send(json.dumps(dict(error=err) if err else dict(ok=True)), "application/json")
             if path == "/api/archmage/stop":
                 ARCH_RUN["stopped"] = True
-                if ARCH_RUN.get("proc"):
-                    ARCH_RUN["proc"].terminate()
+                proc = ARCH_RUN.get("proc")   # read once: the run may end meanwhile; not yet collected, so its id is still ours
+                if proc and proc.returncode is None:
+                    threading.Thread(target=stop_group, args=(proc.pid,), daemon=True).start()
                 return self.send(json.dumps(dict(ok=True)), "application/json")
             if path == "/api/archmage/new":
                 if ARCH_RUN["busy"]:

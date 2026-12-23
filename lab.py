@@ -20,6 +20,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 
@@ -275,12 +276,17 @@ def cmd_serve(a):
     if a.dev:   # the app's script and style sheet are read from disk at every request, and hooks run app/guard.py itself
         os.environ["LAB_DEV"] = "1"
     import server
+    signal.signal(signal.SIGTERM, signal.default_int_handler)   # a service manager stops it so: the same way out as ^C
     try:
         server.serve(a.port)
     except OSError as e:
         sys.exit(f"The Lab could not start on port {a.port or server.project.config()['port']}: {e.strerror}. Is another one running? Choose another port in lab.json or with --port.")
     except KeyboardInterrupt:
-        pass
+        # the chat turns run in groups of their own, so ^C does not reach them; rule runs and jobs keep running
+        for run in [server.ARCH_RUN, *server.ADV_RUNS.values()]:
+            proc = run.get("proc")
+            if run.get("busy") and proc and proc.returncode is None:
+                server.stop_group(proc.pid)
 
 
 def cmd_check(a):
