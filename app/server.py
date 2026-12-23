@@ -968,6 +968,7 @@ def shell(title, cur, body, toc=(), extra="", chat=None):
                 f'{pic(reg[WRITER]["portrait"], 22, FACE18)}Talk with the Writer about this page</button></div>') + body
     tocs = (f'<nav class="toc" aria-label="On this page"><div class="toc-h">On this page</div>' + "".join(f'<a href="#{i}">{html.escape(toc_name(n))}</a>' for i, n in toc) + "</nav>") if toc else ""
     return f"""<!doctype html><html lang="en" data-theme="dark" data-colors="{E(project.config()["colors"])}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<script nonce="{n}">(() => {{ const m = /^#owner=([A-Za-z0-9_-]+)$/.exec(location.hash); if (!m) return; window.LAB_OWNER = m[1]; try {{ localStorage.setItem("lab-owner", m[1]); }} catch (e) {{}} history.replaceState(null, "", location.pathname + location.search); }})();</script>
 <title>{html.escape(title)}{" · " + html.escape(pname) if pname else ""} · Research Lab</title>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;600&family=JetBrains+Mono:wght@400;500&display=swap">
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
@@ -8452,7 +8453,8 @@ class H(BaseHTTPRequestHandler):
         request that names an Origin must name the Lab too."""
         host = (self.headers.get("Host") or "").rsplit(":", 1)[0]
         origin = self.headers.get("Origin")
-        if host not in ("127.0.0.1", "localhost") or (origin and urllib.parse.urlparse(origin).hostname not in ("127.0.0.1", "localhost")):
+        own = [f"http://{n}:{self.server.server_address[1]}" for n in ("127.0.0.1", "localhost")]   # another program's page on another port is not the Lab
+        if host not in ("127.0.0.1", "localhost") or (origin and origin not in own):
             self.send(json.dumps(dict(error="not allowed")), "application/json", code=403)
             return False
         return True
@@ -8461,6 +8463,10 @@ class H(BaseHTTPRequestHandler):
         if not self.local():
             return
         path = urllib.parse.urlparse(self.path).path
+        import owner
+        err = owner.refusal(self, path)   # the owner's acts need the session of the address `lab serve` printed
+        if err:
+            return self.send(json.dumps(dict(error=err)), "application/json", code=403)
         m = re.fullmatch(r"/api/cast/([a-z]+)/([a-z]+)", path)
         x = re.fullmatch(r"/api/experiment/([A-Za-z0-9][A-Za-z0-9_-]*)/approve", path)
         v = re.fullmatch(r"/api/advisor/([a-z]+)/([a-z]+)", path)
@@ -8622,6 +8628,8 @@ class H(BaseHTTPRequestHandler):
         u = urllib.parse.urlparse(self.path); path = urllib.parse.unquote(u.path); qs = urllib.parse.parse_qs(u.query)
         REQ.browser = (self.headers.get("Sec-Fetch-Dest") or "") == "document" and "Mozilla/" in (self.headers.get("User-Agent") or "")
         try:
+            if path.startswith("/owner/"):   # the one-time address `lab serve` printed: this browser gets the owner's session
+                import owner; return owner.login(self, path[7:])
             if path == "/":   # the first visit of the day opens the briefing, once it is written
                 day = chat.today()
                 if day in chat.briefings() and f"lab_briefing={day}" not in (self.headers.get("Cookie") or "") and "home" not in qs:
@@ -8929,5 +8937,8 @@ def serve(port=None):
     threading.Thread(target=rules_loop, daemon=True).start()
     if app_tour_due():   # the app changed since the Painter last looked at the Lab's screens: she looks at a fixed tour, once the server answers
         threading.Thread(target=lambda: (time.sleep(20), look_start("tour", RULE_APP, specs=tour_specs())), daemon=True).start()
-    print(f"Research Lab for {project.config()['project'] or ROOT} at http://127.0.0.1:{port}  (Ctrl-C to stop)", flush=True)
+    import owner
+    print(f"Research Lab for {project.config()['project'] or ROOT} at {owner.login_url(port)}  (Ctrl-C to stop; the address works once, within 10 minutes)", flush=True)
+    if not sys.stdout.isatty():   # a log file or a journal: whoever reads it may use the address first
+        print("This output is not a terminal: whoever can read it can act as the owner for the next 10 minutes.", flush=True)
     httpd.serve_forever()

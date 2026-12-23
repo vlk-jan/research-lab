@@ -1,4 +1,11 @@
 // Bar status (machine dots, background work), the side drawer, the chats, search key. Runs on every page.
+// The owner's session (app/owner.py): the address `lab serve` printed leads to /#owner=<secret>. The page's first script
+// (server.shell) keeps it in this browser and takes it out of the address bar; every POST carries it, so the owner's buttons work.
+(() => {
+  const f = window.fetch.bind(window);
+  window.fetch = (u, o) => { let k = typeof window.LAB_OWNER === "string" ? window.LAB_OWNER : null; if (!k) try { k = localStorage.getItem("lab-owner"); } catch (e) {}
+    return f(u, o && /^post$/i.test(o.method || "") && k ? Object.assign({}, o, {headers: Object.assign({}, o.headers, {"X-Lab-Owner": k})}) : o); };
+})();
 const $ = id => document.getElementById(id), esc = s => String(s).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
 // Stored prose in a short line (a note, a reason): escaped, with `code`, **bold** and *italics* shown as the chat shows them; ISO dates as 28.11.2026 outside code and paths.
 const euText = s => s.replace(/(^|[^\w/.\\-])(\d{4})-(\d\d)-(\d\d)(?![\w/\\-]|\.\w)/g, (m, a, y, mo, d) => `${a}${+d}.${+mo}.${y}`);
@@ -171,7 +178,7 @@ document.addEventListener("click", async e => {
   const b = $("owl-sel"), q = b.dataset.q || "", who = c.dataset.sel; b.hidden = true;
   if (who === "owl") { OWL_QUOTE = q; if (OPEN !== "owl") openDrawer("owl"); owlQuote(); if ($("owl-in")) $("owl-in").focus(); return; }
   const d = await advPost(who, "new", {quote: q, page: owlPage()});   // a new thread of that advisor, with the passage quoted and the page named
-  if (d.thread) advOpen(who, d.thread);
+  if (d.thread) advOpen(who, d.thread); else if (d.error) alert(d.error);
 });
 // ---- the Archmage: a chat with Claude Code, run by the Lab's server. The conversation is kept there.
 let ARCH = null, ARCH_T = null;
@@ -263,11 +270,11 @@ function archLog() {
   if ($("arch-in")) $("arch-in").placeholder = ARCH.busy ? "He is working; what you write now waits and is delivered when he is done…" : "Tell the Archmage what to do, or ask him…";
 }
 async function archLoad() { try { ARCH = await (await fetch("/api/archmage")).json(); archLog(); } catch (e) {} clearTimeout(ARCH_T); if (OPEN === "archmage") ARCH_T = setTimeout(archLoad, ARCH && (ARCH.busy || (ARCH.jobs || []).length || (ARCH.waiting || []).length) ? 2000 : 8000); }
-async function archPost(url, body) { try { const d = await (await fetch(url, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body || {})})).json(); if (d.error) { ARCH.chat.push({role: "archmage", text: d.error, error: true}); archLog(); } } catch (e) {} archLoad(); }
+async function archPost(url, body) { try { const d = await (await fetch(url, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body || {})})).json(); if (d.error) alert(d.error); return d; } catch (e) {} finally { archLoad(); } }
 function archSend() { const t = $("arch-in"), text = t.value.trim(); if (!text) return; t.value = "";
   if (ARCH && (ARCH.busy || (ARCH.waiting || []).length)) { ARCH.waiting = (ARCH.waiting || []).concat([{text}]); archLog(); }
   else if (ARCH) { ARCH.chat.push({role: "you", text}); ARCH.busy = true; ARCH.since = ARCH.activity_t = Date.now() / 1000; ARCH.activity = ""; ARCH.partial = ""; archLog(); }
-  archPost("/api/archmage", {text}); }
+  archPost("/api/archmage", {text}).then(d => { if (d && d.error && !t.value) t.value = text; }); }
 function archBuild() {
   $("drawer-t").textContent = "The Archmage";
   $("drawer-b").innerHTML = `<div class="owl"><div id="arch-log" class="owl-log"></div>
@@ -355,11 +362,11 @@ function advBuild(id) {
   $("adv-form").addEventListener("submit", e => { e.preventDefault(); advSend(id); });
   $("adv-in").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); advSend(id); } });
   if ($("adv-back")) $("adv-back").addEventListener("click", () => advOpen(id, null));
-  $("adv-stop").addEventListener("click", async () => { await advPost(id, "stop", {thread: a.tid}); advLoad(id); });
-  $("adv-arch").addEventListener("click", async () => { await advPost(id, "archive", {thread: a.tid, archived: !(a.thread && a.thread.archived)}); advOpen(id, null); });
+  $("adv-stop").addEventListener("click", async () => { const d = await advPost(id, "stop", {thread: a.tid}); if (d.error) return alert(d.error); advLoad(id); });
+  $("adv-arch").addEventListener("click", async () => { const d = await advPost(id, "archive", {thread: a.tid, archived: !(a.thread && a.thread.archived)}); if (d.error) return alert(d.error); advOpen(id, null); });
   $("adv-ren").addEventListener("click", () => {
     const h = $("adv-title"); if ($("adv-title-in")) return; h.innerHTML = `<input type="text" id="adv-title-in" value="${esc(a.thread ? a.thread.title : "")}">`; const i = $("adv-title-in"); i.focus(); i.select();
-    const save = async () => { const v = i.value.trim(); i.remove(); if (v && a.thread && v !== a.thread.title) { await advPost(id, "rename", {thread: a.tid, title: v}); a.thread.title = v; } h.textContent = a.thread ? a.thread.title : ""; };
+    const save = async () => { const v = i.value.trim(); i.remove(); if (v && a.thread && v !== a.thread.title) { const d = await advPost(id, "rename", {thread: a.tid, title: v}); if (d.error) alert(d.error); else a.thread.title = v; } h.textContent = a.thread ? a.thread.title : ""; };
     i.addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); save(); } if (e.key === "Escape") { e.stopPropagation(); i.value = ""; save(); } }); i.addEventListener("blur", save);
   });
   advLoad(id);
@@ -370,21 +377,21 @@ document.addEventListener("click", async e => {
   const th = e.target.closest("[data-thread]"), di = e.target.closest("[data-discuss]"), ad = e.target.closest("button.adopt"), rw = e.target.closest("button.rw-b");
   if (rw) { rw.disabled = true; const d = await advPost(id, rw.dataset.rw, {thread: advSt(id).tid, msg: +rw.dataset.msg, k: +rw.dataset.k}), m = rw.parentNode.querySelector(".form-msg");
     if (d.error && m) { m.textContent = d.error; m.classList.add("bad"); }
-    rw.disabled = false; const l = $("adv-log"); if (l) l.dataset.n = ""; if (!d.error || d.why) advLoad(id); return; }
+    rw.disabled = false; const l = $("adv-log"); if (l && !d.error) l.dataset.n = ""; if (!d.error || d.why) advLoad(id); return; }
   if (th) return advOpen(id, th.dataset.thread);
-  if (di) { const d = await advPost(id, "new", {discuss: di.dataset.discuss}); if (d.thread) advOpen(id, d.thread); return; }
+  if (di) { const d = await advPost(id, "new", {discuss: di.dataset.discuss}); if (d.thread) advOpen(id, d.thread); else if (d.error) alert(d.error); return; }
   if (ad) { ad.disabled = true; const d = await advPost(id, "adopt", {thread: advSt(id).tid, msg: +ad.dataset.msg, k: +ad.dataset.k}), m = ad.parentNode.querySelector(".form-msg");
     if (d.error) { ad.disabled = false; if (m) { m.textContent = d.error; m.classList.add("bad"); } } else { const l = $("adv-log"); if (l) l.dataset.n = ""; advLoad(id); } }
 });
 document.addEventListener("submit", async e => {
   if (e.target.id !== "adv-new") return; e.preventDefault(); const id = e.target.closest("[data-adv-panel]").dataset.advPanel, title = $("adv-new-in").value.trim();
-  const d = await advPost(id, "new", {title}); if (d.thread) advOpen(id, d.thread);
+  const d = await advPost(id, "new", {title}); if (d.thread) advOpen(id, d.thread); else if (d.error) alert(d.error);
 });
 // on any page: a link that opens an advisor's chat, a thread of it, or an item of its list (the advisor's own page uses these)
 document.addEventListener("click", async e => {
   const el = e.target.closest("[data-adv]"); if (!el || el.closest(".bar") || el.closest("[data-adv-panel]")) return; e.preventDefault(); const id = el.dataset.adv;
-  if (el.dataset.discussDone) { await advPost(id, "discuss", {id: el.dataset.discussDone}); location.reload(); return; }
-  if (el.dataset.discuss) { const d = await advPost(id, "new", {discuss: el.dataset.discuss}); if (d.thread) advOpen(id, d.thread); return; }
+  if (el.dataset.discussDone) { const d = await advPost(id, "discuss", {id: el.dataset.discussDone}); if (d.error) return alert(d.error); location.reload(); return; }
+  if (el.dataset.discuss) { const d = await advPost(id, "new", {discuss: el.dataset.discuss}); if (d.thread) advOpen(id, d.thread); else if (d.error) alert(d.error); return; }
   advOpen(id, el.dataset.thread || null);
 });
 // at the top of a content page: a thread with the Writer about that page (the newest open one, or a new one)
@@ -393,7 +400,7 @@ document.addEventListener("click", async e => {
   let L = null; try { L = await (await fetch("/api/advisor/writer")).json(); } catch (x) {}
   const t = L && (L.threads || []).find(t => t.page === page && !t.archived);
   if (t) return advOpen("writer", t.id);
-  const d = await advPost("writer", "new", {page, title: "About: " + (b.dataset.title || page)}); if (d.thread) advOpen("writer", d.thread);
+  const d = await advPost("writer", "new", {page, title: "About: " + (b.dataset.title || page)}); if (d.thread) advOpen("writer", d.thread); else if (d.error) alert(d.error);
 });
 function renderDrawer() {
   if (OPEN === "owl") { if (!$("owl-form")) owlBuild(); return; }
@@ -791,7 +798,7 @@ document.addEventListener("click", async e => {
   b.disabled = true; if (m) { m.textContent = "…"; m.classList.remove("bad"); }
   let d; try { d = await (await fetch(`/api/line/${lid}/plan`, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({key: b.dataset.plan, token: b.dataset.token})})).json(); }
   catch (err) { d = {error: "The Lab's server did not answer."}; }
-  if (d.error) { if (m) { m.textContent = d.error; m.classList.add("bad"); } else alert(d.error); return; }
+  if (d.error) { b.disabled = false; if (m) { m.textContent = d.error; m.classList.add("bad"); } else alert(d.error); return; }
   location.reload();
 });
 document.addEventListener("click", e => {
