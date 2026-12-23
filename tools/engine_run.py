@@ -1,0 +1,155 @@
+"""A reviewer that runs on an engine other than Claude Code answers once, in a schema, and the Lab records it.
+
+    REVIEW_SCHEMA               the answer: every field required, none other (empty strings and lists for what is not given)
+    record(cid, item, answer)   record the answer of the reviewer `cid` for the rule run `item`: the report, the findings
+                                (commit.py finding) and the end of the work (work.py done). Returns None, or the error in words.
+
+The answer must fit the schema exactly. report_file names a new .md file directly in pages/reviews, or in the folder
+of the experiment when the item's page is one. Any other answer is refused whole, and nothing is recorded. The tools
+run as in a rule run the server starts (LAB_SENT_BY=rule, LAB_RULE_RUN=<the item's id>), so the entries land in it.
+"""
+import os
+import re
+import subprocess
+import sys
+
+import cast
+import commit
+import experiment
+import ownernote
+from project import PAGES
+
+TOOLS = os.path.dirname(os.path.abspath(__file__))
+MAX_TEXT, MAX_REPORT, MAX_ITEMS = 2000, 200000, 20   # characters of a field, of the report; points or findings in a list
+_S = dict(type="string")
+FINDING = dict(type="object", additionalProperties=False, required=["title", "where", "size", "results", "what", "fix", "copies"],
+               properties=dict(title=_S, where=_S, size=dict(type="string", enum=list(commit.SIZES)), results=dict(type="string", enum=["yes", "no"]),
+                               what=_S, fix=_S, copies=dict(type="boolean")))
+REVIEW_SCHEMA = dict(type="object", additionalProperties=False,
+                     required=["name", "ruling", "reason", "verdict", "effect", "todo", "level", "blocking", "to_fix", "say", "report_file", "report", "findings"],
+                     properties=dict(name=_S, ruling=dict(type="string", enum=list(experiment.RULINGS) + [""]), reason=_S, verdict=_S, effect=_S, todo=_S,
+                                     level=dict(type="string", enum=list(ownernote.LEVELS) + [""]), blocking=dict(type="array", items=_S),
+                                     to_fix=dict(type="array", items=_S), say=_S, report_file=_S, report=_S, findings=dict(type="array", items=FINDING)))
+
+
+def run(argv, env=None):
+    """Run a tool of the Lab; None, or the tail of its stderr when it refused."""
+    try:
+        p = subprocess.run([sys.executable] + argv, capture_output=True, text=True, env=env)
+    except (OSError, subprocess.SubprocessError) as e:
+        return f"{os.path.basename(argv[0])} could not be run: {e}"
+    return None if p.returncode == 0 else (p.stderr.strip() or p.stdout.strip())[-800:] or f"{argv[0]} failed"
+
+
+def bad(v, s, at="the answer"):
+    """Why `v` is not exactly of the schema `s` (no other keys, no other types, within the bounds), or None."""
+    if s["type"] == "object":
+        if type(v) is not dict or set(v) != set(s["required"]):
+            return f"{at} is not an object with exactly the keys {', '.join(s['required'])}"
+        return next(filter(None, (bad(v[k], s["properties"][k], f"{at}.{k}") for k in s["required"])), None)
+    if s["type"] == "array":
+        if type(v) is not list or len(v) > MAX_ITEMS:
+            return f"{at} is not a list of at most {MAX_ITEMS}"
+        return next(filter(None, (bad(x, s["items"], f"{at}[{i}]") for i, x in enumerate(v))), None)
+    if s["type"] == "boolean":
+        return None if type(v) is bool else f"{at} is not true or false"
+    n = MAX_REPORT if at == "the answer.report" else MAX_TEXT
+    if type(v) is not str or len(v) > n:
+        return f"{at} is not a text of at most {n} characters"
+    # a control character fails the tools later (NUL) or hides in the page; a blank text is neither given nor empty
+    if re.search(r"[\x00-\x08\x0b-\x1f]", v) or v and not v.strip() or not v.strip() and at.endswith((".title", ".where", ".what")):
+        return f"{at} is blank or holds a control character"
+    return None if v in s.get("enum", [v]) else f"{at} is not one of {', '.join(map(repr, s['enum']))}"
+
+
+def record(cid, item, answer):
+    # the answer is text of a model that read pages anyone may have written: checked whole before anything is written
+    why = bad(answer, REVIEW_SCHEMA) or (None if item.get("id") else "the rule run has no id")
+    if not why and answer["findings"] and cid != "maintainability":
+        why = "only the Builder files findings"
+    # what work.py done would refuse, refused here before anything is written (the Chatelaine alone closes without a ruling)
+    a = answer if not why else {}
+    note = [a[k] for k in ownernote.FIELDS] if a else []
+    if a and not a["ruling"] and cid != "steward":
+        why = "the answer has no ruling"
+    elif a and a["ruling"] in experiment.BEFORE and cid != "referee":
+        why = f"only the Judge rules {a['ruling']!r}"
+    elif a and (a["blocking"] or a["to_fix"]) and a["ruling"] not in experiment.BEFORE:
+        why = "blocking points and notes to fix go with \"may launch\" or \"not yet\""
+    elif a and (a["ruling"] == "not yet") != bool(a["blocking"]) and a["ruling"] in experiment.BEFORE:
+        why = "\"not yet\" needs a blocking point, and \"may launch\" takes none"
+    elif any(note) and ownernote.problems(ownernote.make(*note)):
+        why = "the note for the owner is not kept: " + " ".join(ownernote.problems(ownernote.make(*note)))
+    elif a and bool(a["report"]) != bool(a["report_file"]):
+        why = "a report needs a file name, and a file name a report"
+    rel = answer["report_file"] if not why else ""
+    folder, _, name = rel.rpartition("/")
+    exp = experiment.name_of(item.get("page"))
+    if rel and (not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*\.md", name) or name.lower() in ("index.md", "short.md")
+                or folder not in ["reviews"] + (["experiments/" + exp] if exp else [])
+                or os.path.realpath(os.path.join(PAGES, folder)) != os.path.join(os.path.realpath(PAGES), folder)
+                # a name that differs only in case from one there is the same file on macOS
+                or os.path.isdir(os.path.join(PAGES, folder)) and name.lower() in map(str.lower, os.listdir(os.path.join(PAGES, folder)))):
+        why = f"the report {rel!r} is not a new .md file directly in pages/reviews or in the folder of the experiment"
+    if why:
+        return f"{why}; nothing was recorded"
+    real = os.path.join(PAGES, folder, name)
+    # the tools run as in a rule run the server starts, whatever this process carries
+    rid = str(item["id"])
+    env = {k: v for k, v in os.environ.items() if k not in ("LAB_TURN", "LAB_SUMMON", "LAB_JOB")}
+    env.update(LAB_SENT_BY="rule", LAB_RULE_RUN=rid, LAB_BECAUSE=str(item.get("because") or ""))
+    # work.py done runs last, so what was written before it is taken back: a failure leaves nothing, and a retry adds nothing twice
+    fs, made, kept, err = answer["findings"], False, False, None
+    try:
+        if rel:
+            with open(real, "x", encoding="utf-8") as f:   # never over a file that is there, nor through a link
+                made = True
+                f.write(answer["report"])
+        if fs:
+            # the history as it was, put back whole: a new run may have pushed the oldest of 40 out
+            try:
+                old = open(commit.BUILDER, encoding="utf-8").read()
+            except FileNotFoundError:
+                old = None
+            kept = True
+        for f in fs:
+            # --opt=value, and the title after the verb with a space before it (commit.py strips it): never read as an option
+            err = run([os.path.join(TOOLS, "commit.py"), "finding", " " + f["title"], "--where=" + f["where"], "--size=" + f["size"], "--results=" + f["results"], "--what=" + f["what"]]
+                      + (["--fix=" + f["fix"]] if f["fix"] else []) + (["--copies"] if f["copies"] else []), env)
+            if err:
+                break
+        if not err:
+            argv = [os.path.join(TOOLS, "work.py"), "done", "--who=" + cid]
+            for k in ("ruling", "reason", "verdict", "effect", "todo", "level", "say"):
+                argv += ["--%s=%s" % (k, answer[k])] if answer[k] else []
+            for k in ("blocking", "to_fix"):
+                argv += ["--%s=%s" % (k.replace("_", "-"), x) for x in answer[k]]
+            argv += (["--page=" + item["page"]] if item.get("page") else []) + (["--link=/" + folder + "/" + name] if rel else [])
+            err = run(argv + ["--", answer["name"].strip() or item.get("who") or cid], env)
+        if not err:
+            # work.py saves the work as done even when the permanent log, by which the server closes the rule run, could not be written
+            if not any(r.get("rule_run") == rid and r.get("ended") for r in cast.log_read(cid)):
+                return "the work was marked done, but its record in the permanent log was not written; the report and the findings were kept"
+            return None
+    except Exception as e:  # noqa: BLE001  whatever failed, what was written is taken back
+        err = f"the report could not be written: {e}"
+    left = []
+    if kept:
+        try:
+            import fcntl
+            with open(commit.BUILDER + ".lock", "w") as lk:   # under the lock commit.py takes
+                fcntl.flock(lk, fcntl.LOCK_EX)
+                if old is None:
+                    os.path.exists(commit.BUILDER) and os.remove(commit.BUILDER)
+                else:
+                    cast.write_atomic(commit.BUILDER, old)
+        except OSError as e:
+            left.append(str(e))
+    if made:
+        try:
+            os.remove(real)
+        except OSError as e:
+            left.append(str(e))
+    if left:
+        return f"{err}\n(and what was already written could not be taken back: {'; '.join(left)})"
+    return f"{err}\nNothing was recorded."
