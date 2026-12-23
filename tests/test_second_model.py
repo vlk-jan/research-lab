@@ -16,6 +16,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import warnings
@@ -45,9 +46,9 @@ import json, os, sys
 name, args = os.path.basename(sys.argv[0]), sys.argv[1:]
 if args[:2] == ["login", "status"]:
     sys.exit(0)
-text = sys.stdin.read() if name == "claude" else args[-1]
+text = sys.stdin.read() if name == "claude" or args[-1] == "-" else args[-1]
 with open({CALLS!r}, "a") as f:
-    f.write(json.dumps(dict(name=name, args=args, cwd=os.getcwd(), files=os.listdir("."), prompt=text, nested="CLAUDECODE" in os.environ)) + "\\n")
+    f.write(json.dumps(dict(name=name, args=args, cwd=os.getcwd(), files=os.listdir("."), prompt=text, nested="CLAUDECODE" in os.environ, lab_dir="LAB_DIR" in os.environ, pwd=os.environ.get("PWD"))) + "\\n")
 answer = open({ANSWER!r}).read()
 if name == "codex":
     open(args[args.index("-o") + 1], "w").write(answer)
@@ -427,14 +428,136 @@ class Derivation(Base):
             self.assertIn("private", self.run_it()["second_skipped"])
         self.assertEqual(calls(), [])
 
-    def test_a_project_made_private_during_the_batch_stops_codex(self):
+    def five(self):
+        self.c = server.checklib.new("proof", **{k: v for k, v in self.c.items() if k not in ("id", "kind", "created")})
+        server.checklib.change(self.c["id"], lambda d: d.update(equations=[dict(d["equations"][0], k=k) for k in range(1, 6)]))
+
+    def test_a_model_changed_during_the_batch_does_not_take_its_rest(self):
         second(None)
         write(json.dumps(dict(derived="b = 2", agrees=True, reason="r")))
-        self.assertIsNotNone(server.second_json("one", server.SECOND_SCHEMA, "low")[0])
-        private(True)
-        got, _, _, error = server.second_json("two", server.SECOND_SCHEMA, "low")
-        self.assertIsNone(got); self.assertIn("private", error)
-        self.assertEqual([c["name"] for c in calls()], ["codex"])
+        self.five()
+        server.checklib.change(self.c["id"], lambda d: d.update(state="second"))
+        entered, gate = threading.Semaphore(0), threading.Event()
+        with mock.patch.object(server.subprocess, "run", held(entered, gate)):
+            t = threading.Thread(target=server.second_derivation, args=(self.c["id"],)); t.start()
+            self.assertTrue(entered.acquire(timeout=5) and entered.acquire(timeout=5))
+            second(dict(family="claude", model="claude-other"))
+            page = server.proof_page(self.c["id"])   # the status names the model that runs, not the one set now
+            self.assertIn("the ChatGPT model derives the equations again", page); self.assertNotIn("claude-other", page)
+            gate.set(); t.join(10)
+        c = server.checklib.load(self.c["id"])
+        self.assertEqual([k["name"] for k in calls()], ["codex"] * 5)
+        self.assertEqual((len(c["second"]), c["second_by"]), (5, "the ChatGPT model"))
+        self.assertIn("ChatGPT", cast.log_read("proof")[-1]["model"])
+
+    def test_the_setting_is_read_once(self):
+        second(None)
+        write(json.dumps(dict(derived="b = 2", agrees=True, reason="r")))
+        real = cast.second_model
+
+        def then_claude():   # the setting changes just after the batch has read it
+            s = real(); second(dict(family="claude", model="claude-other"))
+            return s
+        with mock.patch.object(cast, "second_model", then_claude):
+            c = self.run_it()
+        self.assertEqual([k["name"] for k in calls()], ["codex"])
+        self.assertEqual(c["second_by"], "the ChatGPT model")
+        self.assertIn("ChatGPT", cast.log_read("proof")[-1]["model"])
+        self.assertNotIn("claude-other", server.proof_page(c["id"]))
+
+    def test_a_call_that_raises_still_gives_its_row(self):
+        second(dict(family="claude"))
+        self.five()
+        n = [0]
+
+        def flaky(*a, **k):
+            n[0] += 1
+            if n[0] == 1:
+                raise RuntimeError("broken")
+            return dict(answer=dict(derived="b = 2", agrees=True, reason="r"), error=None, model="m", tokens_in=1, tokens_out=1)
+        with mock.patch.object(cast, "claude_json", flaky):
+            server.second_derivation(self.c["id"])
+        rows = server.checklib.load(self.c["id"])["second"]
+        self.assertEqual(sorted(r["k"] for r in rows), [1, 2, 3, 4, 5])
+        self.assertEqual([r["error"] for r in rows if r.get("error")], ["Claude (claude-opus-5-6) gave no answer: RuntimeError('broken')"])
+
+
+def held(entered, gate):
+    """subprocess.run that holds each `codex exec` until the gate opens, and says when one has entered."""
+    real = subprocess.run
+
+    def run(cmd, *a, **k):
+        if cmd[:2] == ["codex", "exec"]:
+            entered.release(); gate.wait(10)
+        return real(cmd, *a, **k)
+    return run
+
+
+class Engines(Base):
+    def batch(self, n, **k):
+        """n calls of run_json in threads, each with the setting as it was when the batch began; their results and what they raised."""
+        import engines
+        out, raised, s = [], [], cast.second_model()
+
+        def one():
+            try:
+                out.append(engines.run_json("p", server.SECOND_SCHEMA, "low", s, **k))
+            except Exception as e:  # noqa: BLE001
+                raised.append(e)
+        threads = [threading.Thread(target=one) for _ in range(n)]
+        for t in threads:
+            t.start()
+        return threads, out, raised
+
+    def test_two_at_once_and_a_project_made_private_stops_the_queued(self):
+        second(None)
+        write(json.dumps(dict(derived="b = 2", agrees=True, reason="r")))
+        entered, gate = threading.Semaphore(0), threading.Event()
+        with mock.patch.object(subprocess, "run", held(entered, gate)):
+            threads, out, raised = self.batch(4)
+            self.assertTrue(entered.acquire(timeout=5) and entered.acquire(timeout=5))
+            self.assertFalse(entered.acquire(timeout=0.3))   # the other two wait for a slot
+            private(True)
+            gate.set()
+            for t in threads:
+                t.join(10)
+        self.assertEqual(raised, [])
+        self.assertEqual(sorted(a["answer"] is not None for a in out), [False, False, True, True])
+        self.assertTrue(all("private" in a["error"] for a in out if a["answer"] is None))
+        self.assertEqual([c["name"] for c in calls()], ["codex", "codex"])
+
+    def test_a_call_that_times_out_frees_its_slot(self):
+        second(None)
+        p = os.path.join(BIN, "codex")
+        with open(p, "w", encoding="utf-8") as f:
+            f.write(f"#!{sys.executable}\nimport time\ntime.sleep(30)\n")
+        cast._CODEX.update(t=time.time(), problem=None)   # signed in, without asking the stand-in
+        t0 = time.time()
+        threads, out, raised = self.batch(3, timeout=0.5)
+        for t in threads:
+            t.join(10)
+        self.assertEqual(raised, [])
+        self.assertEqual([a["error"] for a in out], ["no answer within 0.5 seconds"] * 3)
+        self.assertLess(time.time() - t0, 5)
+
+    def test_codex_runs_in_the_empty_folder_with_the_prompt_on_standard_input(self):
+        import engines
+        second(None)
+        write(json.dumps(dict(derived="b = 2", agrees=True, reason="r")))
+        prompt = "équation ∑ " * 25000   # above 200 KB, not ASCII
+        with mock.patch.dict(os.environ, {"LAB_DIR": project.LAB}):
+            a = engines.run_json(prompt, server.SECOND_SCHEMA, "low", cast.second_model())
+        self.assertEqual(a["answer"]["derived"], "b = 2")
+        c = calls()[0]
+        self.assertTrue(os.path.basename(c["cwd"]).startswith("lab-second-")); self.assertEqual(c["files"], ["schema.json"])
+        self.assertEqual((c["lab_dir"], c["pwd"]), (False, None))
+        self.assertEqual(c["prompt"], prompt); self.assertEqual(c["args"][-1], "-")
+
+    def test_an_unknown_family_calls_nothing(self):
+        import engines
+        a = engines.run_json("p", server.SECOND_SCHEMA, "low", dict(family="gemini", model=""))
+        self.assertIsNone(a["answer"]); self.assertIn("gemini", a["error"])
+        self.assertEqual(calls(), [])
 
 
 class Voices(Base):

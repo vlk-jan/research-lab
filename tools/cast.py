@@ -362,16 +362,10 @@ def second_model():
     return project.config()["second_model"]
 
 
-def second_words():
-    """The second model as the subject of a sentence: "the ChatGPT model", or "Claude (claude-opus-5-6)"."""
-    s = second_model()
+def second_words(s=None):
+    """The second model (s as second_model() gave it, or the setting now) as the subject of a sentence: "the ChatGPT model", or "Claude (claude-opus-5-6)"."""
+    s = s or second_model()
     return f"Claude ({s['model']})" if s["family"] == "claude" else "the ChatGPT model" + (f" ({s['model']})" if s["model"] else "")
-
-
-def second_codex_args():
-    """The model of second_model as an argument for `codex exec`; nothing when Codex chooses."""
-    m = second_model()["model"]
-    return ["-m", m] if m else []
 
 
 if __name__ == "__main__":

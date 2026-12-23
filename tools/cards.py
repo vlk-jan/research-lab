@@ -29,12 +29,10 @@ import ast
 import json
 import os
 import re
-import subprocess
-import tempfile
 import time
 
 import cast
-from project import LABREL, PAGES, ROOT, STATE
+from project import LABREL, PAGES, ROOT
 
 DIR = os.path.join(PAGES, "cards")
 FAMILY = re.compile(r"[a-z0-9][a-z0-9_-]{0,60}")
@@ -308,29 +306,11 @@ def by_reading(script, flags, timeout=150):
         return {}, "left out: " + problem
     prompt = PROMPT.format(flags="\n".join(f"- id {f['id']}: {f.get('what', '')} How to recognize it: {f['recognize']}" for f in flags), path=script, script=text[:60000])
     ids = {f["id"] for f in flags}
-    if second["family"] == "claude":
-        a = cast.claude_json(prompt, SCHEMA, second["model"], "low", timeout=timeout)
-        if a["answer"] is None:
-            return {}, "the reading check gave no answer: " + a["error"]
-        return {g["id"]: " ".join(g["why"].split())[:300] for g in a["answer"]["applies"] if g["id"] in ids}, None
-    os.makedirs(STATE, exist_ok=True)
-    fd, out = tempfile.mkstemp(suffix=".json", dir=STATE); os.close(fd)
-    fd, sch = tempfile.mkstemp(suffix=".json", dir=STATE)
-    with os.fdopen(fd, "w") as fh:
-        json.dump(SCHEMA, fh)
-    try:
-        r = subprocess.run(["codex", "exec", "-s", "read-only", "--ephemeral", "--color", "never", "--json", "-C", ROOT, *cast.second_codex_args(), "-c", 'model_reasoning_effort="low"', "--output-schema", sch, "-o", out, prompt],
-                           capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
-        got = json.load(open(out, encoding="utf-8")).get("applies", [])
-        return {g["id"]: " ".join(str(g.get("why", "")).split())[:300] for g in got if g.get("id") in ids}, None
-    except subprocess.TimeoutExpired:
-        return {}, "the reading check did not answer in time"
-    except (OSError, ValueError):
-        return {}, "the reading check gave no answer: " + cast.codex_error(r.stdout, r.stderr) if "r" in locals() else "the reading check could not be started"
-    finally:
-        for p in (out, sch):
-            if os.path.exists(p):
-                os.remove(p)
+    import engines   # tools/engines.py
+    a = engines.run_json(prompt, SCHEMA, "low", second, timeout=timeout)
+    if a["answer"] is None:
+        return {}, "the reading check gave no answer: " + a["error"]
+    return {g["id"]: " ".join(g["why"].split())[:300] for g in a["answer"]["applies"] if g["id"] in ids}, None
 
 
 # ------------------------------------------------------------------ what a run asks for, against what the card says it needs

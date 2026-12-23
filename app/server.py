@@ -7581,32 +7581,14 @@ SECOND_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["
 SAME_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["same", "reason"], "properties": {"same": {"type": "boolean"}, "reason": {"type": "string"}}}
 
 
-def second_json(prompt, schema, effort):
+def second_json(prompt, schema, effort, second):
     """One call of the second model (second_model in lab.json: ChatGPT through Codex, or Claude), read-only, in an
     empty folder so that it sees nothing of the project but what the prompt holds. Returns (answer as a dict or None, tokens in, tokens out, error).
     The derivation was designed as a check by another model family; on Claude it is a fresh, separate call of the same
     family as the Arithmancer, which is a weaker form of independence."""
-    import tempfile
-    second = castlib.second_model()   # read once: the check below and the call go by the same setting
-    if second["family"] == "claude":
-        a = castlib.claude_json(prompt, schema, second["model"], effort, timeout=900)
-        return a["answer"], a["tokens_in"], a["tokens_out"], a["error"]
-    problem = castlib.family_problem(second["family"])   # asked at each call: the project may have become private since the batch began
-    if problem:
-        return None, None, None, problem
-    d = tempfile.mkdtemp(prefix="lab-second-")
-    sch, out = os.path.join(d, "schema.json"), os.path.join(d, "out.json")
-    json.dump(schema, open(sch, "w"))
-    r = None
-    try:
-        r = subprocess.run(["codex", "exec", "-s", "read-only", "--ephemeral", "--skip-git-repo-check", "--color", "never", "--json", "-C", d, *castlib.second_codex_args(), "-c", f'model_reasoning_effort="{effort}"',
-                            "--output-schema", sch, "-o", out, prompt], capture_output=True, text=True, timeout=900, stdin=subprocess.DEVNULL)
-        got = json.load(open(out, encoding="utf-8"))
-        return got, *castlib.codex_usage(r.stdout), None
-    except Exception as e:  # noqa: BLE001
-        return None, *castlib.codex_usage(r.stdout if r else ""), (castlib.codex_error(r.stdout, r.stderr) if r else repr(e))[:300]
-    finally:
-        shutil.rmtree(d, ignore_errors=True)
+    import engines   # tools/engines.py
+    a = engines.run_json(prompt, schema, effort, second)
+    return a["answer"], a["tokens_in"], a["tokens_out"], a["error"]
 
 
 def bare_math(x):
@@ -7632,7 +7614,8 @@ def second_derivation(cid):
     including the equation and the notation page, without her derivation; then the three are compared."""
     c = checklib.load(cid)
     text, notation = read_text(os.path.join(ROOT, c["target"])), read_text(NOTATION)
-    second, words = castlib.second_model(), castlib.second_words()
+    second = castlib.second_model()   # read once: the whole batch is made and credited by this one
+    words = castlib.second_words(second)
     problem = castlib.family_problem(second["family"])
     checklib.change(cid, lambda d: d.update(second_by=words))
     if problem:
@@ -7649,7 +7632,7 @@ def second_derivation(cid):
                       "equation as written (the same up to notation that means the same thing).\n\nAnswer with: derived (your result as one LaTeX expression), agrees (true or "
                       "false), reason (one or two sentences: where it differs, or what it rests on).\n\nThe equation to check:\n<<<\n" + eq["written"] + "\n>>>\n\nThe notation page:\n<<<\n"
                       + notation[:12000] + "\n>>>\n\nThe text up to and including the equation:\n<<<\n" + upto + "\n>>>")
-            got, tin, tout, err = second_json(prompt, SECOND_SCHEMA, "high")
+            got, tin, tout, err = second_json(prompt, SECOND_SCHEMA, "high", second)
             row = dict(k=eq["k"], tokens_in=tin, tokens_out=tout)
             if not got:
                 return dict(row, error=words + " gave no answer: " + str(err))
@@ -7659,7 +7642,7 @@ def second_derivation(cid):
                                              "for every value of the symbols, up to rearrangement and notation that means the same thing? The first may be written partly in words; compare the "
                                              "results, not the wording. Answer with: same (true or false), reason (one sentence).\n\nThe definitions, as the text gives them:\n<<<\n"
                                              + upto[-3000:] + "\n>>>\n\nThe equation as the text writes it:\n" + eq["written"] + "\n\nThe first derivation:\n" + eq["derived"]
-                                             + "\n\nThe second derivation:\n" + row["derived"], SAME_SCHEMA, "low")
+                                             + "\n\nThe second derivation:\n" + row["derived"], SAME_SCHEMA, "low", second)
                 row.update(hers_same=bool(same and same.get("same")), same_reason=str((same or {}).get("reason") or ""), tokens_in=(tin or 0) + (t2 or 0), tokens_out=(tout or 0) + (o2 or 0))
             return row
         rows, threads = {}, []
@@ -7667,7 +7650,7 @@ def second_derivation(cid):
             t = threading.Thread(target=lambda eq=eq: rows.__setitem__(eq["k"], one(eq)), daemon=True)
             threads.append(t); t.start()
         for t in threads:
-            t.join(timeout=1000)
+            t.join()   # each call ends by its own timeout; a call waiting for a slot must not be cut off
         checklib.change(cid, lambda d: d.update(second=[rows[e["k"]] for e in d["equations"] if e["k"] in rows]))
         tin = sum(r.get("tokens_in") or 0 for r in rows.values()); tout = sum(r.get("tokens_out") or 0 for r in rows.values())
         castlib.log_put(castlib.record(run=castlib.new_run(), who="proof", name="Second derivation", asked=f"{len(rows)} equation{'s' if len(rows) != 1 else ''} of {c['target']}, by {words}",
@@ -8102,9 +8085,9 @@ CHECK_STATE = {"open": "the reviewer is reading", "again": "in the second look",
                "pictures": "the Lab is taking the pictures", "closed": "finished", "failed": "did not finish"}
 
 
-def check_state(state, other=""):
-    """A state of a check in words; the second derivation names the model that is configured."""
-    return f"{castlib.second_words()} derives the equations again" if state == "second" else CHECK_STATE.get(state, other)
+def check_state(state, other="", by=None):
+    """A state of a check in words; the second derivation names the model of its record (by), else the one configured."""
+    return f"{by or castlib.second_words()} derives the equations again" if state == "second" else CHECK_STATE.get(state, other)
 
 
 def check_head(c, title):
@@ -8115,7 +8098,7 @@ def check_head(c, title):
     target = f'<a href="{E(pu)}">{E(c["page"])}</a>' if pu else f"<code>{E(c.get('target') or '')}</code>"
     return (f'<p class="muted small"><a href="/cast/{E(c["who"])}">{E(who.get("name", c["who"]))}</a> · check {E(c["id"])} · started {E(f_when(c.get("created")))} by the rule \u201c{E(c.get("because") or "")}\u201d</p>'
             f'<h1>{E(title)}</h1><p class="lead">{target}' + (f' · section \u201c{E(c["scope"])}\u201d' if c.get("scope") not in (None, "file") else "") + "</p>"
-            + f'<p>{pill_raw("good" if c.get("state") == "closed" else "bad" if c.get("state") == "failed" else "mid", check_state(c.get("state"), c.get("state") or ""))}'
+            + f'<p>{pill_raw("good" if c.get("state") == "closed" else "bad" if c.get("state") == "failed" else "mid", check_state(c.get("state"), c.get("state") or "", c.get("second_by")))}'
             + (pill_raw(RULING_CLS.get(rul, "warn"), "ruling: " + rul) if rul else "") + (f' <span class="small">{E(c.get("reason") or "")}</span>' if c.get("reason") else "")
             + (f' <span class="small bad">{E(c.get("note") or "")}</span>' if c.get("note") else "") + "</p>")
 
@@ -8298,7 +8281,7 @@ def look_page(cid):
          + stat("Pictures", str(len(pics))) + stat("One right answer", str(nr), "right" if nr else "") + stat("Your judgment", str(nj), "judgment" if nj else "")
          + stat("Ruling", E(rul) if rul else "none yet", "rul-" + RULING_CLS.get(rul, "mid") if rul else "")
          + "</div>",
-         '<p class="lk-sub">' + pill_raw("good" if st == "closed" else "bad" if st == "failed" else "mid", check_state(st, st or "state not recorded"))
+         '<p class="lk-sub">' + pill_raw("good" if st == "closed" else "bad" if st == "failed" else "mid", check_state(st, st or "state not recorded", c.get("second_by")))
          + (f' <span>{E(c.get("reason") or "")}</span>' if c.get("reason") else "") + (f' <span class="small bad">{E(c.get("note") or "")}</span>' if c.get("note") else "") + "</p>"]
     for rnd, notes in sorted((c.get("picture_notes") or {}).items()):
         if notes:
@@ -8426,7 +8409,7 @@ def checks_html(who):
         return ""
     cs = checklib.all_checks(kind)[:25]
     url = {"text": "/text/", "proof": "/proof/", "look": "/look/"}[kind]
-    rows = "".join(f'<li><a href="{url}{E(c["id"])}">{E(c.get("page") or c.get("target") or c.get("look") or c["id"])}</a> {pill_raw("good" if c.get("state") == "closed" else "bad" if c.get("state") == "failed" else "mid", check_state(c.get("state"), ""))}'
+    rows = "".join(f'<li><a href="{url}{E(c["id"])}">{E(c.get("page") or c.get("target") or c.get("look") or c["id"])}</a> {pill_raw("good" if c.get("state") == "closed" else "bad" if c.get("state") == "failed" else "mid", check_state(c.get("state"), "", c.get("second_by")))}'
                    f'<span class="muted small">{E(f_when(c.get("created")))} · {E(c.get("because") or "")}</span></li>' for c in cs)
     return ('<section><h2 id="checks">Checks</h2><p class="muted small">The checks the Lab started by a rule, newest first. Each page shows what was found and what the Lab did with it.</p>'
             + (f'<ul class="list threads">{rows}</ul>' if rows else '<p class="muted">None yet.</p>') + "</section>")
