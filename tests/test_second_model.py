@@ -353,6 +353,39 @@ class Derivation(Base):
         self.assertIn("ChatGPT", cast.log_read("proof")[-1]["model"])
 
 
+class Voices(Base):
+    def test_the_owl_calls_claude_safely(self):
+        herald("claude", cid="owl")
+        write(json.dumps(dict(type="result", is_error=False, result="It loops.", modelUsage={"claude-test": dict(inputTokens=10, outputTokens=7)})))
+        self.assertEqual(server.ask_owl("", "", "What is this?", []), ("It loops.", None))
+        c = calls()[0]; a = c["args"]
+        self.assertEqual((a[a.index("--tools") + 1], c["cwd"], a[a.index("--model") + 1]), ("Read,Grep,Glob", os.path.realpath(project.ROOT), "opus"))
+        self.assertIn("--safe-mode", a); self.assertIn("What is this?", c["prompt"]); self.assertFalse([x for x in a if "What is this?" in x])
+        self.assertEqual([(r["model"], r["tokens_in"], r["tokens_out"]) for r in cast.log_read("owl")][-1], ("claude-test", 10, 7))
+
+    def test_the_owl_names_a_usage_limit(self):
+        herald("claude", cid="owl")
+        write(json.dumps(dict(type="result", is_error=True, result="Usage limit reached")))
+        self.assertIn("over its usage limit", server.ask_owl("", "", "Q?", [])[1])
+        for ev in (dict(is_error=True, result=""), dict(is_error=False, result="")):   # an empty answer: the reason is on standard error
+            done = subprocess.CompletedProcess([], 1, json.dumps(dict(type="result", **ev)), "noise\nUsage limit reached\n")
+            with mock.patch.object(cast.subprocess, "run", return_value=done):
+                self.assertIn("Usage limit reached", server.ask_owl("", "", "Q?", [])[1])
+
+    def test_the_writer_calls_claude_safely(self):
+        herald("claude", cid="writer")
+        write(json.dumps(dict(type="result", is_error=False, result="One line.", modelUsage={"claude-test": dict(inputTokens=10, outputTokens=7)})))
+        r = subprocess.run([sys.executable, os.path.join(APP, "tools", "write.py"), "Write one line.", "--quiet"], capture_output=True, text=True,
+                           env=dict(os.environ, LAB_DIR=project.LAB))
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "One line."), r.stderr)
+        c = calls()[0]; a = c["args"]
+        self.assertIn("--safe-mode", a); self.assertEqual(a[a.index("--model") + 1], "opus")
+        self.assertIn("Write one line.", c["prompt"]); self.assertEqual(c["cwd"], os.path.realpath(project.ROOT))
+        self.assertEqual((a[a.index("--tools") + 1], a[a.index("--allowed-tools") + 1]), ("Read,Grep,Glob", "Read,Grep,Glob"))
+        self.assertIn("--no-session-persistence", a)
+        self.assertEqual([(m["model"], m["tokens_in"], m["tokens_out"]) for m in cast.log_read("writer")][-1], ("claude-test", 10, 7))
+
+
 class Config(unittest.TestCase):
     def check(self, **raw):
         value, problems = project.check_config(raw)

@@ -1149,41 +1149,22 @@ def ask_owl_claude(prompt):
     """The owl through `claude -p`: the tools that only read, no session kept, one JSON answer; (text, None) or (None, the problem in plain words)."""
     s = (castlib.registry().get("owl") or {}).get("settings") or {}
     want = str(s.get("model") or "") or "opus"
-    cmd = ["claude", "-p", prompt, "--model", want, "--tools", "Read,Grep,Glob", "--allowed-tools", "Read,Grep,Glob",
-           "--permission-mode", "dontAsk", "--no-session-persistence", "--output-format", "json"]
-    if s.get("effort") in castlib.EFFORTS:
-        cmd += ["--effort", s["effort"]]
-    env = {k: v for k, v in os.environ.items() if k != "CLAUDECODE"}   # a call from inside Claude Code is otherwise refused as nested
-    t0, status, model, tin, tout = time.time(), "failed", want, None, None
+    t0, status = time.time(), "failed"
     OWL_RUN.append(t0)
+    a = {}
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=240, stdin=subprocess.DEVNULL, cwd=ROOT, env=env)
-        try:
-            ev = json.loads((r.stdout or "").strip().splitlines()[-1])
-        except (ValueError, IndexError):
-            ev = {}
-        if not isinstance(ev, dict):
-            ev = {}
-        mu = ev.get("modelUsage") or {}
-        model = max(mu, key=lambda m: mu[m].get("outputTokens") or 0) if mu else want
-        tin, tout = claude_usage(ev)
-        text = str(ev.get("result") or "").strip()
-        if ev.get("is_error") or not text:
-            why = (text or str(ev.get("subtype") or "") or ((r.stderr or "").strip().splitlines() or ["no answer"])[-1])[:300]
-            if re.search(r"usage limit|rate limit|limit reached|out of extra usage", why, re.I):
-                return None, "Claude is over its usage limit; ask again later. (" + why + ")"
-            return None, "Claude gave no answer: " + why
+        a = castlib.claude_json(prompt, None, want, s.get("effort"), read=True, timeout=240)
+        if a["error"]:
+            if re.search(r"usage limit|rate limit|limit reached|out of extra usage", a["error"], re.I):
+                return None, "Claude is over its usage limit; ask again later. (" + a["error"] + ")"
+            return None, "Claude gave no answer: " + a["error"]
         status = "done"
-        return text, None
-    except FileNotFoundError:
-        return None, "The claude command line is not installed on this computer."
-    except subprocess.TimeoutExpired:
-        return None, "No answer within four minutes."
+        return a["answer"], None
     finally:
         OWL_RUN.remove(t0)
         try:   # the log holds the time and the tokens only: her chats are not saved, so never the question or the answer
             castlib.log_put(castlib.record(run=castlib.new_run(), who="owl", name="Question", started=t0, ended=time.time(), status=status,
-                                           model=model, tokens_in=tin, tokens_out=tout))
+                                           model=a.get("model") or want, tokens_in=a.get("tokens_in"), tokens_out=a.get("tokens_out")))
         except Exception:  # noqa: BLE001
             pass
 

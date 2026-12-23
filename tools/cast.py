@@ -339,10 +339,11 @@ def claude_json(prompt, schema=None, model=None, effort=None, read=False, timeou
         out["tokens_in"] = sum(u.get(k) or 0 for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
         out["tokens_out"] = u.get("output_tokens") or 0
     text = str(ev.get("result") or "").strip()
+    said = ((r.stderr or "").strip().splitlines() or [""])[-1]   # when the answer says nothing, the reason may be what it printed on the side
     if ev.get("is_error"):
-        return dict(out, error=(text or str(ev.get("subtype") or "it ended with an error"))[:300])
+        return dict(out, error=(text or str(ev.get("subtype") or said or "it ended with an error"))[:300])
     if not schema:
-        return dict(out, answer=text or None, error=None if text else "the answer was empty")
+        return dict(out, answer=text or None, error=None if text else (said or "the answer was empty")[:300])
     got = ev.get("structured_output")
     if got is None:
         try:

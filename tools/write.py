@@ -31,7 +31,6 @@ It needs the Claude Code command line, or for ChatGPT the Codex command line, si
 with a message and writes nothing. The log record names the model that wrote.
 """
 import argparse
-import json
 import os
 import re
 import shutil
@@ -60,33 +59,6 @@ Rules that always hold:
 - Return only the text asked for, ready to be placed. No preamble, no remarks about what you did.{words}
 - You cannot change any file.
 {lessons}"""
-
-def claude_cmd(prompt, effort, model="opus"):
-    """The call of Claude for the brief: print mode, the tools that only read, no session kept, one JSON answer.
-    The alias `opus` stands for the newest Opus model; the model that answered is read back from the answer."""
-    cmd = ["claude", "-p", prompt, "--model", model or "opus", "--tools", "Read,Grep,Glob", "--allowed-tools", "Read,Grep,Glob",
-           "--permission-mode", "dontAsk", "--no-session-persistence", "--output-format", "json"]
-    return cmd + (["--effort", effort] if effort in ("low", "medium", "high") else [])
-
-
-def claude_answer(stdout):
-    """(text, model, tokens in, tokens out, error) from the JSON answer of `claude -p --output-format json`."""
-    try:
-        ev = json.loads((stdout or "").strip().splitlines()[-1])
-    except (ValueError, IndexError):
-        return "", None, None, None, ((stdout or "").strip().splitlines() or ["no answer"])[-1][:300]
-    mu, u = ev.get("modelUsage") or {}, ev.get("usage") or {}
-    model = max(mu, key=lambda m: mu[m].get("outputTokens") or 0) if mu else None
-    if mu:
-        tin = sum((m.get("inputTokens") or 0) + (m.get("cacheReadInputTokens") or 0) + (m.get("cacheCreationInputTokens") or 0) for m in mu.values())
-        tout = sum(m.get("outputTokens") or 0 for m in mu.values())
-    else:
-        tin = ((u.get("input_tokens") or 0) + (u.get("cache_read_input_tokens") or 0) + (u.get("cache_creation_input_tokens") or 0)) if u else None
-        tout = u.get("output_tokens") if u else None
-    text = str(ev.get("result") or "").strip()
-    err = (text or str(ev.get("subtype") or "ended with an error"))[:300] if ev.get("is_error") else None
-    return ("" if err else text), model, tin, tout, err
-
 
 def unaudited(sources):
     """One line naming the sources that are experiment pages scored and not yet audited, or audited with problems; "" when there is none."""
@@ -175,13 +147,11 @@ if __name__ == "__main__":
         if a.by == "opus":
             effort = a.effort or (me.get("settings") or {}).get("effort")
             want = setting if own and setting else "opus"
-            env = {k: v for k, v in os.environ.items() if k != "CLAUDECODE"}   # a call from inside Claude Code is otherwise refused as nested
-            r = subprocess.run(claude_cmd(prompt, effort, want), capture_output=True, text=True, timeout=900, stdin=subprocess.DEVNULL, cwd=ROOT, env=env)
-            text, model, tin, tout, err = claude_answer(r.stdout)
-            model = model or want
+            got = cast.claude_json(prompt, None, want, effort, read=True, timeout=900)
+            text, model, tin, tout, err = got["answer"] or "", got["model"], got["tokens_in"], got["tokens_out"], got["error"]
             ok = bool(text)
             if not ok:
-                sys.exit("The Writer (Claude) returned nothing: " + (err or ((r.stderr or "").strip().splitlines() or ["no answer"])[-1][:300]))
+                sys.exit("The Writer (Claude) returned nothing: " + (err or "no answer"))
             print(f"(written by {model})", file=sys.stderr)
         else:
             args = cast.codex_args("writer", a.effort)
