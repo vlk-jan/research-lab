@@ -92,19 +92,34 @@ def project_name(lab, fallback):
         return fallback
 
 
-def claude_block(root, labrel, name):
+def block_source(root, labrel):
+    """The text of the CLAUDE block and where it came from, in words; a block that cannot be used ends the command."""
+    own = os.path.join(root, labrel, "CLAUDE.block.md")    # the project's own wording wins over the template's
+    src = own if os.path.isfile(own) else os.path.join(TEMPLATE, "CLAUDE.block.md")
+    how = f" (from {own})" if src == own else ""
+    try:
+        text = open(src, encoding="utf-8").read()
+    except (OSError, UnicodeDecodeError) as e:    # before anything else was written; no quiet fall back to the template
+        sys.exit(f"{src} cannot be read: {e}")
+    if "<!-- research-lab:start" in text or END in text:    # a second pair of markers would corrupt every later update
+        sys.exit(f"{src} must not contain the research-lab:start and research-lab:end marker lines; remove them.")
+    return text, how
+
+
+def claude_block(root, labrel, name, source=None):
     """Put the Lab's rules into CLAUDE.md between the two marker lines. Returns what was done, in words."""
     path = os.path.join(root, "CLAUDE.md")
-    block = START + "\n" + fill(open(os.path.join(TEMPLATE, "CLAUDE.block.md"), encoding="utf-8").read(), labrel, name).strip("\n") + "\n" + END + "\n"
+    text, how = source or block_source(root, labrel)
+    block = START + "\n" + fill(text, labrel, name).strip("\n") + "\n" + END + "\n"
     old = read(path)
     if old is None:
-        write(path, f"# {name}\n\n" + block); return "created, with the Lab's rules"
+        write(path, f"# {name}\n\n" + block); return "created, with the Lab's rules" + how
     if BLOCK.search(old):
         new = BLOCK.sub(lambda m: block, old, count=1)
         if new == old:
-            return "the Lab's rules are up to date"
-        write(path, new); return "the Lab's rules were replaced (the rest of the file is as it was)"
-    write(path, old.rstrip("\n") + "\n\n" + block); return "the Lab's rules were added at the end"
+            return "the Lab's rules are up to date" + how
+        write(path, new); return "the Lab's rules were replaced (the rest of the file is as it was)" + how
+    write(path, old.rstrip("\n") + "\n\n" + block); return "the Lab's rules were added at the end" + how
 
 
 def gitignore(root, labrel):
@@ -179,6 +194,7 @@ def cmd_update(a):
         instructions = {c.get("instruction") for c in json.load(open(os.path.join(lab, "cast.json"), encoding="utf-8"))["cast"]}
     except (OSError, ValueError, KeyError):
         instructions = set()
+    source = block_source(root, labrel)    # a refused block must stop the update before anything is written
     marks, take = manifest_load(lab), set(a.take or [])
     print("Agent definitions:")
     changed = []
@@ -210,7 +226,7 @@ def cmd_update(a):
     if a.take:
         manifest_save(lab, marks)
     pointer(lab)
-    print(f"CLAUDE.md: {claude_block(root, labrel, name)}")
+    print(f"CLAUDE.md: {claude_block(root, labrel, name, source)}")
     if changed:
         print(f"Template files that changed upstream ({len(changed)}); nothing was done to them:" + "".join("\n  " + c for c in changed))
         print(f"To take one as the template has it:  lab update {a.root} --dir {labrel} --take <file>   (compare first: the template is in {TEMPLATE})")
