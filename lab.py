@@ -321,7 +321,9 @@ def cmd_doctor(a):
         on += ["the reading check for flags", "the second derivation of equations"] if cast.second_model()["family"] == "chatgpt" else []
     has = bool(shutil.which("claude"))
     row(has, "claude (Claude Code)", (version(["claude", "--version"]) + "; whether it is signed in is not checked") if has else "without it: no Archmage chat, no Hands, no reviewers")
-    if on == []:
+    if on is not None and cast.project.config()["private"]:   # nothing is asked of Codex, not even whether it is signed in
+        row(None, "codex (Codex)", "not used: this project is private (lab.json), so only Claude is used")
+    elif on == []:
         row(None, "codex (Codex)", "not used: every character and the second model of this project run on Claude")
     elif shutil.which("codex"):
         r = subprocess.run(["codex", "login", "status"], capture_output=True, text=True, stdin=subprocess.DEVNULL)

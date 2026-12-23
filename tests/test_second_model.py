@@ -83,6 +83,13 @@ def second(value):
     project._CACHE["mtime"] = None
 
 
+def private(value):
+    raw = json.load(open(project.CONFIG, encoding="utf-8"))
+    raw["private"] = value
+    cast.write_atomic(project.CONFIG, json.dumps(raw))
+    project._CACHE["mtime"] = None
+
+
 def herald(family, cid="herald", **settings):
     data = json.load(open(cast.REGISTRY, encoding="utf-8"))
     for c in data["cast"]:
@@ -237,6 +244,24 @@ class Herald(Base):
         self.assertIn("Round boxes run on ChatGPT", server.diagram(reg))
         self.assertEqual(server.diagram(reg).count('class="gpt"'), 1)
 
+    def test_a_private_project_sends_nothing_to_codex(self):
+        private(True)
+        herald("chatgpt"); herald("chatgpt", cid="owl")
+        server.herald_once()
+        d = server.herald_load()
+        self.assertEqual(set(d), set(self.keys)); self.assertTrue(all(x["unjudged"] for x in d.values()))
+        text, error = server.ask_owl("", "", "What is this?", [])
+        self.assertIsNone(text); self.assertIn("private", error)
+        server.CODEX_MODELS.update(t=0)
+        self.assertEqual(server.codex_models(), [])
+        herald("chatgpt", model="gpt-stored")   # the stored model is saved again although Codex was not asked for its list
+        self.assertTrue(server.cast_post("herald", "settings", dict(model="gpt-stored", effort="low")).get("ok"))
+        self.assertIn("This project is private", server.settings_html(cast.registry()["herald"]))
+        self.assertEqual(calls(), [])
+        r = subprocess.run([sys.executable, os.path.join(APP, "lab.py"), "doctor", project.LAB], capture_output=True, text=True)
+        self.assertIn("not used: this project is private", r.stdout); self.assertNotIn("used by", r.stdout)
+        self.assertNotIn("codex", [c["name"] for c in calls()])
+
 
 class Unknown(Base):
     def test_the_owl_refuses(self):
@@ -252,6 +277,15 @@ class Unknown(Base):
                            env=dict(os.environ, LAB_DIR=project.LAB))
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("gemini", r.stderr); self.assertIn("Nothing was written", r.stderr)
+        self.assertEqual(calls(), [])
+
+    def test_the_writer_refuses_chatgpt_in_a_private_project(self):
+        private(True)
+        herald("claude", cid="writer")
+        r = subprocess.run([sys.executable, os.path.join(APP, "tools", "write.py"), "Write one line.", "--quiet", "--by", "chatgpt"], capture_output=True, text=True,
+                           env=dict(os.environ, LAB_DIR=project.LAB))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("private", r.stderr)
         self.assertEqual(calls(), [])
 
     def test_lab_check_names_it(self):
@@ -304,6 +338,37 @@ class Reading(Base):
         self.assertEqual([c["name"] for c in calls()], ["codex"])
         self.assertNotIn("-m", calls()[0]["args"])
 
+    def test_a_private_project_calls_nothing(self):
+        private(True)
+        for value in (None, "claude"):   # absent, and not valid: both mean ChatGPT
+            second(value)
+            got, note = self.read()
+            self.assertEqual(got, {}); self.assertIn("private", note)
+        self.assertEqual(calls(), [])
+
+    def test_a_lab_json_that_cannot_be_read_counts_as_private(self):
+        private(True); second(None)
+        kept = project.CONFIG + ".kept"
+        for spoil, mend in ((lambda: os.rename(project.CONFIG, kept), lambda: os.rename(kept, project.CONFIG)),   # renamed away
+                            (lambda: os.chmod(project.CONFIG, 0), lambda: os.chmod(project.CONFIG, 0o644)),          # not readable
+                            (lambda: (os.rename(project.CONFIG, kept), os.mkdir(project.CONFIG)), lambda: (os.rmdir(project.CONFIG), os.rename(kept, project.CONFIG)))):   # a folder in its place
+            spoil()
+            try:
+                project._CACHE["mtime"] = None
+                got, note = self.read()
+                self.assertEqual(got, {}); self.assertIn("private", note)
+                self.assertTrue(project.config()["private"]); self.assertIn("lab.json", project.config()["problems"][0])
+            finally:
+                mend()
+        self.assertEqual(calls(), [])
+
+    def test_a_rewrite_within_one_tick_is_seen(self):
+        private(False); self.assertFalse(project.config()["private"])
+        t = os.stat(project.CONFIG).st_mtime_ns
+        raw = json.load(open(project.CONFIG, encoding="utf-8")); raw["private"] = True
+        cast.write_atomic(project.CONFIG, json.dumps(raw)); os.utime(project.CONFIG, ns=(t, t))
+        self.assertTrue(project.config()["private"])
+
 
 class Derivation(Base):
     def setUp(self):
@@ -353,6 +418,23 @@ class Derivation(Base):
         self.assertEqual([k["name"] for k in calls()], ["codex"])
         self.assertEqual(c["second_by"], "the ChatGPT model")
         self.assertIn("ChatGPT", cast.log_read("proof")[-1]["model"])
+
+    def test_a_private_project_calls_nothing(self):
+        private(True)
+        for value in (None, "claude"):
+            second(value)
+            self.c = server.checklib.new("proof", **{k: v for k, v in self.c.items() if k not in ("id", "kind", "created")})   # a fresh record for each case
+            self.assertIn("private", self.run_it()["second_skipped"])
+        self.assertEqual(calls(), [])
+
+    def test_a_project_made_private_during_the_batch_stops_codex(self):
+        second(None)
+        write(json.dumps(dict(derived="b = 2", agrees=True, reason="r")))
+        self.assertIsNotNone(server.second_json("one", server.SECOND_SCHEMA, "low")[0])
+        private(True)
+        got, _, _, error = server.second_json("two", server.SECOND_SCHEMA, "low")
+        self.assertIsNone(got); self.assertIn("private", error)
+        self.assertEqual([c["name"] for c in calls()], ["codex"])
 
 
 class Voices(Base):
@@ -405,6 +487,14 @@ class Config(unittest.TestCase):
             self.assertEqual((got["family"], len(problems)), ("chatgpt", 1))
         got, problems = self.check(second_model=dict(family="claude", model="--bad name"))
         self.assertEqual((got, len(problems)), (dict(family="claude", model="claude-opus-5-6"), 1))
+
+    def test_private(self):
+        self.assertEqual(project.check_config({})[0]["private"], False)
+        self.assertEqual(project.check_config([])[0]["private"], True)
+        value, problems = project.check_config(dict(private=True))
+        self.assertEqual((value["private"], problems), (True, []))
+        value, problems = project.check_config(dict(private="yes"))   # not a bool: a problem, and taken as private
+        self.assertEqual((value["private"], len(problems)), (True, 1))
 
 
 if __name__ == "__main__":

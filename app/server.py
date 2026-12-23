@@ -2851,6 +2851,7 @@ def agent_model(c):
 
 def codex_models():
     """The models Codex offers (the visible ones), asked at most every ten minutes."""
+    if project.config()["private"]: return []   # a private project sends nothing to Codex
     if time.time() - CODEX_MODELS["t"] > 600:
         try:
             r = subprocess.run(["codex", "debug", "models"], capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL)
@@ -3043,6 +3044,7 @@ def settings_html(c):
         o.append("<label>Model" + sel("model", cur, [("", "default of Codex")] + [(m, m) for m in ms] + ([(cur, cur + " (not in the list of Codex)")] if cur and cur not in ms else [])) + "</label>")
         o.append("<label>Thinking effort" + sel("effort", s.get("effort") or "medium", [(e, e) for e in castlib.EFFORTS]) + "</label>")
         note = "Used from the next call. The models are those that Codex lists on this machine."
+        if project.config()["private"]: note = "This project is private: only Claude is used, so this character is not called and Codex is not asked for its models."
     elif claude_cli(c):
         o.append(f'<label>Model<input name="model" type="text" value="{E(str(s.get("model") or ""))}" placeholder="{claude_default(c)[0]}" list="claude-models" autocomplete="off"><datalist id="claude-models"><option value="opus"><option value="sonnet"><option value="claude-opus-5-6"><option value="claude-opus-5-5"></datalist></label>')
         o.append("<label>Thinking effort" + sel("effort", s.get("effort") or "medium", [(e, e) for e in castlib.EFFORTS]) + "</label>")
@@ -3269,7 +3271,7 @@ def cast_post(cid, act, q):
         new = {}
         if c.get("family") == "chatgpt":
             if "model" in q:
-                if q["model"] and q["model"] not in codex_models():
+                if q["model"] and q["model"] != (c.get("settings") or {}).get("model") and q["model"] not in codex_models():   # the stored one may stay when Codex is not asked
                     return dict(error="Codex does not list that model.")
                 new["model"] = q["model"] or ""
             if "effort" in q:
@@ -7441,9 +7443,13 @@ def second_json(prompt, schema, effort):
     The derivation was designed as a check by another model family; on Claude it is a fresh, separate call of the same
     family as the Arithmancer, which is a weaker form of independence."""
     import tempfile
-    if castlib.second_model()["family"] == "claude":
-        a = castlib.claude_json(prompt, schema, castlib.second_model()["model"], effort, timeout=900)
+    second = castlib.second_model()   # read once: the check below and the call go by the same setting
+    if second["family"] == "claude":
+        a = castlib.claude_json(prompt, schema, second["model"], effort, timeout=900)
         return a["answer"], a["tokens_in"], a["tokens_out"], a["error"]
+    problem = castlib.family_problem(second["family"])   # asked at each call: the project may have become private since the batch began
+    if problem:
+        return None, None, None, problem
     d = tempfile.mkdtemp(prefix="lab-second-")
     sch, out = os.path.join(d, "schema.json"), os.path.join(d, "out.json")
     json.dump(schema, open(sch, "w"))

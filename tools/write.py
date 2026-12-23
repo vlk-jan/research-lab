@@ -132,7 +132,7 @@ if __name__ == "__main__":
         if not shutil.which("claude"):
             sys.exit("The Writer cannot write with Claude: the `claude` command (Claude Code) is not installed on this computer. Nothing was written.")
     else:
-        problem = cast.codex_problem()
+        problem = cast.family_problem(family if own else "chatgpt")
         if problem:
             sys.exit("The Writer cannot write: " + problem + " Nothing was written.")
     instruction = me.get("instruction") or f"{LABREL}/pages/guide/writer.md"

@@ -19,7 +19,7 @@ project is read from that folder; the app's own folder holds no project data.
               Painter's pictures of pages are taken; 1500), and second_model (the model of the two calls that belong to no
               character, the reading check for flags and the second derivation of equations: {"family": "chatgpt" | "claude",
               "model": "..."}; without it, ChatGPT through Codex. tools/cast.py second_model() reads it), and run_limit (how many runs
-              go at once: advisors, rule runs and jobs together; 4). In watch, "who" names characters by id or by name
+              go at once: advisors, rule runs and jobs together; 4), and private (true: only Claude is used, nothing goes to Codex; false). In watch, "who" names characters by id or by name
               ("scribe", "arithmancer", "duelist", "painter", "librarian"); tools/cast.py resolve() turns names into ids.
 """
 import json
@@ -70,7 +70,7 @@ def check_config(raw):
     problems = []
     if not isinstance(raw, dict):
         return dict(project="", port=8000, machines=[], private_words=[], watch=[], commit_large_file_mb=1, builder_evening="18:00", report_dir=None, colors="current",
-                    chatelaine_morning="07:00", chatelaine_evening="19:00", screen_width=1500, second_model=dict(family="chatgpt", model=""), run_limit=4), ["lab.json must hold one object"]
+                    chatelaine_morning="07:00", chatelaine_evening="19:00", screen_width=1500, second_model=dict(family="chatgpt", model=""), run_limit=4, private=True), ["lab.json must hold one object"]
     port = raw.get("port", 8000)
     if not isinstance(port, int) or not 1024 <= port <= 65535:
         problems.append(f"port {port!r} is not a number from 1024 to 65535; 8000 is used"); port = 8000
@@ -136,22 +136,26 @@ def check_config(raw):
     limit = raw.get("run_limit", 4)
     if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 16:
         problems.append(f"run_limit {limit!r} is not a whole number from 1 to 16; 4 is used"); limit = 4
+    private = raw.get("private", False)
+    if not isinstance(private, bool):   # a doubtful value keeps the project on Claude rather than sending it out
+        problems.append(f"private {private!r} is not true or false; the project is taken as private"); private = True
     return dict(project=str(raw.get("project") or "")[:80], port=port, machines=machines, private_words=[w.strip() for w in words if w.strip()], watch=watch,
-                commit_large_file_mb=big, builder_evening=eve, report_dir=rep, colors=colors, screen_width=width, second_model=second, run_limit=limit, **hours), problems
+                commit_large_file_mb=big, builder_evening=eve, report_dir=rep, colors=colors, screen_width=width, second_model=second, run_limit=limit, private=private, **hours), problems
 
 
 def config():
-    """lab.json, read again when the file has changed. A missing or broken file gives an empty project."""
+    """lab.json, read again when the file has changed. A missing, unreadable or broken file gives an empty project, taken as private."""
     try:
-        mt = os.path.getmtime(CONFIG)
+        st = os.stat(CONFIG); mt = (st.st_mtime_ns, st.st_ctime_ns, st.st_size)   # with the size: a rewrite within one tick of the clock is seen too
     except OSError:
         mt = 0
     if _CACHE["mtime"] != mt:
         try:
-            raw = json.load(open(CONFIG, encoding="utf-8")) if mt else {}
+            raw = json.load(open(CONFIG, encoding="utf-8"))   # lab init always writes lab.json: a missing one is a fault like any other
             value, problems = check_config(raw)
-        except ValueError as e:
+        except (OSError, ValueError) as e:
             value, problems = check_config({})
-            problems = [f"lab.json is not valid JSON: {e}"]
+            value["private"] = True   # an unreadable file may be a private project's: send nothing out
+            problems = [f"lab.json is not valid JSON: {e}" if isinstance(e, ValueError) else f"lab.json cannot be read ({e.strerror}); the project is taken as private"]
         _CACHE.update(mtime=mt, value=dict(value, problems=problems))
     return _CACHE["value"]

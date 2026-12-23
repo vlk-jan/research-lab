@@ -10,7 +10,7 @@ read the same registry and write the same log. The paths in cast.json are writte
     codex_usage(stdout)   tokens in and out from the output of `codex exec --json`
     codex_problem()       None when Codex can be used, else a sentence saying what is missing
     claude_json(prompt, schema, ...)  one read-only call of Claude that returns JSON for a schema, with its model and tokens
-    family_problem(family)            the same as codex_problem() for the family "chatgpt" or "claude"; a sentence for any other family
+    family_problem(family)            the same as codex_problem() for the family "chatgpt" or "claude"; a sentence for any other family, or for any but "claude" in a private project
     second_model()        the model of the reading check for flags and of the second derivation (second_model in lab.json)
 """
 import fcntl
@@ -296,6 +296,8 @@ FAMILIES = ("claude", "chatgpt")   # a missing family means chatgpt
 
 def family_problem(family):
     family = "chatgpt" if family in (None, "") else family   # only a missing or empty family means chatgpt
+    if project.config()["private"] and family != "claude":
+        return "This project is private: only Claude is used."
     if family not in FAMILIES:
         return f"The family {family!r} is not one the Lab knows (\"claude\" or \"chatgpt\"), so nothing was sent."
     return claude_problem() if family == "claude" else codex_problem()
