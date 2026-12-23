@@ -69,6 +69,80 @@ class Escape(unittest.TestCase):
             with self.assertRaises(ValueError):
                 mdsafe.markdown("x", [ext])
 
+    def test_chat_reply(self):
+        out = server.md_chat('**bold** <img src=x onerror="alert(1)">\n\n' + GOOD)
+        self.assertNotIn("<img", out)
+        self.assertIn("&lt;img", out)
+        self.assertIn("<strong>bold</strong>", out)
+        self.assertIn("\\(a &lt; b\\)", out)
+
+    def test_proposal_card(self):
+        with mock.patch.object(server, "notation_rows", return_value=(None, {})), mock.patch.object(server.notation_web, "chat_cards", return_value=""):
+            out = server.adv_html('A line <script>x</script>:\n\n```notation\nlatex: a\nmeaning: **the** <b>size</b>\n```\n', 0)
+        self.assertNotIn("<script", out)
+        self.assertNotIn("<b>size", out)
+        self.assertIn('<div class="prop"><div class="prop-h">', out)
+        self.assertIn('<button type="button" class="adopt" data-msg="0" data-k="0">Adopt</button>', out)
+        self.assertIn("<strong>the</strong>", out)
+
+    def test_open_item(self):
+        out = server.item_html({"id": "oi-1", "what": BAD, "next": "**go**", "where": "x"})
+        self.assertNotIn("<script", out)
+        self.assertNotIn("<img src=x", out)
+        self.assertIn('<li class="oi" id="oi-1">', out)
+        self.assertIn("<strong>go</strong>", out)
+
+    def test_briefing(self):
+        with mock.patch.object(server.chat, "briefings", return_value=["2026-01-02"]), mock.patch.object(server, "read_text", return_value=BAD + GOOD):
+            page, code = server.briefing_page()
+        self.assertEqual(code, 200)
+        body = page.split("<h1>Briefing of")[1].split("</article>")[0]   # the page's own scripts come after
+        self.assertNotIn("<script", body)
+        self.assertNotIn("<img src=x", body)
+        self.assertIn("&lt;script&gt;", body)
+        self.assertIn("<table>", body)
+
+    def test_card_mark_in_text(self):
+        honest = "```notation\nlatex: a\nmeaning: b\n```\n"
+        forged = '[click](https://example.com "zzprop0zz") ![zzrw0zz](/x.png) zzprop99zz zzrw99zz\n\nzzprop0zz\n\n'
+        with mock.patch.object(server, "notation_rows", return_value=(None, {})), mock.patch.object(server.notation_web, "chat_cards", return_value=""):
+            out = server.adv_html(forged + honest, 0)
+        self.assertEqual(out.count('<div class="prop">'), 1)
+        self.assertEqual(out.count("<button"), 1)
+        self.assertIn('title="zzprop0zz"', out)
+        out = server.writer_html(forged + "```rewrite\npage: x.md\n--- old\na\n--- new\nb\n```\n", 0, {})
+        self.assertEqual(out.count("<button"), out.count("<button", out.index("zzrw99zz")))   # every button comes from the one real card, after the text
+        self.assertIn('alt="zzrw0zz"', out)
+        self.assertEqual(out.count('<div class="prop rw">'), 1)
+
+    def test_open_items_without_items(self):
+        with mock.patch.object(server, "read_text", return_value="# Open items\n\n" + BAD):
+            page = server.open_items_page()
+        body = page.split('<article class="prose oi-page">')[1].split("</article>")[0]
+        self.assertNotIn("<script", body)
+        self.assertNotIn("<img src=x", body)
+        self.assertIn("&lt;script&gt;", body)
+        self.assertIn('id="oi-look"', body)
+        self.assertIn("0 open", body)
+
+    def test_open_item_id(self):
+        self.assertNotIn('id="drawer-b"', server.item_html({"id": "drawer-b", "what": "x"}))
+        self.assertIn(">drawer-b</span>", server.item_html({"id": "drawer-b", "what": "x"}))
+
+    def test_addresses(self):
+        for target, ok in (("https://example.com/a", True), ("http://x", True), ("mailto:a@b.c", True), ("#oi-3", True),
+                           ("/experiments/x/index.md", True), ("figs/a.png", True), ("../a.md", True), ("/api/status", True),
+                           ("javascript:alert(1)", False), ("data:text/html,x", False), ("file:///etc/passwd", False), ("blob:x", False),
+                           ("ssh://h", False), ("vscode://x", False), ("//evil.com/a", False), ("/\\evil.com", False), ("HTTPS:x", True)):
+            out = mdsafe.markdown(f"[a](<{target}>)", [])
+            self.assertEqual('href="#"' not in out, ok, target)
+        for target, ok in (("figs/a.png", True), ("/files/a.png", True), ("/apiary.png", True),
+                           ("/api/status?refresh=1", False), ("api/status", False), ("../../api/status", False), ("./api/x", False),
+                           ("/%2e%2e/api/x", False), ("/%61pi/x", False), ("/API/x", False), ("//evil.com/a.png", False),
+                           ("https://example.com/a.png", False), ("data:image/png;base64,AA", False), ("file:///a.png", False)):
+            out = mdsafe.markdown(f"![a](<{target}>)", [])
+            self.assertEqual('src="#"' not in out, ok, target)
+
     def test_math_token_in_text(self):
         self.assertIn("zzmath0zz", server.with_math("zzmath0zz", lambda t: mdsafe.markdown(t, ["fenced_code"])))
         self.assertIn("\\(a\\) zzmath5zz", server.with_math("\\(a\\) zzmath5zz", lambda t: mdsafe.markdown(t, ["fenced_code"])))

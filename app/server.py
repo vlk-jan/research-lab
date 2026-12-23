@@ -895,7 +895,8 @@ def md_light(text):
 
 def md_chat(text):
     """A reply in a chat as HTML."""
-    return with_math(text, lambda t: markdown.markdown(t, extensions=["tables", "fenced_code"]))
+    import mdsafe   # written by an agent: its raw HTML is shown as text
+    return with_math(text, lambda t: mdsafe.markdown(t, ["tables", "fenced_code"]))
 
 
 def render_md(rel):
@@ -2394,9 +2395,11 @@ def adv_html(text, i):
     props, cards_nc = proposals(text), notation_web.chat_cards(text)   # a link to a change set of the notation page becomes a card too
     if not props:
         return md_chat(text) + cards_nc
+    import secrets   # a mark the text cannot write itself: inside a link's title the card would break out of the attribute
+    t = "zzprop" + secrets.token_hex(8) + "n"
     n = iter(range(len(props)))
-    body = md_chat(PROPOSAL.sub(lambda m: f"\n\nzzprop{next(n)}zz\n\n", text))
-    return re.sub(r"(?:<p>)?zzprop(\d+)zz(?:</p>)?", lambda m: proposal_html(props[int(m.group(1))], i, int(m.group(1))), body) + cards_nc
+    body = md_chat(PROPOSAL.sub(lambda m: f"\n\n{t}{next(n)}zz\n\n", text))
+    return re.sub(rf"<p>{t}(\d+)zz</p>", lambda m: proposal_html(props[int(m.group(1))], i, int(m.group(1))) if int(m.group(1)) < len(props) else m.group(0), body) + cards_nc
 
 
 def adv_thread_row(t):
@@ -2764,9 +2767,11 @@ def writer_html(text, i, sts):
     props = rewrites(text)
     if not props:
         return md_chat(text)
+    import secrets   # a mark the text cannot write itself, as in adv_html
+    t = "zzrw" + secrets.token_hex(8) + "n"
     n = iter(range(len(props)))
-    body = md_chat(REWRITE.sub(lambda m: f"\n\nzzrw{next(n)}zz\n\n", text))
-    return re.sub(r"(?:<p>)?zzrw(\d+)zz(?:</p>)?", lambda m: rewrite_html(props[int(m.group(1))], i, int(m.group(1)), (sts or {}).get(m.group(1)) or {}), body)
+    body = md_chat(REWRITE.sub(lambda m: f"\n\n{t}{next(n)}zz\n\n", text))
+    return re.sub(rf"<p>{t}(\d+)zz</p>", lambda m: rewrite_html(props[int(m.group(1))], i, int(m.group(1)), (sts or {}).get(m.group(1)) or {}) if int(m.group(1)) < len(props) else m.group(0), body)
 
 
 def writer_page_of(cur):
@@ -6751,12 +6756,14 @@ WHO_WORDS = {"owner": "Needs your decision", "agent": "An agent can do it"}
 
 
 def item_html(it, extra=""):
-    md = lambda t: markdown.markdown(str(t or ""), extensions=["tables"])  # noqa: E731
+    import mdsafe   # the items are written by the Chatelaine: their raw HTML is shown as text
+    md = lambda t: mdsafe.markdown(str(t or ""), ["tables"])  # noqa: E731
     s, until = chat.state_of(it)
     a = chat.age_days(it)
     age = ("raised " + E(eu_text(it.get("raised") or "")) + (f", {a} day{'s' if a != 1 else ''} ago" if a is not None else "")) if it.get("raised") else ""
     pills = (pill_raw("warn", "older than 7 days") if chat.is_old(it) else "") + (pill_raw("", f"kept until {eu_date(until)}") if s == "kept" else "") + (pill_raw("good", s) if s in ("done", "dropped") else "")
-    return (f'<li class="oi" id="{E(it.get("id") or "")}"><div class="oi-h"><span class="mono small">{E(it.get("id") or "")}</span> {pills}</div><div class="oi-w">{md(it.get("what"))}</div>'
+    dom = f' id="{it["id"]}"' if re.fullmatch(r"oi-\d+", str(it.get("id") or "")) else ""   # only the Chatelaine's form: another id could stand in for one the page's script looks up
+    return (f'<li class="oi"{dom}><div class="oi-h"><span class="mono small">{E(it.get("id") or "")}</span> {pills}</div><div class="oi-w">{md(it.get("what"))}</div>'
             f'<div class="oi-n"><b>Next:</b> {md(it.get("next"))}</div><div class="muted small oi-where">Where: {md(it.get("where"))}<span>{age}</span></div>{extra}</li>')
 
 
@@ -6765,11 +6772,12 @@ def open_items_page():
     by who must act, oldest first; items done or dropped folded at the end."""
     text = read_text(chat.PAGE)
     its = chat.items(text)
-    if not its:
-        return None
-    head, tail = text[:its[0]["_span"][0]], text[its[-1]["_span"][1]:]
+    if not text:
+        return None   # no page yet: the ordinary answer, 404
+    head, tail = (text[:its[0]["_span"][0]], text[its[-1]["_span"][1]:]) if its else (text, "")   # no item yet: the text is still the agent's
     titled = bool(re.match(r"\s*# ", head))
-    intro = markdown.markdown(head, extensions=["tables"])
+    import mdsafe   # the page is written by the Chatelaine: its raw HTML is shown as text
+    intro = mdsafe.markdown(head, ["tables"])
     L = {x["id"]: x for x in lines.load()["lines"]}
     live = [it for it in its if chat.state_of(it)[0] in ("open", "kept")]
     gone = [it for it in its if chat.state_of(it)[0] in ("done", "dropped")]
@@ -6800,7 +6808,7 @@ def open_items_page():
     if gone:
         o.append(f'<details><summary>{len(gone)} done or dropped</summary><ol class="oi-list">' + "".join(item_html(it) for it in gone) + "</ol></details>")
     if tail.strip():   # free text after the items: shown after them
-        o.append(markdown.markdown(tail, extensions=["tables"]))
+        o.append(mdsafe.markdown(tail, ["tables"]))
     o.append(f'<p class="muted small">This page is kept by the Chatelaine in <code>{E(LABREL)}/pages/open-items.md</code>, one block per item in a fixed form (see <code>{E(LABREL)}/tools/chatelaine.py</code>). '
              "She looks each morning and when asked; she decides nothing and does none of the items.</p>")
     return shell("Open items", "/open-items.md", '<article class="prose oi-page">' + ("" if titled else "<h1>Open items</h1>") + "".join(o) + "</article>")
@@ -6835,11 +6843,12 @@ def briefing_page(day=None):
     if not day or day not in days:
         return shell("Briefing", "/briefing", '<h1>Briefing</h1><p class="muted">No briefing has been written yet. The first comes after the Chatelaine\'s morning look.</p>'), 404 if day else 200
     text = read_text(os.path.join(chat.BRIEF_DIR, day + ".md"))
+    import mdsafe   # written by the Herald: its raw HTML is shown as text
     st = chat.load().get("briefing") or {}
     by = "Written by the Herald from the Chatelaine's list and the records." if not text.lstrip().startswith("*The Herald could not") else "A plain list made by the Lab."
     others = "".join(f'<a href="/briefing/{d}">{E(eu_date(d))}</a> ' for d in days if d != day)[:4000]
     body = (f'<h1>Briefing of {E(eu_date(day))}</h1><p class="muted small">{by} <a href="/">Home</a> · <a href="/open-items.md">Open items</a></p>'
-            + markdown.markdown(text, extensions=["tables"]) + (f'<p class="muted small">Earlier briefings: {others}</p>' if others else ""))
+            + mdsafe.markdown(text, ["tables"]) + (f'<p class="muted small">Earlier briefings: {others}</p>' if others else ""))
     return shell("Briefing", "/briefing", f'<article class="prose">{body}</article>'), 200
 
 

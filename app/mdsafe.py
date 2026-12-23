@@ -1,15 +1,26 @@
 """Markdown that an agent wrote, as HTML that runs nothing: raw HTML in it is shown as text, and a link or an image
-whose address would run a script or load inline content points to # instead.
+whose address is not of a kind allowed below points to # instead.
 
     markdown(text, extensions)     the text as HTML (checked with markdown 3.7)
 """
 import html
+import posixpath
 import re
+import urllib.parse
 
 import markdown as md_lib
 from markdown.treeprocessors import Treeprocessor
 
-BAD_SCHEMES = ("javascript:", "vbscript:", "data:")
+
+def allowed(a, v):
+    """A link may go to the web, to mail, to a fragment or to a path of the Lab; an image only to a path of the Lab
+    that is not one of its routes /api/..., which the browser would call each time the text is shown."""
+    # the browser decodes entities, drops spaces and control characters and reads \ as /
+    v = re.sub(r"[\x00-\x20]", "", html.unescape(v)).replace("\\", "/").lower()
+    if v.startswith("//") or re.match(r"[^/?#]*:", v):   # another host, or a scheme
+        return a == "href" and re.match(r"(https?|mailto):", v) is not None
+    # from the top page a relative address is a path under /; dots, also written %2e, climb toward /api
+    return a == "href" or not (posixpath.normpath("/" + urllib.parse.unquote(v).lstrip("/")) + "/").startswith("/api/")
 
 
 class Attrs(Treeprocessor):
@@ -17,8 +28,7 @@ class Attrs(Treeprocessor):
     def run(self, root):
         for el in root.iter():
             for a in ("href", "src"):
-                # the browser decodes entities and drops spaces and control characters before it reads the scheme
-                if a in el.attrib and re.sub(r"[\x00-\x20]", "", html.unescape(el.get(a))).lower().startswith(BAD_SCHEMES):
+                if a in el.attrib and not allowed(a, el.get(a)):
                     el.set(a, "#")
             el.attrib.pop("id", None)   # the page's script finds its buttons by id
             cls = [c for c in el.get("class", "").split() if c.startswith("language-")]   # the page's classes would dress the text up as its controls
