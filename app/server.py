@@ -1494,7 +1494,13 @@ def needs_finish(key, local=None):
         cut = time.time() - 14 * 86400
         d["handed"] = {k: v for k, v in d["handed"].items() if (v.get("handed") or 0) > cut}
         castlib.write_atomic(NEEDS_FILE, json.dumps(d, indent=1) + "\n")
-    w = arch_message(text, mark=dict(via="finish", headline=f"Have it finished: {it.get('title') or 'an item'}"))
+    try:
+        w = arch_message(text, mark=dict(via="finish", headline=f"Have it finished: {it.get('title') or 'an item'}"))
+    except ValueError as e:   # nothing was sent: the item may be handed again
+        with LOCK:
+            d = needs_load(); d["handed"].pop(key, None)
+            castlib.write_atomic(NEEDS_FILE, json.dumps(d, indent=1) + "\n")
+        return dict(error=str(e))
     return dict(ok=True, waits=bool(w), text=text)
 
 
@@ -1527,15 +1533,23 @@ ARCH_MODES = ("auto", "acceptEdits", "plan")
 def arch_state():
     try:
         d = json.load(open(ARCH_FILE, encoding="utf-8"))
-    except (OSError, ValueError):
+        if not isinstance(d, dict):
+            raise ValueError("not an object")
+        # the shape the callers index without .get: a chat of messages with role and text, waiting ones with text
+        if not (isinstance(d.get("chat", []), list) and all(isinstance(m, dict) and "role" in m and isinstance(m.get("text"), str) for m in d.get("chat", []))):
+            raise ValueError("chat is not a list of messages")
+        if not (isinstance(d.get("waiting", []), list) and all(isinstance(w, dict) and isinstance(w.get("text"), str) for w in d.get("waiting", []))):
+            raise ValueError("waiting is not a list of messages")
+    except FileNotFoundError:
         d = {}
+    except (OSError, ValueError) as e:   # never read as an empty chat: the next save would erase it
+        raise ValueError(f"{LABREL}/state/archmage.json could not be read ({e}); it is left as it is. Repair or move it, or start a new chat.")
     d.setdefault("session", None); d.setdefault("started", False); d.setdefault("chat", [])
     return d
 
 
 def arch_save(d):
-    os.makedirs(os.path.dirname(ARCH_FILE), exist_ok=True)
-    json.dump(d, open(ARCH_FILE, "w", encoding="utf-8"), indent=1)
+    castlib.write_atomic(ARCH_FILE, json.dumps(d, indent=1))
 
 
 def arch_work(verb, note=None, asked=None, rule=None):
@@ -1552,8 +1566,12 @@ def arch_start(text, summon=None, rule=None, mark=None):
     with ARCH_LOCK:
         if ARCH_RUN["busy"]:
             return "The Archmage is still working on the last message."
+        try:   # a file broken by something else during the turn ends it in arch_turn
+            arch_state()
+        except ValueError as e:
+            return str(e)
         ARCH_RUN.update(busy=True, activity="", partial="", since=time.time(), stopped=False, trace=[], refused=0, activity_t=time.time())
-    threading.Thread(target=arch_run, args=(text, summon, rule, [dict(mark, text=text)] if mark else None), daemon=True).start()
+    threading.Thread(target=arch_turn, args=(text, summon, rule, [dict(mark, text=text)] if mark else None), daemon=True).start()
     return None
 
 
@@ -2055,9 +2073,22 @@ def arch_run(text, summon=None, rule=None, shown=None, headline=None):
         print(f"archmage: inbox: {e!r}", flush=True)
 
 
+def arch_turn(*a):
+    """arch_run as the target of its thread: a turn that dies (the chat file broken during it) does not leave him busy."""
+    try:
+        arch_run(*a)
+    except Exception as e:  # noqa: BLE001
+        print(f"archmage: turn: {e}", flush=True)
+        ARCH_RUN.update(busy=False, activity="", partial="", proc=None, stopped=False, trace=[], refused=0)
+        arch_work("fail", "did not finish: " + str(e)[:300])
+
+
 def arch_view():
     with ARCH_LOCK:
-        d = arch_state()
+        try:
+            d = arch_state()
+        except ValueError as e:   # the page still gets a chat: the reason stands in it
+            d = dict(chat=[dict(role="archmage", text=str(e), error=True, t=time.time())])
     chat = [dict(m, html=md_chat(m["text"]) if m["role"] != "you" else None) for m in d["chat"][-60:]]
     busy, trace = ARCH_RUN["busy"], ARCH_RUN.get("trace") or [] if ARCH_RUN["busy"] else []
     activity, act_t = ARCH_RUN["activity"], ARCH_RUN.get("activity_t") or ARCH_RUN["since"]
@@ -2074,7 +2105,10 @@ def arch_refused():
     """How many of his own steps were refused in the turn that is running, or in his latest reply until the next message."""
     if ARCH_RUN["busy"]:
         return ARCH_RUN.get("refused") or 0
-    chat = arch_state()["chat"]
+    try:
+        chat = arch_state()["chat"]
+    except ValueError:
+        return 0
     return (chat[-1].get("refused") or 0) if chat and chat[-1].get("role") == "archmage" else 0
 
 
@@ -3276,7 +3310,7 @@ def cast_post(cid, act, q):
         if not text:
             return dict(error="Say what to look at or what to do.")
         err = arch_start(f"Send {c['name'][0].lower() + c['name'][1:]} (the subagent type \"{c['subagent']}\") on the task below, and tell me what comes back.\n\n{text[:6000]}", summon=cid)
-        return dict(error=err + " Wait until he has finished, or stop him in his chat.") if err else dict(ok=True)
+        return dict(error=err + (" Wait until he has finished, or stop him in his chat." if ARCH_RUN["busy"] else "")) if err else dict(ok=True)
     return dict(error="No such action.")
 
 
@@ -3528,7 +3562,10 @@ def arch_inbox():
     with ARCH_LOCK:
         if ARCH_RUN["busy"]:
             return
-        d = arch_state()
+        try:
+            d = arch_state()
+        except ValueError:   # the chat cannot be read: nothing is delivered and no job is marked as told; the chat says why
+            return
         waiting = d.get("waiting") or []
         if waiting:
             d["waiting"] = []; arch_save(d)
@@ -3536,7 +3573,7 @@ def arch_inbox():
     if waiting:
         texts = [w["text"] for w in waiting]
         text = texts[0] if len(texts) == 1 else (f"The owner wrote these {len(texts)} messages while you were busy, in this order:\n\n" + "\n\n---\n\n".join(texts))
-        threading.Thread(target=arch_run, args=(text, None, None, waiting), daemon=True).start()
+        threading.Thread(target=arch_turn, args=(text, None, None, waiting), daemon=True).start()
         return
     due = [i for i in joblib.jobs() if i.get("wake") == "pending"]
     if not due:
@@ -3548,7 +3585,7 @@ def arch_inbox():
         ARCH_RUN.update(busy=True, activity="", partial="", since=time.time(), stopped=False, trace=[], refused=0, activity_t=time.time())
     rules.change(lambda items: [i.update(wake="told", told_t=time.time()) for i in items if i.get("id") in ids])
     names = ", ".join(f"{i.get('name')} ({i.get('status')}, {f_dur(i.get('seconds') or 0)})" for i in due)
-    threading.Thread(target=arch_run, args=(job_wake_text(due), None, RULE_JOB_END if len(due) == 1 else "jobs he sent ended", None, names), daemon=True).start()
+    threading.Thread(target=arch_turn, args=(job_wake_text(due), None, RULE_JOB_END if len(due) == 1 else "jobs he sent ended", None, names), daemon=True).start()
 
 
 def rule_follow(item, adopt=False):
@@ -8500,11 +8537,17 @@ class H(BaseHTTPRequestHandler):
                 text = str(q.get("text") or "").strip()
                 if not text:
                     return self.send(json.dumps(dict(error="empty message")), "application/json")
-                arch_message(text)
+                try:
+                    arch_message(text)
+                except ValueError as e:   # the chat cannot be read: the reason, as a sentence
+                    return self.send(json.dumps(dict(error=str(e))), "application/json")
                 time.sleep(0.15)
                 return self.send(json.dumps(arch_view()), "application/json")
             if path == "/api/archmage/unwait":   # the owner takes back a message that still waits
-                ok = arch_unwait(str(q.get("id") or ""))
+                try:
+                    ok = arch_unwait(str(q.get("id") or ""))
+                except ValueError as e:   # the chat cannot be read: the reason, as a sentence
+                    return self.send(json.dumps(dict(error=str(e))), "application/json")
                 return self.send(json.dumps(dict(arch_view(), **({} if ok else dict(error="That message was already delivered.")))), "application/json")
             if js:   # the owner's Stop on a job in the chat
                 try:

@@ -84,6 +84,51 @@ class Runs(unittest.TestCase):
         self.assertEqual(got["err"], "UNARMED")
 
 
+class Archmage(unittest.TestCase):
+    def setUp(self):
+        old = open(server.ARCH_FILE, encoding="utf-8").read() if os.path.exists(server.ARCH_FILE) else None
+        run = dict(server.ARCH_RUN)
+        def restore():
+            server.ARCH_RUN.clear(); server.ARCH_RUN.update(run)
+            if old is None:
+                if os.path.exists(server.ARCH_FILE):
+                    os.remove(server.ARCH_FILE)
+            else:
+                cast.write_atomic(server.ARCH_FILE, old)
+        self.addCleanup(restore)
+        p = mock.patch.object(server, "arch_run", lambda *a: None)   # no real turn: it would overwrite the file
+        p.start(); self.addCleanup(p.stop)
+
+    def test_an_unreadable_chat_is_refused_and_kept(self):
+        for bad in ("{broken", '{"chat": [{}]}', '{"chat": null}', '{"chat": [], "waiting": [{}]}', '{"chat": [{"role": "archmage", "text": null}]}', '{"chat": [], "waiting": null}'):   # not JSON, or not the shape of a chat
+            with self.subTest(bad):
+                cast.write_atomic(server.ARCH_FILE, bad)
+                with self.assertRaises(ValueError):
+                    server.arch_message("hi")
+                self.assertIn("archmage.json", server.arch_start("hi") or "")
+                server.arch_inbox()
+                self.assertFalse(server.ARCH_RUN["busy"])
+                self.assertTrue(server.arch_view()["chat"][-1]["error"])
+                self.assertEqual(open(server.ARCH_FILE, encoding="utf-8").read(), bad)
+                self.assertEqual(server.arch_refused(), 0)
+
+    def test_the_view_of_an_unreadable_chat_says_why(self):
+        cast.write_atomic(server.ARCH_FILE, "{broken")
+        v = server.arch_view()
+        self.assertTrue(v["chat"][-1]["error"])
+        self.assertIn("archmage.json", v["chat"][-1]["text"])
+        self.assertEqual((v["busy"], v["waiting"]), (False, []))
+
+    def test_the_inbox_waits_while_the_chat_is_unreadable(self):
+        cast.write_atomic(server.ARCH_FILE, "{broken")
+        server.arch_inbox()
+        self.assertFalse(server.ARCH_RUN["busy"])
+
+    def test_a_saved_chat_reads_back(self):
+        server.arch_save(dict(session="s", started=True, chat=[dict(role="owner", text="hi")]))
+        self.assertEqual(server.arch_state()["chat"], [dict(role="owner", text="hi")])
+
+
 def tearDownModule():
     # a Lab made here may be used by the modules that run after this one: then only the fake goes
     shutil.rmtree(BIN if project.LAB.startswith(os.path.realpath(TMP)) else TMP, ignore_errors=True)
