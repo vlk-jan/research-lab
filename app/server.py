@@ -5599,7 +5599,7 @@ def library_discussion(rel):
     busy = bool(t and adv_busy(t["id"]))
     log = paper_msgs(t, busy) or '<p class="muted small pd-none">No messages yet. The Librarian answers from this note and the project’s files; choose “look it up again” to let him read the paper anew.</p>'
     return (f'<section class="paper-disc" data-paper="{E(rel)}" data-thread="{E(t["id"]) if t else ""}" data-busy="{1 if busy else 0}">'
-            f'<h2 id="discuss">Discuss this paper with the Librarian</h2><div class="pd-log" aria-live="polite">{log}</div>'
+            f'<h2 id="discuss">Discuss this paper with the Librarian</h2><div class="pd-log" aria-live="polite" data-math>{log}</div>'
             f'<form class="pd-form"><textarea name="text" rows="3" placeholder="Your message to the Librarian about this paper" aria-label="Your message"></textarea>'
             f'<div class="pd-f"><span class="pd-msg small"></span><label class="small">Depth <select name="depth"><option value="shelf">from the note</option><option value="search">look it up again</option></select></label>'
             f'<button type="submit"{" disabled" if busy else ""}>Send</button></div></form></section>')
@@ -6762,13 +6762,16 @@ def commit_page():
     push = ""
     if last and ps and not ps.get("error") and ps.get("ahead") and last.get("hash") and commitlib.git("merge-base", "--is-ancestor", last["hash"], "HEAD")[0] == 0 \
             and commitlib.git("merge-base", "--is-ancestor", last["hash"], "@{u}")[0] != 0:
-        push = (f'<div class="cm-push" id="cm-push"><h3>Push</h3><p>Your commit <code>{E(last["hash"][:7])}</code> “{E(last.get("summary") or "")}” is not pushed yet. Push sends the branch <b>{E(ps["branch"])}</b> to '
-                f'<b>{E(ps["upstream"])}</b>: {ps["ahead"]} commit{"s" if ps["ahead"] != 1 else ""} would go.</p><div class="cform-f"><button type="button" id="cm-push-b">Push {ps["ahead"]} commit{"s" if ps["ahead"] != 1 else ""} to {E(ps["upstream"])}</button>'
+        # what Push sends, read from git: commit.json is writable by an agent, so its summary could say anything
+        going = [g.partition(" ") for g in (commitlib.out("log", "--format=%h %s", ch["head"] or "HEAD", "^@{u}") or "").splitlines()]
+        going = f'<ul class="small">{"".join(f"<li><code>{E(h)}</code> {E(t)}</li>" for h, _, t in going[:10])}{f"<li>and {len(going) - 10} more</li>" if len(going) > 10 else ""}</ul>'
+        push = (f'<div class="cm-push" id="cm-push"><h3>Push</h3><p>Push sends the branch <b>{E(ps["branch"])}</b> to '
+                f'<b>{E(ps["upstream"])}</b>: {ps["ahead"]} commit{"s" if ps["ahead"] != 1 else ""} would go.</p>{going}<div class="cform-f"><button type="button" id="cm-push-b" data-once="{E(approve_token(f'push:{ch["head"] or ""}|{ps.get("branch")}|{ps.get("upstream")}'))}">Push {ps["ahead"]} commit{"s" if ps["ahead"] != 1 else ""} to {E(ps["upstream"])}</button>'
                 '<span class="form-msg muted small"></span></div></div>')
     elif last and ps and ps.get("error") and last.get("hash") and commitlib.git("merge-base", "--is-ancestor", last["hash"], "HEAD")[0] == 0:
-        push = f'<div class="cm-push" id="cm-push"><h3>Push</h3><p class="small">{E(ps["error"])}</p><div class="cform-f"><button type="button" id="cm-push-b">Push</button><span class="form-msg muted small"></span></div></div>'
+        push = f'<div class="cm-push" id="cm-push"><h3>Push</h3><p class="small">{E(ps["error"])}</p><div class="cform-f"><button type="button" id="cm-push-b" data-once="{E(approve_token(f'push:{ch["head"] or ""}|{ps.get("branch")}|{ps.get("upstream")}'))}">Push</button><span class="form-msg muted small"></span></div></div>'
     msg = (p or {}).get("message") or ""
-    form = (f'<div class="cm-form" id="cm-form" data-token="{E(ch["token"])}"><h3>Message</h3><textarea id="cm-msg" rows="{max(6, min(18, msg.count(chr(10)) + 3))}" spellcheck="true">{E(msg)}</textarea>'
+    form = (f'<div class="cm-form" id="cm-form" data-token="{E(ch["token"])}" data-once="{E(approve_token("commit:" + ch["token"]))}"><h3>Message</h3><textarea id="cm-msg" rows="{max(6, min(18, msg.count(chr(10)) + 3))}" spellcheck="true">{E(msg)}</textarea>'
             f'<p class="muted small">A short subject line, an empty line, then what and why. It is used exactly as written; no line is added to it.</p>'
             f'<div class="cform-f"><button type="button" id="cm-commit"{" disabled" if ch["busy"] or not ch["files"] else ""}>Commit the ticked files</button><span class="muted small" id="cm-count"></span>'
             '<span class="form-msg muted small"></span></div><div id="cm-done"></div></div>') if ch["files"] else ""
@@ -8154,7 +8157,7 @@ def proof_page(cid):
             if c.get("report"):
                 col3 = f'<td>{("\\(" + E(s["derived"]) + "\\)") if s.get("derived") else ""}<p class="small muted">{E(s.get("reason") or s.get("error") or ("waiting" if c.get("state") != "closed" else ""))}</p></td>'
             rows.append(f'<tr><td>{E(e["label"])}</td><td>\\({E(bare_math(e["written"]))}\\)</td><td>\\({E(bare_math(e["derived"]))}\\)<p class="small muted">{E(e.get("note") or "")}</p></td>{col3}<td>{pill_raw(cls, v)}</td></tr>')
-        o.append('<table class="chk eq">' + head + "".join(rows) + "</table>")
+        o.append('<table class="chk eq" data-math>' + head + "".join(rows) + "</table>")
     else:
         o.append('<p class="muted">She recorded no equation.</p>')
     o.append("<h2>Symbols against the notation page</h2>")
@@ -8595,9 +8598,14 @@ class H(BaseHTTPRequestHandler):
             if path == "/api/commit":   # the owner pressed Commit: exactly the ticked files, with the message in the box
                 q = q if isinstance(q, dict) else {}
                 files = q.get("files") if isinstance(q.get("files"), list) else []
+                err = approve_refusal(self, "commit:" + str(q.get("token")), q.get("once"))   # the one-time token of the commit page shown in a browser
+                if err:
+                    return self.send(json.dumps(dict(error=err)), "application/json", code=403)
                 with COMMIT_LOCK:
                     r = commitlib.do_commit([f for f in files if isinstance(f, str)], q.get("message") if isinstance(q.get("message"), str) else "", q.get("staged") if q.get("staged") in ("include", "leave") else None,
                                             q.get("token") if isinstance(q.get("token"), str) else None)
+                if r.get("error"):   # a press that committed nothing gets a new token, so that the page can be used again
+                    r["once"] = secrets.token_urlsafe(18); APPROVE_TOKENS[r["once"]] = ("commit:" + str(q.get("token")), time.time())
                 return self.send(json.dumps(r), "application/json")
             if path == "/api/needs/dismiss":   # the owner takes an item off the list of what needs them
                 try:
@@ -8626,8 +8634,15 @@ class H(BaseHTTPRequestHandler):
             if path == "/api/open-items":   # the owner's choice on an old item, or asking the Chatelaine to look now
                 return self.send(json.dumps(open_items_post(self, q if isinstance(q, dict) else {})), "application/json")
             if path == "/api/commit/push":   # the second button: the current branch to its upstream, nothing else
-                with COMMIT_LOCK:
-                    r = commitlib.do_push()
+                with COMMIT_LOCK:   # read and checked under the lock, so that a commit of another tab cannot slip in before the push
+                    head, ps = commitlib.out("rev-parse", "-q", "--verify", "HEAD") or "", commitlib.push_state()
+                    name = f'push:{head}|{ps.get("branch")}|{ps.get("upstream")}'   # what the page showed: the commit, the branch and the upstream
+                    err = approve_refusal(self, name, q.get("once") if isinstance(q, dict) else None)   # the one-time token of the commit page shown in a browser
+                    if err:
+                        return self.send(json.dumps(dict(error=err)), "application/json", code=403)
+                    r = commitlib.do_push(head, ps)
+                if r.get("error"):   # a press that pushed nothing gets a new token, so that the page can be used again
+                    r["once"] = secrets.token_urlsafe(18); APPROVE_TOKENS[r["once"]] = (name, time.time())
                 return self.send(json.dumps(r), "application/json")
             if x:   # the owner has seen the bars and the setup of this page as they were shown, and lets it start
                 q = q if isinstance(q, dict) else {}
@@ -8715,7 +8730,9 @@ class H(BaseHTTPRequestHandler):
                 body, code = briefing_page(bm.group(1))
                 b = body.encode("utf-8")
                 self.send_response(code); self.send_header("Content-Type", "text/html; charset=utf-8"); self.send_header("Content-Length", str(len(b))); self.send_header("Cache-Control", "no-store")
-                self.send_header("Set-Cookie", f"lab_briefing={chat.today()}; Path=/; Max-Age=172800; SameSite=Strict"); self.end_headers(); self.wfile.write(b)
+                if REQ.browser:   # a page opened in the browser, never a picture or a fetch of it that a page an agent wrote can make
+                    self.send_header("Set-Cookie", f"lab_briefing={chat.today()}; Path=/; Max-Age=172800; SameSite=Strict")
+                self.end_headers(); self.wfile.write(b)
                 return
             if path in ("/open-items.md", "/open-items", "/open-items/"):
                 page = open_items_page()
@@ -8791,7 +8808,7 @@ class H(BaseHTTPRequestHandler):
                 name = {"archmage": "The Archmage", "owl": "The owl"}.get(cid) or castlib.registry()[cid]["name"]
                 return self.send(shell(name, f"/chat/{cid}", f'<div id="chat-page" data-open="{E(key)}" data-thread="{E(tid or "")}"></div>', chat=key))
             if path.rstrip("/") == "/commit":
-                return self.send(commit_page())
+                return self.send(commit_page().encode("utf-8", "surrogateescape"))   # a name that is not UTF-8 stays as git gave it
             if path == "/api/commit/diff":
                 rel = qs.get("path", [""])[0]
                 if rel not in {f["path"] for f in commitlib.changes()["files"]}:

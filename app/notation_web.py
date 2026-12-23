@@ -163,7 +163,7 @@ def pages_html(rec):
     pages = rec.get("pages") or []
     if not pages:
         return ""
-    o = [f'<section class="nc-sec"><h2 id="pages">Pages that use the changed symbols</h2><p class="muted small">Applied together with the table, on Agree. Each line is shown before and after.</p>']
+    o = [f'<section class="nc-sec" data-math><h2 id="pages">Pages that use the changed symbols</h2><p class="muted small">Applied together with the table, on Agree. Each line is shown before and after.</p>']
     for k, pg in enumerate(pages):
         reps = "".join(f'<div class="nc-rep"><span class="nc-ln">line {r["line"]}</span><div class="nc-bef">{excerpt_diff(r["before"], r["after"])[0]}</div><div class="nc-aft">{excerpt_diff(r["before"], r["after"])[1]}</div>'
                        f'<div class="nc-what"><code>{E(r["old"])}</code> → <code>{E(r["new"])}</code>{" ×" + str(r["n"]) if r["n"] > 1 else ""}</div></div>' for r in pg["reps"])
@@ -178,7 +178,7 @@ def listed_html(rec):
         return ""
     rows = "".join(f'<tr><td class="nc-where">' + (f'<a href="/{E(x["rel"])}">{E(x["rel"])}</a>' if x.get("rel") else f'<code>{E(x["where"])}</code>') + f'<span class="muted small"> line {x["line"]}</span></td>'
                    f'<td>{inline(x["text"], x.get("old"))}</td><td class="small">{E(x["why"])}</td></tr>' for x in L)
-    return (f'<section class="nc-sec"><h2 id="listed">Listed, not changed</h2><p class="muted small">Places that use a changed or removed symbol and that this change does not touch. '
+    return (f'<section class="nc-sec" data-math><h2 id="listed">Listed, not changed</h2><p class="muted small">Places that use a changed or removed symbol and that this change does not touch. '
             f'They need changing by hand, or by a later change.</p><div class="nc-tw"><table class="nc-lst"><tr><th>Where</th><th>The line</th><th>Why it is not changed</th></tr>{rows}</table></div></section>')
 
 
@@ -222,7 +222,7 @@ def change_page(cid, view=None):
     entries = cmp_["entries"]
     nsame = sum(1 for e in entries if e["kind"] == "same")
     only = view == "changes" or (view is None and nsame > 6)
-    head = (f'<header class="nc-head"><div class="nc-kick"><span class="nc-k">Notation change</span>{face(rec.get("who"))}<span>{E(who_name(rec.get("who")))}</span>'
+    head = (f'<header class="nc-head" data-math><div class="nc-kick"><span class="nc-k">Notation change</span>{face(rec.get("who"))}<span>{E(who_name(rec.get("who")))}</span>'
             f'<span class="muted">· {E(when(rec.get("t")))}</span>{pill(rec)}</div><h1>{E(rec.get("title") or "")}</h1>'
             f'<p class="nc-why">{inline(rec.get("why") or "")}</p></header>')
     st, d, a = rec.get("state"), rec.get("decided") or {}, rec.get("applied") or {}
@@ -244,7 +244,7 @@ def change_page(cid, view=None):
             rows.append(f'<div class="nc-secrow">{E(e["title"])}</div>')
         else:
             rows.append(row_html(e))
-    table = (f'<div class="nc-table{" only" if only else ""}" id="nc-table"><div class="nc-row nc-hd"><div class="nc-c">Symbol</div><div class="nc-c">Meaning</div><div class="nc-c">How it is written</div>'
+    table = (f'<div class="nc-table{" only" if only else ""}" id="nc-table" data-math><div class="nc-row nc-hd"><div class="nc-c">Symbol</div><div class="nc-c">Meaning</div><div class="nc-c">How it is written</div>'
              f'<div class="nc-c">Where it was settled</div></div>{"".join(rows)}<p class="nc-hid muted small">{nsame} unchanged line{"s" if nsame != 1 else ""} hidden.</p></div>')
     text_part = ""
     if cmp_["text_diff"] and c.get("text"):
@@ -278,7 +278,7 @@ def log_page():
     body = ('<div class="nc-page"><h1>Changes to the notation page</h1><p class="lead muted">Every change set the Arithmancer prepared, and every line adopted from her chat, newest first, '
             'with what you decided. Each keeps its page, with the difference, for good.</p>'
             + (f'<p><span class="pill warn">{waiting} wait{"s" if waiting == 1 else ""} for you</span></p>' if waiting else "")
-            + (f'<ul class="nc-log">{"".join(rows)}</ul>' if rows else '<p class="muted">No change yet.</p>')
+            + (f'<ul class="nc-log" data-math>{"".join(rows)}</ul>' if rows else '<p class="muted">No change yet.</p>')
             + f'<p class="small muted"><a href="/{N.REL}">The notation page</a> · kept in <code>{E(S().LABREL)}/state/notation/</code></p></div>')
     return S().shell("Notation: the log of changes", "/" + N.REL, body)
 

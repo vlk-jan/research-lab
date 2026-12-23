@@ -272,6 +272,7 @@ details.trace .no { color: var(--bad); }
 .cast-map .edges path.adv { stroke: var(--ch-advisor); } .cast-map marker.adv path { fill: var(--ch-advisor); } .cast-map .edges text.adv { fill: var(--ch-advisor); } .cast-map .nodes rect.adv { stroke: var(--ch-advisor); }
 .adv-foot { margin-top: 1.2rem !important; padding-top: .8rem; border-top: 1px solid var(--rule); }
 .owl-a .katex-display { overflow-x: auto; overflow-y: hidden; padding: .2rem 0; }
+.katex .base, .katex .tag { clip-path: inset(0 -.3em); }   /* a typeset formula paints only within its own line of math: \smash, \raisebox or \rule cannot lay it over the text or the controls around it */
 
 /* an advisor who has something to discuss: a speech bubble with the count, the portrait lit in the advisor's own color, the line under the name in that color.
    Quiet compared with the amber "needs you" marker: no exclamation mark, a slow glow, the advisor's color and not amber. */

@@ -161,8 +161,33 @@ def changes():
     staged = nul(git("diff", "--cached", "--name-only", "-z", "--no-renames")[1]) if head else nul(git("ls-files", "-z", "--cached")[1])
     limit = large_mb() * 1e6
     files, folders = [], {}
+    # The token covers what the page shows: HEAD, the names, the staged names and the content of every listed file, so a
+    # file changed after the page was shown is not committed from it. A link counts by where it points (never followed),
+    # a file reached through a link out of the repository by its name only, and a file larger than the large mark by its
+    # size and change time (ctime, which every write changes and utime cannot set back) instead of being read. The mode of
+    # each path (its type and the executable bit) counts too, and a folder that is a repository of its own (a submodule) by its HEAD.
+    mark = hashlib.sha256(raw + b"|" + (head or "").encode() + b"|" + "\0".join(staged).encode("utf-8", "surrogateescape"))
+    top = os.path.realpath(ROOT) + os.sep
+    mark.update(git("ls-files", "-s", "-z")[1])   # what is staged, by content: an index swapped under an unchanged worktree is a different page
     for x, y, path in entries:
         full = os.path.join(ROOT, path)
+        mark.update(b"\0" + path.encode("utf-8", "surrogateescape") + b"\0")
+        try:
+            mark.update(b"%o" % os.lstat(full).st_mode)
+            if os.path.islink(full):
+                mark.update(os.readlink(full).encode("utf-8", "surrogateescape"))
+            elif os.path.isfile(full) and os.path.realpath(full).startswith(top):
+                st = os.stat(full)
+                if st.st_size > limit:
+                    mark.update(f"{st.st_size} {st.st_mtime_ns} {st.st_ctime_ns}".encode())
+                else:
+                    with open(full, "rb") as fh:
+                        for chunk in iter(lambda: fh.read(1 << 20), b""):
+                            mark.update(chunk)
+            elif os.path.isdir(full):
+                mark.update(git("-C", full, "rev-parse", "-q", "--verify", "HEAD")[1])
+        except OSError:
+            mark.update(b"?")
         try:
             size = os.path.getsize(full) if os.path.isfile(full) else 0
         except OSError:
@@ -206,7 +231,7 @@ def changes():
             g["files"].append(f)
     order = [k for k, _ in KINDS]
     glist = sorted(groups.values(), key=lambda g: (order.index(g["kind"]), g["area"]))
-    token = hashlib.sha256(raw + b"|" + (head or "").encode() + b"|" + "\0".join(staged).encode()).hexdigest()[:16]
+    token = mark.hexdigest()[:16]
     return dict(repo=ROOT, branch=branch, head=head, short=(head or "")[:7], files=files, folders=sorted(folders.values(), key=lambda f: f["path"]), groups=glist,
                 staged=staged, busy=busy(), token=token)
 
@@ -382,7 +407,7 @@ def do_commit(paths, message, staged_choice=None, token=None):
         return dict(error=f"Nothing was committed: {ch['busy']}. Finish or abort it in a terminal first.")
     if not ch["branch"]:
         return dict(error="Nothing was committed: the repository is not on a branch (a detached HEAD).")
-    if token and token != ch["token"]:
+    if token != ch["token"]:   # no token is no proof that the owner saw this page: refused too
         return dict(error="The changes are not the same as when the page was loaded. Load the page again and look before committing.")
     known = {f["path"] for f in ch["files"]}
     odd = [p for p in paths if p not in known]
@@ -438,18 +463,21 @@ def push_state():
     return dict(branch=b, remote=remote, merge=merge, upstream=up, ahead=int(ahead) if ahead and ahead.isdigit() else None, error=None)
 
 
-def do_push():
-    ps = push_state()
+def do_push(head, ps):
+    """Push the commit head (the one the page showed, never what the branch points at by then) to the upstream in ps, the push
+    state the token was checked against: read again here, a branch or upstream changed in between would change where it goes."""
     if ps.get("error"):
         return dict(error=ps["error"])
+    if not head:   # an empty source would delete the branch on the remote
+        return dict(error="There is no commit to push.")
     if ps["remote"] == ".":
         return dict(error=f"The upstream of {ps['branch']} is a branch of this repository ({ps['upstream']}), not a remote, so nothing was pushed.")
-    code, o, e = git("push", "--porcelain", ps["remote"], f"refs/heads/{ps['branch']}:{ps['merge']}", timeout=180)
+    code, o, e = git("push", "--porcelain", ps["remote"], f"{head}:{ps['merge']}", timeout=180)
     text = (o + b"\n" + e).decode("utf-8", "replace").strip()
     if code != 0:
         return dict(error="git push failed: " + text[-800:])
     d = load()
-    d["last_push"] = dict(t=time.time(), branch=ps["branch"], upstream=ps["upstream"], commits=ps["ahead"], head=out("rev-parse", "HEAD"))
+    d["last_push"] = dict(t=time.time(), branch=ps["branch"], upstream=ps["upstream"], commits=ps["ahead"], head=head)
     save(d)
     return dict(ok=True, text=text[-1500:], upstream=ps["upstream"], commits=ps["ahead"])
 

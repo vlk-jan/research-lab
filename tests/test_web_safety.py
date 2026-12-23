@@ -223,6 +223,141 @@ class WebSafety(unittest.TestCase):
             self.addCleanup(os.remove, own)
             self.assertNotIn("websec-own-script", self.get("/Assets/app.js")[2])
 
+    def test_commit_needs_the_page_token(self):
+        """A commit request without the token of the commit page commits nothing; with it, the ticked file is committed.
+        The token covers the content of the files: a file changed after the page was shown is not committed from it."""
+        c = server.commitlib
+        name, name2 = "websec-commit.txt", "websec-commit-2.txt"
+        with open(os.path.join(server.ROOT, name), "w") as f:
+            f.write("v1\n")
+        before = c.out("rev-parse", "-q", "--verify", "HEAD")
+
+        def undo():
+            c.git("update-ref", "-d", "HEAD") if not before else c.git("reset", "-q", "--soft", before)
+            for n in (name, name2):
+                c.git("rm", "-q", "--cached", "--ignore-unmatch", n)
+                if os.path.exists(os.path.join(server.ROOT, n)):
+                    os.remove(os.path.join(server.ROOT, n))
+        self.addCleanup(undo)
+        who = {k: "Test" for k in ("GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME")}
+        who.update({k: "t@example.org" for k in ("GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL")})
+        with mock.patch.dict(os.environ, who), mock.patch.object(c, "save"):
+            for token in (None, ""):
+                self.assertIn("error", c.do_commit([name], "Add it", token=token))
+                self.assertEqual(c.out("rev-parse", "-q", "--verify", "HEAD"), before)
+            shown = c.changes()["token"]   # the owner looks at v1 ...
+            with open(os.path.join(server.ROOT, name), "w") as f:
+                f.write("v2\n")   # ... and something else writes v2, same name, same size
+            r = c.do_commit([name], "Add it", token=shown)
+            self.assertIn("Load the page again", r.get("error", ""))
+            self.assertEqual(c.out("rev-parse", "-q", "--verify", "HEAD"), before)
+            r = c.do_commit([name], "Add it", token=c.changes()["token"])   # the page loaded again shows v2
+            self.assertTrue(r.get("ok"), r)
+            self.assertEqual(c.out("show", f"HEAD:{name}"), "v2")
+            with open(os.path.join(server.ROOT, name2), "w") as f:
+                f.write("more\n")
+            self.assertIn("Load the page again", c.do_commit([name2], "More", token=shown).get("error", ""))   # a tab from before
+            r = c.do_commit([name2], "More", token=c.changes()["token"])   # a second commit after a reload
+            self.assertTrue(r.get("ok"), r)
+            with open(os.path.join(server.ROOT, name), "w") as f:
+                f.write("v3\n")
+            c.git("add", name)   # v3 staged ...
+            with open(os.path.join(server.ROOT, name), "w") as f:
+                f.write("v4\n")   # ... v4 in the worktree
+            with open(os.path.join(server.ROOT, name2), "w") as f:
+                f.write("other\n")
+            shown = c.changes()["token"]
+            evil = c.out("hash-object", "-w", "--stdin", input=b"EVIL\n")
+            c.git("update-index", "--cacheinfo", f"100644,{evil},{name}")   # the staged content swapped, the worktree unchanged
+            self.assertIn("Load the page again", c.do_commit([name2], "m", "include", shown).get("error", ""))
+            r = c.do_commit([name], "Again", token=c.changes()["token"])
+        self.assertTrue(r.get("ok"), r)
+        self.assertNotEqual(c.out("rev-parse", "-q", "--verify", "HEAD"), before)
+
+    def test_briefing_cookie_only_for_a_page_load(self):
+        """A picture or a fetch of /briefing (which a page an agent wrote can make) does not switch off the day's briefing; opening it does."""
+        def cookie(dest):
+            h = {"Sec-Fetch-Dest": dest, "User-Agent": "Mozilla/5.0"}
+            try:
+                r = urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{self.httpd.server_address[1]}/briefing", headers=h))
+            except urllib.error.HTTPError as e:
+                r = e
+            r.read()
+            return r.headers.get("Set-Cookie") or ""
+        self.assertEqual(cookie("image"), "")
+        self.assertEqual(cookie("empty"), "")
+        self.assertIn("lab_briefing=", cookie("document"))
+
+    def own_repo(self):
+        """A repository of its own for the commit page, with one commit, and git's names for the commits made in it."""
+        c, d = server.commitlib, tempfile.mkdtemp(prefix="lab-test-commit-")
+        self.addCleanup(shutil.rmtree, d, True)
+        for p in (mock.patch.object(c, "ROOT", os.path.join(d, "repo")), mock.patch.object(c, "save"),
+                  mock.patch.dict(os.environ, {"GIT_AUTHOR_NAME": "T", "GIT_COMMITTER_NAME": "T", "GIT_AUTHOR_EMAIL": "t@example.org", "GIT_COMMITTER_EMAIL": "t@example.org"})):
+            p.start(); self.addCleanup(p.stop)
+        subprocess.run(["git", "init", "-q", "-b", "main", c.ROOT], check=True)
+        with open(os.path.join(c.ROOT, "a.txt"), "w") as f:
+            f.write("a\n")
+        c.git("add", "a.txt"); c.git("commit", "-q", "-m", "one")
+        return c, d
+
+    def test_commit_token_covers_mode_and_submodule(self):
+        """A chmod +x or a submodule moved to another commit after the page was shown is a different page; a name that is not UTF-8 does not break it."""
+        c, d = self.own_repo()
+        sub = os.path.join(c.ROOT, "sub")
+        subprocess.run(["git", "init", "-q", "-b", "main", sub], check=True)
+        for n in ("c1", "c2", "c3"):
+            subprocess.run(["git", "-C", sub, "commit", "-q", "--allow-empty", "-m", n], check=True)
+        subprocess.run(["git", "-C", sub, "checkout", "-q", "HEAD~2"], check=True)
+        c.git("add", "sub"); c.git("commit", "-q", "-m", "sub at c1")
+        with open(os.path.join(c.ROOT, "script.sh"), "w") as f:
+            f.write("echo\n")
+        os.chmod(os.path.join(c.ROOT, "script.sh"), 0o644)
+        subprocess.run(["git", "-C", sub, "checkout", "-q", "main~1"], check=True)   # the page shows sub at c2 ...
+        shown = c.changes()["token"]
+        subprocess.run(["git", "-C", sub, "checkout", "-q", "main"], check=True)   # ... then it moves to c3: git status reads the same
+        self.assertIn("Load the page again", c.do_commit(["sub"], "m", token=shown).get("error", ""))
+        shown = c.changes()["token"]
+        os.chmod(os.path.join(c.ROOT, "script.sh"), 0o755)
+        self.assertIn("Load the page again", c.do_commit(["script.sh"], "m", token=shown).get("error", ""))
+        blob = subprocess.run(["git", "-C", c.ROOT, "hash-object", "-w", "--stdin"], input=b"x\n", capture_output=True, check=True).stdout.strip()
+        subprocess.run([b"git", b"-C", c.ROOT.encode(), b"update-index", b"--add", b"--cacheinfo", b"100644," + blob + b",n\xff.txt"], check=True)   # staged, so no file system has to take the name
+        ch = c.changes()
+        self.assertIn("n\udcff.txt", [f["path"] for f in ch["files"]])
+        self.assertTrue(ch["token"])
+        self.assertIn("n\ufffd.txt", self.get("/commit")[2])
+
+    def test_push_sends_the_commit_shown(self):
+        """The push names the commit, not the branch: a commit made after the page was shown does not go with it."""
+        c, d = self.own_repo()
+        subprocess.run(["git", "init", "-q", "--bare", os.path.join(d, "remote.git")], check=True)
+        c.git("remote", "add", "origin", os.path.join(d, "remote.git")); c.git("push", "-q", "-u", "origin", "main")
+        c.git("commit", "-q", "--allow-empty", "-m", "two")
+        shown = c.out("rev-parse", "HEAD")
+        c.git("commit", "-q", "--allow-empty", "-m", "three")   # after the page was shown
+        ps = c.push_state()
+        c.git("config", "branch.main.merge", "refs/heads/other")   # the upstream changed after the token was checked against ps
+        self.assertTrue(c.do_push(shown, ps).get("ok"))
+        self.assertEqual(subprocess.run(["git", "-C", os.path.join(d, "remote.git"), "rev-parse", "main"], capture_output=True, text=True).stdout.strip(), shown)
+        self.assertNotEqual(subprocess.run(["git", "-C", os.path.join(d, "remote.git"), "rev-parse", "-q", "--verify", "other"], capture_output=True).returncode, 0)
+        self.assertIn("error", c.do_push("", ps))   # never an empty source, which would delete the branch there
+
+    def test_push_box_lists_what_git_would_send(self):
+        """The Push box lists the unpushed commits from git; a summary an agent wrote into commit.json is not shown."""
+        c, d = self.own_repo()
+        subprocess.run(["git", "init", "-q", "--bare", os.path.join(d, "remote.git")], check=True)
+        c.git("remote", "add", "origin", os.path.join(d, "remote.git")); c.git("push", "-q", "-u", "origin", "main")
+        for n in range(12):
+            c.git("commit", "-q", "--allow-empty", "-m", f"subject <{n}>")
+        forged = dict(last_commit=dict(hash=c.out("rev-parse", "HEAD~11"), summary="Innocent typo fix"))
+        with mock.patch.object(c, "load", return_value=forged):
+            page = server.commit_page()
+        self.assertIn('id="cm-push-b"', page)
+        self.assertNotIn("Innocent typo fix", page)
+        for n in range(2, 12):
+            self.assertIn(f"subject &lt;{n}&gt;", page)
+        self.assertIn("and 2 more", page)
+
 
 if __name__ == "__main__":
     unittest.main()

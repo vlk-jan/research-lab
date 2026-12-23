@@ -6,6 +6,7 @@ printed; a question to an advisor (tools/ask.py) stays open.
 import atexit
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -130,12 +131,49 @@ class OwnerSession(unittest.TestCase):
 
     def test_session_passes_wrong_header_refused(self):
         s = self.session()
-        self.assertEqual(self.open("/api/commit", dict(files=[]), owner=s)[0], 200)
+        self.assertEqual(self.open("/api/commit", dict(files=[], token="fp", once=self.once("commit:fp")), owner=s)[0], 200)
         self.assertTrue(self.acts["do_commit"].called)
         self.assertEqual(self.open("/api/commit/push", {}, owner=s + "x")[0], 403)
         self.assertEqual(self.open("/api/commit/push", {}, owner="é")[0], 403)
         self.assertEqual(self.open("/api/commit/push", {}, owner=s, site=None)[0], 403)   # a session still needs the page's own request
         self.assertFalse(self.acts["do_push"].called)
+
+    def once(self, name):
+        """A one-time token as a page served to a browser carries it."""
+        with mock.patch.object(server.REQ, "browser", True, create=True):
+            return server.approve_token(name)
+
+    def test_commit_and_push_need_a_token_of_a_page_load(self):
+        """The commit and the push need a one-time token that only a page load in a browser gets: none, a wrong one,
+        one of another state of the page, or one used before is refused; the commit page's own token works once."""
+        s, fp = self.session(), server.commitlib.changes()["token"]
+        for once in (None, "", "wrong", self.once("commit:other"), self.once("push:" + fp)):
+            code, _, body = self.open("/api/commit", dict(files=["a"], message="m", token=fp, once=once), owner=s)
+            self.assertEqual(code, 403, body)
+            self.assertIn("Load the page again", body)
+        self.assertFalse(self.acts["do_commit"].called)
+        h = {"Sec-Fetch-Dest": "document", "User-Agent": "Mozilla/5.0"}   # the commit page, opened in a browser
+        page = urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{self.port}/commit", headers=h)).read().decode()
+        got = re.search(r'id="cm-form" data-token="([^"]*)" data-once="([^"]+)"', page)
+        self.assertTrue(got, "the commit page has no form with a one-time token")
+        body = dict(files=["a"], message="m", token=got.group(1), once=got.group(2))
+        self.assertEqual(self.open("/api/commit", body, owner=s)[0], 200)
+        self.assertTrue(self.acts["do_commit"].called)
+        self.assertEqual(self.open("/api/commit", body, owner=s)[0], 403)   # used up
+        self.acts["do_commit"].return_value = dict(error="git commit failed")   # a press that committed nothing gets a new token
+        r = json.loads(self.open("/api/commit", dict(body, once=self.once("commit:" + got.group(1))), owner=s)[2])
+        self.assertEqual(self.open("/api/commit", dict(body, once=r["once"]), owner=s)[0], 200)
+        head, ps = server.commitlib.out("rev-parse", "-q", "--verify", "HEAD") or "", server.commitlib.push_state()
+        shown = lambda h, b=ps.get("branch"), u=ps.get("upstream"): self.once(f"push:{h}|{b}|{u}")   # what the page showed
+        for once in (None, "wrong", self.once("push:" + head), shown("0" * 40), shown(head, "other"), shown(head, u="origin/other"), self.once("commit:" + fp)):
+            code, _, body = self.open("/api/commit/push", dict(once=once), owner=s)   # a commit, a branch or an upstream changed since the page was shown
+            self.assertEqual(code, 403, body)
+            self.assertIn("Load the page again", body)
+        self.assertFalse(self.acts["do_push"].called)
+        once = shown(head)
+        self.assertEqual(self.open("/api/commit/push", dict(once=once), owner=s)[0], 200)
+        self.assertEqual(self.acts["do_push"].call_args[0], (head, ps))   # that commit and the upstream checked, not whatever the branch points at by then
+        self.assertEqual(self.open("/api/commit/push", dict(once=once), owner=s)[0], 403)
 
 
 if __name__ == "__main__":
