@@ -131,9 +131,9 @@ class Escape(unittest.TestCase):
 
     def test_addresses(self):
         for target, ok in (("https://example.com/a", True), ("http://x", True), ("mailto:a@b.c", True), ("#oi-3", True),
-                           ("/experiments/x/index.md", True), ("figs/a.png", True), ("../a.md", True), ("/api/status", True),
+                           ("/experiments/x/index.md", True), ("figs/a.png", True), ("../a.md", True), ("/api/status", False),
                            ("javascript:alert(1)", False), ("data:text/html,x", False), ("file:///etc/passwd", False), ("blob:x", False),
-                           ("ssh://h", False), ("vscode://x", False), ("//evil.com/a", False), ("/\\evil.com", False), ("HTTPS:x", True)):
+                           ("ssh://h", False), ("vscode://x", False), ("//evil.com/a", False), ("/\\evil.com", False), ("HTTPS:x", False), ("HTTPS://x", True)):
             out = mdsafe.markdown(f"[a](<{target}>)", [])
             self.assertEqual('href="#"' not in out, ok, target)
         for target, ok in (("figs/a.png", True), ("/files/a.png", True), ("/apiary.png", True),

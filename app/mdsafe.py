@@ -9,6 +9,7 @@ import re
 import urllib.parse
 
 import markdown as md_lib
+import scrub
 from markdown.treeprocessors import Treeprocessor
 
 
@@ -23,13 +24,20 @@ def allowed(a, v):
     return a == "href" or not (posixpath.normpath("/" + urllib.parse.unquote(v).lstrip("/")) + "/").startswith("/api/")
 
 
+def unescaped(v):
+    """v with its character references decoded until none is left (the serializer writes one that looks whole as it is)."""
+    while html.unescape(v) != v:
+        v = html.unescape(v)
+    return v
+
+
 class Attrs(Treeprocessor):
     """On the real attributes of the tree, not on the HTML text: a quote shown in the text is left as it is."""
     def run(self, root):
         for el in root.iter():
-            for a in ("href", "src"):
-                if a in el.attrib and not allowed(a, el.get(a)):
-                    el.set(a, "#")
+            for a in ("href", "src"):   # and as on a page: no /api/ or /owner/ however written, no id of the Lab's own (scrub.py)
+                if a in el.attrib:
+                    el.set(a, allowed(a, el.get(a)) and scrub._url(unescaped(el.get(a)), a) or "#")
             el.attrib.pop("id", None)   # the page's script finds its buttons by id
             cls = [c for c in el.get("class", "").split() if c.startswith("language-")]   # the page's classes would dress the text up as its controls
             if cls:

@@ -73,11 +73,11 @@ class WebSafety(unittest.TestCase):
         csp, sniff, body = self.get("/websec-inj.md")
         n = self.nonce(csp)
         self.assertEqual(sniff, "nosniff")
-        self.assertIn("<script>alert(1)</script>", body)
+        self.assertNotIn("alert(1)", body)   # taken out of the page's text (scrub.py); the CSP would stop it anyway
         self.assertIn(f'<script nonce="{n}">window.NB_CAST', body)
         for bad in ("'unsafe-inline'", "'self'", "https:"):
             self.assertNotIn(bad, csp.split("script-src", 1)[1].split(";")[0])
-        self.assertEqual(body.count("<script"), body.count(f'<script nonce="{n}"') + 1)   # all but the page's own text
+        self.assertEqual(body.count("<script"), body.count(f'<script nonce="{n}"'))
 
     def test_nonce_differs_per_request(self):
         self.assertNotEqual(self.nonce(self.get("/websec-inj.md")[0]), self.nonce(self.get("/websec-inj.md")[0]))

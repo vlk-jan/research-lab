@@ -317,7 +317,7 @@ def page_extras(rel, body):
     ban = "".join(f'<a class="nc-banner" href="/notation/change/{E(r["id"])}">{face(r.get("who"), 34)}<span><b>A change by {E(re.sub(r"^The ", "the ", who_name(r.get("who"))))} waits for you:</b> {E(r.get("title") or "")}'
                   f'<span class="small muted"> {E(N.summary(r))}</span></span><span class="nc-go">see the diff →</span></a>' for r in waiting())
     ban += '<p class="nc-loglink small"><a href="/notation/log">The log of changes to this page</a></p>'
-    body = re.sub(r"(</h1>)", lambda m: m.group(1) + ban, body, count=1) if "</h1>" in body else ban + body
+    h1, rest = S().title_split(body); body = h1 + ban + rest   # between the box with the title and the rest, not after a "</h1>" anywhere
     touch = N.last_touch()
 
     def cell(m):

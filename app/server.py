@@ -130,7 +130,11 @@ def portraits_in(body):
 
 
 def machines_cfg():
-    return project.config()["machines"]
+    import scrub   # a machine's name after # in an address opens its drawer (app.js): a control, which no link of an agent names
+    ms = project.config()["machines"]
+    names = {m["name"] for m in ms}
+    scrub.CONTROLS |= names; scrub.RESERVED |= names
+    return ms
 
 
 def probe_cmd(m):
@@ -857,7 +861,8 @@ def md_inline(text):
         else:
             label, url = (m.group(3), m.group(4)) if m.group(3) else (m.group(5), m.group(5))
             ok = re.match(r"(https?://|/|#)", url) and not url.startswith("//")
-            out.append(f'<a href="{E(url)}">{md_inline(label) if m.group(3) else E(label)}</a>' if ok else E(m.group(0)))
+            ok = ok and __import__("scrub")._url(url, "href")   # the rule of a page's links: no /api/, no id of the Lab's own
+            out.append(f'<a href="{E(ok)}">{md_inline(label) if m.group(3) else E(label)}</a>' if ok else E(m.group(0)))
     out.append(prose(text[pos:]))
     return "".join(out)
 
@@ -899,24 +904,70 @@ def md_chat(text):
     return with_math(text, lambda t: mdsafe.markdown(t, ["tables", "fenced_code"]))
 
 
+# What an agent wrote goes into the page in this box: data-agent tells assets/app.js that nothing in it is the Lab's
+# own. An ordinary div, which browsers search and read: scrub.py writes the agent's HTML so that no tag of it can close
+# the box or keep it open, and app.css keeps what is in it from painting outside it.
+AGENT = ('<div class="prose" data-agent>', "</div>")
+
+
+def agent_box(h):
+    return AGENT[0] + h + AGENT[1]
+
+
+def agent_parts(box):
+    """The top-level pieces (whole elements, runs of text) of what render_md put in one box: the places where the
+    server may put its own things between two boxes, whatever the agent wrote."""
+    import scrub
+    inner = box[len(AGENT[0]):-len(AGENT[1])] if box.startswith(AGENT[0]) and box.endswith(AGENT[1]) else None
+    got = scrub.parts(inner) if inner is not None else None
+    if got is None:
+        raise ValueError("not one box of scrubbed HTML")
+    return got
+
+
+def title_split(box):
+    """(the box with the page's title, the box with the rest): the title is the first top-level h1 before any h2.
+    ("", box) when the page has none."""
+    ps = agent_parts(box)
+    t = next((k for k, p in enumerate(ps) if p.startswith(("<h1", "<h2"))), None)
+    if t is None or not ps[t].startswith("<h1"):
+        return "", box
+    return agent_box(ps[t]), agent_box("".join(ps[:t] + ps[t + 1:]))   # what stands before the title goes after it, never above the Lab's own things
+
+
 def render_md(rel):
+    import scrub   # the page's raw HTML (figures, SVG) stays; script, style and what reaches the Lab's own elements go
     src = open(in_pages(rel), encoding="utf-8").read()
     src = SNIP.sub(lambda m: open(in_pages(m.group(1)), encoding="utf-8").read().strip(), src)
     md = markdown.Markdown(extensions=["tables", "admonition", "md_in_html", "attr_list", "footnotes", "fenced_code", "toc"], extension_configs={"toc": {"permalink": False}})
-    body = portraits_in(with_math(src, md.convert))
-    toc = [(t["id"], t["name"]) for t in (md.toc_tokens[0]["children"] if md.toc_tokens else [])]
+    body = portraits_in(scrub.scrub(with_math(src, md.convert), base=rel))
     body, wid = words_fold(body)
-    return body, [t for t in toc if not wid or t[0] != wid], title_of(os.path.join(PAGES, rel))
+    # the ids scrub gave the headings, in order: each heading's own, or its name made unique (-1, -2); only headings
+    # scrub kept, so a contents link never reaches past the page
+    heads, k, got = re.findall(r'<h[1-6]\b[^>]*? id="([^"]*)"', body), 0, {}
+    flat = lambda ts: [x for t in ts for x in [t] + flat(t["children"])]  # noqa: E731
+    for t in flat(md.toc_tokens):
+        b = scrub._esc(scrub._frag(t["id"]) or "", True)
+        j = next((j for j in range(k, len(heads)) if b and re.fullmatch(r"(pg-)?" + re.escape(b) + r"(-\d+)?", heads[j])), None)
+        if j is not None:
+            got[id(t)], k = html.unescape(heads[j]), j + 1
+    toc = [(got[id(t)], t["name"]) for t in (md.toc_tokens[0]["children"] if md.toc_tokens else []) if id(t) in got]
+    return agent_box(body), [t for t in toc if t[0] != wid], title_of(os.path.join(PAGES, rel))
 
 
 # The list of words at the end of a page ("## Words used on this page", then "- **Term**: definition"): folded into a
 # details element, which app.js reads to show each definition where its term is first used in every section.
 WORDS = re.compile(r'<h([23])(?: id="([^"]*)")?>(Words used[^<]*)</h\1>\s*<ul>(.*?)</ul>', re.S)
+WORDS_HEAD = re.compile(r'<h([23])(?: id="([^"]*)")?>(Words used[^<]*)</h\1>\s*(?=<ul>)')
 
 
 def words_fold(body):
     """The page with its list of words folded, and the id its heading had (to leave it out of the contents)."""
     m = WORDS.search(body)
+    h = WORDS_HEAD.search(body)
+    if m and h:   # the list to its own end tag, nested lists counted (close_of): a fold of whole elements only
+        e = close_of(body, h.end(), "ul")
+        m = WORDS.fullmatch(body, h.start(), e)
     if not m or "<strong>" not in m.group(4):
         return body, None
     idattr = f' id="{m.group(2)}"' if m.group(2) else ""
@@ -967,7 +1018,7 @@ def shell(title, cur, body, toc=(), extra="", chat=None):
     if wp:   # on a content page: a thread with the Writer about this page
         body = (f'<div class="talk-w"><button type="button" class="talk-writer" data-writer-page="{E(wp)}" data-title="{E(title)}" title="Ask the Writer what this page says, or to reword a passage">'
                 f'{pic(reg[WRITER]["portrait"], 22, FACE18)}Talk with the Writer about this page</button></div>') + body
-    tocs = (f'<nav class="toc" aria-label="On this page"><div class="toc-h">On this page</div>' + "".join(f'<a href="#{i}">{html.escape(toc_name(n))}</a>' for i, n in toc) + "</nav>") if toc else ""
+    tocs = (f'<nav class="toc" aria-label="On this page"><div class="toc-h">On this page</div>' + "".join(f'<a href="#{E(i)}">{html.escape(toc_name(n))}</a>' for i, n in toc) + "</nav>") if toc else ""
     return f"""<!doctype html><html lang="en" data-theme="dark" data-colors="{E(project.config()["colors"])}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <script nonce="{n}">(() => {{ const m = /^#owner=([A-Za-z0-9_-]+)$/.exec(location.hash); if (!m) return; window.LAB_OWNER = m[1]; try {{ localStorage.setItem("lab-owner", m[1]); }} catch (e) {{}} history.replaceState(null, "", location.pathname + location.search); }})();</script>
 <title>{html.escape(title)}{" · " + html.escape(pname) if pname else ""} · Research Lab</title>
@@ -1049,9 +1100,10 @@ def experiment_rows():
 def dashboard():
     src = read_text(os.path.join(PAGES, "index.md"))
     sec = lambda name: (re.search(rf"## {name}\n(.*?)(?=\n## |\Z)", src, re.S) or [None, ""])[1]  # noqa: E731
-    stand = markdown.markdown(sec("Where things stand"), extensions=["tables"])
-    attn = markdown.markdown(sec("Needs your attention"), extensions=["tables"])
-    exps = "".join(f'<li><div><a href="{u}">{html.escape(t)}</a><p>{html.escape(o)}</p></div><span>{eu_date(d)}</span></li>' for d, u, t, o in experiment_rows()[:8])
+    import scrub
+    stand = agent_box(scrub.scrub(markdown.markdown(sec("Where things stand"), extensions=["tables"])))
+    attn = agent_box(scrub.scrub(markdown.markdown(sec("Needs your attention"), extensions=["tables"])))
+    exps = "".join(f'<li><div><a href="{E(u)}">{html.escape(t)}</a><p>{html.escape(o)}</p></div><span>{eu_date(d)}</span></li>' for d, u, t, o in experiment_rows()[:8])
     problems = "".join(f"<li>{html.escape(p)}</li>" for p in project.config()["problems"])
     pl, pp, pc = lines.pending()   # a quiet item: what the Archmage proposed about lines of inquiry
     links = lambda xs: ", ".join(f'<a href="/line/{E(x["id"])}">{E(x["title"])}</a>' for x in xs)  # noqa: E731
@@ -4953,7 +5005,7 @@ def exp_header(name):
 
 
 XT_PROV = re.compile(r'<p>\s*<(strong|em)>\s*(Prepared|Ran|Run|Moved|Written|Declared|Launched)\b.*?</p>\s*', re.S)
-XT_NOT_LAUNCHED = re.compile(r"\s*(?<=[>.]|\s)[^.<>]*\bnot (?:yet )?launched\b[^.<>]*\.?", re.I)   # "Declared ready, not launched."
+XT_NOT_LAUNCHED = re.compile(r"\s*(?<=[>.]|\s)[^.<>\"]*\bnot (?:yet )?launched\b[^.<>\"]*\.?", re.I)   # "Declared ready, not launched."
 XT_WORDS = re.compile(r'(?:<h3[^>]*>\s*Words used on this page\.?\s*</h3>|<p>\s*Words used on this page\.?\s*</p>)\s*(?=<ul>)')
 
 
@@ -4976,6 +5028,9 @@ def xt_question(body):
     nxt = body.find("<h2", m.end())
     nxt = len(body) if nxt < 0 else nxt
     sec = body[m.start():nxt]
+    import scrub
+    if not scrub.balanced(sec):   # a heading inside another element: the section would not be whole elements
+        return body
     w = XT_WORDS.search(sec)
     if w:
         end = close_of(sec, w.end(), "ul")
@@ -4993,44 +5048,54 @@ def xt_question(body):
 def exp_page(rel, body, out=None):
     """The rendered page of an experiment with its header placed under the title, the Question as its opening and the
     run record at its end (or in its Record section). out, if given, receives an entry for the list "On this page"."""
+    got = exp_parts(rel, body, out)
+    return "".join(got) if got else body
+
+
+def exp_parts(rel, body, out=None):
+    """The page of an experiment in its parts: (the line above the title, the title, the header, the rest), or None for
+    another page. body is one box of render_md; the header goes between boxes, at a top-level piece of the page
+    (agent_parts), never where a search of the page's text would put it."""
     name = experiment.name_of(rel.replace(os.sep, "/"))
     if not name:
-        return body
+        return None
     head, rec = exp_header(name)
-    top, h2, rest = body.partition("<h2")
+    ps = agent_parts(body)
+    t = next((k for k, p in enumerate(ps) if p.startswith(("<h1", "<h2"))), None)
+    pre, title, ps = (ps[:t], ps[t:t + 1], ps[t + 1:]) if t is not None and ps[t].startswith("<h1") else ([], [], ps)   # what stands before the title goes under the header
+    k = next((k for k, p in enumerate(ps) if p.startswith("<h2")), len(ps))
+    top, rest = "".join(ps[:k]), "".join(ps[k:])
     top = LINE_ROW.sub("", top)   # the Line: and Also: rows are shown in the header, as links
     prov = ""
-    after = top.split("</h1>", 1)
-    if len(after) == 2:
-        m = XT_PROV.match(after[1].lstrip())
-        if m:
-            prov = '<p class="xt-prov">' + m.group(0).strip()[3:]
-            after[1] = after[1].lstrip()[m.end():]
-            st = experiment.status(name)
-            if st["launch"] and not st["pending"]:   # the records say it ran: a "not launched" of the page text is out of date
-                prov = XT_NOT_LAUNCHED.sub("", prov)
-                if not re.sub(r"<[^>]+>|\s", "", prov):
-                    prov = ""
-            top = after[0] + "</h1>" + after[1]
+    m = XT_PROV.match(top.lstrip()) if title else None
+    if m:
+        prov = '<p class="xt-prov">' + m.group(0).strip()[3:]
+        top = top.lstrip()[m.end():]
+        st = experiment.status(name)
+        if st["launch"] and not st["pending"]:   # the records say it ran: a "not launched" of the page text is out of date
+            prov = XT_NOT_LAUNCHED.sub("", prov)
+        import scrub
+        prov = scrub.scrub(prov)   # written again after the edit, so that no cut of the agent's markup leaves the box open
+        prov = agent_box(prov) if re.sub(r"<[^>]+>|\s", "", prov) else ""
     head = head.replace("<!--xt-prov-->", prov)
     fl = findings_web.exp_line(name)   # the findings that rest on this experiment, derived from their pages
     if fl and head.rstrip().endswith("</section>"):
         k = head.rstrip().rfind("</section>")
         head = head[:k] + fl + head[k:]
-    body = xt_question(top + h2 + rest)
-    body = body.replace("</h1>", "</h1>" + head, 1) if "</h1>" in body else head + body
-    path = xt_path(name)
-    body = re.sub(r"<h1\b", lambda m: path + m.group(0), body, count=1) if "<h1" in body else path + body
+    rest = xt_question(top + rest)
     if rec:
         box = f'<details class="exp-run xt-rr" id="run-record"><summary>Run record <span class="muted">· start command, launch and end, commit</span></summary>{rec}</details>'
-        m = re.search(r'<h2 id="record">[^<]*</h2>', body)
-        if m:
-            body = body[:m.end()] + box + body[m.end():]
+        ps = agent_parts(agent_box(rest))
+        r = next((k for k, p in enumerate(ps) if re.fullmatch(r'<h2 id="record">[^<]*</h2>', p)), None)
+        if r is not None:
+            rest = agent_box("".join(ps[:r + 1])) + box + agent_box("".join(ps[r + 1:]))
         else:
-            body += box
+            rest = agent_box(rest) + box
             if out is not None:
                 out.setdefault("toc", []).append(("run-record", "Run record"))
-    return body
+    else:
+        rest = agent_box(rest)
+    return xt_path(name), agent_box("".join(title)) if title else "", head, (agent_box("".join(pre)) if pre else "") + rest
 
 
 # ------------------------------------------------------------------ the short page: what the owner reads first, with the full record folded under it
@@ -5058,29 +5123,26 @@ def short_of(rel):
 def exp_combined(rel, srel):
     """The page at an experiment's address when it has a short page: (title, body, list "On this page"), or None
     when the full record has no header to put on top."""
+    import scrub
     fbody, _, ftitle = render_md(rel)
-    full = page_extras(rel, fbody, {})   # the full record exactly as it is shown without a short page
-    i = full.find('<section class="exp-head xt"')
-    if i < 0:
+    got = exp_parts(rel, fbody, {})   # the full record in its parts, as exp_page puts them together without a short page
+    if not got or not got[2]:
         return None
-    j = close_of(full, i, "section")
-    fh1, head, record = full[:i], full[i:j], full[j:]
-    pm = XT_PATH.search(fh1)
-    path, fh1 = (pm.group(0), fh1[:pm.start()] + fh1[pm.end():]) if pm else ("", fh1)   # the line above the title goes above the short page's title
+    path, fh1, head, record = (audit_links(rel, x) for x in got)   # the line above the title goes above the short page's title
     sbody, stoc, stitle = render_md(srel)
     sbody = audit_links(srel, sbody)
-    m = re.match(r"\s*<h1[^>]*>.*?</h1>", sbody, re.S)
-    sh1, sbody = (m.group(0), sbody[m.end():]) if m else (f"<h1>{E(ftitle)}</h1>", sbody)
+    sh1, sbody = title_split(sbody)
+    sh1 = sh1 or f"<h1>{E(ftitle)}</h1>"
     top, h2, rest = sbody.partition("<h2")
     sbody = LINE_ROW.sub("", top) + h2 + rest   # a Line: row is shown in the header already
     # its links to the full record stay on this page: they open the fold (assets/app.js opens a fold that holds the target)
-    sbody = re.sub(r'href="(?:\./)?index\.md(#[^"]*)?"', lambda x: f'href="{x.group(1) or "#" + FULL_ID}"', sbody)
+    sbody = re.sub(r'href="(?:\./|/%s/)?index\.md(#[^"]*)?"' % re.escape(os.path.dirname(srel).replace(os.sep, "/")), lambda x: f'href="{x.group(1) or "#" + FULL_ID}"', sbody)
     # an id the full record uses too (the list of words, a "Corrections") is renamed on the short page; the record keeps its own
     taken = set(re.findall(r'\bid="([^"]+)"', record)) | {FULL_ID}
     dup = {k for k in re.findall(r'\bid="([^"]+)"', sbody) if k in taken}
     if dup:
-        sbody = re.sub(r'\b(id|href)="(#?)([^"]+)"', lambda x: f'{x.group(1)}="{x.group(2)}s-{x.group(3)}"' if x.group(3) in dup and (x.group(1) == "id" or x.group(2)) else x.group(0), sbody)
-        stoc = [("s-" + k if k in dup else k, n) for k, n in stoc]
+        sbody = re.sub(r'\b(id|href)="(#?)([^"]+)"', lambda x: f'{x.group(1)}="{x.group(2)}{scrub.safe_id("s-" + x.group(3))}"' if x.group(3) in dup and (x.group(1) == "id" or x.group(2)) else x.group(0), sbody)
+        stoc = [(scrub.safe_id("s-" + k) if k in dup else k, n) for k, n in stoc]
     rt, st = (re.sub(r"<[^>]+>", "", x).strip() for x in (fh1, sh1))
     es = experiment.status(experiment.name_of(rel.replace(os.sep, "/")))
     plan = not es["older"] and (not es["launch"] or es["pending"])   # not launched yet, or declared ready for a new launch
@@ -5094,12 +5156,12 @@ def exp_combined(rel, srel):
         intro, controls = box[len('<div class="exp-ask">'):c], box[c:-len("</div>")]
         h = re.match(r"\s*<h3>.*?</h3>", intro, re.S)
         title, shown = (h.group(0), intro[h.end():]) if h else ("<h3>Needs your approval</h3>", intro)
-        shown = re.sub(r'<h4>Bars</h4>.*?(?=<h4>Start command</h4>|\Z)', "", shown, flags=re.S)   # the bars and setup are in the fold, shown once
-        cmd = shown.find("<h4>Start command</h4>")
+        shown = re.sub(r'<h4>Bars</h4>.*?(?=<h4>Start command</h4><pre class="exp-cmd">|\Z)', "", shown, flags=re.S)   # the bars and setup are in the fold, shown once
+        cmd = shown.find('<h4>Start command</h4><pre class="exp-cmd">')   # the Lab's own (the Bars' Markdown can write a heading "Start command", never this pre)
         before, after = (shown[:cmd], shown[cmd:]) if cmd >= 0 else (shown, "")
         fold = (f'<div class="exp-ask xs-ask" id="approve-box">{title}<p class="xs-ask-lead">You approve the exact bars below and the cost; the text above is a summary of them. The Setup is in the same fold, for reading: the Judge has checked it.</p>'
                 + before + fold + after + controls + "</div>")
-        k = head.find('<span class="xt-badge need">')
+        k = head.find('<span class="xt-badge need">', max(0, head.find('<div class="xt-row">')))   # the Lab's pill, after the agent's provenance line
         if k >= 0:   # the pill "Waiting for your approval" leads to the box
             e = close_of(head, k, "span")
             head = head[:k] + '<a class="xt-badge need" href="#approve-box">' + head[k + len('<span class="xt-badge need">'):e - len("</span>")] + "</a>" + head[e:]
@@ -5328,8 +5390,8 @@ def findings_lead(rel):
         m = re.search(r"\n## [^\n]*\n(.*?)(?=\n## |\Z)", text, re.S)
         head = m.group(1) if m else ""
     paras = [p for p in re.split(r"\n\s*\n", head.strip()) if p.strip()][:3]
-    html_ = with_math("\n\n".join(paras), lambda t: markdown.markdown(t, extensions=["tables"]))
-    return re.sub(r'href="(?![a-z]+:|/|#)([^"]+)"', lambda m: f'href="/{os.path.normpath(os.path.join(os.path.dirname(rel), m.group(1))).replace(os.sep, "/")}"', html_)
+    import scrub
+    return agent_box(scrub.scrub(with_math("\n\n".join(paras), lambda t: markdown.markdown(t, extensions=["tables"])), base=rel))
 
 
 def open_items_for(names, lid=None):
@@ -5502,11 +5564,11 @@ def library_front(body):
                      + (f'<a class="lib-open" href="{E(n["link"])}" target="_blank" rel="noopener">Open the paper <span aria-hidden="true">↗</span></a>' if n["link"] else "")
                      + f'{talk}</div></article>')
     # the hand-written index: its title goes, its first paragraph stays as the lead, the rest under a fold
-    rest = re.sub(r"^\s*<h1[^>]*>.*?</h1>\s*", "", body, flags=re.S)
+    rest = re.sub("^" + re.escape(AGENT[0]) + r"\s*<h1[^>]*>.*?</h1>\s*", AGENT[0], body, flags=re.S)
     lead = ""
-    m = re.match(r"\s*(<p>.*?</p>)", rest, re.S)
+    m = re.match(re.escape(AGENT[0]) + r"\s*(<p>.*?</p>)", rest, re.S)
     if m:
-        lead, rest = m.group(1).replace("<p>", '<p class="lead">', 1), rest[m.end():]
+        lead, rest = agent_box(m.group(1).replace("<p>", '<p class="lead">', 1)), AGENT[0] + rest[m.end():]
     return (f'<h1>Library</h1>{lead}<div class="lib-bar"><input type="search" id="lib-q" placeholder="Filter by title or author" autocomplete="off" aria-label="Filter the papers by title or author">'
             f'<span class="muted small" id="lib-n">{len(notes)} paper{"s" if len(notes) != 1 else ""}</span></div>'
             f'<div class="lib-grid">{"".join(cards)}</div><p class="muted small" id="lib-none" hidden>No paper matches.</p>'
@@ -5685,9 +5747,9 @@ def inv_answer(name, X):
 def inv_md(text, rel):
     """A section of an investigation page as HTML, with its relative links made absolute. Figures are included as on
     an experiment page: a line `--8<-- "<path under pages>"` inside a <figure class="nb-fig">."""
+    import scrub
     src = SNIP.sub(lambda m: open(in_pages(m.group(1)), encoding="utf-8").read().strip(), text or "")
-    h = with_math(src, lambda t: markdown.markdown(t, extensions=["tables", "md_in_html", "attr_list"]))
-    return re.sub(r'href="(?![a-z]+:|/|#)([^"]+)"', lambda m: f'href="/{os.path.normpath(os.path.join(os.path.dirname(rel), m.group(1))).replace(os.sep, "/")}"', h)
+    return agent_box(scrub.scrub(with_math(src, lambda t: markdown.markdown(t, extensions=["tables", "md_in_html", "attr_list"])), base=rel))
 
 
 def inv_map_html(m, X):
@@ -5894,7 +5956,8 @@ def plan_load():
 def inv_link_md(text, rel):
     """Markdown of one field with links (an "Open:" field) as inline HTML, its relative links made absolute."""
     h = inv_md(text, rel).strip()
-    return re.sub(r"^<p>(.*)</p>$", r"\1", h, flags=re.S)
+    import scrub   # one paragraph only: its content alone is whole elements
+    return re.sub("^" + re.escape(AGENT[0]) + r"<p>(.*)</p>" + AGENT[1] + "$", lambda m: agent_box(m.group(1)) if scrub.balanced(m.group(1)) else m.group(0), h, flags=re.S)
 
 
 def inv_item_touches(it, names, lid):
@@ -6220,7 +6283,7 @@ def inv_page(x, inv, names, X, d, meta_h, asks, record):
              f'<p class="muted small">This page is written by hand in <code>{E(LABREL)}/pages/{E(rel)}</code>' + (f", last revised {E(eu_date(inv['revised']))}" if inv["revised"] else "") + ".</p></div></details>")
     wd = sec("words used")
     if wd:
-        w_h, _ = words_fold(f'<h2>Words used on this page</h2>{inv_md(wd, rel)}')
+        w_h, _ = words_fold(inv_md("## Words used on this page\n\n" + wd, rel))
         o.append(w_h)
     o.append("</div></article>")
     toc = [("short-status", "Short status")] + story + [("narrowing-down", "Narrowing down")] + end_toc + [("all-experiments", "All experiments and flags")]
@@ -8862,9 +8925,10 @@ def check():
         except Exception as e:  # noqa: BLE001
             print(f"FAIL {rel}: {e!r}"); bad += 1; continue
         for href in re.findall(r'href="([^"#]+)(?:#[^"]*)?"', body):
-            if re.match(r"[a-z]+:", href) or href.startswith("/"):
+            top = href.split("/")[1] if href.startswith("/") else None   # render_md made a relative link absolute: a file of pages is still checked
+            if re.match(r"[a-z]+:", href) or top is not None and not os.path.exists(os.path.join(PAGES, top)):
                 continue
-            if not link_ok(rel, href):
+            if not link_ok("" if top is not None else rel, href.lstrip("/")):
                 print(f"BROKEN LINK in {rel}: {href}"); bad += 1
         for src in re.findall(r'<img\b[^>]*?\bsrc="([^"#?]+)"', body):
             if not re.match(r"[a-z]+:", src) and not src.startswith("/") and not link_ok(rel, src):

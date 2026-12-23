@@ -60,6 +60,9 @@ button { font: 500 .82rem var(--body); padding: .4rem .75rem; border: 1px solid 
 h1 { font: 600 2rem/1.15 var(--display); letter-spacing: -.01em; text-wrap: balance; margin: 0 0 1rem; }
 h2 { font: 600 1.3rem/1.25 var(--display); text-wrap: balance; margin: 2.2rem 0 .7rem; } h3 { font: 600 1.05rem/1.3 var(--display); margin: 1.6rem 0 .5rem; }
 .prose > * { max-width: 46rem; } .prose > .nb-row, .prose > figure, .prose > table, .prose > .nb-legend { max-width: none; }
+.prose[data-agent] { display: flow-root; max-width: none; transform: translate(0); overflow: clip; isolation: isolate; }   /* what an agent wrote (server.py, agent_box): its own block (a margin or float in it cannot move the box or what is around it); nothing in it is placed or painted outside it, a position:fixed included, so it cannot lie over the Lab's own controls */
+.prose[data-agent] img, .prose[data-agent] svg:not(svg svg) { max-width: 100%; height: auto; } .prose[data-agent] > :is(img, svg:not(svg svg)) { max-width: min(100%, 46rem); }   /* a picture or drawing wider than the column is made smaller, in its ratio, not cut by the box */
+.prose[data-agent] > h1 { max-height: 40vh; overflow: clip; }   /* the title stands above the Lab's own header and buttons: however tall its content, it cannot push them out of sight */
 .prose p, .prose ul, .prose ol { margin: 0 0 .9rem; } .prose li { margin: .2rem 0; } .prose > h1 + p { font-size: 1.07rem; color: var(--fg2); }
 code { font: .86em var(--mono); background: var(--panel); padding: .1em .35em; border-radius: 4px; } pre { background: var(--panel); padding: .9rem 1rem; border-radius: 8px; overflow-x: auto; } pre code { background: none; padding: 0; }
 table { border-collapse: collapse; font-size: .9rem; font-variant-numeric: tabular-nums; margin: .4rem 0 1.2rem; display: block; overflow-x: auto; max-width: 100%; }
@@ -719,6 +722,7 @@ details.exp-run > *:not(summary) { margin-left: .8rem !important; margin-right: 
 .inv-belief .m { display: inline-block; vertical-align: -1px; color: var(--gold); }
 .xt-tag { font-size: .68rem; border: 1px solid var(--rule); border-radius: 4px; padding: 0 .3rem; color: var(--fg3); white-space: nowrap; } .xt-tag.warn { color: var(--warn); border-color: var(--warn); }
 .prose .xt-prov { margin: -.55rem 0 0; max-width: 46rem; font-size: .82rem; line-height: 1.5; color: var(--fg3); }
+.prose[data-agent]:has(> .xt-prov) { margin-top: -.55rem; } .prose[data-agent] > .xt-prov { margin-top: 0; }   /* the line in its own box: the box moves up, so that it does not cut the line */
 .xt-prov strong, .xt-prov em { font-weight: 400; font-style: normal; }
 /* the badge: one color per stage */
 .xt-row { display: flex; flex-wrap: wrap; align-items: center; gap: .8rem 1.8rem; }
@@ -978,6 +982,7 @@ button.sr-t.failed { color: var(--fg); }
 #term-pop { position: fixed; z-index: 40; left: 0; top: 0; box-sizing: border-box; background: var(--pop-bg); color: var(--pop-fg); border: 1px solid var(--pop-edge);
   border-radius: 8px; padding: .5rem .75rem; font: .86rem/1.45 var(--body); box-shadow: 0 6px 18px var(--shadow2); overflow-wrap: break-word; }
 #term-pop[hidden] { display: none; } #term-pop b { font-weight: 600; }
+#term-pop { contain: layout paint; max-height: 40vh; overflow-y: auto; }   /* it shows a definition from a page's list (app.js): what an agent wrote stays inside the pop-up, as inside its box */
 details.words { margin-top: 2rem; border-top: 1px solid var(--rule); padding-top: .6rem; } details.words ul { margin: .5rem 0 0; font-size: .92rem; }
 /* an experiment with a short page (server.py, exp_combined): the short page as the body, the full record in one fold under it */
 .prose.xs > .xs-short, .prose.xs > .xs-full { max-width: none; }
@@ -1017,7 +1022,7 @@ details.xs-full[open] { border-bottom: 0; } details.xs-full[open] > summary { bo
 /* waiting for approval with a short page: the box under the short text, the exact text folded in it, the controls under the fold */
 .exp-ask.xs-ask { margin: 2.2rem 0 0; max-width: 46rem; } .xs-ask .xs-ask-lead { font-size: .95rem; color: var(--fg); }
 .xs-ask details.xs-full { margin: .7rem 0 .6rem; border-top: 1px solid var(--rule); } .xs-ask .xs-body { font-size: 1.11rem; }
-.xs-ask .xs-body > *, .xs-ask .xs-body > .exp-q { max-width: none; }
+.xs-ask .xs-body > *, .xs-ask .xs-body > .prose[data-agent] > * { max-width: none; }
 a.xt-badge.need { text-decoration: none; cursor: pointer; } a.xt-badge.need:hover { filter: brightness(1.12); }
 /* the page of an investigation written by hand (server.py, inv_page): its name over the main question, the conclusion, the map
    of narrowing down (a row per round, chips that open their experiments, lanes at the end), the Lab's record folded */
@@ -1060,7 +1065,7 @@ a.xt-badge.need { text-decoration: none; cursor: pointer; } a.xt-badge.need:hove
 .inv-pan .inv-pan-h { margin: 0 0 .4rem; font-size: .88rem; } .inv-pan ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: .55rem; }
 .inv-pan li { display: flex; gap: .5rem; align-items: flex-start; margin: 0; } .inv-pan li > .m { flex: none; margin-top: .25rem; } .inv-pan li > div { min-width: 0; }
 .inv-pan li a { font-weight: 600; } .inv-pan li p { margin: .1rem 0 0; color: var(--fg2); font-size: .86rem; line-height: 1.45; }
-.prose.inv details.inv-all { margin-top: 2.4rem; } .inv-all .xs-body > * { max-width: none; }
+.prose.inv details.inv-all { margin-top: 2.4rem; } .inv-all .xs-body > *, .inv-all .xs-body > .prose[data-agent] > * { max-width: none; }
 /* the end of an investigation page (server.py, inv_check_html, inv_waiting, inv_options_html): a checklist, what waits for the owner, the ways forward as cards */
 .inv-check-n { font: 600 .74rem/1.4 var(--body); letter-spacing: .09em; text-transform: uppercase; color: var(--fg3); margin: 0 0 .45rem; }
 .inv-check { list-style: none; margin: 0 0 .7rem; padding: 0; display: flex; flex-direction: column; gap: .45rem; }

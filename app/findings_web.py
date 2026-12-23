@@ -403,7 +403,8 @@ def figure_width(path, svg):
 
 
 def figure_html(fig):
-    """A figure of an experiment, by reference: an SVG is put into the page (so it follows the colors), a picture is linked."""
+    """A figure of an experiment, by reference: an SVG is put into the page (so it follows the colors), a picture is linked.
+    An agent drew it: it goes through scrub.py, in the box of server.agent_box."""
     path, cap = fig
     sv = S()
     try:
@@ -413,11 +414,12 @@ def figure_html(fig):
     if not os.path.isfile(full):
         return ""
     if path.lower().endswith(".svg"):
-        inner = re.sub(r"<\?xml[^>]*\?>\s*", "", sv.read_text(full)).strip()
+        import scrub
+        inner = scrub.scrub(re.sub(r"<\?xml[^>]*\?>\s*", "", sv.read_text(full)).strip())
         w = figure_width(path, inner)
     else:
         inner, w = f'<img src="/{E(path)}" alt="">', figure_width(path, "")
-    return f'<figure class="nb-fig fd-fig" style="max-width:{w}px">{inner}' + (f"<figcaption>{sv.md_inline(cap)}</figcaption>" if cap else "") + "</figure>"
+    return sv.agent_box(f'<figure class="nb-fig fd-fig" style="max-width:{w}px">{inner}' + (f"<figcaption>{sv.md_inline(cap)}</figcaption>" if cap else "") + "</figure>")
 
 
 def md(text, rel):
