@@ -4095,7 +4095,7 @@ def rules_loop():
 
 
 # ------------------------------------------------------------------ experiments: the Lab starts a stored command, and passes on a "return"
-EXP_LOCK = threading.Lock()
+EXP_LOCK = threading.RLock()
 EXP_PROCS = {}   # folder name: the start command this server started and still follows
 RULE_RETURN = "a reviewer returned a run"
 
@@ -4107,33 +4107,49 @@ def news_add(where, text):
         castlib.write_atomic(NEWS_FILE, json.dumps((news_today() + [dict(name="News", kind="news", who="herald", where=where, status="done", started=now, ended=now, say=text)])[-40:], indent=1))
 
 
-def lab_launch(name):
+def lab_launch(name, click=None):
     """Start the command stored for this experiment if nothing is missing for a launch. The command is the one that
     `experiment.py ready` (or `relaunch`) stored in state/experiments.json, run exactly as stored, from the top of the
     project: one word through `bash -c`, several words as they are. Nothing of a web request reaches this function
-    but the folder name. Returns True when it started the command."""
+    but the folder name and, from the owner's click, `click`: (the mark of the command the page showed, the mark of
+    the whole forced request the click released or None); the command then starts only if it is still the one shown.
+    Returns True when it started the command."""
     with EXP_LOCK:
         st = experiment.status(name)
         argv = (st["ready"] or {}).get("argv")
-        if not st["exists"] or not st["pending"] or not argv or not all(isinstance(x, str) for x in argv) or name in EXP_PROCS:
+        if not st["exists"] or not st["pending"] or not isinstance(argv, list) or not argv or not all(isinstance(x, str) for x in argv) or name in EXP_PROCS:
+            return False
+        if click and experiment.cost_mark(argv) != click[0]:   # an agent changed the command after the owner's page showed it
             return False
         rec = experiment.load().get(name) or {}
-        miss, force = experiment.missing(st)[0], (st["ready"] or {}).get("force") or None   # force: `experiment.py launch --force "<reason>"` asked for the stored command
-        if (miss and not force) or (rec.get("launch") and not rec.get("ended")):
+        miss, force = experiment.missing(st)[0], (st["ready"] or {}).get("force")   # force: `experiment.py launch --force "<reason>"` asked for the stored command
+        asked = str(force.get("reason") or "") if isinstance(force, dict) else ""
+        # released only by the owner's click on this very request (owner.force_allow), passed here and kept nowhere, so no file an agent writes stands in for it
+        released = bool(click and isinstance(force, dict) and click[1] is not None and experiment.cost_mark([argv, force]) == click[1])
+        if (miss and not released) or (rec.get("launch") and not rec.get("ended")):
             return False
         os.makedirs(experiment.state_dir(name), exist_ok=True)
         log = open(experiment.run_log(name), "ab")
-        log.write(f"# {time.strftime('%Y-%m-%d %H:%M:%S')} the Lab starts{' (launched without approval: ' + force['reason'] + ')' if force and miss else ''}: {st['command']}\n".encode()); log.flush()
-        if force:
-            experiment.launch_record(name, st, where=force.get("where"), job=force.get("job"), minutes=force.get("minutes"), force=force["reason"], miss=miss, by="lab")
+        log.write(f"# {time.strftime('%Y-%m-%d %H:%M:%S')} the Lab starts{' (launched without approval: ' + asked + ')' if released and miss else ''}: {st['command']}\n".encode()); log.flush()
+        if released:
+            done = experiment.launch_record(name, st, where=force.get("where"), job=force.get("job"), minutes=force.get("minutes"), force=asked, miss=miss, by="lab")
         else:
-            experiment.launch_record(name, st, by="lab")
+            done = experiment.launch_record(name, st, by="lab")
+        if done is False:   # another command was stored while the record was made: neither is started, the new one stays queued
+            log.write(b"# not started: the start command changed meanwhile\n"); log.close()
+            return False
         env = {k: v for k, v in child_env().items() if k not in ("LAB_SENT_BY", "LAB_BECAUSE", "LAB_TURN", "LAB_SUMMON", "LAB_RULE_RUN")}
         env["LAB_EXPERIMENT"] = name   # a program the Lab started: it cannot approve (see approve_refusal)
         try:
             proc = subprocess.Popen(argv if len(argv) > 1 else ["bash", "-c", argv[0]], cwd=ROOT, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
         except OSError as e:
             log.write(f"# the command could not be started: {e!r}\n".encode()); log.close()
+
+            def failed(d):   # it never ran: ended at once and failed, whatever --until-exit says, with nothing to score
+                d[name]["ended"] = time.time()
+                d[name]["stopped"] = "the start command could not be started"
+                d[name]["launch"]["scoring_queued"] = d[name]["ended"]
+            experiment.change(failed)
             exp_exited(name, 127)
             return False
         finally:
@@ -4143,7 +4159,13 @@ def lab_launch(name):
 
         def pid(d):
             d[name]["launch"]["pid"] = proc.pid
-        experiment.change(pid)
+            if asked:   # a forced launch had been asked for, even when the ruling and the approval came first
+                d[name]["launch"]["force_asked"] = asked
+            return d[name]["launch"].get("minutes")
+        minutes = experiment.change(pid)
+        # the reviewers of a running experiment, only now that it runs
+        rules.put("speed", experiment.RULE_RUNNING, st["page"], experiment.ask("speed", name))
+        rules.put("resources", experiment.RULE_RUNNING, st["page"], experiment.ask("resources", name), delay=max(180, (minutes or 0) * 6))
     threading.Thread(target=lambda: exp_exited(name, proc.wait()), daemon=True).start()
     return True
 
@@ -4666,7 +4688,7 @@ def flag_post(handler, fid, act, q):
     err = owner_refusal(handler)
     if err:
         return dict(error=err)
-    got = APPROVE_TOKENS.pop(q.get("token"), None) if isinstance(q.get("token"), str) and q.get("token") else None
+    got = token_take(q.get("token"))
     if not got or got[0] != "flag:" + fid or time.time() - got[1] > 86400:
         return dict(error="Refused: the request does not carry the token of the page as it was shown in a browser. Load the page again and press the button.")
     f = cards.flag(fid)
@@ -4937,19 +4959,28 @@ def exp_header(name):
         else:
             ls = st["last_seen"]
             lead = (f'It repeats <a href="/experiments/{E(ls["of"])}/index.md">{E(ls["of"])}</a>, which you approved on {E(experiment.day(ls["t"]))}, with these changes'
-                    if ls["of"] != name else f"The bars or the cost changed since you approved them on {E(experiment.day(ls['t']))}")
+                    if ls["of"] != name else f"The bars{', the cost or the start command' if st['cmd_changed'] else ' or the cost'} changed since you approved them on {E(experiment.day(ls['t']))}")
             shown = f'<p>{lead}. Old value, then new value:</p><ul class="exp-diff">' + "".join(f"<li>{E(x)}</li>" for x in st["differs"]) + "</ul>" + cost_h
         if pending and st["command"]:
-            shown += (f'<h4>Start command</h4><pre class="exp-cmd">{E(st["command"])}</pre><p class="small">Pressing the button lets the Lab run this command, exactly as written, from the top of the project. '
+            shown += (f'<h4>Start command{" (through bash -c)" if len(rd["argv"]) == 1 else ""}</h4><pre class="exp-cmd">{E(st["command"])}</pre><p class="small">Pressing the button lets the Lab run this command, exactly as written, from the top of the project. '
                       "The Judge has ruled “may launch”, so it starts at once unless an open flag holds it.</p>")
+        cmd = experiment.cost_mark(rd["argv"]) if pending and st["command"] else ""   # the exact stored command shown above: the click starts only that one
         ask = (f'<div class="exp-ask"><h3>Needs your approval</h3>{shown}<div class="cform-f"><button type="button" id="exp-approve" data-name="{E(name)}" data-bars="{E(st["marks"]["bars_hash"] or "")}" '
-               f'data-cost="{E(st["marks"]["cost_hash"] or "")}" data-token="{E(approve_token(name))}">{"I approve the bars and the cost: start it" if pending and st["command"] else "I approve the bars and the cost: it may launch"}</button><span class="form-msg muted small"></span></div>'
+               f'data-cost="{E(st["marks"]["cost_hash"] or "")}" data-cmd="{E(cmd)}" data-token="{E(approve_token(name + (":" + cmd if cmd else "")))}">{"I approve the bars and the cost: start it" if pending and st["command"] else "I approve the bars and the cost: it may launch"}</button><span class="form-msg muted small"></span></div>'
                '<p class="muted small">You approve the bars and the cost, once. A change to a bar, a higher cost or another machine or partition cancels it, and the page then shows what changed; a cost that only goes down (fewer cores, less memory, a shorter time limit) keeps it. '
                'Other corrections of the Setup need a new ruling of the Judge, not a new approval.</p></div>')
     elif st["needs_approval"] and st["differs"] and st["last_seen"] and st["last_seen"]["of"] == name and pending:
         ls = st["last_seen"]
         ask = (f'<div class="exp-judge block"><h3>Your approval of {E(experiment.day(ls["t"]))} was cancelled</h3><p>A bar or the cost changed since. Old value, then new value:</p>'
                '<ul class="exp-diff">' + "".join(f"<li>{E(x)}</li>" for x in st["differs"]) + "</ul><p class=\"muted small\">You are asked again once the Judge has ruled “may launch” on the new text.</p></div>")
+    if pending and st["command"] and isinstance(rd.get("force"), dict) and not (st["launch"] and not st["ended"]):   # `experiment.py launch --force` by an agent: nothing starts until the owner presses this
+        fo = rd["force"]
+        cmd = experiment.cost_mark([rd["argv"], fo])   # this exact command with this request's reason, machine, minutes, job and time
+        tok = approve_token(f"force:{name}:{cmd}")   # none of them may change between the page and the click
+        ask += (f'<div class="exp-judge block"><h3>A launch without your approval waits for you</h3><p>Reason given: {E(str(fo.get("reason") or ""))}</p>'
+                + "".join(f"<p>Missing: {E(m)}</p>" for m in experiment.missing(st)[0]) + f'<pre class="exp-cmd">{E(st["command"])}</pre>'
+                f'<div class="cform-f"><button type="button" id="exp-force" data-name="{E(name)}" data-cmd="{E(cmd)}" data-token="{E(tok)}">Start it without approval</button>'
+                '<span class="form-msg muted small"></span></div></div>')
     # ---- the Judge before a launch: his blocking points, and his notes to fix, which do not block
     judge_h = ""
     if pending and j and st["judge_here"] and j["ruling"] == "not yet":
@@ -6230,7 +6261,7 @@ def plan_post(handler, lid, q):
     if err:
         return dict(error=err)
     key = str(q.get("key") or "")
-    got = APPROVE_TOKENS.pop(q.get("token"), None) if isinstance(q.get("token"), str) and q.get("token") else None
+    got = token_take(q.get("token"))
     if not got or got[0] != f"plan:{lid}:{key}" or time.time() - got[1] > 86400:
         return dict(error="Refused: the request does not carry the token of the page as it was shown in a browser. Load the page again and press the button.")
     x = next((y for y in lines.load()["lines"] if y["id"] == lid), None)
@@ -6661,7 +6692,7 @@ def line_post(handler, lid, act, q):
         err = owner_refusal(handler)
         if err:
             return dict(error=err)
-        got = APPROVE_TOKENS.pop(q.get("token"), None) if isinstance(q.get("token"), str) and q.get("token") else None
+        got = token_take(q.get("token"))
         if not got or got[0] != f"line:{lid}:{act}" or time.time() - got[1] > 86400:
             return dict(error="Refused: the request does not carry the token of the page as it was shown in a browser. Load the page again and press the button.")
     if page and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", page):
@@ -8467,7 +8498,10 @@ def proposals_for(names):
 # (1) to (3): the terminal session of Claude Code is not bound by these rules yet. The override with a stated reason
 # (`experiment.py launch --force "<reason>"`) is the only other route, and it shows on the page in amber.
 REQ = threading.local()
-APPROVE_TOKENS = {}   # token: (experiment folder, time given)
+APPROVE_TOKENS = {}   # token: (experiment folder, time given); only through token_add and token_take
+TOKENS_LOCK = threading.Lock()   # requests run in threads of their own
+TOKENS_PER_KEY = 3   # two tabs of one page both still work
+CMD_CHANGED = "The start command of this page (or the forced launch asked for) changed since the page was shown. Load the page again, read the command and press the button."
 AGENT_MARKS = (b"LAB_SENT_BY=", b"LAB_RULE_RUN=", b"LAB_TURN=", b"LAB_ADVISOR=", b"LAB_EXPERIMENT=", b"LAB_JOB=")
 
 
@@ -8475,15 +8509,28 @@ def approve_token(name):
     """A token for the approve button of this page, or "" when the page is not being served to a browser."""
     if not getattr(REQ, "browser", False):
         return ""
-    import secrets
+    return token_add(name)
+
+
+def token_add(key):
+    """A new one-time token for the owner's button keyed `key`. A new token pushes out only older tokens of the same
+    key, so that many loads of one page never take the token of another page away."""
     now = time.time()
-    for k in [k for k, (_, t) in APPROVE_TOKENS.items() if now - t > 86400]:
-        APPROVE_TOKENS.pop(k, None)
-    while len(APPROVE_TOKENS) > 500:
-        APPROVE_TOKENS.pop(next(iter(APPROVE_TOKENS)))
-    tok = secrets.token_urlsafe(18)
-    APPROVE_TOKENS[tok] = (name, now)
+    with TOKENS_LOCK:
+        mine = [t for t, (k, _) in APPROVE_TOKENS.items() if k == key]
+        for t in [t for t, (_, g) in APPROVE_TOKENS.items() if now - g > 86400] + mine[:max(0, len(mine) - TOKENS_PER_KEY + 1)]:
+            APPROVE_TOKENS.pop(t, None)
+        tok = secrets.token_urlsafe(18)
+        APPROVE_TOKENS[tok] = (key, now)
     return tok
+
+
+def token_take(tok):
+    """(key, time given) of a one-time token, which is used up by this; None when it is not known."""
+    if not isinstance(tok, str) or not tok:
+        return None
+    with TOKENS_LOCK:
+        return APPROVE_TOKENS.pop(tok, None)
 
 
 def peer_pid(client_port, server_port):
@@ -8540,7 +8587,7 @@ def approve_refusal(handler, name, token):
         return ("Refused: this request comes from an agent of the Lab (" + who + "). Only the owner's own click on the page approves. "
                 "An agent reports that the page waits for approval and stops; the only other route is the override with a stated reason, "
                 "experiment.py launch --force \"<reason>\", which shows on the page in amber.")
-    got = APPROVE_TOKENS.pop(token, None) if isinstance(token, str) and token else None
+    got = token_take(token)
     if not got or got[0] != name or time.time() - got[1] > 86400:
         return "Refused: the request does not carry the token of the page as it was shown in a browser. Load the page again and press the button."
     if (handler.headers.get("Sec-Fetch-Site") or "") != "same-origin":
@@ -8592,6 +8639,14 @@ class H(BaseHTTPRequestHandler):
         flp = re.fullmatch(r"/api/flag/([a-z0-9][a-z0-9_-]*-\d+)/(fix|putoff)", path)
         plp = re.fullmatch(r"/api/line/([a-z0-9-]+)/plan", path)
         fdp = re.fullmatch(r"/api/finding/([a-z0-9-]+)/(confirm|plan)", path)
+        fx = re.fullmatch(r"/api/experiment/([A-Za-z0-9][A-Za-z0-9_-]*)/force", path)
+        if fx:   # the owner releases the forced launch shown on the page; the command stored by `experiment.py ready` starts
+            try:
+                q = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0)) or 0) or b"{}")
+                r = owner.force_allow(self, fx.group(1), q if isinstance(q, dict) else {})
+            except Exception as e:  # noqa: BLE001
+                r = dict(error=repr(e)[:300])
+            return self.send(json.dumps(r), "application/json", code=403 if str(r.get("error") or "").startswith("Refused") else 200)
         if fdp:   # the owner's two buttons on a finding page: confirm its level, have a test of an objection planned
             try:
                 q = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0)) or 0) or b"{}")
@@ -8643,7 +8698,7 @@ class H(BaseHTTPRequestHandler):
                     r = commitlib.do_commit([f for f in files if isinstance(f, str)], q.get("message") if isinstance(q.get("message"), str) else "", q.get("staged") if q.get("staged") in ("include", "leave") else None,
                                             q.get("token") if isinstance(q.get("token"), str) else None)
                 if r.get("error"):   # a press that committed nothing gets a new token, so that the page can be used again
-                    r["once"] = secrets.token_urlsafe(18); APPROVE_TOKENS[r["once"]] = ("commit:" + str(q.get("token")), time.time())
+                    r["once"] = token_add("commit:" + str(q.get("token")))
                 return self.send(json.dumps(r), "application/json")
             if path == "/api/needs/dismiss":   # the owner takes an item off the list of what needs them
                 try:
@@ -8680,20 +8735,29 @@ class H(BaseHTTPRequestHandler):
                         return self.send(json.dumps(dict(error=err)), "application/json", code=403)
                     r = commitlib.do_push(head, ps)
                 if r.get("error"):   # a press that pushed nothing gets a new token, so that the page can be used again
-                    r["once"] = secrets.token_urlsafe(18); APPROVE_TOKENS[r["once"]] = (name, time.time())
+                    r["once"] = token_add(name)
                 return self.send(json.dumps(r), "application/json")
             if x:   # the owner has seen the bars and the setup of this page as they were shown, and lets it start
                 q = q if isinstance(q, dict) else {}
-                err = approve_refusal(self, x.group(1), q.get("token"))
+                cmd = str(q.get("cmd") or "")   # the mark of the start command the page showed, bound into its token
+                err = approve_refusal(self, x.group(1) + (":" + cmd if cmd else ""), q.get("token"))
                 if err:
                     print(f"approve {x.group(1)}: {err[:160]}", flush=True)
                     return self.send(json.dumps(dict(error=err)), "application/json", code=403)
-                err = experiment.approve(x.group(1), dict(bars_hash=q.get("bars_hash") or None, cost_hash=q.get("cost_hash") or None))
-                if not err:   # the command stored by `experiment.py ready`, never anything of this request, starts if nothing else is missing
-                    try:
-                        lab_launch(x.group(1))
-                    except Exception:  # noqa: BLE001  the next look at the experiments tries again
-                        pass
+                with EXP_LOCK:   # the check, the approval and the start in one step of the server
+                    rd = (experiment.load().get(x.group(1)) or {}).get("ready")
+                    if cmd != (experiment.cost_mark(rd["argv"]) if isinstance(rd, dict) and rd.get("argv") and not rd.get("done") else ""):
+                        return self.send(json.dumps(dict(error=CMD_CHANGED)), "application/json")
+                    # the approval keeps the mark of the command shown, so it covers that command and no other
+                    err = experiment.approve(x.group(1), dict(bars_hash=q.get("bars_hash") or None, cost_hash=q.get("cost_hash") or None, cmd=cmd))
+                    if not err:   # the command stored by `experiment.py ready`, never anything of this request, starts if nothing else is missing
+                        try:
+                            if not lab_launch(x.group(1), (cmd, None)):
+                                rd = (experiment.load().get(x.group(1)) or {}).get("ready") or {}
+                                if cmd != (experiment.cost_mark(rd["argv"]) if rd.get("argv") else ""):
+                                    err = CMD_CHANGED   # an agent stored another command meanwhile: it is not started, and the page asks again
+                        except Exception:  # noqa: BLE001  the next look at the experiments tries again
+                            pass
                 return self.send(json.dumps(dict(error=err) if err else dict(ok=True)), "application/json")
             if lp:   # the owner decides on a line of inquiry, on its page
                 r = line_post(self, lp.group(1), lp.group(2), q if isinstance(q, dict) else {})

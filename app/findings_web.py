@@ -294,7 +294,7 @@ def confirm_post(handler, slug, q):
     err = sv.owner_refusal(handler)
     if err:
         return dict(error=err)
-    got = sv.APPROVE_TOKENS.pop(q.get("token"), None) if isinstance(q.get("token"), str) and q.get("token") else None
+    got = sv.token_take(q.get("token"))
     if not got or got[0] != f"finding:{slug}:confirm" or time.time() - got[1] > 86400:
         return dict(error="Refused: the request does not carry the token of the page as it was shown in a browser. Load the page again and press the button.")
     d = read(slug)
@@ -317,7 +317,7 @@ def plan_post(handler, slug, q):
     if err:
         return dict(error=err)
     key = str(q.get("key") or "")
-    got = sv.APPROVE_TOKENS.pop(q.get("token"), None) if isinstance(q.get("token"), str) and q.get("token") else None
+    got = sv.token_take(q.get("token"))
     if not got or got[0] != f"fplan:{slug}:{key}" or time.time() - got[1] > 86400:
         return dict(error="Refused: the request does not carry the token of the page as it was shown in a browser. Load the page again and press the button.")
     d = read(slug)

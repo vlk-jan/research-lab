@@ -364,10 +364,7 @@ def post(handler, cid, act, q):
     the page is used up by a click; a click that did nothing gets a new one, so that the page can be used again."""
     r = act_on(handler, cid, act, q)
     if r.get("error") and r.get("token_ok"):
-        import secrets
-        tok = secrets.token_urlsafe(18)
-        S().APPROVE_TOKENS[tok] = ("notation:" + cid, time.time())
-        r["token"] = tok
+        r["token"] = S().token_add("notation:" + cid)
     r.pop("token_ok", None)
     return r
 
@@ -377,7 +374,7 @@ def act_on(handler, cid, act, q):
     err = srv.owner_refusal(handler)
     if err:
         return dict(error=err)
-    got = srv.APPROVE_TOKENS.pop(q.get("token"), None) if isinstance(q.get("token"), str) and q.get("token") else None
+    got = srv.token_take(q.get("token"))
     if not got or got[0] != "notation:" + cid or time.time() - got[1] > 86400:
         return dict(error="Refused: the request does not carry the token of the page as it was shown in a browser. Load the page again and press the button.")
     rec = N.load(cid)

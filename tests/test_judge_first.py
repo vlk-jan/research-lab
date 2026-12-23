@@ -168,8 +168,8 @@ class ApprovalBinding(Base):
 
     def test_legacy_approval_without_cost(self):
         """An approval stored before this rule (bars and setup text, no cost) holds while the bars and the Setup's
-        machine lines are the same."""
-        ready()
+        machine lines are the same. (With no start command: such an approval covers no command.)"""
+        ready(argv=())
         judge("may launch")
         st = X.status(NAME)
         X.change(lambda d: d.setdefault(NAME, {}).update(approval=dict(bars_hash=st["marks"]["bars_hash"], setup_hash="old", t=time.time(), bars=st["bars_text"], setup=SETUP, cmd=None)))
@@ -273,6 +273,91 @@ class CheaperKeepsApproval(Base):
         finish_rule_runs()
         self.assertIn("stuck: cost changed by the Hand", X.settle(NAME))
         self.assertIn("time limit (hours) in the machine request: 2 → 4", X.status(NAME)["stuck"]["text"])
+
+
+class CommandBound(Base):
+    """An approval covers the exact start command it was given with: another command is shown to the owner again,
+    the same one starts without a second click."""
+
+    def setUp(self):
+        super().setUp()
+        sys.path.insert(0, os.path.join(APP, "app"))
+        import server
+        from unittest import mock
+        self.server = server
+        server.EXP_PROCS.pop(NAME, None)   # a start of an earlier test
+        real = subprocess.Popen
+
+        def start(*a, **k):   # the Lab's start of a command (and the background flag scan) starts nothing; git and the tools still run
+            return mock.Mock(pid=4242, wait=lambda: time.sleep(3600)) if k.get("start_new_session") else real(*a, **k)
+        po = mock.patch.object(server.subprocess, "Popen", side_effect=start); self.po = po.start(); self.addCleanup(po.stop)
+
+    def starts(self):
+        return [c.args[0] for c in self.po.call_args_list if c.kwargs.get("start_new_session") and "flagscan" not in c.args[0]]
+
+    def approved(self, argv=("echo", "run")):
+        ready(argv=argv)
+        judge("may launch")
+        X.settle(NAME)
+        self.assertIsNone(X.approve(NAME))
+
+    def relaunch(self, *cmd):
+        self.server.EXP_PROCS.pop(NAME, None)
+        r = subprocess.run([sys.executable, os.path.join(APP, "tools", "experiment.py"), "relaunch", NAME, "--", *cmd], capture_output=True, text=True, env=dict(os.environ), cwd=PROJECT)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def offered_again(self):
+        st = X.status(NAME)
+        self.assertIsNone(st["seen"])
+        self.assertTrue(st["offer"] and st["cmd_changed"], st)
+        self.assertTrue(any(d.startswith("start command:") and "echo other" in d for d in st["differs"]), st["differs"])
+        self.assertIn('id="exp-approve"', "".join(self.server.exp_header(NAME)))
+
+    def test_another_command_after_the_approval_waits(self):
+        for argv in ((), ("echo", "run")):   # approved with no command (the launch held), or with another one
+            with self.subTest(argv=argv):
+                X.change(lambda d: d.pop(NAME, None))
+                self.approved(argv)
+                ready(argv=("echo", "other"))
+                self.server.exp_tick()
+                self.assertEqual(self.starts(), [])
+                self.offered_again()
+
+    def test_same_words_through_a_shell_are_told_apart(self):
+        self.approved()
+        ready(argv=("echo run",))
+        st = X.status(NAME)
+        self.assertIn("start command: echo run → echo run (now through bash -c)", st["differs"])
+        head = "".join(self.server.exp_header(NAME))
+        self.assertIn("the cost or the start command changed", head)
+        self.assertIn("Start command (through bash -c)", head)
+
+    def test_relaunch_with_another_command_waits(self):
+        self.approved()
+        self.assertTrue(self.server.lab_launch(NAME))
+        self.relaunch("echo", "other")
+        self.assertFalse(self.server.lab_launch(NAME))
+        self.assertEqual(self.starts(), [["echo", "run"]])
+        self.offered_again()
+
+    def test_same_command_starts_without_a_second_click(self):
+        self.approved()
+        self.assertTrue(self.server.lab_launch(NAME))
+        self.relaunch("echo", "run")
+        self.assertTrue(self.server.lab_launch(NAME))
+        self.assertEqual(self.starts(), [["echo", "run"]] * 2)
+
+    def test_cheaper_with_the_same_command_keeps_it(self):
+        write_page(setup=CHEAP_SETUP)
+        ready("rci", 70)
+        judge("may launch")
+        self.assertIsNone(X.approve(NAME))
+        write_page(setup=CHEAP_SETUP.replace("64 GB", "16 GB"))
+        ready("rci", 50)
+        judge("may launch")
+        self.assertTrue(X.status(NAME)["seen"])
+        self.assertTrue(self.server.lab_launch(NAME))
+        self.assertEqual(self.starts(), [["echo", "run"]])
 
 
 class JudgeFirst(Base):

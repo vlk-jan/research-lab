@@ -76,7 +76,8 @@ second one. A run that ended with an error is reported, not scored.
 Only the owner's own click on the experiment page approves. Never ask a Hand to record an approval for the owner,
 not even when the owner agreed in conversation: the Lab refuses such a request. The only other route is the override
 with the owner's stated reason, `experiment.py launch <folder> --force "<reason>"`, which shows on the page in amber;
-when a start command is stored, the Lab then starts it itself, as at any launch.
+when a start command is stored, the Lab starts it only after the owner presses the button on the page, or at its ordinary launch if the Judge's ruling and the owner's approval come first. Tell the
+owner that the forced launch waits for that press and finish; do not wait for it or poll.
 
 When the Clockwright or the Vaultwarden returns a running experiment, the Lab starts a turn of yours with a message
 that says so (it is marked as started by a rule; the owner did not write it). This happens for runs expected to take

@@ -32,13 +32,15 @@ if "project" not in sys.modules:   # the tools read LAB_DIR once: with the other
 
 import server  # noqa: E402
 
+LAUNCH = server.lab_launch   # the real one: the tests below patch it in setUp
+
 OWNER_ONLY = ("/api/experiment/e1/approve", "/api/commit", "/api/commit/push", "/api/cast/citations/instruction", "/api/cast/citations/settings",
               "/api/advisor/proof/adopt", "/api/advisor/writer/place", "/api/advisor/writer/undo", "/api/advisor/citations/discuss",
               "/api/advisor/citations/new", "/api/advisor/citations/send", "/api/advisor/citations/stop", "/api/advisor/citations/rename",
               "/api/advisor/citations/archive", "/api/advisor/citations/paper", "/api/archmage", "/api/archmage/new", "/api/archmage/stop",
               "/api/archmage/unwait", "/api/needs/dismiss", "/api/needs/finish", "/api/open-items", "/api/jobs/j0123abc/stop",
               "/api/line/l1/plan", "/api/line/l1/close", "/api/check/text/c1/undo", "/api/notation/abcdef/accept", "/api/flag/fig-1/fix",
-              "/api/finding/f1/confirm")
+              "/api/finding/f1/confirm", "/api/experiment/e1/force")
 SAID = "Open the address `lab serve` printed"   # the session's refusal, not an older check's
 
 
@@ -174,6 +176,235 @@ class OwnerSession(unittest.TestCase):
         self.assertEqual(self.open("/api/commit/push", dict(once=once), owner=s)[0], 200)
         self.assertEqual(self.acts["do_push"].call_args[0], (head, ps))   # that commit and the upstream checked, not whatever the branch points at by then
         self.assertEqual(self.open("/api/commit/push", dict(once=once), owner=s)[0], 403)
+
+
+    def forced(self, name, reason="the owner said so <b>now</b>"):
+        """A page with a stored start command, nothing approved, and `experiment.py launch --force` run by a Hand."""
+        X = server.experiment
+        page = os.path.join(server.PAGES, "experiments", name, "index.md")
+        os.makedirs(os.path.dirname(page), exist_ok=True)
+        with open(page, "w", encoding="utf-8") as f:
+            f.write("# A run\n\n## Bars\n\n- B1: it runs.\n\n## Setup\n\n- script: run.py\n")
+        self.addCleanup(X.change, lambda d: d.pop(name, None)); self.addCleanup(shutil.rmtree, os.path.dirname(page), True)
+        X.make_ready(name, ["echo", "run"], where="local", minutes=1)
+        r = subprocess.run([sys.executable, os.path.join(APP, "tools", "experiment.py"), "launch", name, "--force", reason],
+                           capture_output=True, text=True, env=dict(os.environ, LAB_DIR=server.project.LAB))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("waits for the owner", r.stdout)
+        return X.status(name)["ready"]["force"]
+
+    def page_button(self, name, bid):
+        """The data of a button on the experiment page as the server serves it to a browser."""
+        req = urllib.request.Request(f"http://127.0.0.1:{self.port}/experiments/{name}/index.md", headers={"Sec-Fetch-Dest": "document", "User-Agent": "Mozilla/5.0"})
+        html = urllib.request.urlopen(req).read().decode("utf-8")
+        m = re.search(rf'<button [^>]*id="{bid}"[^>]*>', html)
+        self.assertTrue(m, html[-3000:])
+        return dict(re.findall(r'data-(\w+)="([^"]*)"', m.group(0)))
+
+    def popen(self, **kw):
+        """The real lab_launch, and a Popen that starts nothing."""
+        lp = mock.patch.object(server, "lab_launch", LAUNCH); lp.start(); self.addCleanup(lp.stop)
+        po = mock.patch.object(server.subprocess, "Popen", **(kw or dict(return_value=mock.Mock(pid=4242, wait=lambda: 0)))); self.addCleanup(po.stop)
+        return po.start()
+
+    def starts(self, po):
+        """The commands the Lab started for an experiment (git, read for the launch record, also goes through Popen)."""
+        return [c.args[0] for c in po.call_args_list if c.kwargs.get("start_new_session")]
+
+    def test_forced_launch_waits_for_the_owner(self):
+        self.forced("2026-12-20-forced")
+        po = self.popen()
+        self.assertFalse(server.lab_launch("2026-12-20-forced"))
+        server.exp_tick()
+        self.assertFalse(po.called)
+        server.REQ.browser = True
+        try:
+            head = "".join(server.exp_header("2026-12-20-forced"))
+        finally:
+            server.REQ.browser = False
+        self.assertIn("&lt;b&gt;now&lt;/b&gt;", head)   # the reason is a Hand's text
+        self.assertNotIn("<b>now</b>", head)
+        self.assertIn('id="exp-force"', head)
+
+    def test_allowed_written_into_the_record_launches_nothing(self):
+        name = "2026-12-20-forged"
+        self.forced(name)
+        server.experiment.change(lambda d: d[name]["ready"]["force"].update(allowed=True))
+        po = self.popen()
+        self.assertFalse(server.lab_launch(name))
+        self.assertFalse(po.called)
+
+    def test_forged_time_launches_nothing(self):
+        name = "2026-12-20-noclick"
+        self.forced(name)
+        server.experiment.change(lambda d: d[name]["ready"].update(force=dict(reason="x", t="no click")))
+        po = self.popen()
+        self.assertFalse(server.lab_launch(name))
+        server.exp_tick()
+        code, _, body = self.open(f"/api/experiment/{name}/force", dict(token="t", cmd=""), owner=self.session())
+        self.assertIn("No forced launch", body)
+        server.experiment.change(lambda d: d[name]["ready"].update(force=dict(reason="x")))   # no time at all, with the cmd the Approve click passes
+        self.assertFalse(server.lab_launch(name, (server.experiment.cost_mark(["echo", "run"]), None)))
+        self.assertFalse(po.called)
+
+    def test_forced_launch_needs_the_session_and_the_page(self):
+        name = "2026-12-20-click"
+        self.forced(name)
+        s = self.session()
+        po = self.popen()
+        b = self.page_button(name, "exp-force")
+        code, _, body = self.open(f"/api/experiment/{name}/force", dict(token=b["token"], cmd=b["cmd"]))
+        self.assertEqual(code, 403, body)
+        self.assertIn(SAID, body)
+        for q in (dict(cmd=b["cmd"]), dict(token="wrong", cmd=b["cmd"]), dict(token=b["token"], cmd="0" * 16)):
+            code, _, body = self.open(f"/api/experiment/{name}/force", q, owner=s)
+            self.assertEqual(code, 403, body)
+        self.assertFalse(po.called)
+        b = self.page_button(name, "exp-force")
+        code, _, body = self.open(f"/api/experiment/{name}/force", dict(token=b["token"], cmd=b["cmd"]), owner=s)
+        self.assertEqual(code, 200, body)
+        self.assertEqual(json.loads(body), dict(ok=True))
+        self.assertEqual(self.starts(po), [["echo", "run"]])
+        self.assertEqual(server.experiment.load()[name]["launch"]["forced"], "the owner said so <b>now</b>")
+        code, _, body = self.open(f"/api/experiment/{name}/force", dict(token=b["token"], cmd=b["cmd"]), owner=s)   # the same token again
+        self.assertNotIn("ok", json.loads(body))
+        self.assertFalse(server.lab_launch(name))
+        server.exp_tick()
+        self.assertEqual(len(self.starts(po)), 1)
+        server.experiment.make_ready(name, ["echo", "run"], where="local", minutes=1)   # asked again while the launch has not ended
+        server.experiment.change(lambda d: d[name]["ready"].update(force=dict(reason="again", t=1.0)))
+        req = urllib.request.Request(f"http://127.0.0.1:{self.port}/experiments/{name}/index.md", headers={"Sec-Fetch-Dest": "document", "User-Agent": "Mozilla/5.0"})
+        self.assertNotIn('id="exp-force"', urllib.request.urlopen(req).read().decode("utf-8"))
+
+    def test_stale_page_launches_nothing(self):
+        name = "2026-12-20-stale"
+        self.forced(name)
+        s = self.session()
+        po = self.popen()
+        b = self.page_button(name, "exp-force")
+        server.experiment.change(lambda d: d[name]["ready"]["force"].update(t=d[name]["ready"]["force"]["t"] + 1))   # a new forced request after the page was shown
+        code, _, body = self.open(f"/api/experiment/{name}/force", dict(token=b["token"], cmd=b["cmd"]), owner=s)
+        self.assertIn("changed since the page was shown", body)
+        b = self.page_button(name, "exp-force")
+        server.experiment.change(lambda d: d[name]["ready"]["force"].update(reason="another reason"))   # the reason changed after the page was shown
+        code, _, body = self.open(f"/api/experiment/{name}/force", dict(token=b["token"], cmd=b["cmd"]), owner=s)
+        self.assertIn("changed since the page was shown", body)
+        self.assertFalse(server.lab_launch(name, (server.experiment.cost_mark(["echo", "run"]), b["cmd"])))   # changed between the check and the start
+        b = self.page_button(name, "exp-force")
+        server.experiment.change(lambda d: d[name]["ready"].update(argv=["echo", "other"]))   # another command after the page was shown
+        code, _, body = self.open(f"/api/experiment/{name}/force", dict(token=b["token"], cmd=b["cmd"]), owner=s)
+        self.assertIn("changed since the page was shown", body)
+        self.assertFalse(server.lab_launch(name, (b["cmd"], b["cmd"])))   # changed between the check and the start
+        self.assertFalse(po.called)
+
+    def test_failed_start_is_reported(self):
+        name = "2026-12-20-nostart"
+        self.forced(name)
+        real = subprocess.Popen
+
+        def start(*a, **k):   # the stored command cannot be started; what the record takes from git still runs
+            if k.get("start_new_session"):
+                raise OSError("no such file")
+            return real(*a, **k)
+        po = self.popen(side_effect=start)
+        b = self.page_button(name, "exp-force")
+        code, _, body = self.open(f"/api/experiment/{name}/force", dict(token=b["token"], cmd=b["cmd"]), owner=self.session())
+        self.assertIn("could not start the command", body)
+        self.assertNotIn("again", body)
+        self.assertEqual(len(self.starts(po)), 1)
+        rec = server.experiment.load()[name]
+        self.assertTrue(rec["ended"] and rec["stopped"], rec)   # ended and failed, not "running"
+        self.assertEqual(rec["launch"]["exit"], 127)
+        self.assertFalse([i for i in server.rules.load() if i.get("because") == server.experiment.RULE_ENDED and i.get("page") == f"experiments/{name}/index.md"])   # nothing to score
+        self.assertFalse([i for i in server.rules.load() if i.get("because") == server.experiment.RULE_RUNNING and i.get("page") == f"experiments/{name}/index.md"])   # nothing runs to inspect
+        self.forced(name)   # a new forced request is taken
+        self.page_button(name, "exp-force")
+
+    def test_command_must_be_a_list_of_words(self):
+        name = "2026-12-20-str"
+        self.forced(name)
+        po = self.popen()
+        server.experiment.change(lambda d: d[name]["ready"].update(argv="echo run"))
+        with mock.patch.object(server.experiment, "missing", return_value=([], False)):
+            self.assertFalse(server.lab_launch(name))
+        self.assertEqual(self.starts(po), [])
+
+    def test_many_page_loads_keep_other_tokens(self):
+        other, tab1, tab2 = self.once("flag:fig-9"), self.once("e-many"), self.once("e-many")
+        for _ in range(600):   # what 600 loads of one page in a browser mint
+            self.once("e-flood")
+        self.assertEqual(server.token_take(other)[0], "flag:fig-9")
+        self.assertEqual((server.token_take(tab1)[0], server.token_take(tab2)[0]), ("e-many", "e-many"))   # two tabs of one page
+        self.assertLessEqual(len([k for k, _ in server.APPROVE_TOKENS.values() if k == "e-flood"]), server.TOKENS_PER_KEY)
+
+    def test_approve_refuses_a_command_swapped_before_the_start(self):
+        name = "2026-12-20-swap"
+        self.forced(name)
+        po = self.popen()
+        X = server.experiment
+        cmd = X.cost_mark(X.status(name)["ready"]["argv"])
+        self.acts["approve"].side_effect = lambda *a: X.change(lambda d: d[name]["ready"].update(argv=["echo", "other"]))   # an agent, between the approval and the start
+        code, _, body = self.open(f"/api/experiment/{name}/approve", dict(token=self.once(f"{name}:{cmd}"), cmd=cmd), owner=self.session())
+        self.assertIn("changed since the page was shown", body)
+        self.assertNotIn("ok", json.loads(body))
+        self.assertEqual(self.acts["approve"].call_args[0][1]["cmd"], cmd)   # the approval keeps the mark of the command shown
+        self.assertEqual(self.starts(po), [])
+
+    def test_ordinary_launch_keeps_the_forced_request(self):
+        name = "2026-12-20-ordinary"
+        self.forced(name)
+        po = self.popen()
+        with mock.patch.object(server.experiment, "missing", return_value=([], False)):   # ruled and approved meanwhile
+            self.assertTrue(server.lab_launch(name))
+        ln = server.experiment.load()[name]["launch"]
+        self.assertEqual((ln["forced"], ln["force_asked"]), (None, "the owner said so <b>now</b>"))
+        self.assertEqual(self.starts(po), [["echo", "run"]])
+        self.assertEqual(sorted(i["who"] for i in server.rules.load() if i.get("because") == server.experiment.RULE_RUNNING and i.get("page") == f"experiments/{name}/index.md"), ["resources", "speed"])
+
+    def test_command_stored_during_the_record_is_kept(self):
+        name = "2026-12-20-during"
+        self.forced(name)
+        po = self.popen()
+        X = server.experiment
+        real = X.provenance
+
+        def swap(*a, **k):   # a tool on the command line stores another command while the Lab makes the record
+            X.change(lambda d: d[name]["ready"].update(argv=["echo", "replacement"], t=d[name]["ready"]["t"] + 1))
+            return real(*a, **k)
+        with mock.patch.object(X, "missing", return_value=([], False)), mock.patch.object(X, "provenance", swap):
+            self.assertFalse(server.lab_launch(name))
+        rec = X.load()[name]
+        self.assertEqual((rec["ready"]["argv"], rec["ready"]["done"], rec.get("launch")), (["echo", "replacement"], False, None))   # still waits for its approval
+        self.assertEqual(self.starts(po), [])
+
+    def test_approve_starts_only_the_command_shown(self):
+        name = "2026-12-20-approve"
+        self.forced(name)
+        po = self.popen()
+        X = server.experiment
+        server.REQ.browser = True
+        try:   # the button as the page renders it for this stored command
+            cmd = X.cost_mark(X.status(name)["ready"]["argv"])
+            tok, old = server.approve_token(f"{name}:{cmd}"), server.approve_token(name)
+        finally:
+            server.REQ.browser = False
+        X.change(lambda d: d[name]["ready"].update(argv=["echo", "other"]))
+        s = self.session()
+        code, _, body = self.open(f"/api/experiment/{name}/approve", dict(token=tok, cmd=cmd), owner=s)
+        self.assertIn("changed since the page was shown", body)
+        code, _, body = self.open(f"/api/experiment/{name}/approve", dict(token=old), owner=s)   # a token bound to the name alone, with a command stored
+        self.assertIn("changed since the page was shown", body)
+        self.assertFalse(self.acts["approve"].called)
+        self.assertFalse(po.called)
+
+    def test_approve_without_a_command_is_ok(self):
+        name = "2026-12-20-nocmd"
+        self.addCleanup(server.experiment.change, lambda d: d.pop(name, None))
+        server.experiment.make_ready(name, None)
+        po = self.popen()
+        code, _, body = self.open(f"/api/experiment/{name}/approve", dict(token=self.once(name), cmd=""), owner=self.session())
+        self.assertEqual(json.loads(body), dict(ok=True))
+        self.assertEqual(self.starts(po), [])
 
 
 if __name__ == "__main__":

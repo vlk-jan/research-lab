@@ -81,11 +81,11 @@ declare it ready again.
 `launch` records a launch under the same three conditions for a run that is started by hand right after it, and
 refuses with exit code 2 when one is missing. `--force "<reason>"` records the launch anyway; the page then shows
 "launched without approval" with the reason. When `ready` stored a start command and no command is given after `--`,
-a forced launch has the server start that stored command, exactly as at its own launch (environment, run.log, the
+a forced launch has the server start that stored command once the owner clicks on the page (or at its ordinary launch, if the ruling and the approval come first), exactly as at its own launch (environment, run.log, the
 end recorded at exit under --until-exit). Only the owner's click on the page approves; the override is the only
 other route. When a run ends (`end`, or the exit of the stored command under --until-exit), the rule "a run has
 ended" queues a Hand that scores the page (pages/guide/briefs/scoring.md). `relaunch` records a new run of the same page under the same approval
-and ruling when its Bars and Setup are unchanged; a run that is still recorded as running is recorded as stopped.
+and ruling when its Bars and Setup are unchanged (another start command waits for the owner's approval of it); a run that is still recorded as running is recorded as stopped.
 A repair that may need several attempts is declared with `--attempts` (or `attempts <page folder>` before its run
 ends): the end of an attempt then queues no scoring but an item for the Archmage, and the page is scored once, after
 `complete` names the last attempt, against the bars approved before the first. `score` refuses while further attempts
@@ -391,16 +391,18 @@ def approval_cost(ap):
     return cost_of(ap.get("setup") or ""), True
 
 
-def approval_holds(ap, bars_hash, cost):
-    """Does an approval still hold for a page whose Bars have this mark and whose cost is this? (holds, what changed).
+def approval_holds(ap, bars_hash, cost, argv=None):
+    """Does an approval still hold for a page whose Bars have this mark and whose cost is this, and that would start
+    the command argv? (holds, what changed).
     A cost that only got cheaper keeps it: the same machine and partition, and every quantity (nodes, cores, graphics
     cards, memory, time limit, expected minutes) the same or lower; what went down is then the list of changes. Any
     change of a bar, any quantity higher or not read as one number on both sides, or another machine or partition
-    cancels it."""
+    cancels it. A stored command covers only the exact argument list shown with the approval ("command" when it
+    differs; an approval given before the Lab kept that mark covers no command)."""
     if not ap or not ap.get("bars_hash"):
         return False, []
     old, legacy = approval_cost(ap)
-    ch = [] if ap["bars_hash"] == bars_hash else ["bars"]
+    ch = ([] if ap["bars_hash"] == bars_hash else ["bars"]) + (["command"] if argv and ap.get("argv_mark") != cost_mark(argv) else [])
     cc, down, other = cost_compare(old, cost, legacy)
     return not ch and not other, ch + (cc if (ch or other) else down)
 
@@ -598,11 +600,11 @@ def status(name):
     ap, ap_page = last_seen(name, d)
     if ap and cut_t and (ap.get("t") or 0) <= cut_t:
         ap, ap_page = None, None
-    holds, changed = approval_holds(ap, now["bars_hash"], cost)
+    pending = bool(rd and not rd.get("done"))   # declared ready, and no launch since
+    holds, changed = approval_holds(ap, now["bars_hash"], cost, rd.get("argv") if pending else None)   # the command the Lab would start next
     seen = dict(t=ap["t"], of=ap_page, own=ap_page == name, lowered=changed) if holds else None   # lowered: what went down since the approval
     repeats = repeats_of(text)
     launch, scored = rec.get("launch"), rec.get("scored")
-    pending = bool(rd and not rd.get("done"))   # declared ready, and no launch since
     cmd = command_words((rd or {}).get("argv"))
     if seen or not bars:
         differs = []
@@ -610,6 +612,9 @@ def status(name):
         old, legacy = approval_cost(ap)
         differs = differences(ap.get("bars", ""), "", bars, "") if "bars" in changed else []
         differs += cost_changes(old, cost, legacy)
+        if "command" in changed:
+            differs.append(f"start command: {ap.get('cmd') or '(none)'} → {cmd}" + ("" if "argv_mark" in ap else " (approved before an approval was bound to the exact command)")
+                           + ((" (now through bash -c)" if len(rd["argv"]) == 1 else " (now without a shell)") if "argv_mark" in ap and ap.get("cmd") == cmd else ""))   # the same words, run another way
     else:
         differs = None   # nothing was ever seen
     audit = next((r for r in reversed(ruled) if r["who"] == "audit" and r["ruling"] not in BEFORE and scored and r["ended"] >= scored), None)
@@ -639,7 +644,7 @@ def status(name):
                 repeats=repeats, seen=seen, last_seen=dict(t=ap["t"], of=ap_page) if ap else None, differs=differs, cost=cost,
                 launch=launch, ended=rec.get("ended"), scored=scored, scored_on_page=(not rec or scored_before) and on_page, audit=audit, reviews=revs, older=older, scored_before=scored_before,
                 needs_approval=needs_approval, offer=bool(needs_approval and pending and judge_ok and not stuck),
-                ready=rd, pending=pending, command=cmd, cmd_changed=False, flags=flags, reading=reading, request=(rd or {}).get("request") or [],
+                ready=rd, pending=pending, command=cmd, cmd_changed=not seen and "command" in changed, flags=flags, reading=reading, request=(rd or {}).get("request") or [],
                 family=rec.get("family") or (rd or {}).get("family"), estimate=rec.get("estimate"), returned=returned, stopped=rec.get("stopped"),
                 bars_changed=bool(launch and launch.get("bars_hash") and now["bars_hash"] != launch["bars_hash"]), approved=ap, approved_on=ap_page,
                 attempts=rec.get("attempts"), attempt=len([h for h in rec.get("history") or [] if isinstance(h, dict) and h.get("launch")]) + 1 if launch else 0,
@@ -679,7 +684,7 @@ def state_line(st):
             if not end:
                 return "running"
             return "running until " + (time.strftime("%H:%M", time.localtime(end)) if time.strftime("%Y-%m-%d", time.localtime(end)) == today() else day(end) + " " + time.strftime("%H:%M", time.localtime(end)))
-        return "ended, being scored"
+        return "ended: " + st["stopped"] if st.get("stopped") else "ended, being scored"
     if not st["pending"]:
         return "being prepared"
     if st["stuck"]:
@@ -881,7 +886,8 @@ def item_needed(kind, name):
 
 def approve(name, marks=None):
     """Record that the owner has approved the bars and the cost of this page as they are now and lets it start.
-    `marks` are those that were shown (bars_hash, cost_hash); an error in words is returned when the bars or the cost
+    `marks` are those that were shown (bars_hash, cost_hash, and cmd: the mark of the start command shown, "" for
+    none); an error in words is returned when the bars or the cost
     changed since, or when the Judge has not ruled "may launch" on the page as it is now. The Setup text and the start
     command shown with them are kept with the approval, for the record."""
     st = status(name)
@@ -892,9 +898,12 @@ def approve(name, marks=None):
     if marks is not None and (marks.get("bars_hash") != st["marks"]["bars_hash"] or (marks.get("cost_hash") and marks["cost_hash"] != st["marks"]["cost_hash"])):
         return "The bars or the cost changed after the page was shown to you. Load it again and look at them as they are now."
 
+    argv = (st["ready"] or {}).get("argv") if st["pending"] else None
+    shown = (marks.get("cmd") or None) if marks is not None and "cmd" in marks else cost_mark(argv) if argv else None   # the approval covers this command and no other
+
     def put(d):
         d.setdefault(name, {})["approval"] = dict(st["marks"], t=time.time(), bars=st["bars_text"], setup=st["setup_text"], cost=st["cost"],
-                                                  cmd=st["command"] if st["pending"] and st["command"] else None, judge_run=(st["judge"] or {}).get("run"))
+                                                  cmd=st["command"] if st["pending"] and st["command"] else None, argv_mark=shown, judge_run=(st["judge"] or {}).get("run"))
     change(put)
     item_clear(name, "approved by the owner")
     item_close(item_name(name, "Approval cancelled"), "approved again by the owner")
@@ -982,7 +991,7 @@ def settle(name):
     # an approval of this page that no longer holds: say so once, with what changed
     ap = rec.get("approval")
     if ap and st["needs_approval"] and st["last_seen"] and st["last_seen"]["of"] == name and st["differs"]:
-        ck = f"{st['marks']['bars_hash']}|{st['marks']['cost_hash']}"
+        ck = f"{st['marks']['bars_hash']}|{st['marks']['cost_hash']}|{cost_mark(st['ready'].get('argv'))}"
 
         def mark_cancel(d):
             a = (d.get(name) or {}).get("approval") or {}
@@ -992,7 +1001,8 @@ def settle(name):
             return True
         if change(mark_cancel):
             item_close(item_name(name), "the bars or the cost changed")
-            what = "a bar" if "bars" in approval_holds(ap, st["marks"]["bars_hash"], st["cost"])[1] else "the cost"
+            ch = approval_holds(ap, st["marks"]["bars_hash"], st["cost"], st["ready"].get("argv"))[1]
+            what = "a bar" if "bars" in ch else "the start command" if "command" in ch else "the cost"
             item_wait(item_name(name, "Approval cancelled"), "referee", page, "before an experiment starts",
                       f"Your approval of {name} was cancelled, because {what} changed: " + "; ".join(st["differs"]) + ". It is asked for again once the Judge has ruled on the new text.")
             did.append("approval cancelled")
@@ -1379,7 +1389,8 @@ def record_words(r):
 
 
 def launch_record(name, st, where=None, job=None, minutes=None, force=None, miss=(), by="hand", pid=None, command=None):
-    """Record a launch and queue the two reviewers that look at every run. Returns the note of the launch."""
+    """Record a launch and queue the two reviewers that look at every run. Returns the note of the launch, or False
+    when by the Lab and the ready record is no longer the one in st."""
     now, s, rd = time.time(), st["seen"], st["ready"] or {}
     try:
         prov = provenance(name, st, st["command"] if by == "lab" else (command or None), where or rd.get("where"), by)
@@ -1392,6 +1403,9 @@ def launch_record(name, st, where=None, job=None, minutes=None, force=None, miss
 
     def put(d):
         rec = d.setdefault(name, {})
+        now_rd = rec.get("ready") or {}
+        if by == "lab" and (now_rd.get("done") or now_rd.get("t") != rd.get("t") or now_rd.get("argv") != rd.get("argv")):
+            return False   # another command was stored since the Lab decided: it is not consumed, and the Lab starts nothing
         if rec.get("launch"):
             rec.setdefault("history", []).append({k: rec.get(k) for k in RUN_KEYS})
         for k in RUN_KEYS:
@@ -1403,10 +1417,12 @@ def launch_record(name, st, where=None, job=None, minutes=None, force=None, miss
         if rec.get("ready"):
             rec["ready"]["done"] = True
             rec.setdefault("family", rec["ready"].get("family"))
-    change(put)
+    if change(put) is False:
+        return False
     items_done(name, "launched")
-    rules.put("speed", RULE_RUNNING, st["page"], ask("speed", name))
-    rules.put("resources", RULE_RUNNING, st["page"], ask("resources", name), delay=max(180, (minutes or 0) * 6))
+    if by != "lab":   # the Lab queues them itself once its process was created (server.lab_launch)
+        rules.put("speed", RULE_RUNNING, st["page"], ask("speed", name))
+        rules.put("resources", RULE_RUNNING, st["page"], ask("resources", name), delay=max(180, (minutes or 0) * 6))
     return note
 
 
@@ -1473,6 +1489,8 @@ def say(st):
     if rd:
         out.append(f"  ready:         declared at {when(rd['t'])}" + (f"; start command: {st['command']}" if st["command"] else "; no start command, the run is started by hand")
                    + (f"; script {rd['script']}" if rd.get("script") else ""))
+    if st["pending"] and isinstance(rd.get("force"), dict):
+        out.append(f"  forced launch: asked for ({rd['force'].get('reason')}); it waits for the owner's press on the page, unless the Judge's ruling and the approval come first")
     if st["command"]:
         out.append(f"  output of run: {os.path.relpath(run_log(st['name']), ROOT)}")
     fam = st["family"]
@@ -1613,7 +1631,7 @@ def main():
     ap.add_argument("--where", default=None, help="ready, launch: the machine")
     ap.add_argument("--job", default=None, help="launch: the job id or process id there")
     ap.add_argument("--minutes", type=float, default=None, help="ready, launch: how long the run is expected to take; estimate: minutes from now until it ends; needs: the time a run needs")
-    ap.add_argument("--force", default=None, metavar="REASON", help="launch: record the launch without the ruling, the approval or the flags, with the reason; with a stored start command, the Lab starts it")
+    ap.add_argument("--force", default=None, metavar="REASON", help="launch: record the launch without the ruling, the approval or the flags, with the reason; with a stored start command, the Lab starts it after the owner's click on the page")
     ap.add_argument("--again", action="store_true", help="ready: the same start command, machine, minutes and --until-exit as the last `ready` of this page")
     ap.add_argument("--until-exit", action="store_true", help="ready: the start command runs for the whole experiment; the Lab records the end when it exits")
     ap.add_argument("--attempts", action="store_true", help="ready, relaunch: a repair that may need further attempts under the same bars; nobody scores the page until `complete`")
@@ -1851,10 +1869,9 @@ def main():
 
 
 def force_stored(name, st, a, miss, tool):
-    """`launch --force "<reason>"` on a page with a stored start command: the server starts that command exactly as it
-    starts it after an approval (the same environment, the output in run.log, the end recorded when it exits under
-    --until-exit), and the launch is recorded as without approval when something was missing. Waits up to 20 s for
-    the server to take it, and says what happened."""
+    """`launch --force "<reason>"` on a page with a stored start command: stores the request with its reason. The
+    server starts that command only after the owner presses the button the page then shows (owner.force_allow), exactly
+    as it starts it after an approval, and records the launch as without approval when something was missing."""
     t0 = time.time()
 
     def put(d):
@@ -1862,32 +1879,9 @@ def force_stored(name, st, a, miss, tool):
         if rd and not rd.get("done"):
             rd["force"] = dict(reason=a.force.strip(), t=t0, where=a.where, job=a.job, minutes=a.minutes)
     change(put)
-    alive = rules.server_alive()
-    for _ in range(40 if alive else 0):
-        ln = (load().get(name) or {}).get("launch") or {}
-        if ln.get("t", 0) >= t0 - 1 and ln.get("by") == "lab":
-            print(f"Started by the Lab at {when(ln['t'])}: {st['command']}" + (f" (process {ln['pid']})" if ln.get("pid") else "")
-                  + (f". Recorded as launched without approval ({'; '.join(miss)}): {a.force.strip()}" if miss else "") + f". Its output goes to {os.path.relpath(run_log(name), ROOT)}."
-                  + (" The Lab records the end when the command exits." if (st["ready"] or {}).get("until_exit") else f" Record the end with  {tool} end {name}.")
-                  + " Do not start the job yourself.")
-            return
-        log = read_tail(run_log(name))
-        if "could not be started" in log and os.path.getmtime(run_log(name)) >= t0:
-            sys.exit("The Lab could not start the stored command: " + log.strip().splitlines()[-1])
-        time.sleep(0.5)
-    if not alive:
-        print(f"The launch is stored: the Lab's server is not running, and it starts the stored command as soon as it is started ({LABREL}/lab serve). Do not start the job yourself.")
-    else:
-        print(f"The launch is stored, and the Lab has not started it within 20 seconds; `{tool} status {name}` shows when it does. Do not start the job yourself.")
-
-
-def read_tail(path, n=2000):
-    try:
-        with open(path, "rb") as f:
-            f.seek(max(0, os.path.getsize(path) - n))
-            return f.read().decode("utf-8", "replace")
-    except OSError:
-        return ""
+    print(f"The forced launch of {name} is stored with its reason, and it waits for the owner: the Lab starts {st['command']} when the owner presses "
+          f"\"Start it without approval\" on the page, or at its ordinary launch if the experiment meanwhile gets the Judge's ruling and the owner's approval. "
+          f"Report that it waits for the owner and finish; do not wait for it or ask again. Do not start the job yourself.")
 
 
 def flag_verb(a, ap, tool):
