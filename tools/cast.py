@@ -126,7 +126,7 @@ def lessons(cid):
     if not c or not c.get("lessons"):
         return []
     try:
-        lines = open(os.path.join(ROOT, c["lessons"]), encoding="utf-8").read().splitlines()
+        lines = open(os.path.join(ROOT, c["lessons"]), encoding="utf-8").read().splitlines() if os.path.realpath(os.path.join(ROOT, c["lessons"])).startswith(os.path.realpath(ROOT) + os.sep) else []
     except OSError:
         return []
     return [ln[2:].strip() for ln in lines if ln.startswith("- ") and ln[2:].strip()]

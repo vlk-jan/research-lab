@@ -146,6 +146,83 @@ class WebSafety(unittest.TestCase):
         self.assertIn("frame-ancestors 'none'", csp)
         self.assertEqual(sniff, "nosniff")
 
+    def test_folder_index_link_out_of_pages(self):
+        """A folder's index.md that links to a file outside the pages folder is not served; a plain one is."""
+        out = tempfile.NamedTemporaryFile("w", suffix=".md", delete=False)
+        out.write("# Secret\n\nwebsec-outside\n"); out.close(); self.addCleanup(os.remove, out.name)
+        for d in ("websec-dir", "websec-ok"):
+            os.makedirs(os.path.join(server.PAGES, d)); self.addCleanup(shutil.rmtree, os.path.join(server.PAGES, d))
+        os.symlink(out.name, os.path.join(server.PAGES, "websec-dir", "index.md"))
+        with open(os.path.join(server.PAGES, "websec-ok", "index.md"), "w", encoding="utf-8") as f:
+            f.write("# Fine\n\nwebsec-inside\n")
+        for path in ("/websec-dir", "/websec-dir/"):
+            self.assertNotIn("websec-outside", self.get(path)[2])
+        self.assertIn("websec-inside", self.get("/websec-ok/")[2])
+
+    def test_links_out_not_served(self):
+        """A picture, a diff or a page reached by a link that leaves its folder is not served, nor found by a search."""
+        out = tempfile.NamedTemporaryFile("w", suffix=".md", delete=False)
+        out.write("# websec-outside\n\nwebsecword websec-outside\n"); out.close(); self.addCleanup(os.remove, out.name)
+        made = []
+        for d in (os.path.join(server.checklib.DIR, "websecck"), server.experiment.state_dir("websec-exp"), server.CAST_OWN):
+            if not os.path.isdir(d):
+                os.makedirs(d); made.append(d)
+        self.addCleanup(lambda: [shutil.rmtree(d) for d in made])
+        links = {os.path.join(server.checklib.DIR, "websecck", "a.png"): "/checks/websecck/a.png",
+                 os.path.join(server.experiment.state_dir("websec-exp"), "launch-1.diff"): "/launch/websec-exp/diff?file=launch-1.diff",
+                 os.path.join(server.CAST_OWN, "websecface-256.webp"): "/assets/cast/websecface-256.webp",
+                 os.path.join(server.PAGES, "websec-link.md"): "/search?q=websecword"}
+        for link, path in links.items():
+            os.symlink(out.name, link); self.addCleanup(os.remove, link)
+        server._PORTRAITS["t"] = 0
+        for path in links.values():
+            with self.subTest(path=path):
+                self.assertNotIn("websec-outside", self.get(path)[2])
+
+    def test_links_out_not_read(self):
+        """A page, a finding, an investigation, a note or a character's file that is a link out of its folder is not read."""
+        out = tempfile.NamedTemporaryFile("w", suffix=".md", delete=False)
+        out.write("---\nmodel: websec-model\n---\n# websec-outside\n\n```finding\nlevel: high\n```\n\nwebsec-outside\n"); out.close(); self.addCleanup(os.remove, out.name)
+        lib = os.path.join(server.PAGES, "library")
+        if not os.path.isdir(lib):
+            os.makedirs(lib); self.addCleanup(shutil.rmtree, lib)
+        exp = os.path.join(server.PAGES, "experiments", "websec-exp")
+        os.makedirs(exp); self.addCleanup(shutil.rmtree, exp)
+        for rel in ("websec-link.md", "findings/websec-f.md", f"{server.INV_DIR}/websec-inv.md", "library/websec-note.md", "experiments/websec-exp/short.md"):
+            os.makedirs(os.path.dirname(os.path.join(server.PAGES, rel)), exist_ok=True)
+            os.symlink(out.name, os.path.join(server.PAGES, rel)); self.addCleanup(os.remove, os.path.join(server.PAGES, rel))
+        with self.assertRaises(ValueError):
+            server.render_md("websec-link.md")
+        self.assertIsNone(server.short_of("experiments/websec-exp/index.md"))
+        self.assertNotIn("websec-outside", server.findings_lead("websec-link.md"))
+        self.assertNotIn("websec-outside", server.title_of(os.path.join(server.PAGES, "websec-link.md")))
+        self.assertIsNone(server.findings_web.read("websec-f"))
+        self.assertIsNone(server.inv_rel("websec-inv"))
+        self.assertNotIn("library/websec-note.md", [n["rel"] for n in server.lib_notes()])
+        with self.assertRaises(ValueError):
+            server.agent_model({"agent": os.path.relpath(out.name, server.ROOT)})
+        cid = next(iter(server.talkers()))
+        got = server.adv_post(cid, "new", {"page": "websec-link.md"})
+        self.assertIsNone(server.adv_thread(server.adv_state(cid), got["thread"]).get("page"))
+        with self.assertRaises(ValueError):   # the tool refuses a findings page outside the pages
+            server.lines.propose("Websec question", "Is it?", findings=os.path.relpath(out.name, server.PAGES))
+        link = os.path.join(server.ROOT, "websec-new-link")
+        os.symlink(out.name, link); self.addCleanup(os.remove, link)
+        self.assertNotIn("websec-outside", server.commitlib.diff_of("websec-new-link")[0])
+
+    def test_case_ignored(self):
+        """Where the file system ignores case, a path written with capitals is still the guide, the app's script, a page."""
+        self.assertEqual(server.rw_refusal("Guide/writing.md", "a", "b")[0], "the guide is not changed from a chat")
+        if os.path.exists(os.path.join(server.PAGES, "websec-inj.MD")):   # only where case is ignored
+            self.assertIn("<article", self.get("/websec-inj.MD")[2])
+        own = os.path.join(server.PAGES, "assets", "app.js")
+        if not os.path.exists(own):
+            os.makedirs(os.path.dirname(own), exist_ok=True)
+            with open(own, "w") as f:
+                f.write("websec-own-script")
+            self.addCleanup(os.remove, own)
+            self.assertNotIn("websec-own-script", self.get("/Assets/app.js")[2])
+
 
 if __name__ == "__main__":
     unittest.main()

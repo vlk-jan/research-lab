@@ -219,6 +219,8 @@ def diff_of(path):
         base = ["diff", "HEAD"] if out("rev-parse", "-q", "--verify", "HEAD") else ["diff", "--cached"]
         code, o, e = git(*base, "--no-color", "--no-ext-diff", "--", path, env=dict(GIT_LITERAL_PATHSPECS="1"))
         text = o.decode("utf-8", "replace") if code == 0 else e.decode("utf-8", "replace")
+    elif os.path.islink(full):   # a new link: where it points, as git records it, never the file behind it
+        text = "+" + os.readlink(full) + "\n"
     elif os.path.isfile(full) and is_text(full):
         text = "".join("+" + ln for ln in open(full, encoding="utf-8", errors="replace").read(DIFF_BYTES * 2).splitlines(True))
     else:

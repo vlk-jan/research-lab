@@ -81,7 +81,7 @@ def portraits():
             found = {}
             for f in os.listdir(d) if os.path.isdir(d) else []:
                 m = PORTRAIT.fullmatch(f)
-                if m:
+                if m and inside(os.path.join(d, f), d):   # a link that leads out of the folder is no portrait
                     found.setdefault(m.group(1), {})[int(m.group(2))] = os.path.join(d, f)
             for name, by_size in found.items():
                 sizes[name] = sorted(by_size)
@@ -390,7 +390,7 @@ def poller():
 # ------------------------------------------------------------------ pages
 def title_of(path):
     try:
-        for ln in open(path, encoding="utf-8"):
+        for ln in open(path, encoding="utf-8") if inside(path, PAGES) else ():   # a link out of the pages shows no title
             if ln.startswith("# "):
                 return ln[2:].strip()
     except OSError:
@@ -900,7 +900,7 @@ def md_chat(text):
 
 
 def render_md(rel):
-    src = open(os.path.join(PAGES, rel), encoding="utf-8").read()
+    src = open(in_pages(rel), encoding="utf-8").read()
     src = SNIP.sub(lambda m: open(in_pages(m.group(1)), encoding="utf-8").read().strip(), src)
     md = markdown.Markdown(extensions=["tables", "admonition", "md_in_html", "attr_list", "footnotes", "fenced_code", "toc"], extension_configs={"toc": {"permalink": False}})
     body = portraits_in(with_math(src, md.convert))
@@ -1000,7 +1000,7 @@ def machines_client():
 def all_pages():
     for root, _, files in os.walk(PAGES):
         for f in files:
-            if f.endswith(".md"):
+            if f.endswith(".md") and inside(os.path.join(root, f), PAGES):
                 yield os.path.relpath(os.path.join(root, f), PAGES)
 
 
@@ -1099,8 +1099,8 @@ OWL_RUN = []   # start times of the questions being answered at this moment
 def brief(cid):
     """The instruction of a character, read from its file at every call: an edit takes effect on the next call."""
     try:
-        return open(os.path.join(ROOT, castlib.registry()[cid]["instruction"]), encoding="utf-8").read().strip()
-    except (OSError, KeyError):
+        return open(cast_path(castlib.registry()[cid], castlib.registry()[cid]["instruction"]), encoding="utf-8").read().strip()
+    except (OSError, KeyError, ValueError):
         return ""
 
 
@@ -2274,7 +2274,7 @@ def adv_run(cid, tid, text, by, depth=None):
         return dict(t), prompt
     t, prompt = adv_change(cid, begin)
     if cid == WRITER:   # the tools that only read, as for the owl: no guard is needed, since he can neither edit nor run anything
-        chat_brief = next((os.path.join(ROOT, x["path"]) for x in c.get("also") or [] if str(x.get("path", "")).endswith("/writer_chat.md")), WRITER_BRIEF)   # editable on his page
+        chat_brief = next((cast_path(c, x["path"]) for x in c.get("also") or [] if str(x.get("path", "")).endswith("/writer_chat.md")), WRITER_BRIEF)   # editable on his page
         system = (WRITER_FRAME.format(date=eu_date(time.localtime()), lab=LABREL) + read_text(chat_brief).strip() + "\n\n" + with_lessons(cid, brief(cid))
                   + "\n\n" + read_text(os.path.join(PAGES, "guide", "writing.md")).strip())
         cmd = ["claude", "-p", prompt, "--output-format", "stream-json", "--verbose", "--tools", "Read,Grep,Glob", "--allowed-tools", "Read,Grep,Glob",
@@ -2455,14 +2455,14 @@ def adv_post(cid, act, q):
     tid = str(q.get("thread") or "")
     if act == "new":   # a new thread: from the box in the drawer, from a selected passage, or from an item of the list to discuss
         page = os.path.normpath(str(q.get("page") or "").lstrip("/"))
-        page = page if page.endswith(".md") and not page.startswith("..") and os.path.exists(os.path.join(PAGES, page)) else None
+        page = page if page.endswith(".md") and not page.startswith("..") and os.path.exists(os.path.join(PAGES, page)) and inside(os.path.join(PAGES, page), PAGES) else None
         quote, title = str(q.get("quote") or "").strip()[:6000], str(q.get("title") or "").strip()
         if q.get("discuss"):
             item = next((i for i in discuss.open_items(cid) if i.get("id") == q["discuss"]), None)
             if item is None:
                 return dict(error="That item is no longer on the list.")
             first = f"**{item['title']}**\n\n{item['about']}" + (f"\n\nIt concerns the page [{item['page']}](/{item['page']})." if item.get("page") else "")
-            t = adv_new(cid, item["title"], preface=first, page=item.get("page") if item.get("page") and os.path.exists(os.path.join(PAGES, str(item["page"]))) else None, discuss=item["id"])
+            t = adv_new(cid, item["title"], preface=first, page=item.get("page") if item.get("page") and os.path.exists(os.path.join(PAGES, str(item["page"]))) and inside(os.path.join(PAGES, str(item["page"])), PAGES) else None, discuss=item["id"])
             adv_change(cid, lambda d: adv_thread(d, t["id"])["chat"].append(dict(role="advisor", text=first, t=time.time(), opened=True)))
             discuss.change(lambda items: [i.update(thread=t["id"]) for i in items if i.get("id") == item["id"]])
         else:
@@ -2475,7 +2475,7 @@ def adv_post(cid, act, q):
         return dict(ok=True, thread=t["id"])
     if act == "paper":   # the box at the end of a note of the Library: the one thread of that paper, made at its first message
         page = os.path.normpath(str(q.get("page") or "").lstrip("/")).replace(os.sep, "/")
-        if cid != LIBRARIAN or not re.fullmatch(r"library/[^/]+\.md", page) or page == "library/index.md" or not os.path.exists(os.path.join(PAGES, page)):
+        if cid != LIBRARIAN or not re.fullmatch(r"library/[^/]+\.md", page) or page.lower() == "library/index.md" or not os.path.exists(os.path.join(PAGES, page)) or not inside(os.path.join(PAGES, page), PAGES):
             return dict(error="There is no such note in the Library.")
         text = str(q.get("text") or "").strip()
         if not text:
@@ -2489,7 +2489,7 @@ def adv_post(cid, act, q):
             return dict(error="The question is empty.")
         page = os.path.normpath(str(q.get("page") or "").lstrip("/"))
         page = (page[len(LABREL) + 7:] if page.startswith(LABREL + "/pages/") else page[6:] if page.startswith("pages/") else page)
-        t = adv_new(cid, text[:80], kind="consult", by=by, depth=depth if depth in ADV_DEPTH else None, page=page if page.endswith(".md") and not page.startswith("..") and os.path.exists(os.path.join(PAGES, page)) else None)
+        t = adv_new(cid, text[:80], kind="consult", by=by, depth=depth if depth in ADV_DEPTH else None, page=page if page.endswith(".md") and not page.startswith("..") and os.path.exists(os.path.join(PAGES, page)) and inside(os.path.join(PAGES, page), PAGES) else None)
         err = adv_start(cid, t["id"], text[:20000], by=by, consult=True)
         if err:
             adv_change(cid, lambda d: d["threads"].remove(adv_thread(d, t["id"])))
@@ -2634,7 +2634,8 @@ def rw_refusal(rel, old, new):
     full = os.path.realpath(os.path.join(PAGES, rel))
     if not inside(full, os.path.realpath(PAGES)) or inside(full, os.path.realpath(STATE)):
         return "only pages under lab/pages/ can be changed here", None, None, None
-    if rel.split("/")[0] == "guide":
+    low = os.path.relpath(full, os.path.realpath(PAGES)).replace(os.sep, "/").lower()   # the file itself, as a file system that ignores case finds it
+    if low.split("/")[0] == "guide" or rel.lower().split("/")[0] == "guide":
         return "the guide is not changed from a chat", None, None, None
     if not os.path.isfile(full):
         return "there is no such page", None, None, None
@@ -2646,7 +2647,7 @@ def rw_refusal(rel, old, new):
         n = checklib.occurrences(text, (old or "").strip())
         return (f"the passage occurs {n} times on the page as it is now, not once" if n > 1 else "the passage was not found on the page as it is now"), text, None, None
     at = text.find(found)
-    if re.fullmatch(r"experiments/[^/]+/index\.md", rel) and any(at < e and at + len(found) > s for s, e in rw_sections(text)):
+    if (re.fullmatch(r"experiments/[^/]+/index\.md", low) or re.fullmatch(r"experiments/[^/]+/index\.md", rel.lower())) and any(at < e and at + len(found) > s for s, e in rw_sections(text)):
         return "the passage is in the Bars or the Setup of the experiment, which are never reworded", text, found, at
     have = set(rw_numbers(found))
     fresh = [x for x in dict.fromkeys(rw_numbers(new)) if x not in have]
@@ -2706,6 +2707,8 @@ def rw_act(tid, i, k, act):
             if st.get("status") != "placed":
                 return dict(error="It is not on the page.")
             full = os.path.join(PAGES, st["page"])
+            if not inside(full, PAGES):
+                return dict(error="The page is not under lab/pages/, so nothing was undone.")
             text = read_text(full)
             if checklib.occurrences(text, st["after_ctx"]) == 1:
                 text = text.replace(st["after_ctx"], st["before_ctx"], 1)
@@ -2851,7 +2854,7 @@ def read_text(path):
 
 
 def agent_model(c):
-    m = re.search(r"^model:\s*(\S+)\s*$", split_front(read_text(os.path.join(ROOT, c["agent"])))[0], re.M) if c.get("agent") else None
+    m = re.search(r"^model:\s*(\S+)\s*$", split_front(read_text(cast_path(c, c["agent"])))[0], re.M) if c.get("agent") else None
     return m.group(1) if m else "inherit"
 
 
@@ -3100,7 +3103,7 @@ def cast_page(cid, page=0):
                + f'<p class="muted small">File: <code>{E(c["lessons"])}</code></p></section>')
     instr = ['<section><h2 id="instruction">Instruction</h2>']
     for k, (label, rel, body_only) in enumerate(cast_files(c)):
-        text = read_text(os.path.join(ROOT, rel)); text = split_front(text)[1] if body_only else text
+        text = read_text(cast_path(c, rel)); text = split_front(text)[1] if body_only else text
         link = f' <a href="/{E(rel[len(LABREL) + 7:])}">Read it as a page</a>.' if rel.startswith(LABREL + "/pages/") else ""
         extra = " Only the text under the header of the file is shown and changed." if body_only else ""
         extra += " This is the brief the reviewer is told to read first, together with the rules for every reviewer." if c.get("kind") == "reviewer" else ""
@@ -5049,7 +5052,7 @@ def short_of(rel):
     if not name:
         return None
     s = f"experiments/{name}/{SHORT_FILE}"
-    return s if os.path.isfile(os.path.join(PAGES, s)) else None
+    return s if os.path.isfile(os.path.join(PAGES, s)) and inside(os.path.join(PAGES, s), PAGES) else None
 
 
 def exp_combined(rel, srel):
@@ -5316,7 +5319,7 @@ def line_note(name):
 
 def findings_lead(rel):
     """The lead of a findings page: what stands under its title before the first section, as HTML."""
-    text = read_text(os.path.join(PAGES, rel))
+    text = read_text(os.path.join(PAGES, rel)) if inside(os.path.join(PAGES, rel), PAGES) else ""
     if not text:
         return ""
     head = text.split("\n## ", 1)[0]
@@ -5392,7 +5395,7 @@ def lib_names(authors):
 
 def lib_note(rel):
     """What a card shows of one note, read from the note itself. A field that cannot be read is None, never guessed."""
-    text = read_text(os.path.join(PAGES, rel))
+    text = read_text(os.path.join(PAGES, rel)) if inside(os.path.join(PAGES, rel), PAGES) else ""
     head = next((ln[2:].strip() for ln in text.splitlines() if ln.startswith("# ")), os.path.basename(rel)[:-3])
     hm = re.match(r"(.+?)\s+((?:19|20)\d\d):\s*(.+)", head)
     cit = " ".join(lib_section(text, "Citation").split())
@@ -5431,7 +5434,7 @@ def lib_note(rel):
 
 def lib_notes():
     """Every note of the Library, newest year first, then first author."""
-    ns = [lib_note(u.lstrip("/")) for u, _ in section_pages("library") if u.endswith(".md") and not u.endswith("/index.md")]
+    ns = [lib_note(u.lstrip("/")) for u, _ in section_pages("library") if u.endswith(".md") and not u.lower().endswith("/index.md") and inside(os.path.join(PAGES, u.lstrip("/")), PAGES)]
     return sorted(ns, key=lambda n: (-int(n["year"] or 0), (n["names"][0].split()[-1] if n["names"] else n["head"]).lower()))
 
 
@@ -5588,7 +5591,7 @@ _INVC = {}
 
 def inv_rel(lid):
     rel = f"{INV_DIR}/{lid}.md"
-    return rel if re.fullmatch(r"[a-z0-9-]+", lid or "") and os.path.isfile(os.path.join(PAGES, rel)) else None
+    return rel if re.fullmatch(r"[a-z0-9-]+", lid or "") and os.path.isfile(os.path.join(PAGES, rel)) and inside(os.path.join(PAGES, rel), PAGES) else None
 
 
 def inv_read(lid):
@@ -8622,7 +8625,7 @@ class H(BaseHTTPRequestHandler):
                     arch_save(dict(session=None, started=False, chat=[], waiting=[]))
                 return self.send(json.dumps(arch_view()), "application/json")
             page = os.path.normpath(str(q.get("page") or "").lstrip("/"))
-            if page.startswith("..") or not page.endswith(".md") or not os.path.exists(os.path.join(PAGES, page)):
+            if page.startswith("..") or not page.endswith(".md") or not os.path.exists(os.path.join(PAGES, page)) or not inside(os.path.join(PAGES, page), PAGES):
                 page = ""
             text, err = ask_owl(page, str(q.get("selection") or ""), str(q.get("question") or ""), q.get("history") or [])
             if err:
@@ -8686,7 +8689,7 @@ class H(BaseHTTPRequestHandler):
             cp = re.fullmatch(r"/checks/([a-z0-9]+)/([a-z0-9-]+\.png)", path)
             if cp:   # a picture the Painter looked at, kept with its check in the state folder
                 full = os.path.join(checklib.DIR, cp.group(1), cp.group(2))
-                return self.send(open(full, "rb").read(), "image/png") if os.path.isfile(full) else self.send("not found", code=404)
+                return self.send(open(full, "rb").read(), "image/png") if os.path.isfile(full) and inside(full, checklib.DIR) else self.send("not found", code=404)
             if path.rstrip("/") == "/proposals":
                 return self.send(proposals_page())
             if path.rstrip("/") == "/settings":
@@ -8739,7 +8742,7 @@ class H(BaseHTTPRequestHandler):
                 if lr.group(2):
                     fn = os.path.basename(qs.get("file", [""])[0])
                     full = os.path.join(experiment.state_dir(lr.group(1)), fn)
-                    if not re.fullmatch(r"launch-[0-9-]+\.diff", fn) or not os.path.isfile(full):
+                    if not re.fullmatch(r"launch-[0-9-]+\.diff", fn) or not os.path.isfile(full) or not inside(full, experiment.state_dir(lr.group(1))):
                         return self.send("not found", code=404)
                     return self.send(open(full, "rb").read(), "text/plain; charset=utf-8")
                 body, code = launch_page(lr.group(1))
@@ -8768,11 +8771,12 @@ class H(BaseHTTPRequestHandler):
             full = os.path.join(PAGES, rel)
             if rel.startswith("..") or not inside(full, PAGES):
                 return self.send("not found", code=404)
+            rel = rel.lower() if rel.lower() in APP_ONLY else rel   # /Assets/app.js finds the same file where case is ignored
             if rel in APP_ONLY and not dev_mode():   # as it was when the server started
                 if rel not in ASSET_MEM:
                     asset_load()
                 return self.send(ASSET_MEM[rel], mimetypes.guess_type(rel)[0] or "application/octet-stream", keep=3600 if "v" in qs else 0)
-            if rel.startswith("assets" + os.sep):   # the app's own script, look and portraits; a project may put its own portraits in pages/assets/cast
+            if rel.lower().startswith("assets" + os.sep):   # the app's own script, look and portraits; a project may put its own portraits in pages/assets/cast
                 own = os.path.join(ASSETS, rel[7:])
                 if os.path.isfile(own) and inside(own, ASSETS) and (rel in APP_ONLY or not os.path.isfile(full)):
                     full = own
@@ -8782,11 +8786,13 @@ class H(BaseHTTPRequestHandler):
                 self.send_header("Content-Length", "0"); self.end_headers(); return
             if os.path.isdir(full):
                 rel = os.path.join(rel, "index.md"); full = os.path.join(PAGES, rel)
-            srel = short_of(rel) if rel.endswith(".md") and os.path.exists(full) else None
+                if not inside(full, PAGES):   # the folder was checked, not its index.md, which may be a link out
+                    return self.send("not found", code=404)
+            srel = short_of(rel) if rel.lower().endswith(".md") and os.path.exists(full) else None
             got = exp_combined(rel, srel) if srel else None
             if got:
                 return self.send(shell(got[0], "/" + rel, f'<article class="prose xs">{got[1]}</article>', got[2]))
-            if rel.endswith(".md") and os.path.exists(full):
+            if rel.lower().endswith(".md") and os.path.exists(full):
                 body, toc, title = render_md(rel)
                 body, toc = library_extras(rel, body, toc)
                 out = {}

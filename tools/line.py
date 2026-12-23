@@ -184,7 +184,7 @@ def propose(title, question, by="archmage", findings=None, why=None, line_id=Non
         findings = findings.replace(os.sep, "/").lstrip("/")
         for lead in (LABREL + "/pages/", "pages/"):
             findings = findings[len(lead):] if findings.startswith(lead) else findings
-        if not os.path.isfile(os.path.join(PAGES, findings)):
+        if not os.path.isfile(os.path.join(PAGES, findings)) or not os.path.realpath(os.path.join(PAGES, findings)).startswith(os.path.realpath(PAGES) + os.sep):
             raise ValueError(f"There is no page {findings} under {LABREL}/pages/.")
 
     def put(d):
@@ -462,8 +462,8 @@ def unassign(name, which="also"):
 
 def set_findings(lid, page, note=None):
     page = (page or "").replace(os.sep, "/").lstrip("/")
-    if page and not os.path.isfile(os.path.join(PAGES, page)):
-        raise ValueError(f"No page {page}.")
+    if page and (not os.path.isfile(os.path.join(PAGES, page)) or not os.path.realpath(os.path.join(PAGES, page)).startswith(os.path.realpath(PAGES) + os.sep)):
+        raise ValueError(f"No page {page} under {LABREL}/pages/.")
 
     def put(d):
         x = find(d, lid)

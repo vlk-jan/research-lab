@@ -151,7 +151,7 @@ def read(slug):
         return None
     full = full_of(slug)
     mt = S()._mt(full)
-    if not mt:
+    if not mt or not S().inside(full, S().PAGES):   # a link out of the pages is not a finding
         return None
     if _C.get(slug, (None,))[0] == mt:
         return _C[slug][1]
@@ -198,7 +198,7 @@ def order():
     key = (S()._mt(full), tuple((s, S()._mt(full_of(s))) for s in sorted(os.listdir(os.path.join(S().PAGES, DIR))) if s.endswith(".md")) if os.path.isdir(os.path.join(S().PAGES, DIR)) else ())
     if _ORD.get("key") == key:
         return _ORD["value"]
-    src, _ = block(S().read_text(full), "order")
+    src, _ = block(S().read_text(full) if S().inside(full, S().PAGES) else "", "order")
     groups, probs, seen = [], [], set()
     for i, ln in enumerate(src.splitlines(), 1):
         if not ln.strip() or ln.lstrip().startswith("#"):
@@ -233,7 +233,7 @@ def order():
 
 def words_list():
     """The words of the finding pages: "- **Term**: definition." lines under "## Words used on the finding pages" in order.md."""
-    m = re.search(r"^## +Words used[^\n]*\n(.*?)(?=^## |\Z)", S().read_text(os.path.join(S().PAGES, ORDER_REL)), re.M | re.S)
+    m = re.search(r"^## +Words used[^\n]*\n(.*?)(?=^## |\Z)", (S().read_text(os.path.join(S().PAGES, ORDER_REL)) if S().inside(os.path.join(S().PAGES, ORDER_REL), S().PAGES) else ""), re.M | re.S)
     out = []
     for ln in (m.group(1) if m else "").splitlines():
         w = re.match(r"\s*-\s+\*\*([^*]+)\*\*\s*:\s*(.+)", ln)
