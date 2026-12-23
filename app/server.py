@@ -1963,7 +1963,7 @@ def arch_guard(sid, profile="archmage"):
     # a check that fails blocks: Claude Code lets a call through when a hook ends with any code other than 2, unless the
     # hook says onFailure "block" (checked with Claude Code 2.1.332); the "|| exit 2" holds the same if that field is ever dropped
     hook = dict(type="command", command=" ".join(shlex.quote(x) for x in (stable_python(), GUARD_HOOK["path"], ROOT, LABREL, notes, profile)) + " || exit 2", timeout=30)
-    return ["--settings", json.dumps(dict(hooks=dict(PreToolUse=[dict(matcher="*", hooks=[dict(hook, onFailure="block")])], SessionStart=[dict(hooks=[hook])])))], notes
+    return ["--settings", json.dumps(dict(hooks=dict(PreToolUse=[dict(matcher="*", hooks=[dict(hook, onFailure="block")])], SessionStart=[dict(hooks=[hook])]))), "--strict-mcp-config"], notes   # a guarded run loads no MCP server
 
 
 def guard_notes(notes):
