@@ -3380,7 +3380,8 @@ def rule_cmd(item, c):
     # every rule run gets the guard: an advisor checks as a reviewer under its own limits (the profile for a check);
     # any other reviewer may do what its definition lets it do, except the steps of git that only the owner takes.
     # A job gets the same guard as a Hand the Archmage starts inside his turn: everything but those steps of git.
-    cmd += arch_guard("rule_" + item["id"], item.get("profile") or (ADV_PROFILE[c["id"]] + "-check" if c.get("id") in ADV_PROFILE else "open"))[0]
+    # the steward keeps her own profile however she was queued (send.py hand --as steward carries none)
+    cmd += arch_guard("rule_" + item["id"], item.get("profile") or ("steward" if c.get("id") == "steward" else ADV_PROFILE[c["id"]] + "-check" if c.get("id") in ADV_PROFILE else "open"))[0]
     return cmd
 
 

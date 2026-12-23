@@ -6,7 +6,7 @@ starts and follows, and the turn can end at once. When the job ends (done, faile
 starts a turn of his chat with its report, marked as started by a rule.
 
     python3 <Lab>/tools/send.py hand "<name>" '<brief>'          queue a Hand; prints the id of the job at once
-    python3 <Lab>/tools/send.py hand "<name>" --brief-file <file> [--model sonnet] [--minutes 60] [--task code] [--page <experiment folder>] [--anyway]
+    python3 <Lab>/tools/send.py hand "<name>" --brief-file <file> [--model sonnet] [--minutes 60] [--task code] [--page <experiment folder>] [--as <id>] [--anyway]
     python3 <Lab>/tools/send.py continue <job id> '<message>'    the same Hand again, with what it did and read before
     python3 <Lab>/tools/send.py list                             the jobs that run or wait, and those that ended today
     python3 <Lab>/tools/send.py status <job id>                  how one job stands; its final report once it ended
@@ -146,9 +146,9 @@ def last_step(jid):
 
 
 # ------------------------------------------------------------------ the commands
-def put(name, request, session, resume=False, parent=None, model=None, minutes=None, task=None, page=None):
+def put(name, request, session, resume=False, parent=None, model=None, minutes=None, task=None, page=None, who="worker"):
     now = time.time()
-    item = dict(id="j" + cast.new_run()[:7], kind="job", who="worker", because="sent with send.py", name=name, page=page, request=request, queued=now, not_before=now,
+    item = dict(id="j" + cast.new_run()[:7], kind="job", who=who, because="sent with send.py", name=name, page=page, request=request, queued=now, not_before=now,
                 limit_s=int((minutes or LIMIT_MIN) * 60), status="waiting", started=None, ended=None, pid=None, session=session, resume=bool(resume),
                 sent_by=os.environ.get("LAB_SENT_BY") if os.environ.get("LAB_SENT_BY") in cast.SENT_BY else "you", turn=os.environ.get("LAB_TURN") or None,
                 **({"parent": parent} if parent else {}), **({"model": model} if model else {}), **({"task": task} if task else {}))
@@ -206,13 +206,16 @@ def cmd_hand(a):
     if len(text) < 20:
         sys.exit("The brief is missing or too short. Give a complete brief, as for any Hand: send.py hand \"<name>\" '<brief>' (or --brief-file <file>).")
     task, page = a.task, page_arg(a.page)
+    c = cast.registry().get(a.as_)
+    if a.as_ != "worker" and (not c or not c.get("subagent") or c.get("kind") not in ("worker", "reviewer") or a.as_ in cast.ADVISORS.values() or cast.tier(c) == "advisor"):
+        sys.exit(f"--as {a.as_}: only a worker or a reviewer of the cast with a subagent can take a job (not an advisor).")
     busy, which = fixer_on(page, a.name + " " + text)
     if busy and not a.anyway:
         sys.exit(f"Not queued: a Hand of the Lab is answering the Judge on {which} now (round {busy.get('round') or '?'}), and only one Hand works on an experiment at a time. "
                  f"It ends within {round((busy.get('limit_s') or 0) / 60)} min; `python3 {LABREL}/tools/experiment.py status {which}` shows how it stands. "
                  "Send this job after it, or give --anyway if this job is about something else.")
     request = text + ("" if task is None else f"\n\nKind of work: {task}.")
-    ack(put(" ".join(a.name.split())[:120], request, str(uuid.uuid4()), model=a.model, minutes=a.minutes, task=task, page=page))
+    ack(put(" ".join(a.name.split())[:120], request, str(uuid.uuid4()), model=a.model, minutes=a.minutes, task=task, page=page, who=a.as_))
 
 
 def cmd_continue(a):
@@ -229,7 +232,7 @@ def cmd_continue(a):
         sys.exit("Give the message for the Hand: send.py continue <job id> '<message>'.")
     base = old.get("name") or "job"
     ack(put(base if base.endswith("(follow-up)") else base + " (follow-up)", msg, old["session"], resume=True, parent=old["id"],
-            model=a.model or old.get("model"), minutes=a.minutes, task=old.get("task"), page=old.get("page")))
+            model=a.model or old.get("model"), minutes=a.minutes, task=old.get("task"), page=old.get("page"), who=old.get("who") or "worker"))
 
 
 def line(i):
@@ -277,6 +280,7 @@ def main():
     h.add_argument("--minutes", type=float, help=f"stop it after this long (default {LIMIT_MIN})")
     h.add_argument("--task", choices=KINDS, help="the kind of work, which sets the Hand's color")
     h.add_argument("--page", help="the experiment the job is about (its folder): the Lab starts no Hand of its own to answer the Judge on it meanwhile")
+    h.add_argument("--as", dest="as_", default="worker", help="the id in cast.json of the worker or reviewer that takes the job (default: worker)")
     h.add_argument("--anyway", action="store_true", help="queue it even while a Hand of the Lab answers the Judge on an experiment it names")
     c = sub.add_parser("continue", help="run the same Hand again with a follow-up, with its earlier context")
     c.add_argument("id"); c.add_argument("message")
