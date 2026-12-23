@@ -268,7 +268,7 @@ The Lab sends the fitting size.
 
 ## Keeping a project up to date
 
-`research-lab/lab update <project root> [--dir lab]` refreshes the agent definitions (keeping each `model:` line) and the block in `CLAUDE.md` (filled from `lab/CLAUDE.block.md` when the project has that file, otherwise from the template, and without the marker lines; it then no longer follows template changes), and lists the template files that changed in the app since the project took them. It changes nothing else.
+`research-lab/lab update <project root> [--dir lab]` refreshes the agent definitions (keeping each `model:` line; a file you edited in the project is left as it is, but a Lab made before agent files were recorded in `lab/template.json` has its first update overwrite edited files) and the block in `CLAUDE.md` (filled from `lab/CLAUDE.block.md` when the project has that file, otherwise from the template, and without the marker lines; it then no longer follows template changes), and lists the template files that changed in the app since the project took them. It changes nothing else.
 
 To take one listed file as the template has it, run `research-lab/lab update <project root> --take pages/guide/figures.md`.
 

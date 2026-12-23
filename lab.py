@@ -74,15 +74,22 @@ def manifest_path(lab):
 
 
 def manifest_load(lab):
-    try:
-        return json.load(open(manifest_path(lab), encoding="utf-8")).get("files", {})
-    except (OSError, ValueError):
+    path = manifest_path(lab)
+    if not os.path.exists(path):
         return {}
+    try:
+        files = json.load(open(path, encoding="utf-8"))["files"]
+        if not isinstance(files, dict):
+            raise TypeError('"files" is not an object')
+    except (OSError, ValueError, KeyError, TypeError) as e:    # a quiet empty record would overwrite edited files and the record itself
+        sys.exit(f"{path} cannot be read ({e!r}); fix it (it is kept in git), or delete it to start the record afresh.")
+    return files
 
 
 def manifest_save(lab, files):
-    note = "Written by `lab init` and `lab update --take`: for each file taken from the template of the Research Lab, a mark of the template's text at that time. `lab update` uses it to tell a file you edited from a file that changed in the template. Keep it in git."
-    write(manifest_path(lab), json.dumps(dict(note=note, files=dict(sorted(files.items()))), indent=1) + "\n")
+    note = "Written by `lab init` and `lab update`: for each file taken from the template of the Research Lab, a mark of the template's text at that time. `lab update` uses it to tell a file you edited from a file that changed in the template. Keep it in git."
+    write(manifest_path(lab) + ".tmp", json.dumps(dict(note=note, files=dict(sorted(files.items()))), indent=1) + "\n")
+    os.replace(manifest_path(lab) + ".tmp", manifest_path(lab))    # a half-written record would stop every later update
 
 
 def project_name(lab, fallback):
@@ -136,12 +143,23 @@ def pointer(lab):
 
 
 def keep_model(new, old):
-    """An agent definition as the template has it, with the `model:` line of the project's file (set on the character's page)."""
-    m = re.search(r"^model:.*\n", old or "", re.M)
-    if not m or re.search(r"^model:", new, re.M):
-        return new
+    """An agent definition as the template has it, with the `model:` line of the project's file (set on the character's page; none means inherit)."""
     front = re.match(r"---\n.*?\n---\n", new, re.S)
-    return new if not front else front.group(0)[:-4] + m.group(0) + "---\n" + new[front.end():]
+    if old is None or not front:
+        return new
+    m = re.search(r"^model:.*\n", (re.match(r"---\n.*?\n---\n", old, re.S) or [""])[0], re.M)    # only the header's, as the character's page writes it
+    line, head = m.group(0) if m else "", front.group(0)
+    if re.search(r"^model:", head, re.M):    # in the template's place, so an unchanged file stays byte for byte
+        head = re.sub(r"^model:.*\n", lambda _: line, head, count=1, flags=re.M)
+    else:
+        head = head[:-4] + line + "---\n"
+    return head + new[front.end():]
+
+
+def mark(text):
+    """The sha of an agent definition without its `model:` line, so a model chosen on the character's page is not an edit."""
+    head = (re.match(r"---\n.*?\n---\n", text, re.S) or [""])[0]    # a model line in the body is the user's text
+    return sha(re.sub(r"^model:.*\n", "", head, flags=re.M) + text[len(head):])
 
 
 def roots(a):
@@ -170,9 +188,14 @@ def cmd_init(a):
         elif old == text:
             same.append(shown)
         else:
-            kept.append(shown); continue
+            kept.append(shown)
+            if kind == "agent":    # the template's mark, so the next update sees the project's own file and leaves it
+                marks.setdefault(shown, mark(text))
+            continue
         if kind == "lab":
             marks[shown] = sha(text)
+        elif kind == "agent":
+            marks[shown] = mark(text)
     manifest_save(lab, marks)
     pointer(lab)
     print(f"Lab folder: {lab}")
@@ -204,10 +227,12 @@ def cmd_update(a):
             new = keep_model(text, old)
             if shown in instructions and old is not None:
                 print(f"  {shown}: left as it is; cast.json names it as a character's instruction, so its text is the project's")
+            elif old is not None and shown in marks and mark(old) != marks[shown]:
+                print(f"  {shown}: left as it is; edited in the project")
             elif old == new:
-                print(f"  {shown}: up to date")
+                print(f"  {shown}: up to date"); marks[shown] = mark(text)
             else:
-                write(target, new); print(f"  {shown}: {'refreshed' if old is not None else 'installed'}")
+                write(target, new); marks[shown] = mark(text); print(f"  {shown}: {'refreshed' if old is not None else 'installed'}")
             continue
         if shown in take:
             write(target, text, 0o755 if exe else None); marks[shown] = sha(text); take.discard(shown)
@@ -223,8 +248,7 @@ def cmd_update(a):
             changed.append(f"{shown}: changed in the template" + (", and edited in the project" if sha(old) != was else "; the project's copy is the old template"))
     for t in sorted(take):
         print(f"  --take {t}: the template has no such file")
-    if a.take:
-        manifest_save(lab, marks)
+    manifest_save(lab, marks)
     pointer(lab)
     print(f"CLAUDE.md: {claude_block(root, labrel, name, source)}")
     if changed:

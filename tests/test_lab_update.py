@@ -1,7 +1,9 @@
 """lab.py update: the project's own CLAUDE block, when it has one, replaces the template's."""
-import os, subprocess, sys, tempfile, unittest
+import json, os, subprocess, sys, tempfile, unittest
 
 APP = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, APP)
+import lab
 
 
 def run(*args):
@@ -52,6 +54,85 @@ class ProjectBlock(unittest.TestCase):
         r = subprocess.run([sys.executable, os.path.join(APP, "lab.py"), "update", self.root, "--take", "pages/guide/figures.md"], capture_output=True, text=True)
         self.assertNotEqual(r.returncode, 0)
         self.assertEqual([open(p, encoding="utf-8").read() if os.path.exists(p) else None for p in (figures, manifest)], before)
+
+
+class AgentFiles(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = self.tmp.name
+        run("init", self.root, "--name", "Test")
+        agents = os.path.join(self.root, ".claude", "agents")
+        names = [n for n in sorted(os.listdir(agents)) if n.endswith(".md")]
+        self.path = os.path.join(agents, names[0])
+        self.shown = ".claude/agents/" + names[0]
+        self.manifest = os.path.join(self.root, "lab", "template.json")
+        self.template = open(self.path, encoding="utf-8").read()
+        cast = json.load(open(os.path.join(self.root, "lab", "cast.json"), encoding="utf-8"))["cast"]
+        self.assertNotIn(self.shown, [c.get("instruction") for c in cast])
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_edited_file_is_left(self):
+        open(self.path, "w", encoding="utf-8").write(self.template + "\nMy own rule.\n")
+        out = run("update", self.root)
+        self.assertIn("My own rule.", open(self.path, encoding="utf-8").read())
+        self.assertIn(f"{self.shown}: left as it is; edited in the project", out)
+
+    def test_model_line_in_the_body_is_an_edit(self):
+        text = self.template + "model: example for reference\n"
+        open(self.path, "w", encoding="utf-8").write(text)
+        out = run("update", self.root)
+        self.assertEqual(open(self.path, encoding="utf-8").read(), text)
+        self.assertIn(f"{self.shown}: left as it is; edited in the project", out)
+
+    def test_model_chosen_on_the_page_is_kept(self):
+        for line in ("model: haiku\n", ""):    # another model, and inherit (no line)
+            text = self.template.replace("model: opus\n", line)
+            open(self.path, "w", encoding="utf-8").write(text)
+            out = run("update", self.root)
+            self.assertIn(f"{self.shown}: up to date", out)
+            self.assertEqual(open(self.path, encoding="utf-8").read(), text)
+
+    def test_model_chosen_on_the_page_is_kept_through_a_refresh(self):
+        old = self.template.replace("model: opus", "model: haiku") + "\nOld template line.\n"
+        open(self.path, "w", encoding="utf-8").write(old)
+        files = json.load(open(self.manifest, encoding="utf-8"))["files"]
+        files[self.shown] = lab.mark(old)
+        json.dump(dict(files=files), open(self.manifest, "w", encoding="utf-8"))
+        out = run("update", self.root)
+        self.assertIn(f"{self.shown}: refreshed", out)
+        self.assertEqual(open(self.path, encoding="utf-8").read(), self.template.replace("model: opus", "model: haiku"))
+
+    def test_file_kept_by_init_is_left_by_update(self):
+        files = json.load(open(self.manifest, encoding="utf-8"))["files"]
+        del files[self.shown]
+        json.dump(dict(files=files), open(self.manifest, "w", encoding="utf-8"))
+        open(self.path, "w", encoding="utf-8").write(self.template + "\nMy own rule.\n")
+        run("init", self.root, "--name", "Test")
+        out = run("update", self.root)
+        self.assertIn("My own rule.", open(self.path, encoding="utf-8").read())
+        self.assertIn(f"{self.shown}: left as it is; edited in the project", out)
+
+    def test_broken_record_stops_update(self):
+        open(self.manifest, "w", encoding="utf-8").write("<<<<<<< HEAD\n{}\n=======\n{}\n>>>>>>> other\n")
+        open(self.path, "w", encoding="utf-8").write(self.template + "\nMy own rule.\n")
+        before = open(self.manifest, encoding="utf-8").read()
+        p = subprocess.run([sys.executable, os.path.join(APP, "lab.py"), "update", self.root], capture_output=True, text=True)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("template.json cannot be read", p.stderr)
+        self.assertEqual(open(self.manifest, encoding="utf-8").read(), before)
+        self.assertIn("My own rule.", open(self.path, encoding="utf-8").read())
+
+    def test_unedited_file_with_stale_mark_is_refreshed(self):
+        old = self.template + "\nOld template line.\n"
+        open(self.path, "w", encoding="utf-8").write(old)
+        files = json.load(open(self.manifest, encoding="utf-8"))["files"]
+        files[self.shown] = lab.mark(old)
+        json.dump(dict(files=files), open(self.manifest, "w", encoding="utf-8"))
+        out = run("update", self.root)
+        self.assertEqual(open(self.path, encoding="utf-8").read(), self.template)
+        self.assertIn(f"{self.shown}: refreshed", out)
 
 
 if __name__ == "__main__":
