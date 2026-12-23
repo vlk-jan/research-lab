@@ -7,6 +7,7 @@
                                    refresh the agent definitions and the block in CLAUDE.md, and list the files
                                    of the template that changed since the project took them
     lab serve <Lab folder> [--port N] [--dev]    the web app, on this computer only (--dev: the app's files are read at each request)
+    lab open <Lab folder>                the running server prints a fresh owner address in its own terminal
     lab check <Lab folder>               render every page, report broken links and missing pictures
     lab doctor [<Lab folder>]            which optional tools are present, and whether each machine answers
     lab portraits <Lab folder> <folder of pictures> [--quality 80]
@@ -289,6 +290,48 @@ def cmd_serve(a):
                 server.stop_group(proc.pid)
 
 
+def cmd_open(a):
+    lab = use_lab(a.lab)
+    import server
+    try:
+        st = json.load(open(os.path.join(server.STATE, "server.json"), encoding="utf-8"))
+    except (OSError, ValueError):
+        st = {}
+    st = st if isinstance(st, dict) else {}
+    pid, started = st.get("pid"), st.get("started")
+    gone = "No Lab server is running for this folder (or this system cannot signal it). Run `lab serve` and read the address it prints."
+    if not hasattr(signal, "SIGUSR1") or isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+        sys.exit(gone)
+    if not os.path.isdir("/proc") and (isinstance(started, bool) or not isinstance(started, (int, float))):
+        sys.exit(gone)   # without /proc only the start time tells our server from a stranger holding the id
+    if not server.pid_alive(pid, since=started):
+        sys.exit(gone)
+    if os.path.isdir("/proc"):   # pid_alive without a token takes any live process on Linux: only a `lab serve` of this Lab folder gets the signal
+        try:
+            args = open(f"/proc/{pid}/cmdline", "rb").read().split(b"\0")
+            env = open(f"/proc/{pid}/environ", "rb").read().split(b"\0")
+            cwd = os.readlink(f"/proc/{pid}/cwd")
+        except OSError:
+            sys.exit(gone)
+        named = args[args.index(b"serve") + 1:] if b"serve" in args else []   # the Lab folder is an argument, or LAB_DIR
+        named += [e[len(b"LAB_DIR="):] for e in env if e.startswith(b"LAB_DIR=")]
+        if not any(x.endswith(b"lab.py") for x in args) or not any(os.path.realpath(os.path.join(cwd, os.fsdecode(x))) == os.path.realpath(lab) for x in named if x):
+            sys.exit(gone)
+    else:   # the start time alone would let any process of the owner's be signalled: it must also be `python lab.py serve <this Lab folder>`
+        try:   # ps joins the arguments with spaces, so the whole line is read in that one shape; an odd one (a space in python's path) is refused
+            words = subprocess.run(["ps", "-o", "args=", "-p", str(pid)], capture_output=True, text=True, timeout=5).stdout.strip().split(" ")
+            cwd = [ln[1:] for ln in subprocess.run(["lsof", "-a", "-p", str(pid), "-d", "cwd", "-Fn"], capture_output=True, text=True, timeout=5).stdout.splitlines() if ln.startswith("n")] if shutil.which("lsof") else []
+        except (OSError, subprocess.SubprocessError):
+            sys.exit(gone)
+        folder = re.sub(r"(^| )(--dev|--port[ =]\d+)(?= |$)", "", " ".join(words[3:])).strip()
+        # a folder named only by LAB_DIR cannot be told (no other process's environment is read here), nor a relative one without lsof
+        if len(words) < 4 or not os.path.basename(words[0]).lower().startswith("python") or os.path.basename(words[1]) != "lab.py" or words[2] != "serve" \
+                or not folder or not (os.path.isabs(folder) or cwd) or os.path.realpath(os.path.join(cwd[0] if cwd else "/", folder)) != os.path.realpath(lab):
+            sys.exit(gone)
+    os.kill(pid, signal.SIGUSR1)
+    print("Asked the running Lab for a new address; it appears in the terminal where `lab serve` runs.")
+
+
 def cmd_check(a):
     use_lab(a.lab)
     import server
@@ -401,7 +444,7 @@ if __name__ == "__main__":
     sub.choices["init"].add_argument("--name", default=None, help="the project's name as shown in the bar (default: the folder's name)")
     sub.choices["init"].add_argument("--force", action="store_true", help="replace files that differ from the template")
     sub.choices["update"].add_argument("--take", nargs="+", metavar="FILE", help="template files to copy over the project's, as listed by update")
-    for name, fn, text in (("serve", cmd_serve, "run the web app"), ("check", cmd_check, "render every page and report broken links"), ("doctor", cmd_doctor, "report optional tools and machines")):
+    for name, fn, text in (("serve", cmd_serve, "run the web app"), ("open", cmd_open, "ask the running server to print a fresh owner address"), ("check", cmd_check, "render every page and report broken links"), ("doctor", cmd_doctor, "report optional tools and machines")):
         p = sub.add_parser(name, help=text); p.set_defaults(fn=fn)
         p.add_argument("lab", nargs="?", help="the Lab folder of the project (or set LAB_DIR)")
     sub.choices["serve"].add_argument("--port", type=int, default=None, help="instead of the port in lab.json")

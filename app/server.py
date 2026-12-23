@@ -3449,6 +3449,8 @@ def pid_alive(pid, token=None, since=None):
     process id that was given to another program after a restart is not taken for ours. Without /proc (macOS), a
     process that began more than a minute before or after `since` is not ours, nor one whose start cannot be read."""
     try:
+        if isinstance(pid, bool) or int(pid) <= 0:   # 0 and -1 would answer for a whole group or every process
+            return False
         os.kill(int(pid), 0)
     except (OSError, TypeError, ValueError):
         return False
@@ -3627,7 +3629,7 @@ def job_stop(jid, by="the owner"):
     rules.change(lambda items: [i.update(stop=by) for i in items if i.get("id") == jid])
     now = joblib.find(jid) or it   # read after JOB_STOP is set: a pid published meanwhile is seen here or by rule_follow
     pid = now.get("pid")
-    if pid and (not pid_alive(pid) or pid_alive(pid, "LAB_JOB=" + jid, now.get("started"))):   # a leader that ended may leave children in its group; a live stranger holding the id is not signalled
+    if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0 and (not pid_alive(pid) or pid_alive(pid, "LAB_JOB=" + jid, now.get("started"))):   # a leader that ended may leave children in its group; a live stranger holding the id is not signalled
         threading.Thread(target=stop_group, args=(pid,), daemon=True).start()
     return None
 
@@ -9112,13 +9114,14 @@ def serve(port=None):
     if not dev_mode():
         asset_load()
     guard_install()
+    import owner
+    owner.install(port)   # before server.json: `lab open` may signal as soon as it exists
     castlib.write_atomic(os.path.join(STATE, "server.json"), json.dumps(dict(port=port, pid=os.getpid(), started=time.time())) + "\n")   # tools/ask.py finds the running Lab by it
     threading.Thread(target=poller, daemon=True).start()
     threading.Thread(target=herald_loop, daemon=True).start()
     threading.Thread(target=rules_loop, daemon=True).start()
     if app_tour_due():   # the app changed since the Painter last looked at the Lab's screens: she looks at a fixed tour, once the server answers
         threading.Thread(target=lambda: (time.sleep(20), look_start("tour", RULE_APP, specs=tour_specs())), daemon=True).start()
-    import owner
     print(f"Research Lab for {project.config()['project'] or ROOT} at {owner.login_url(port)}  (Ctrl-C to stop; the address works once, within 10 minutes)", flush=True)
     if not sys.stdout.isatty():   # a log file or a journal: whoever reads it may use the address first
         print("This output is not a terminal: whoever can read it can act as the owner for the next 10 minutes.", flush=True)

@@ -1,6 +1,7 @@
 """The owner's session: only a browser that opened the address `lab serve` printed may press the owner's buttons.
 
     login_url(port)   a new one-time address, good for 10 minutes
+    install(port)     `lab open` sends SIGUSR1: the server prints a fresh address to its own terminal
     login(h, code)    a valid code: a 302 to /#owner=<secret>, which the page keeps (server.shell) and app.js sends with every POST; else 403
     refusal(h, path)  None when this POST may go on, else the reason in words
     force_allow(h, name, q)  the owner's click on a forced launch: starts the command the page showed, once, or says why not
@@ -13,6 +14,7 @@ import json
 import os
 import re
 import secrets
+import signal
 import threading
 import time
 
@@ -30,7 +32,30 @@ def login_url(port):
         for k in [k for k, t in CODES.items() if now - t > 600]:
             CODES.pop(k, None)
         CODES[code] = now
+        for k in list(CODES)[:-20]:   # oldest first: repeated `lab open` keeps only the newest
+            CODES.pop(k, None)
     return f"http://127.0.0.1:{port}/owner/{code}"
+
+
+def install(port):
+    if hasattr(signal, "SIGUSR1"):   # not on Windows; the address goes to the server's terminal only, never to a file or a reply
+        r, w = os.pipe()
+        os.set_blocking(w, False)
+
+        def say():
+            while os.read(r, 64):   # signals close together give one address
+                try:
+                    print(f"A new address for the owner (works once, within 10 minutes): {login_url(port)}", flush=True)
+                except Exception:   # the terminal is gone: the server must go on
+                    pass
+
+        def wake(*_):   # the handler runs inside whatever the main thread was doing, maybe holding LOCK or printing: it only writes a byte
+            try:
+                os.write(w, b"x")
+            except OSError:
+                pass
+        threading.Thread(target=say, daemon=True).start()
+        signal.signal(signal.SIGUSR1, wake)
 
 
 def login(h, code):
@@ -38,7 +63,7 @@ def login(h, code):
         hit = next((k for k in CODES if hmac.compare_digest(k.encode(), code.encode("utf-8", "replace"))), None)
         t = CODES.pop(hit, None) if hit else None
     if t is None or time.monotonic() - t > 600:
-        return h.send(json.dumps(dict(error="This address was used already or is too old. Run `lab serve` again for a new one.")), "application/json", code=403)
+        return h.send(json.dumps(dict(error="This address was used already or is too old. Run `lab/lab open` in the project folder for a new one, or start `lab serve` again.")), "application/json", code=403)
     s = secrets.token_urlsafe(24)
     with LOCK:
         SESSIONS.append(s)

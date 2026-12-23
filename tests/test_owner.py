@@ -4,14 +4,18 @@ printed; a question to an advisor (tools/ask.py) stays open.
     python3 -m unittest discover -s tests        (from the top of the app; no model is called)
 """
 import atexit
+import contextlib
+import io
 import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -405,6 +409,134 @@ class OwnerSession(unittest.TestCase):
         code, _, body = self.open(f"/api/experiment/{name}/approve", dict(token=self.once(name), cmd=""), owner=self.session())
         self.assertEqual(json.loads(body), dict(ok=True))
         self.assertEqual(self.starts(po), [])
+
+
+def printed(out, n=1):
+    for _ in range(100):   # the address is printed by a thread of its own
+        if len(re.findall(r"http://127\.0\.0\.1:0/owner/\S+", out.getvalue())) >= n:
+            return True
+        time.sleep(0.05)
+    return False
+
+
+@unittest.skipUnless(hasattr(signal, "SIGUSR1"), "no SIGUSR1 on this system")
+class OpenSignal(unittest.TestCase):
+    def setUp(self):
+        import owner
+        self.owner = owner
+        self.addCleanup(signal.signal, signal.SIGUSR1, signal.getsignal(signal.SIGUSR1))
+        owner.install(0)
+
+    def test_signal_while_the_lock_is_held_waits_for_it(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            with self.owner.LOCK:   # the main thread inside login_url, as at start-up
+                os.kill(os.getpid(), signal.SIGUSR1)
+                time.sleep(0.2)
+                self.assertEqual(out.getvalue(), "")
+            self.assertTrue(printed(out))
+
+    def test_many_signals_keep_few_codes_and_the_printer(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            for _ in range(10):
+                os.kill(os.getpid(), signal.SIGUSR1)
+            self.assertTrue(printed(out))
+            for _ in range(30):
+                self.owner.login_url(0)
+            self.assertLessEqual(len(self.owner.CODES), 20)
+            n = len(re.findall(r"/owner/", out.getvalue()))
+            os.kill(os.getpid(), signal.SIGUSR1)
+            self.assertTrue(printed(out, n + 1))
+
+
+sys.path.insert(0, APP)
+import lab  # noqa: E402
+
+
+@unittest.skipUnless(hasattr(signal, "SIGUSR1"), "no SIGUSR1 on this system")
+class OpenCommand(unittest.TestCase):
+    """lab open signals only this Lab's own server; os.kill is patched, so nothing is signalled for real."""
+    def setUp(self):
+        self.state = tempfile.mkdtemp(prefix="lab-test-open-")
+        self.addCleanup(shutil.rmtree, self.state, True)
+        for p in (mock.patch.object(server, "STATE", self.state), mock.patch.dict(os.environ)):
+            p.start(); self.addCleanup(p.stop)
+        self.kill = mock.patch("os.kill").start(); self.addCleanup(mock.patch.stopall)
+
+    def run_open(self, st, proc=None, fake=None):
+        with open(os.path.join(self.state, "server.json"), "w") as f:
+            json.dump(st, f)
+        real_isdir, real_open = os.path.isdir, open
+
+        def fake_open(path, *a, **k):
+            if str(path).startswith("/proc/"):
+                if (fake or {}).get(path) is None:
+                    raise OSError(path)
+                return io.BytesIO(fake[path])
+            return real_open(path, *a, **k)
+        with mock.patch("os.path.isdir", lambda p: proc if p == "/proc" else real_isdir(p)), mock.patch.object(lab, "open", fake_open, create=True), \
+                mock.patch("os.readlink", lambda p: "/somewhere"), contextlib.redirect_stdout(io.StringIO()):
+            try:
+                lab.cmd_open(mock.Mock(lab=server.project.LAB))
+                return True
+            except SystemExit:
+                return False
+
+    def signalled(self):
+        return [c for c in self.kill.call_args_list if c.args[1:] == (signal.SIGUSR1,)]
+
+    def test_bad_server_json_signals_nothing(self):
+        for st in ({"pid": -1}, {"pid": 0}, {"pid": True}, {"pid": "123"}, [123], {"pid": -1, "started": time.time()}):
+            self.assertFalse(self.run_open(st, proc=False), st)
+        self.assertFalse(self.run_open({"pid": os.getpid()}, proc=False))   # no start time without /proc
+        self.assertEqual(self.signalled(), [])
+        self.assertFalse(any(c.args[0] <= 0 for c in self.kill.call_args_list))
+
+    def test_pid_alive_refuses_whole_groups(self):
+        for pid in (-1, 0, True, "-1"):
+            self.assertFalse(server.pid_alive(pid))
+        self.kill.assert_not_called()
+
+    def test_only_this_labs_serve_on_proc(self):
+        lab_dir, pid = server.project.LAB, 4242
+        st = {"pid": pid, "started": time.time()}
+        ours = b"python\0/app/lab.py\0serve\0" + os.fsencode(lab_dir) + b"\0"
+        with mock.patch.object(server, "pid_alive", return_value=True):
+            for cmd, env in ((b"/usr/bin/code-server\0serve\0" + os.fsencode(lab_dir) + b"\0", b""),
+                             (b"python\0/app/lab.py\0serve\0/other/lab\0", b"HOME=/h\0"),
+                             (b"python\0/app/lab.py\0serve\0", b"LAB_DIR=/other/lab\0"),
+                             (ours, None)):
+                self.assertFalse(self.run_open(st, proc=True, fake={f"/proc/{pid}/cmdline": cmd, f"/proc/{pid}/environ": env}), cmd)
+            self.assertEqual(self.signalled(), [])
+            self.assertTrue(self.run_open(st, proc=True, fake={f"/proc/{pid}/cmdline": ours, f"/proc/{pid}/environ": b"HOME=/h\0"}))
+            self.assertTrue(self.run_open(st, proc=True, fake={f"/proc/{pid}/cmdline": b"python\0/app/lab.py\0serve\0", f"/proc/{pid}/environ": b"LAB_DIR=" + os.fsencode(lab_dir) + b"\0"}))
+        self.assertEqual(self.signalled(), [mock.call(pid, signal.SIGUSR1)] * 2)
+
+    @unittest.skipIf(os.path.isdir("/proc"), "the start-time check is the one without /proc")
+    def test_good_server_json_signals_once(self):
+        stand = os.path.join(self.state, "lab.py")   # a stand-in for the server: lab.py run with serve, which only sleeps
+        with open(stand, "w") as f:
+            f.write("import time; time.sleep(30)\n")
+        lab_dir = server.project.LAB
+        procs = dict(other=["sleep", "30"], planted=[sys.executable, "-c", "import time; time.sleep(30)", f"x {stand} serve {lab_dir}"],
+                     elsewhere=[sys.executable, stand, "serve", "/other/lab"], ours=[sys.executable, stand, "serve", os.path.basename(lab_dir), "--port", "1"])
+        for name, cmd in procs.items():   # started here, so their start times are known; os.kill is patched all the same
+            p = procs[name] = subprocess.Popen(cmd, cwd=os.path.dirname(lab_dir))
+            self.addCleanup(p.wait); self.addCleanup(p.terminate)
+        self.addCleanup(mock.patch.stopall)   # unpatch os.kill first, so terminate is real
+        time.sleep(0.3)
+        for name in ("other", "planted", "elsewhere"):
+            self.assertFalse(self.run_open({"port": 0, "pid": procs[name].pid, "started": time.time()}, proc=False), name)
+        self.assertTrue(self.run_open({"port": 0, "pid": procs["ours"].pid, "started": time.time()}, proc=False))
+        self.assertEqual(self.signalled(), [mock.call(procs["ours"].pid, signal.SIGUSR1)])
+        # a framework Python of macOS shows in ps as .../Python.app/Contents/MacOS/Python: the same server, named with a capital
+        cap = subprocess.Popen([os.path.join(os.path.dirname(sys.executable), "Python"), stand, "serve", lab_dir], executable=sys.executable)
+        self.addCleanup(cap.wait); self.addCleanup(cap.terminate)
+        self.addCleanup(mock.patch.stopall)
+        time.sleep(0.3)
+        self.assertTrue(self.run_open({"port": 0, "pid": cap.pid, "started": time.time()}, proc=False))
+        self.assertEqual(self.signalled()[1:], [mock.call(cap.pid, signal.SIGUSR1)])
 
 
 if __name__ == "__main__":
