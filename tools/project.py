@@ -18,7 +18,8 @@ project is read from that folder; the app's own folder holds no project data.
               log is written; "07:00" and "19:00"), and screen_width (the width in pixels of the owner's screen, at which the
               Painter's pictures of pages are taken; 1500), and second_model (the model of the two calls that belong to no
               character, the reading check for flags and the second derivation of equations: {"family": "chatgpt" | "claude",
-              "model": "..."}; without it, ChatGPT through Codex. tools/cast.py second_model() reads it). In watch, "who" names characters by id or by name
+              "model": "..."}; without it, ChatGPT through Codex. tools/cast.py second_model() reads it), and run_limit (how many runs
+              go at once: advisors, rule runs and jobs together; 4). In watch, "who" names characters by id or by name
               ("scribe", "arithmancer", "duelist", "painter", "librarian"); tools/cast.py resolve() turns names into ids.
 """
 import json
@@ -69,7 +70,7 @@ def check_config(raw):
     problems = []
     if not isinstance(raw, dict):
         return dict(project="", port=8000, machines=[], private_words=[], watch=[], commit_large_file_mb=1, builder_evening="18:00", report_dir=None, colors="current",
-                    chatelaine_morning="07:00", chatelaine_evening="19:00", screen_width=1500, second_model=dict(family="chatgpt", model="")), ["lab.json must hold one object"]
+                    chatelaine_morning="07:00", chatelaine_evening="19:00", screen_width=1500, second_model=dict(family="chatgpt", model=""), run_limit=4), ["lab.json must hold one object"]
     port = raw.get("port", 8000)
     if not isinstance(port, int) or not 1024 <= port <= 65535:
         problems.append(f"port {port!r} is not a number from 1024 to 65535; 8000 is used"); port = 8000
@@ -132,8 +133,11 @@ def check_config(raw):
     if not isinstance(model, str) or not re.fullmatch(r"([A-Za-z0-9][A-Za-z0-9._\[\]-]{0,79})?", model):
         problems.append(f"second_model: {model!r} is not the name of a model; the default model is used"); model = ""
     second = dict(family=family, model=model or (CLAUDE_MODEL if family == "claude" else ""))
+    limit = raw.get("run_limit", 4)
+    if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 16:
+        problems.append(f"run_limit {limit!r} is not a whole number from 1 to 16; 4 is used"); limit = 4
     return dict(project=str(raw.get("project") or "")[:80], port=port, machines=machines, private_words=[w.strip() for w in words if w.strip()], watch=watch,
-                commit_large_file_mb=big, builder_evening=eve, report_dir=rep, colors=colors, screen_width=width, second_model=second, **hours), problems
+                commit_large_file_mb=big, builder_evening=eve, report_dir=rep, colors=colors, screen_width=width, second_model=second, run_limit=limit, **hours), problems
 
 
 def config():

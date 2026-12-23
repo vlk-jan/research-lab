@@ -2112,7 +2112,6 @@ def arch_refused():
 ADV_DIR = os.path.join(STATE, "advisors")
 ADV_LOCK = threading.Lock()
 ADV_RUNS = {}   # id of a thread: what the browser is shown while a run of that thread goes
-ADV_MAX = 4     # runs of advisors at once, all threads together
 ADV_PROFILE = {v: k for k, v in castlib.ADVISORS.items()}   # the id in cast.json: the name of the profile in the guard
 ADV_DEPTH = {"shelf": "From the shelf only: answer from your Library and the files of the project. Do not search the web and send no Searcher.",
              "search": "At most a search: start at the shelf; if it does not answer, you may search the web yourself or send one or two Searchers.",
@@ -2222,22 +2221,34 @@ def adv_prompt(cid, t, text):
     return "\n\n".join(parts) + "\n\nTheir message:\n" + text
 
 
-def adv_start(cid, tid, text, by="you", depth=None):
+def adv_start(cid, tid, text, by="you", depth=None, consult=False):
     """Start one run of an advisor in a thread, in the background. Returns a sentence when it cannot start, else None.
     depth: for this message only, one of ADV_DEPTH (a paper's thread in the Library chooses it per message)."""
     c = talkers().get(cid)
     if not c:
         return "There is no such advisor."
     with ADV_LOCK:
-        if adv_thread(adv_state(cid), tid) is None:
+        t = adv_thread(adv_state(cid), tid)
+        if t is None:
             return "There is no such thread."
         if adv_busy(tid):
             return f"{c['name']} is still working on the last message of this thread."
-        if sum(1 for r in ADV_RUNS.values() if r.get("busy")) >= ADV_MAX:
-            return f"{ADV_MAX} runs of the advisors are going at once, which is the most. Try again when one has ended."
+        limit = project.config()["run_limit"]   # not for a question of ask.py (consult): whoever asks already holds a place
+        if not consult and sum(1 for r in ADV_RUNS.values() if r.get("busy")) + sum(1 for i in rules.load() if i.get("status") == "running") >= limit:
+            return f"{limit} runs are going at once, which is the most (run_limit in lab.json). Try again when one has ended."
         ADV_RUNS[tid] = dict(busy=True, who=cid, activity="", partial="", proc=None, since=time.time(), stopped=False, trace=[], refused=0)
-    threading.Thread(target=adv_run, args=(cid, tid, text, by, depth if depth in ADV_DEPTH else None), daemon=True).start()
+    threading.Thread(target=adv_turn, args=(cid, tid, text, by, depth if depth in ADV_DEPTH else None), daemon=True).start()
     return None
+
+
+def adv_turn(cid, tid, *a):
+    """adv_run as the target of its thread: a run that dies does not leave the thread busy and holding a place of run_limit."""
+    try:
+        adv_run(cid, tid, *a)
+    except Exception as e:  # noqa: BLE001
+        print(f"advisor: run: {e!r}", flush=True)
+        ADV_RUNS[tid].update(busy=False, activity="", partial="", proc=None, trace=[])
+        adv_change(cid, lambda d: adv_thread(d, tid)["chat"].append(dict(role="advisor", text="I could not finish: " + str(e), error=True, t=time.time())))
 
 
 def adv_run(cid, tid, text, by, depth=None):
@@ -2469,7 +2480,7 @@ def adv_post(cid, act, q):
         page = os.path.normpath(str(q.get("page") or "").lstrip("/"))
         page = (page[len(LABREL) + 7:] if page.startswith(LABREL + "/pages/") else page[6:] if page.startswith("pages/") else page)
         t = adv_new(cid, text[:80], kind="consult", by=by, depth=depth if depth in ADV_DEPTH else None, page=page if page.endswith(".md") and not page.startswith("..") and os.path.exists(os.path.join(PAGES, page)) else None)
-        err = adv_start(cid, t["id"], text[:20000], by=by)
+        err = adv_start(cid, t["id"], text[:20000], by=by, consult=True)
         if err:
             adv_change(cid, lambda d: d["threads"].remove(adv_thread(d, t["id"])))
             return dict(error=err)
@@ -3312,7 +3323,8 @@ def cast_post(cid, act, q):
 # the chat. The run is the reviewer itself, not the Archmage, so the guard is not used. Its environment says who
 # started it (LAB_SENT_BY=rule, LAB_BECAUSE=<the rule>, LAB_RULE_RUN=<id of the entry>): work.py, which the reviewer
 # calls, keeps these with the run, and the Lab shows the gold "§" with the name of the rule.
-# At most RULE_MAX run at once; the rest wait. A run that passes its time limit is stopped and recorded as "ran out of
+# At most run_limit of lab.json run at once, counted together with the advisors' runs and the jobs; the rest wait.
+# A run that passes its time limit is stopped and recorded as "ran out of
 # time". The output of Claude Code goes to a file and the process is its own session, so a restart of the server
 # neither stops a running reviewer nor loses a waiting one: the loop takes both up again from the file.
 def child_env():
@@ -3330,7 +3342,6 @@ def child_env():
 
 WORK_LOCK = threading.Lock()   # the list of background work, when several rule runs end together
 COMMIT_LOCK = threading.Lock()   # one press of Commit or Push at a time
-RULE_MAX = 3
 RULE_DIR = os.path.join(STATE, "rules")
 RULE_LIVE = {}   # id of an entry: the thread that follows it
 
@@ -3423,7 +3434,6 @@ def rule_notes(item, c):
 # state/jobs/<id>.jsonl; the current step shown in the chat is read from them while it runs. When it ends, its final
 # report is kept in state/jobs/<id>.md and the entry is marked wake="pending"; arch_inbox() then starts a turn of the
 # Archmage with the reports of all jobs that ended, as soon as he is not in a turn (after the owner's waiting messages).
-JOB_MAX = 4          # jobs at once; rule runs have their own RULE_MAX
 JOB_KEEP = 60        # the event files of this many ended jobs are kept
 JOB_LIVE = {}        # id of a running job: {step, step_t, pos} read from its events
 JOB_STOP = {}        # id of a job: who stopped it ("the owner")
@@ -3767,27 +3777,24 @@ def rules_tick():
     running = [i for i in items if i.get("status") == "running"]
     due = [i for i in items if i.get("status") == "waiting" and (i.get("not_before") or 0) <= now]
     lost = [i for i in running if i["id"] not in RULE_LIVE]
-    cap = lambda i: JOB_MAX if i.get("kind") == "job" else RULE_MAX  # noqa: E731  jobs of send.py and rule runs each have their own limit
-    is_job = lambda i: i.get("kind") == "job"  # noqa: E731
-    if not lost and not any(sum(1 for r in running if is_job(r) == is_job(i)) < cap(i) for i in due):
+    limit = project.config()["run_limit"]   # jobs and rule runs share it with the advisors
+    if not lost and not (due and len(running) + sum(1 for r in list(ADV_RUNS.values()) if r.get("busy")) < limit):
         return
     start, adopt = [], []
 
     def pick(items):
-        n = {True: 0, False: 0}
-        for i in items:
-            if i.get("status") == "running":
-                n[is_job(i)] += 1
+        n = sum(1 for i in items if i.get("status") == "running") + sum(1 for r in ADV_RUNS.values() if r.get("busy"))
         for i in items:
             if i.get("status") == "running" and i["id"] not in RULE_LIVE:
                 if i.get("pid"):
                     adopt.append(dict(i))
                 else:   # the server stopped between taking the entry and starting it
-                    i.update(status="waiting", started=None); n[is_job(i)] -= 1
+                    i.update(status="waiting", started=None); n -= 1
         for i in sorted(items, key=lambda i: i.get("queued") or 0):
-            if i.get("status") == "waiting" and (i.get("not_before") or 0) <= now and n[is_job(i)] < cap(i):
-                i.update(status="running", started=now); n[is_job(i)] += 1; start.append(dict(i))
-    rules.change(pick)
+            if i.get("status") == "waiting" and (i.get("not_before") or 0) <= now and n < limit:
+                i.update(status="running", started=now); n += 1; start.append(dict(i))
+    with ADV_LOCK:   # an advisor cannot start between the count and the pick; adv_start takes no lock of rules.json
+        rules.change(pick)
     for i, ad in [(i, False) for i in start] + [(i, True) for i in adopt]:
         if i["id"] not in RULE_LIVE:
             t = threading.Thread(target=rule_follow, args=(i, ad), daemon=True)
