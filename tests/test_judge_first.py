@@ -19,13 +19,17 @@ import unittest
 
 warnings.simplefilter("ignore", ResourceWarning)
 APP = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-TMP = tempfile.mkdtemp(prefix="lab-test-")
-PROJECT = os.path.join(TMP, "proj")
-os.makedirs(PROJECT)
-subprocess.run(["git", "init", "-q", PROJECT], check=True)
-subprocess.run([sys.executable, os.path.join(APP, "lab.py"), "init", PROJECT, "--name", "Test"], check=True, capture_output=True)
-LAB = os.path.join(PROJECT, "lab")
-os.environ["LAB_DIR"] = LAB
+if "project" in sys.modules:   # the tools read LAB_DIR once: with the other tests in one process, their Lab is used
+    import project
+    LAB, PROJECT = project.LAB, project.ROOT
+else:
+    TMP = tempfile.mkdtemp(prefix="lab-test-")
+    PROJECT = os.path.join(TMP, "proj")
+    os.makedirs(PROJECT)
+    subprocess.run(["git", "init", "-q", PROJECT], check=True)
+    subprocess.run([sys.executable, os.path.join(APP, "lab.py"), "init", PROJECT, "--name", "Test"], check=True, capture_output=True)
+    LAB = os.path.join(PROJECT, "lab")
+    os.environ["LAB_DIR"] = LAB
 for k in ("LAB_SENT_BY", "LAB_RULE_RUN", "LAB_TURN", "LAB_JOB", "LAB_BECAUSE", "LAB_SUMMON"):
     os.environ.pop(k, None)
 sys.path.insert(0, os.path.join(APP, "tools"))

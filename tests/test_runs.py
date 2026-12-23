@@ -1,0 +1,89 @@
+"""Tests of the check that a run of Claude Code loaded the Lab's guard: a rule run or a turn of the chat whose guard
+did not switch on is stopped before its first step.
+
+    python3 -m unittest discover -s tests        (from the top of the app; no server, no model is called)
+
+A small script named `claude`, in a folder put first on PATH, stands in for Claude Code. With FAKE_ARM=1 it runs the
+SessionStart hook it is given in --settings, as Claude Code does; then it prints a first step, waits FAKE_SLEEP
+seconds and prints a result. Without the hook the guard never writes "armed", so the run must be stopped.
+"""
+import json
+import os
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+import warnings
+from unittest import mock
+
+warnings.simplefilter("ignore", ResourceWarning)
+APP = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(APP, "tools")); sys.path.insert(0, os.path.join(APP, "app"))
+TMP = tempfile.mkdtemp(prefix="lab-test-runs-")
+if "project" not in sys.modules:   # the tools read LAB_DIR once: with the other tests in one process, their Lab is used
+    os.makedirs(os.path.join(TMP, "proj"))
+    subprocess.run(["git", "init", "-q", os.path.join(TMP, "proj")], check=True)
+    subprocess.run([sys.executable, os.path.join(APP, "lab.py"), "init", os.path.join(TMP, "proj"), "--name", "Test"], check=True, capture_output=True)
+    os.environ["LAB_DIR"] = os.path.join(TMP, "proj", "lab")
+
+import cast  # noqa: E402
+import project  # noqa: E402
+import server  # noqa: E402
+
+BIN = os.path.join(TMP, "bin")
+# every line is flushed: a rule run writes to a file and a chat turn reads a pipe, so a held line would come only at the end
+FAKE = f"""#!{sys.executable}
+import json, os, subprocess, sys, time
+args = sys.argv[1:]
+if os.environ.get("FAKE_ARM") == "1" and "--settings" in args:
+    cmd = json.loads(args[args.index("--settings") + 1])["hooks"]["SessionStart"][0]["hooks"][0]["command"]
+    subprocess.run(cmd, shell=True, input=json.dumps(dict(hook_event_name="SessionStart")), text=True)   # it ends with "|| exit 2": a shell
+print(json.dumps(dict(type="assistant", message=dict(content=[]))), flush=True)
+time.sleep(float(os.environ.get("FAKE_SLEEP", "30")))
+print(json.dumps(dict(type="result", is_error=False, result="done")), flush=True)
+"""
+UNARMED = "could not be switched on"
+
+
+class Runs(unittest.TestCase):
+    def setUp(self):
+        shutil.rmtree(BIN, ignore_errors=True); os.makedirs(BIN)
+        p = os.path.join(BIN, "claude")
+        with open(p, "w", encoding="utf-8") as f:
+            f.write(FAKE)
+        os.chmod(p, os.stat(p).st_mode | stat.S_IXUSR)
+        env = mock.patch.dict(os.environ, {"PATH": BIN + os.pathsep + "/usr/bin" + os.pathsep + "/bin"})
+        env.start(); self.addCleanup(env.stop)
+        os.environ.pop("LAB_RULE_STUB", None)
+
+    def rule(self, arm, sleep="30"):
+        os.environ.update(FAKE_ARM=arm, FAKE_SLEEP=sleep)
+        item = dict(id=cast.new_run(), who="maintainability", request="Review x.", because="a test", page=None, limit_s=120, no_retry=True)
+        t0 = time.time()
+        server.rule_follow(item)
+        rec = next(r for r in cast.log_read("maintainability") if r.get("rule_run") == item["id"])
+        return time.time() - t0, str(rec.get("result"))
+
+    def test_an_unarmed_rule_run_is_stopped(self):
+        took, result = self.rule("0")
+        self.assertLess(took, 25)
+        self.assertIn(UNARMED, result)
+
+    def test_an_armed_rule_run_goes_on(self):
+        self.assertNotIn(UNARMED, self.rule("1", "2")[1])
+
+    def test_an_unarmed_chat_turn_is_stopped(self):
+        os.environ.update(FAKE_ARM="0")
+        t0 = time.time()
+        got = server.claude_follow(["claude", "-p", "hi"], dict(os.environ), dict(partial=""), server.Trace("t", time.time()),
+                                   os.path.join(project.STATE, "guard_absent.jsonl"), "UNARMED")
+        self.assertLess(time.time() - t0, 15)
+        self.assertEqual(got["err"], "UNARMED")
+
+
+def tearDownModule():
+    # a Lab made here may be used by the modules that run after this one: then only the fake goes
+    shutil.rmtree(BIN if project.LAB.startswith(os.path.realpath(TMP)) else TMP, ignore_errors=True)
