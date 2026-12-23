@@ -7,6 +7,7 @@ A small script named `claude`, in a folder put first on PATH, stands in for Clau
 SessionStart hook it is given in --settings, as Claude Code does; then it prints a first step, waits FAKE_SLEEP
 seconds and prints a result. Without the hook the guard never writes "armed", so the run must be stopped.
 """
+import atexit
 import json
 import os
 import shutil
@@ -24,6 +25,7 @@ warnings.simplefilter("ignore", ResourceWarning)
 APP = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(APP, "tools")); sys.path.insert(0, os.path.join(APP, "app"))
 TMP = tempfile.mkdtemp(prefix="lab-test-runs-")
+atexit.register(shutil.rmtree, TMP, True)   # at the end of the process: the modules after this one may use a Lab made here
 if "project" not in sys.modules:   # the tools read LAB_DIR once: with the other tests in one process, their Lab is used
     os.makedirs(os.path.join(TMP, "proj"))
     subprocess.run(["git", "init", "-q", os.path.join(TMP, "proj")], check=True)
@@ -32,7 +34,9 @@ if "project" not in sys.modules:   # the tools read LAB_DIR once: with the other
 
 import cast  # noqa: E402
 import project  # noqa: E402
+import rules  # noqa: E402
 import server  # noqa: E402
+import work  # noqa: E402
 
 BIN = os.path.join(TMP, "bin")
 # every line is flushed: a rule run writes to a file and a chat turn reads a pipe, so a held line would come only at the end
@@ -67,6 +71,18 @@ class Runs(unittest.TestCase):
     def rule(self, arm, sleep="30"):
         os.environ.update(FAKE_ARM=arm, FAKE_SLEEP=sleep)
         item = dict(id=cast.new_run(), who="maintainability", request="Review x.", because="a test", page=None, limit_s=120, no_retry=True)
+        kept = {p: open(p, encoding="utf-8").read() if os.path.exists(p) else None for p in (rules.FILE, work.PATH, cast.log_path("maintainability"))}
+
+        def put_back():   # the run writes its record, its end in the queues and its output: the Lab is shared with other modules
+            for p, text in kept.items():
+                if text is not None:
+                    cast.write_atomic(p, text)
+                elif os.path.exists(p):
+                    os.remove(p)
+            for f in os.listdir(server.RULE_DIR):
+                if f.startswith(item["id"] + "."):
+                    os.remove(os.path.join(server.RULE_DIR, f))
+        self.addCleanup(put_back)
         t0 = time.time()
         server.rule_follow(item)
         rec = next(r for r in cast.log_read("maintainability") if r.get("rule_run") == item["id"])
@@ -78,7 +94,10 @@ class Runs(unittest.TestCase):
         self.assertIn(UNARMED, result)
 
     def test_an_armed_rule_run_goes_on(self):
-        self.assertNotIn(UNARMED, self.rule("1", "2")[1])
+        took, result = self.rule("1", "2")
+        self.assertNotIn(UNARMED, result)
+        self.assertIn("its last message was: done", result)   # the fake ran its hook, its first step and its sleep to the end
+        self.assertGreaterEqual(took, 2)
 
     def test_an_unarmed_chat_turn_is_stopped(self):
         os.environ.update(FAKE_ARM="0")
@@ -217,6 +236,5 @@ class Archmage(unittest.TestCase):
         self.assertEqual(server.arch_state()["chat"], [dict(role="owner", text="hi")])
 
 
-def tearDownModule():
-    # a Lab made here may be used by the modules that run after this one: then only the fake goes
-    shutil.rmtree(BIN if project.LAB.startswith(os.path.realpath(TMP)) else TMP, ignore_errors=True)
+if __name__ == "__main__":
+    unittest.main()

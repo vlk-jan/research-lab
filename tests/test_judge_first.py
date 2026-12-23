@@ -7,6 +7,7 @@ Each test works in a Lab folder of its own, made with `lab init` in a temporary 
 with LAB_DIR pointing at a Lab made for this module; rulings of the Judge are recorded through tools/work.py, as
 the Judge records them.
 """
+import atexit
 import json
 import warnings
 import os
@@ -24,6 +25,7 @@ if "project" in sys.modules:   # the tools read LAB_DIR once: with the other tes
     LAB, PROJECT = project.LAB, project.ROOT
 else:
     TMP = tempfile.mkdtemp(prefix="lab-test-")
+    atexit.register(shutil.rmtree, TMP, True)   # at the end of the process: the modules after this one use this Lab too
     PROJECT = os.path.join(TMP, "proj")
     os.makedirs(PROJECT)
     subprocess.run(["git", "init", "-q", PROJECT], check=True)

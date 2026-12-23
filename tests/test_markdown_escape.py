@@ -2,7 +2,9 @@
 
     python3 -m unittest discover -s tests        (from the top of the app; no model is called)
 """
+import atexit
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -15,6 +17,7 @@ APP = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(APP, "tools")); sys.path.insert(0, os.path.join(APP, "app"))
 if "project" not in sys.modules:   # the tools read LAB_DIR once: with the other tests in one process, their Lab is used
     TMP = tempfile.mkdtemp(prefix="lab-test-mdsafe-")
+    atexit.register(shutil.rmtree, TMP, True)   # at the end of the process: the modules after this one use this Lab too
     os.makedirs(os.path.join(TMP, "proj"))
     subprocess.run(["git", "init", "-q", os.path.join(TMP, "proj")], check=True)
     subprocess.run([sys.executable, os.path.join(APP, "lab.py"), "init", os.path.join(TMP, "proj"), "--name", "Test"], check=True, capture_output=True)

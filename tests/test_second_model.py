@@ -6,6 +6,7 @@ check for flags and the second derivation of equations (second_model in lab.json
 Small scripts named `claude` and `codex` stand in for the two command lines, in a folder that is put first on PATH.
 Each writes down how it was called, and answers with the file named in STUB_ANSWER.
 """
+import atexit
 import contextlib
 import io
 import json
@@ -24,6 +25,7 @@ warnings.simplefilter("ignore", ResourceWarning)
 APP = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(APP, "tools")); sys.path.insert(0, os.path.join(APP, "app"))
 TMP = tempfile.mkdtemp(prefix="lab-test-second-")
+atexit.register(shutil.rmtree, TMP, True)   # at the end of the process: the modules after this one may use a Lab made here
 if "project" not in sys.modules:   # the tools read LAB_DIR once: with the other tests in one process, their Lab is used
     os.makedirs(os.path.join(TMP, "proj"))
     subprocess.run(["git", "init", "-q", os.path.join(TMP, "proj")], check=True)
@@ -403,10 +405,6 @@ class Config(unittest.TestCase):
             self.assertEqual((got["family"], len(problems)), ("chatgpt", 1))
         got, problems = self.check(second_model=dict(family="claude", model="--bad name"))
         self.assertEqual((got, len(problems)), (dict(family="claude", model="claude-opus-5-6"), 1))
-
-
-def tearDownModule():
-    shutil.rmtree(TMP, ignore_errors=True)
 
 
 if __name__ == "__main__":
