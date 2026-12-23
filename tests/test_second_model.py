@@ -358,7 +358,7 @@ class Reading(Base):
                 project._CACHE["mtime"] = None
                 got, note = self.read()
                 self.assertEqual(got, {}); self.assertIn("private", note)
-                self.assertTrue(project.config()["private"]); self.assertIn("lab.json", project.config()["problems"][0])
+                self.assertTrue(project.config()["private"]); self.assertTrue(project.config()["private_images"]); self.assertIn("lab.json", project.config()["problems"][0])
             finally:
                 mend()
         self.assertEqual(calls(), [])
@@ -618,6 +618,102 @@ class Config(unittest.TestCase):
         self.assertEqual((value["private"], problems), (True, []))
         value, problems = project.check_config(dict(private="yes"))   # not a bool: a problem, and taken as private
         self.assertEqual((value["private"], len(problems)), (True, 1))
+
+    def test_private_images(self):
+        self.assertEqual(project.check_config({})[0]["private_images"], False)
+        self.assertEqual(project.check_config({})[1], [])
+        for bad in (True, "yes"):
+            value, problems = project.check_config(dict(private_images=bad))
+            self.assertEqual((value["private_images"], len(problems)), (True, 1))
+        self.assertTrue(project.check_config([])[0]["private_images"])
+        for key in ("privateImages", "private_image", "private-images", "PRIVATE"):   # a misspelt key leaves nothing open
+            value, problems = project.check_config({key: False})
+            self.assertEqual((value["private"], value["private_images"], len(problems)), (True, True, 1))
+        value, problems = project.check_config(dict(colour="slate"))   # any other unknown key is named only
+        self.assertEqual((value["private_images"], len(problems)), (False, 1))
+        template = json.load(open(os.path.join(APP, "template", "lab.json"), encoding="utf-8"))
+        self.assertEqual(project.check_config(template)[1], [])
+
+
+class Images(Base):
+    def mark(self):
+        raw = json.load(open(project.CONFIG, encoding="utf-8")); raw["private_images"] = True
+        cast.write_atomic(project.CONFIG, json.dumps(raw)); project._CACHE["mtime"] = None
+
+    def test_a_project_with_private_images_does_not_start(self):
+        self.mark()
+        with mock.patch.object(server, "ThreadingHTTPServer", side_effect=AssertionError("bound")), self.assertRaises(SystemExit) as c:   # fails fast if the guard is gone
+            server.serve(0)
+        self.assertIn("private images", str(c.exception))
+
+    def test_a_lab_json_that_cannot_be_trusted_is_named_before_the_refusal(self):
+        for text in ('{"private_images": true, "private_images": false, "private": true, "private": false}', "[]", "{not json"):
+            with self.subTest(text=text):
+                cast.write_atomic(project.CONFIG, text); project._CACHE["mtime"] = None
+                self.assertTrue(project.config()["private"]); self.assertTrue(project.config()["private_images"])
+                with mock.patch.object(server, "ThreadingHTTPServer", side_effect=AssertionError("bound")), self.assertRaises(SystemExit) as c:
+                    server.serve(0)
+                said = str(c.exception)
+                self.assertLess(said.index("lab.json: "), said.index(project.IMAGES))
+
+    def test_nothing_calls_a_model(self):
+        answer(dict(derived="x", agrees=True, reason="r"))
+        self.mark()
+        with open(os.path.join(project.ROOT, "images_script.py"), "w", encoding="utf-8") as f:
+            f.write("run()\n")
+        self.addCleanup(os.remove, os.path.join(project.ROOT, "images_script.py"))
+        for family in ("claude", "chatgpt"):
+            with self.subTest(family=family):
+                for cid in ("herald", "owl", "writer"):
+                    herald(family, cid=cid)
+                second(dict(family=family)); self.mark()
+                r = subprocess.run([sys.executable, os.path.join(APP, "tools", "write.py"), "Write one line.", "--quiet"], capture_output=True, text=True,
+                                   env=dict(os.environ, LAB_DIR=project.LAB))
+                self.assertNotEqual(r.returncode, 0); self.assertIn(project.IMAGES, r.stderr)
+                self.assertIn(project.IMAGES, server.ask_owl("", "", "What is this?", [])[1])
+                with mock.patch.object(server, "news_today", lambda: []), mock.patch.object(server, "work_file", lambda: [dict(name="one", who="worker", started=1, ended=1, status="done", say="m")]):
+                    server.herald_once()
+                self.assertTrue(all(x["unjudged"] for x in server.herald_load().values()))
+                with mock.patch.object(chatelaine, "briefing_facts", lambda: {}), mock.patch.object(chatelaine, "change", lambda fn: None), \
+                        mock.patch.object(chatelaine, "briefing_plain", lambda f, why: why):
+                    path, by = chatelaine.write_briefing()
+                self.assertEqual(by, "plain"); self.assertIn(project.IMAGES, open(path, encoding="utf-8").read()); os.remove(path)
+                self.assertIn(project.IMAGES, cards.by_reading("images_script.py", Reading.FLAGS)[1])
+                import engines
+                self.assertEqual(engines.run_json("p", {"type": "object"}, "low", cast.second_model())["error"], project.IMAGES)
+                self.assertEqual(cast.claude_json("p")["error"], project.IMAGES)
+        self.assertEqual(calls(), [])
+
+    def test_the_running_server_starts_no_run(self):
+        self.mark()   # set while the server runs: each start asks again
+        got = server.claude_follow(["claude", "-p", "hi"], dict(os.environ), dict(partial=""), server.Trace("t", time.time()), None, "UNARMED")   # the turns of the Archmage and the advisors
+        self.assertEqual(got["err"], project.IMAGES)
+        self.assertIsNone(server.look_start("pdf", "a test", target="report.pdf"))
+        c = server.checklib.new("look", state="pictures", look="figure", target="x.png", because="a test", who="viewer", pictures=[],   # written straight into the state folder
+                                specs=[dict(kind="image", ref="x.png", what="x"), dict(kind="page", ref="/x", what="x")])
+        self.addCleanup(os.remove, server.checklib.path(c["id"]))
+        with mock.patch.object(server, "shoot", side_effect=AssertionError("shot")), mock.patch.object(server, "page_height", side_effect=AssertionError("measured")), \
+                mock.patch.object(server.shutil, "copyfile", side_effect=AssertionError("copied")), mock.patch.object(server.rules, "put", side_effect=AssertionError("queued")):
+            server.look_round_start(c["id"], 1)   # the step checks_tick takes for a check in the state "pictures"
+        got = server.checklib.load(c["id"])
+        self.assertEqual((got["state"], got["pictures"], got["rounds"]), ("failed", [], [])); self.assertIn(project.IMAGES, got["note"])
+        self.assertFalse(os.path.isdir(os.path.join(server.checklib.DIR, c["id"])))
+        server.CODEX_MODELS.update(t=0)   # the list of Codex's models on a settings page: Codex is not asked
+        self.assertEqual(server.codex_models(), [])
+        item = dict(id=cast.new_run(), who="maintainability", request="Review x.", because="a test", page=None, limit_s=120, no_retry=True)
+        kept = {p: open(p, encoding="utf-8").read() if os.path.exists(p) else None for p in (server.rules.FILE, cast.log_path("maintainability"))}
+        try:
+            with mock.patch.dict(os.environ, LAB_RULE_STUB="claude"), mock.patch.object(server, "tell", lambda *a, **k: None):
+                server.rule_follow(item)
+            rec = next(r for r in cast.log_read("maintainability") if r.get("rule_run") == item["id"])
+            self.assertIn("private images", str(rec.get("result")))
+        finally:
+            for p, text in kept.items():
+                if text is not None:
+                    cast.write_atomic(p, text)
+                elif os.path.exists(p):
+                    os.remove(p)
+        self.assertEqual(calls(), [])
 
 
 if __name__ == "__main__":

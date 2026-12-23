@@ -131,6 +131,19 @@ class Guard(unittest.TestCase):
         self.assertEqual(len(notes), 1)
         self.assertIs(notes[0].get("armed"), True)
 
+    def test_a_project_with_private_images_refuses_every_step(self):
+        p = os.path.join(ROOT, "lab", "lab.json")
+        try:
+            for text in ('{"private_images": true}', '{"private_images": true, "private_images": false}', '{"privateImages": true}', "[]", "not json"):
+                with open(p, "w", encoding="utf-8") as f:
+                    f.write(text)
+                for profile in PROFILES:
+                    with self.subTest(text=text, profile=profile):
+                        code, stderr, notes = run_guard(bash("ls"), profile)
+                        self.assertEqual(code, 2); self.assertIn("private images", stderr); self.assertEqual(len(notes), 1)
+        finally:
+            setup_root()
+
     def test_invalid_json_on_stdin_is_refused(self):
         code, stderr, notes = run_guard("not json", "archmage")
         # The message pins the 2 to the unreadable input, not to a rule further down.

@@ -34,6 +34,9 @@ KINDS = ("box", "slurm")
 POLL_S = 90
 CLAUDE_MODEL = "claude-opus-5-6"   # the Claude model of the Herald and of the second model when none is named
 SCHEMES = {"current": "Current neutral", "slate": "Night slate", "oak": "Lamp and oak", "desk": "Lit desk"}   # app/assets/app.css holds their colors
+KEYS = ("project", "port", "machines", "private_words", "watch", "commit_large_file_mb", "builder_evening", "report_dir", "colors", "chatelaine_morning", "chatelaine_evening",
+        "screen_width", "second_model", "run_limit", "private", "private_images")   # every key of lab.json that check_config reads
+IMAGES = "This project may hold private images (private_images in lab.json, or a lab.json that cannot be trusted): the Lab calls no model for it until OS-level separation exists."
 
 
 def _lab():
@@ -70,7 +73,7 @@ def check_config(raw):
     problems = []
     if not isinstance(raw, dict):
         return dict(project="", port=8000, machines=[], private_words=[], watch=[], commit_large_file_mb=1, builder_evening="18:00", report_dir=None, colors="current",
-                    chatelaine_morning="07:00", chatelaine_evening="19:00", screen_width=1500, second_model=dict(family="chatgpt", model=""), run_limit=4, private=True), ["lab.json must hold one object"]
+                    chatelaine_morning="07:00", chatelaine_evening="19:00", screen_width=1500, second_model=dict(family="chatgpt", model=""), run_limit=4, private=True, private_images=True), ["lab.json must hold one object"]
     port = raw.get("port", 8000)
     if not isinstance(port, int) or not 1024 <= port <= 65535:
         problems.append(f"port {port!r} is not a number from 1024 to 65535; 8000 is used"); port = 8000
@@ -139,8 +142,24 @@ def check_config(raw):
     private = raw.get("private", False)
     if not isinstance(private, bool):   # a doubtful value keeps the project on Claude rather than sending it out
         problems.append(f"private {private!r} is not true or false; the project is taken as private"); private = True
+    images = raw.get("private_images", False)
+    if images is not False:   # true, or a doubtful value, keeps the Lab from starting
+        problems.append(f"private_images is {json.dumps(images)}: the Lab refuses a project with private images until OS-level separation exists"); images = True
+    for k in raw:
+        if k not in KEYS:   # a misspelt private or private_images must not leave the project open
+            near = re.search("private|image", k, re.I)
+            problems.append(f"{k!r} is not a key the Lab knows" + ("; it may be meant as private or private_images, so the project is taken as both" if near else ""))
+            if near:
+                private = images = True
     return dict(project=str(raw.get("project") or "")[:80], port=port, machines=machines, private_words=[w.strip() for w in words if w.strip()], watch=watch,
-                commit_large_file_mb=big, builder_evening=eve, report_dir=rep, colors=colors, screen_width=width, second_model=second, run_limit=limit, private=private, **hours), problems
+                commit_large_file_mb=big, builder_evening=eve, report_dir=rep, colors=colors, screen_width=width, second_model=second, run_limit=limit, private=private, private_images=images, **hours), problems
+
+
+def _once(pairs):
+    """An object of lab.json read with each key once: json keeps the last of a repeated key, which could undo "private_images": true."""
+    if len({k for k, _ in pairs}) < len(pairs):
+        raise ValueError("a key is written twice in one object")
+    return dict(pairs)
 
 
 def config():
@@ -151,11 +170,11 @@ def config():
         mt = 0
     if _CACHE["mtime"] != mt:
         try:
-            raw = json.load(open(CONFIG, encoding="utf-8"))   # lab init always writes lab.json: a missing one is a fault like any other
+            raw = json.load(open(CONFIG, encoding="utf-8"), object_pairs_hook=_once)   # lab init always writes lab.json: a missing one is a fault like any other
             value, problems = check_config(raw)
         except (OSError, ValueError) as e:
             value, problems = check_config({})
-            value["private"] = True   # an unreadable file may be a private project's: send nothing out
+            value["private"] = value["private_images"] = True   # an unreadable file may be a private project's: send nothing out
             problems = [f"lab.json is not valid JSON: {e}" if isinstance(e, ValueError) else f"lab.json cannot be read ({e.strerror}); the project is taken as private"]
         _CACHE.update(mtime=mt, value=dict(value, problems=problems))
     return _CACHE["value"]

@@ -296,6 +296,7 @@ FAMILIES = ("claude", "chatgpt")   # a missing family means chatgpt
 
 def family_problem(family):
     family = "chatgpt" if family in (None, "") else family   # only a missing or empty family means chatgpt
+    if project.config()["private_images"]: return project.IMAGES   # no family at all: its images may reach neither Claude nor ChatGPT
     if project.config()["private"] and family != "claude":
         return "This project is private: only Claude is used."
     if family not in FAMILIES:
@@ -310,6 +311,7 @@ def claude_json(prompt, schema=None, model=None, effort=None, read=False, timeou
     that only read; without, in an empty folder with no tools, so that it sees nothing but the prompt. --safe-mode
     leaves out CLAUDE.md, hooks, plugins and MCP servers: the call gets the brief it is given and nothing else."""
     out = dict(answer=None, error=None, model=model or CLAUDE_MODEL, tokens_in=None, tokens_out=None)
+    if project.config()["private_images"]: return dict(out, error=project.IMAGES)   # asked here too, for callers that start Claude without family_problem
     tools = "Read,Grep,Glob" if read else ""
     cmd = ["claude", "-p", "--safe-mode", "--model", out["model"], "--tools", tools, "--permission-mode", "dontAsk", "--no-session-persistence", "--output-format", "json"]
     cmd += (["--allowed-tools", tools] if read else []) + (["--effort", effort] if effort in EFFORTS else []) + (["--json-schema", json.dumps(schema)] if schema else [])

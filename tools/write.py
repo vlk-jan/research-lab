@@ -41,6 +41,7 @@ import time
 
 import cast
 import experiment
+import project
 from project import LAB, LABREL, ROOT
 
 WORK = os.path.join(os.path.dirname(os.path.abspath(__file__)), "work.py")
@@ -128,6 +129,7 @@ if __name__ == "__main__":
     own = (family == "claude") == (a.by == "opus")   # the model setting belongs to the path that writes
     if setting and not re.fullmatch(r"[A-Za-z0-9._\[\]-]{1,80}", setting):
         sys.exit(f"The Writer's model in cast.json is not the name of a model: {setting!r}. Nothing was written.")
+    if project.config()["private_images"]: sys.exit("The Writer cannot write: " + project.IMAGES + " Nothing was written.")
     if a.by == "opus":
         if not shutil.which("claude"):
             sys.exit("The Writer cannot write with Claude: the `claude` command (Claude Code) is not installed on this computer. Nothing was written.")

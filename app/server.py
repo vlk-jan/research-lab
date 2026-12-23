@@ -1895,6 +1895,7 @@ def claude_follow(cmd, env, run, trace, notes, unarmed):
     answer, err, checked = "", None, False
     dump = open(os.environ["LAB_STREAM_DUMP"], "a", encoding="utf-8") if os.environ.get("LAB_STREAM_DUMP") else None   # for looking at the events
     model, tin, tout, cost, tasks = None, None, None, None, {}
+    if project.config()["private_images"]: return dict(answer="", err=project.IMAGES, model=None, tin=None, tout=None, cost=None)   # a turn of the Archmage or an advisor: nothing starts
     try:
         if not shutil.which("claude"):
             raise FileNotFoundError("claude")
@@ -2116,7 +2117,7 @@ def arch_run(text, summon=None, rule=None, shown=None, headline=None):
     was = was if was.get("session") == sid else {}
     tin, tout, cost = ((v - was[k] if was.get(k) is not None and v >= was[k] else v) if v is not None else None for k, v in use.items())
     with ARCH_LOCK:
-        d = arch_state(); d["started"] = True
+        d = arch_state(); d["started"] = d["started"] or not (err and not model)   # a run that never began leaves no session to resume
         if d.get("session") == sid:
             d["usage"] = dict({k: v if v is not None else was.get(k) for k, v in use.items()}, session=sid)
         if stopped:
@@ -2940,7 +2941,7 @@ def agent_model(c):
 
 def codex_models():
     """The models Codex offers (the visible ones), asked at most every ten minutes."""
-    if project.config()["private"]: return []   # a private project sends nothing to Codex
+    if project.config()["private"] or project.config()["private_images"]: return []   # a private project sends nothing to Codex, one with private images starts nothing
     if time.time() - CODEX_MODELS["t"] > 600:
         try:
             r = subprocess.run(["codex", "debug", "models"], capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL)
@@ -3713,6 +3714,7 @@ def rule_follow(item, adopt=False):
         if not adopt:
             if not c.get("subagent"):
                 err = "there is no such reviewer in cast.json"
+            elif project.config()["private_images"]: err = project.IMAGES
             elif not os.environ.get("LAB_RULE_STUB") and not shutil.which("claude"):
                 err = "Claude Code is not installed on this computer"
             elif job and JOB_STOP.get(rid):   # stopped after it was taken from the queue: it is not started at all
@@ -7749,6 +7751,7 @@ def page_height(url, width):
 def take_pictures(cid, rnd):
     """The pictures of one round of a look check, taken by the Lab: pages at the owner's screen width (cut into pieces
     of 1100 pixels), single screens, image files, and the pages of a PDF. Each is listed in the check."""
+    if project.config()["private_images"]: return [], [project.IMAGES]   # asked here too: a check file need not come from look_start; no picture, so the check fails and says why
     c = checklib.load(cid)
     d = os.path.join(checklib.DIR, cid)
     os.makedirs(d, exist_ok=True)
@@ -7810,6 +7813,7 @@ def take_pictures(cid, rnd):
 def look_start(kind, because, page=None, target=None, specs=None, script=None):
     """Start the Painter on a figure, a page, the report's PDF or a tour of the Lab's screens. The pictures are taken
     first, in a thread; her run is queued when they are ready."""
+    if project.config()["private_images"]: return None   # no pictures are taken: they would go to Claude
     if kind != "tour" and open_check("look", page=page, target=target, look=kind):
         return None
     if kind == "tour" and open_check("look", look="tour"):
@@ -9105,6 +9109,7 @@ def check():
 
 
 def serve(port=None):
+    if project.config()["private_images"]: sys.exit("".join(f"lab.json: {p}\n" for p in project.config()["problems"]) + project.IMAGES + " The Lab does not start.")   # the problems first: they say why
     port = port or project.config()["port"]
     os.makedirs(STATE, exist_ok=True)
     for p in project.config()["problems"]:

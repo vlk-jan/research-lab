@@ -704,6 +704,15 @@ def main():
     if d.get("hook_event_name") == "SessionStart":
         note(notes, armed=True)
         return 0
+    try:   # a second line of defence after the server's own check: in a project with private images (or a lab.json that cannot be read) no step runs
+        raw = json.load(open(os.path.join(root, labrel, "lab.json"), encoding="utf-8"), object_pairs_hook=lambda p: dict(p) if len(dict(p)) == len(p) else 1 / 0)   # a key written twice is refused, as the server does
+        images = raw.get("private_images", False) is not False or any(re.search("private|image", k, re.I) for k in raw if k not in ("private", "private_words", "private_images"))
+    except Exception:  # noqa: BLE001
+        images = True
+    if images:
+        note(notes, blocked=str(d.get("tool_name")), why="private images")
+        print("Refused by the Lab: this project may hold private images, and the Lab calls no model for it until OS-level separation exists. Stop here.", file=sys.stderr)
+        return 2
     try:   # first, for every profile and every helper: nobody but the owner commits
         gwhy = git_refusal(d, root)
     except Exception as e:  # noqa: BLE001
