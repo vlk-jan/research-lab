@@ -16,6 +16,7 @@ import json
 import mimetypes
 import os
 import re
+import secrets
 import shlex
 import shutil
 import signal
@@ -823,13 +824,15 @@ MATH = re.compile(r"\\\(.+?\\\)|\\\[.+?\\\]", re.S)
 def with_math(src, convert):
     """Markdown takes the backslash of \\( and \\[ for an escape and would drop it, so a formula would reach the
     browser without its marks. Each formula is set aside before the text is converted and put back after."""
-    kept = []
+    kept, key = [], secrets.token_hex(8)   # a token the text cannot write: its own copies would each get the formula
 
     def hold(m):
         kept.append(m.group(0))
-        return f"zzmath{len(kept) - 1}zz"
+        return f"zzmath{key}x{len(kept) - 1}zz"
     out = convert(MATH.sub(hold, src))
-    return re.sub(r"zzmath(\d+)zz", lambda m: html.escape(kept[int(m.group(1))], quote=False), out)
+    back = lambda t: re.sub(rf"zzmath{key}x(\d+)zz", lambda m: html.escape(kept[int(m.group(1))]) if int(m.group(1)) < len(kept) else m.group(0), t)  # noqa: E731
+    # only in text: inside a tag (a code block's class, a link) the formula's spaces would add attributes or classes
+    return "".join(re.sub(rf"zzmath{key}x\d+zz", "", p) if p.startswith("<") else back(p) for p in re.split(r"(<[^>]*>)", out))
 
 
 MDL_TOKEN = re.compile(r"(`+)(.+?)\1|\[([^\]\n]+)\]\(([^)\s]+)\)|(https?://[^\s<>()]+[^\s<>().,;:!?'\"])")
@@ -4799,7 +4802,7 @@ def exp_header(name):
             t += f"; <b>{E(who) if who else 'the estimate'}{' estimates' if who else ''} the end at {exp_time(est['ends'])}</b>"
         t += "." + (f" Scored {eu_when(st['scored'])}." if st["scored"] else "") + (f" It is a {E(ln['note'])}." if ln.get("note") else "")
         if ln.get("exit_t") and not (st["ended"] and abs(st["ended"] - ln["exit_t"]) < 2):
-            t += f" The start command ended {eu_when(ln['exit_t'])}" + (f" with code {ln['exit']}" if ln.get("exit") is not None else "") + "."
+            t += f" The start command ended {eu_when(ln['exit_t'])}" + (f" with code {E(str(ln['exit']))}" if ln.get("exit") is not None else "") + "."
         record.append(("", t))
         rw = experiment.record_words(ln.get("record"))
         if rw:
@@ -4826,14 +4829,15 @@ def exp_header(name):
         if r is j and r.get("ended") and r.get("ruling") in ("not yet", "return") and (pending or not ln) and not (pending and st["judge_here"]):   # a "not yet" on the page as it is now: shown in full below, with its blocking points
             c = reg.get(r["who"]) or {}
             o = origin_html(r)
-            cards_up.append(f'<div class="rev">{pic(c.get("portrait") or r["who"], 36, "alt=\"\"")}<div><b><a href="/cast/{r["who"]}">{E(c.get("name") or r["who"])}</a></b><div class="v">{pill_raw(RULING_CLS.get(r["ruling"], "mid"), r["ruling"])}</div>'
+            cards_up.append(f'<div class="rev">{pic(c.get("portrait") or r["who"], 36, "alt=\"\"")}<div><b><a href="/cast/{E(r["who"])}">{E(c.get("name") or r["who"])}</a></b><div class="v">{pill_raw(RULING_CLS.get(r["ruling"], "mid"), r["ruling"])}</div>'
                             f'<div class="why">may it launch?{" · " + o if o else ""}</div>' + (f'<div class="muted">{E(r["reason"])}</div>' if r.get("reason") else "") + "</div></div>")
     ask = ""
     cost = st["cost"]
     cw = experiment.cost_words(cost)
     cost_h = f'<h4>Cost</h4><p class="exp-cost">{E(cw[:1].upper() + cw[1:])}.</p>'
     if st["offer"]:
-        md = lambda t: with_math(t, lambda x: markdown.markdown(x, extensions=["tables", "fenced_code"]))  # noqa: E731  formulas kept for KaTeX, as in the page
+        import mdsafe   # the Bars and the Setup are written by agents: their raw HTML is shown as text
+        md = lambda t: with_math(t, lambda x: mdsafe.markdown(x, ["tables", "fenced_code"]))  # noqa: E731  formulas kept for KaTeX, as in the page
         if st["differs"] is None:
             shown = ('<p>This is a new experiment, and you have not seen its bars. The Judge ruled “may launch”; a launch waits for you.</p><h4>Bars</h4><div class="exp-shown">' + md(st["bars_text"]) + "</div>"
                      + cost_h + '<h4>Setup</h4><div class="exp-shown">' + (md(st["setup_text"]) if st["setup"] else '<p class="muted">The page has no Setup section yet.</p>') + "</div>")
@@ -6724,9 +6728,10 @@ def launch_page(name):
                 ("Python", E(r.get("python") or "not read")),
                 ("Packages", (", ".join(f"{E(m)} {E(v)}" for m, v in sorted(pk.items())) or "none found") + (f' <span class="muted small">({E(r["packages_note"])})</span>' if r.get("packages_note") else ""))]
         setup = r.get("setup") or ""
+        import mdsafe   # the Setup is written by agents: its raw HTML is shown as text
         out.append(f'<section><h2>Run {k}, launched {exp_time(ln.get("t"))}</h2><table class="cm-rec">' + "".join(f"<tr><th>{a}</th><td>{b}</td></tr>" for a, b in rows) + "</table>"
                    f'<h3>Setup {"as approved" if r.get("setup_from") == "approval" else "as on the page at the launch, as the Judge ruled on it"}</h3>'
-                   + (markdown.markdown(setup, extensions=["tables", "fenced_code"]) if setup else '<p class="muted">The page had no Setup section.</p>') + "</section>")
+                   + (with_math(setup, lambda x: mdsafe.markdown(x, ["tables", "fenced_code"])) if setup else '<p class="muted">The page had no Setup section.</p>') + "</section>")
     body = (f'<h1>What produced the runs of {E(name)}</h1><p class="lead">Recorded by the Lab at each launch, so every run can be traced. Versions of Python and packages are read on the computer '
             f'that launched the run; a job on another machine may use others. <a href="/experiments/{E(name)}/index.md">The experiment page</a>.</p>' + "".join(out))
     return shell(f"Launch record: {name}", "", f'<article class="prose">{body}</article>'), 200

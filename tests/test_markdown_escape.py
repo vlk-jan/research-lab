@@ -1,0 +1,91 @@
+"""Markdown an agent wrote (the Bars and Setup of a page, the Setup in a launch record) reaches the page as text, not as HTML.
+
+    python3 -m unittest discover -s tests        (from the top of the app; no model is called)
+"""
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+import warnings
+from unittest import mock
+
+warnings.simplefilter("ignore", ResourceWarning)
+APP = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(APP, "tools")); sys.path.insert(0, os.path.join(APP, "app"))
+if "project" not in sys.modules:   # the tools read LAB_DIR once: with the other tests in one process, their Lab is used
+    TMP = tempfile.mkdtemp(prefix="lab-test-mdsafe-")
+    os.makedirs(os.path.join(TMP, "proj"))
+    subprocess.run(["git", "init", "-q", os.path.join(TMP, "proj")], check=True)
+    subprocess.run([sys.executable, os.path.join(APP, "lab.py"), "init", os.path.join(TMP, "proj"), "--name", "Test"], check=True, capture_output=True)
+    os.environ["LAB_DIR"] = os.path.join(TMP, "proj", "lab")
+
+import mdsafe  # noqa: E402
+import server  # noqa: E402
+
+BAD = ('<script>alert(1)</script>\n\nAn image <img src=x onerror="alert(1)"> and [a link](javascript:alert(1)), '
+       '[another](&#106;avascript:alert(1)), [a third](<java\tscript:alert(1)>) and ![a picture](data:text/html,x).\n\n')
+GOOD = "| a | b |\n|---|---|\n| 1 | 2 |\n\n```\nx < y\n```\n\nA formula \\(a < b\\) and [a page](/experiments/x/index.md).\n"
+EVIL_MATH = '[a](\\(x"onmouseover="alert(1)\\))\n'
+
+
+class Escape(unittest.TestCase):
+    def setUp(self):
+        path = mock.patch.dict(os.environ, {"PATH": "/usr/bin:/bin"}); path.start(); self.addCleanup(path.stop)   # no real claude
+
+    def check(self, out):
+        for bad in ("<script", "<img src=x", "script:", "data:", "onmouseover=\""):
+            self.assertNotIn(bad, out)
+        self.assertIn("&lt;script&gt;", out)
+        self.assertIn("<table>", out)
+        self.assertIn("<pre><code>x &lt; y", out)
+        self.assertIn("\\(a &lt; b\\)", out)
+        self.assertIn('href="/experiments/x/index.md"', out)
+
+    def test_markdown(self):
+        self.check(server.with_math(BAD + GOOD + EVIL_MATH, lambda t: mdsafe.markdown(t, ["tables", "fenced_code"])))
+
+    def test_launch_record(self):
+        rec = {"x": {"launch": {"t": 1, "record": {"command": "run", "by": "lab", "setup": BAD + GOOD}}}}
+        with mock.patch.object(server.experiment, "load", return_value=rec):
+            page, code = server.launch_page("x")
+        self.assertEqual(code, 200)
+        self.check(page.split("<h3>Setup")[1].split("</section>")[0])
+
+    def test_quotes_in_text_kept(self):
+        out = mdsafe.markdown('`href="javascript:void(0)"` and src="data:text/plain,hello", [a link](javascript:alert(1))', ["fenced_code"])
+        self.assertIn('<code>href="javascript:void(0)"</code> and src="data:text/plain,hello"', out)
+        self.assertIn('<a href="#">a link</a>', out)
+
+    def test_no_id_or_class_of_the_page(self):
+        out = mdsafe.markdown("```{#exp-approve .python .exp-ask}\nx\n```\n\n```python\ny\n```\n", ["tables", "fenced_code"])
+        self.assertNotIn("id=", out)
+        self.assertNotIn("exp-ask", out)
+        self.assertEqual(out.count('<code class="language-python">'), 2)
+        for ext in ("attr_list", "md_in_html", "extra"):
+            with self.assertRaises(ValueError):
+                mdsafe.markdown("x", [ext])
+
+    def test_math_token_in_text(self):
+        self.assertIn("zzmath0zz", server.with_math("zzmath0zz", lambda t: mdsafe.markdown(t, ["fenced_code"])))
+        self.assertIn("\\(a\\) zzmath5zz", server.with_math("\\(a\\) zzmath5zz", lambda t: mdsafe.markdown(t, ["fenced_code"])))
+
+    def test_math_token_copies_not_filled(self):
+        src = "\\(" + "x" * 1000 + "\\)" + " zzmath0zz" * 100
+        self.assertLess(len(server.with_math(src, lambda t: mdsafe.markdown(t, ["fenced_code"]))), 3 * len(src))
+
+    def test_math_not_in_a_tag(self):
+        out = server.with_math("```\\(x exp-ask talk-writer pp\\)\ny\n```\n", lambda t: mdsafe.markdown(t, ["tables", "fenced_code"]))
+        for cls in (c.split('"')[0] for c in out.split('class="')[1:]):
+            self.assertTrue(cls.startswith("language-") and " " not in cls, cls)
+        for ui in ("exp-ask", "talk-writer"):
+            self.assertNotIn(ui, out)
+        self.assertIn("\\(a &lt; b\\) and \\(c &gt; d\\)", server.with_math("\\(a < b\\) and \\(c > d\\)", lambda t: mdsafe.markdown(t, ["fenced_code"])))
+
+    def test_unknown_extension_refused(self):
+        with self.assertRaises(ValueError):
+            mdsafe.markdown("[a](http://x){@onmouseover=alert(1)}", ["legacy_attrs"])
+
+
+if __name__ == "__main__":
+    unittest.main()
