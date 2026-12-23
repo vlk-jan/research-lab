@@ -431,7 +431,7 @@ class StateLine(Base):
         X.approve(NAME)
         self.assertEqual(sl(), "starting")
         X.launch_record(NAME, X.status(NAME), where="dasenka", minutes=10)
-        self.assertRegex(sl(), r"^running until \d\d:\d\d$")
+        self.assertRegex(sl(), r"^running until (\d\d?\.\d\d?\.\d{4} )?\d\d:\d\d$")   # the date too when the end falls on the next day
         X.end_record(NAME)
         self.assertEqual(sl(), "ended, being scored")
         X.change(lambda d: d[NAME].update(scored=time.time()))
