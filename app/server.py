@@ -95,8 +95,15 @@ def stem(name):
     return os.path.splitext(str(name))[0]
 
 
+def face_name(name):
+    """A portrait's name as an address may hold it: cast.json is written by agents too, so the name of a file and never
+    a path, which could lead a page's picture to /api/ or /owner/. Anything else is a name no file has."""
+    return name if isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*", name) else "unknown.jpg"
+
+
 def portrait_src(name, px):
     """(src, srcset or "") of a portrait shown px wide: the smallest file that is large enough, and the next for a dense screen."""
+    name = face_name(name)
     z = portraits()[0].get(stem(name))
     if not z:   # no sized files under this name: the file as it is named, from the project's pages/assets/cast
         return "/assets/cast/" + str(name), ""
@@ -814,6 +821,16 @@ def inside(path, base):
     return path == base or path.startswith(base + os.sep)
 
 
+def on_site(link):
+    """A report link an agent wrote (the herald's, work.py's, a reviewer's; not a link in a page's text, which may also
+    lead to the web) is followed only to a page of the Lab: one / and a path, and then by the one rule of a page's
+    links, scrub._url: never /api/ or /owner/, whose GET does work, however it is written (encoded, \\ as /, dot
+    segments), and no second / or \\ that would lead to another site. Gives back the address to print, as that rule
+    writes it (a fragment that names a control of the Lab, or #owner=, gets the pg- of a page's ids), or None."""
+    import scrub
+    return scrub._url(link, "href") if isinstance(link, str) and re.match(r"/(?![/\\\s])", link) else None
+
+
 def in_pages(rel):
     """The file of the pages folder that a page includes; a path that leaves the folder is refused."""
     full = os.path.join(PAGES, rel)
@@ -822,7 +839,7 @@ def in_pages(rel):
     return full
 
 
-MATH = re.compile(r"\\\(.+?\\\)|\\\[.+?\\\]", re.S)
+MATH = re.compile(r"\\\((?:(?!\\\().)+?\\\)|\\\[(?:(?!\\\[).)+?\\\]", re.S)   # a formula never holds an opener of its own kind: an unclosed one costs no rescan of the rest
 
 
 def with_math(src, convert):
@@ -850,7 +867,7 @@ def md_inline(text):
 
     def prose(s):
         s = E(eu_text(s))
-        s = re.sub(r"\*\*(?=\S)(.+?)(?<=\S)\*\*", r"<b>\1</b>", s)
+        s = re.sub(r"\*\*(?=\S)((?:(?!\*\*).)+?)(?<=\S)\*\*", r"<b>\1</b>", s)   # never past another **: an unclosed one costs no rescan
         s = re.sub(r"(?<![\w*])\*(?=\S)([^*\n]+?)(?<=\S)\*(?![\w*])", r"<i>\1</i>", s)
         s = re.sub(r"(?<![\w_])_(?=\S)([^_\n]+?)(?<=\S)_(?![\w_])", r"<i>\1</i>", s)
         return s.replace("**", "")   # a pair cut in two by a shortened text: drop the lone marks rather than show them
@@ -1001,11 +1018,13 @@ def shell(title, cur, body, toc=(), extra="", chat=None):
     import websec   # the server's own scripts carry the nonce of the request; body never does
     nc, n = websec.nonced, websec.nonce()
     pname = project.config()["project"]
-    lab = dict(project=pname, machines=machines_client(), poll=POLL_S, portraits=portraits()[0])
+    import scrub   # the Lab's own ids, its controls among them and the pages it makes itself, for app.js's check of a report link: the one rule, scrub's
+    lab = dict(project=pname, machines=machines_client(), poll=POLL_S, portraits=portraits()[0], ids=sorted(scrub.RESERVED), id_pre=list(scrub.PREFIXES),
+               ctl=sorted(scrub.CONTROLS), ctl_pre=list(scrub.CONTROL_PREFIXES), own=sorted(scrub.GENERATED))
     reg = castlib.registry(); face_of = lambda cid, default: (reg.get(cid) or {}).get("portrait") or default  # noqa: E731
     adv = castlib.advisors()
     short = lambda c: c["name"][4:] if c["name"].startswith("The ") else c["name"]  # noqa: E731
-    advisors_bar = "".join(f'<button class="pp adv" data-open="adv:{cid}" data-adv="{cid}" type="button" style="--c:{E(c.get("color", ""))}" title="Talk with {E(c["name"][0].lower() + c["name"][1:])}">{pic(c["portrait"], 44)}'
+    advisors_bar = "".join(f'<button class="pp adv" data-open="adv:{cid}" data-adv="{cid}" type="button" style="--c:{color_of(c)}" title="Talk with {E(c["name"][0].lower() + c["name"][1:])}">{pic(c["portrait"], 44)}'
                            f'<span class="count" hidden></span><span class="shield" hidden></span><span class="pp-t">{E(short(c))}<small>idle</small></span></button>' for cid, c in talkers().items() if castlib.in_bar(c))
     sel_words = {"citations": "Ask the Librarian", "proof": "Discuss with the Arithmancer", "skeptic": "Test this with the Duelist"}
     sel_more = "".join(f'<button type="button" data-sel="{cid}">{pic(c["portrait"], 18)}{E(sel_words.get(cid, "Ask " + c["name"]))}</button>' for cid, c in reversed(list(adv.items())))
@@ -1103,7 +1122,7 @@ def dashboard():
     import scrub
     stand = agent_box(scrub.scrub(markdown.markdown(sec("Where things stand"), extensions=["tables"])))
     attn = agent_box(scrub.scrub(markdown.markdown(sec("Needs your attention"), extensions=["tables"])))
-    exps = "".join(f'<li><div><a href="{E(u)}">{html.escape(t)}</a><p>{html.escape(o)}</p></div><span>{eu_date(d)}</span></li>' for d, u, t, o in experiment_rows()[:8])
+    exps = "".join(f'<li><div><a href="{E(on_site(u) or "#")}">{html.escape(t)}</a><p>{html.escape(o)}</p></div><span>{eu_date(d)}</span></li>' for d, u, t, o in experiment_rows()[:8])
     problems = "".join(f"<li>{html.escape(p)}</li>" for p in project.config()["problems"])
     pl, pp, pc = lines.pending()   # a quiet item: what the Archmage proposed about lines of inquiry
     links = lambda xs: ", ".join(f'<a href="/line/{E(x["id"])}">{E(x["title"])}</a>' for x in xs)  # noqa: E731
@@ -1373,7 +1392,7 @@ def herald_view():
         else:
             c = castlib.registry().get(d.get("source")) or {}
             g, gk = "Other: " + (c.get("name") or "the cast"), "other"
-        out.append(dict(d, group=g, gkey=gk))
+        out.append(dict(d, group=g, gkey=gk, link=on_site(d.get("link"))))
     return out
 
 
@@ -1423,14 +1442,15 @@ def needs_view():
             level = "bad"
         else:
             continue
-        link = w.get("link") if str(w.get("link") or "").startswith("/") else ("/" + w["page"]) if w.get("page") else None
+        link = on_site(w.get("link")) or (on_site("/" + urllib.parse.quote(str(w["page"]))) if w.get("page") else None)
         out.append(dict(key=key, who=w.get("who") or "main", title=w.get("name") or "", what=w.get("note") or ("is waiting for you" if level == "warn" else "did not finish"),
                         t=w.get("started") if level == "warn" else (w.get("ended") or w.get("started")), link=link, level=level,
                         open="page:" + link if link else ("archmage" if (w.get("who") or "main") == "main" else "work")))
     for d in herald_today():
         if d.get("needs_you"):
-            out.append(dict(key="h|" + d["key"], who=d.get("source") or "herald", title=d.get("headline") or "", what=d.get("text") or "", t=d.get("t"), link=d.get("link"),
-                            level="warn", open="page:" + d["link"] if str(d.get("link") or "").startswith("/") else "news"))
+            link = on_site(d.get("link"))
+            out.append(dict(key="h|" + d["key"], who=d.get("source") or "herald", title=d.get("headline") or "", what=d.get("text") or "", t=d.get("t"), link=link,
+                            level="warn", open="page:" + link if link else "news"))
     out += notation_web.needs()   # a change set of the notation page that waits for the owner's Agree or Decline
     out += flag_needs()   # a flag of a card whose cost so far has reached the cost of its fix (experiment.flag_histories)
     gone = set(dis) | set(needs_load().get("handed") or {})
@@ -2811,7 +2831,8 @@ def rewrite_html(p, i, k, st):
         foot = was + (f'<p class="why rw-no">{E(now[0].upper() + now[1:])}.</p>' if now else "") + \
             (f'<button type="button" class="rw-b" data-rw="place" data-msg="{i}" data-k="{k}">Place on the page</button>' if not now else "") + \
             f'<button type="button" class="rw-b quiet" data-rw="dismiss" data-msg="{i}" data-k="{k}">Not this</button><span class="form-msg small"></span>'
-    where = f'<a href="/{E(p["page"])}">{E(p["page"])}</a>' if p.get("inside") else f"<code>{E(p['page'])}</code>"
+    pu = on_site("/" + urllib.parse.quote(p["page"])) if p.get("inside") else None
+    where = f'<a href="{E(pu)}">{E(p["page"])}</a>' if pu else f"<code>{E(p['page'])}</code>"
     return (f'<div class="prop rw"><div class="prop-h"><span class="why">Rewording for</span> {where}</div>'
             f'<div class="rw-o"><span class="rw-l">Now</span><div class="rw-t">{old}</div></div><div class="rw-n"><span class="rw-l">Proposed</span><div class="rw-t">{new}</div></div>'
             f'<div class="prop-f">{foot}</div></div>')
@@ -2868,9 +2889,16 @@ CODEX_MODELS = dict(t=0, items=[])
 E = html.escape
 
 
+def color_of(c):
+    """A character's color as a style attribute may hold it: cast.json is written by agents too, and escaping does not
+    stop a ; that adds declarations of its own. Anything but a hex color is the neutral grey."""
+    col = str(c.get("color") or "")
+    return col if re.fullmatch(r"#[0-9a-fA-F]{3,8}", col) else "#8d8c84"
+
+
 def cast_client():
     """The cast as the browser needs it (assets/app.js): name, short label, the name of the portrait, color, by id."""
-    return {cid: dict(name=c["name"], job=c.get("label", ""), img=c["portrait"], col=c.get("color", "#8d8c84"), plain=bool(c.get("plain")),
+    return {cid: dict(name=c["name"], job=c.get("label", ""), img=face_name(c["portrait"]), col=color_of(c), plain=bool(c.get("plain")),
                       gpt=c.get("family") == "chatgpt", does=c.get("job", ""), kind=c.get("kind", ""), tier=castlib.tier(c)) for cid, c in castlib.registry().items()}
 
 
@@ -2967,7 +2995,7 @@ def now_html(items):
 
 
 def face(c, size=44):
-    return pic(c["portrait"], size, f'class="cface{" gpt" if c.get("family") == "chatgpt" else ""}" style="--c:{E(c.get("color", ""))}" alt=""')
+    return pic(c["portrait"], size, f'class="cface{" gpt" if c.get("family") == "chatgpt" else ""}" style="--c:{color_of(c)}" alt=""')
 
 
 def runs_today(recs):
@@ -3040,7 +3068,7 @@ def run_html(c, r):
         ask_h = f'<div class="run-a md-l">{md_light(asked)}</div><button type="button" class="run-more" hidden>Show all</button>' if asked else ""
         if r.get("asked_by"):
             ask_h = f'<p class="why">Asked by {E(who_words(r["asked_by"]))}</p>' + ask_h
-    res = (md_inline(r["result"]) + ("…" if len(r["result"]) >= 400 and not r["result"].rstrip().endswith((".", "!", "?", "…")) else "") if r.get("result") else "")   # results are kept to 400 characters + (f' <a href="{E(r["link"])}">Open the result</a>' if r.get("link") else "")
+    res = (md_inline(r["result"]) + ("…" if len(r["result"]) >= 400 and not r["result"].rstrip().endswith((".", "!", "?", "…")) else "") if r.get("result") else "") + (f' <a href="{E(lu)}">Open the result</a>' if (lu := on_site(r.get("link"))) else "")   # results are kept to 400 characters
     nb = r.get("blocked") or 0
     tried = f'<p class="run-r small">{pill_raw("warn", ("tried to do the work himself: " if c["id"] == "main" else "steps off the list: ") + str(nb) + (" time" if nb == 1 else " times"))} The Lab refused each of these steps.</p>' if nb else ""
     lesson = f"About the run of {f_when(r.get('started'))}" + (f' ("{" ".join(str(asked).split())[:70]}")' if asked and c["id"] != "owl" else "") + ": "
@@ -3062,10 +3090,11 @@ def msg_html(d, calls, reg):
         + (pill_raw("bad", "not judged: passed on as it was") if d.get("unjudged") else "")
     who = "the machines" if d.get("source") == "herald" else src["name"]
     lesson = f'About "{" ".join(str(d.get("headline", "")).split())[:70]}" ({word}, {f_when(d.get("t"))}): '
+    link = on_site(d.get("link"))
     return (f'<li class="run msg" data-key="{E(d.get("key", ""))}"><div class="run-h"><span class="num muted">{f_when(d.get("t"))}</span>{marks}<span class="muted small num run-n">{cost}</span></div>'
             f'<div class="msg-2"><div><h4>{face(src, 22)} Reported by {E(who)}</h4><div class="md-l">{md_light(d.get("raw") or "(no message; she read the report file)")}</div></div>'
             f'<div><h4>{face(reg["herald"], 22)} What she wrote</h4><p><b>{md_inline(d.get("headline", ""))}</b></p><div class="md-l">{md_light(d.get("text", ""))}</div></div></div>'
-            + (f'<p class="run-r small"><a href="{E(d["link"])}">Open the full report</a></p>' if d.get("link") else "") + verdict_html(d.get("verdict"), d.get("verdict_note"), lesson) + "</li>")
+            + (f'<p class="run-r small"><a href="{E(link)}">Open the full report</a></p>' if link else "") + verdict_html(d.get("verdict"), d.get("verdict_note"), lesson) + "</li>")
 
 
 def pill_raw(cls, text):
@@ -3131,7 +3160,7 @@ def cast_page(cid, page=0):
     reg = castlib.registry(); c = reg[cid]
     recs = castlib.log_read(cid)
     gpt = c.get("family") == "chatgpt"
-    who = (f'<section id="who" class="who" style="--c:{E(c.get("color", ""))}">' + pic(c["portrait"], 168, f'class="portrait{" gpt" if gpt else ""}" alt="Portrait of {E(c["name"])}"')
+    who = (f'<section id="who" class="who" style="--c:{color_of(c)}">' + pic(c["portrait"], 168, f'class="portrait{" gpt" if gpt else ""}" alt="Portrait of {E(c["name"])}"')
            +
            f'<div><p class="muted small"><a href="/cast">The cast</a></p><h1>{E(c["name"])}</h1><p class="lead">{E(c.get("job", ""))}</p><p class="muted">{model_words(c, recs)}</p></div></section>')
     now = f'<section><h2 id="now">Now</h2><p class="now" data-now="{cid}">{now_html(cast_now()[cid])}</p></section>'
@@ -3253,7 +3282,7 @@ def cast_index():
 
     def card(c):
         n = len(runs_today(castlib.log_read(c["id"])))
-        return (f'<a class="cast-card" href="/cast/{c["id"]}" style="--c:{E(c.get("color", ""))}">{face(c, 72)}<span><b>{E(c["name"])}</b><span class="small">{E(c.get("job", ""))}</span>'
+        return (f'<a class="cast-card" href="/cast/{c["id"]}" style="--c:{color_of(c)}">{face(c, 72)}<span><b>{E(c["name"])}</b><span class="small">{E(c.get("job", ""))}</span>'
                 f'<span class="small cc-now" data-busy="{1 if now[c["id"]] else 0}"><b>Now:</b> <span data-now="{c["id"]}">{now_html(now[c["id"]])}</span></span>'
                 f'<span class="small muted">{"" if now[c["id"]] else "idle · "}{n} run{"s" if n != 1 else ""} today</span></span></a>')
     by_tier = {k: [c for c in reg.values() if castlib.tier(c) == k] for k, _ in castlib.TIERS}
@@ -3609,12 +3638,13 @@ def jobs_view():
     import work as worklib
     items = joblib.jobs()
     work = {w.get("job"): w for w in worklib.load() if w.get("job")} if any(i.get("status") in joblib.LIVE for i in items) else {}
+    num = lambda v: float(v) if isinstance(v, (int, float)) else None  # noqa: E731  a time goes into the page as it is: a number or nothing
     for i in items:
         if i.get("status") not in joblib.LIVE:
             continue
         live = JOB_LIVE.get(i["id"]) or {}
-        out.append(dict(id=i["id"], name=i.get("name"), status=i["status"], queued=i.get("queued"), started=i.get("started"), step=live.get("step") or ("starting" if i["status"] == "running" else None),
-                        step_t=live.get("step_t"), task=(work.get(i["id"]) or {}).get("task") or i.get("task"), stopping=bool(i.get("stop") or JOB_STOP.get(i["id"])),
+        out.append(dict(id=i["id"], name=i.get("name"), status=i["status"], queued=num(i.get("queued")), started=num(i.get("started")), step=live.get("step") or ("starting" if i["status"] == "running" else None),
+                        step_t=num(live.get("step_t")), task=(work.get(i["id"]) or {}).get("task") or i.get("task"), stopping=bool(i.get("stop") or JOB_STOP.get(i["id"])),
                         follow=bool(i.get("resume")), limit_s=i.get("limit_s")))
     return out
 
@@ -4441,7 +4471,7 @@ def sr_reviews(name, st, reg):
         rep = REPORTS.get((who, moment))
         rep_url = f"/experiments/{name}/{rep[0]}" if rep and os.path.exists(os.path.join(PAGES, "experiments", name, rep[0])) else None
         link = str((r or {}).get("link") or "")
-        url = link if link.startswith("/") else rep_url
+        url = on_site(link) or rep_url
         mark = word = finding = on = again = None
         past, can = sr_past(st, moment, text), SR_AGAIN.get((who, moment))
         if who == "skeptic" and not r:
@@ -4497,7 +4527,7 @@ def sr_reviews(name, st, reg):
             t = r.get("started") or 0
             stage = "plan" if not ln or t < ln["t"] else "run" if not st["ended"] or t < st["ended"] else "check"
         link = str(r.get("link") or "")
-        url = link if link.startswith("/") else None
+        url = on_site(link)
         on = None
         if not r.get("ended"):
             mark, word, finding = "notyet", "running", f"Running since {exp_time(r.get('started'))}."
@@ -5482,6 +5512,7 @@ def lib_note(rel):
     r = re.search(r"[Rr]ead at\s+(https?://\S+)", cit)
     d = re.search(r"\bDOI\s+(10\.\d{4,9}/[^\s,;()]+)", cit)
     n["link"] = r.group(1).rstrip(".,;)") if r else ("https://doi.org/" + d.group(1).rstrip(".")) if d else None
+    n["link"] = n["link"] and __import__("scrub")._url(n["link"], "href")   # any host may be the Lab's own: the rule of a page's links
     does = lib_section(text, "What it does")
     b = re.search(r"^[-*]\s+(.*?)(?=^[-*]\s|\Z)", does, re.M | re.S)
     first = b.group(1) if b else re.split(r"\n\s*\n", does)[0]   # the first bullet, or the first paragraph where the note has no list
@@ -5619,8 +5650,8 @@ def duelist_reports(names):
     """The Duelist's reports that name one of these experiment pages: (link, title, result) each."""
     out, seen = [], set()
     for r in reversed(castlib.log_read("skeptic") if "skeptic" in castlib.registry() else []):
-        link = str(r.get("link") or "")
-        if not link.startswith("/") or link in seen or not link.endswith(".md"):
+        link = on_site(r.get("link"))
+        if not link or link in seen or not link.endswith(".md"):
             continue
         seen.add(link)
         text = read_text(os.path.join(PAGES, link.lstrip("/")))
@@ -6082,7 +6113,7 @@ def inv_act_row(x, o, X, rel, asked, lead=""):
     det = []
     if o["stop"]:
         t = o["title"]
-        name = "Or " + (t[0].lower() + t[1:] if len(t) > 1 and t[1].islower() else t)
+        name = "Or " + E(t[0].lower() + t[1:] if len(t) > 1 and t[1].islower() else t)
         if o.get("do"):
             det.append(("", md_inline(o["do"])))
         stays = re.sub(r"^\s*none\s*:\s*", "", o.get("closes") or "", flags=re.I)
@@ -6277,8 +6308,9 @@ def inv_page(x, inv, names, X, d, meta_h, asks, record):
                 end_toc.append((hid, h))
         if asks:
             o.append(f'<div id="to-confirm" class="no-words">{asks}</div>')
-    belief = (f'<p class="inv-belief">{mark("belief")} <a href="/{E(x["findings"])}">The fuller write-up of what we believe</a>'
-              f' <span class="muted small">· {E(title_of(os.path.join(PAGES, x["findings"])))}</span></p>') if x.get("findings") else ""
+    fu = on_site("/" + urllib.parse.quote(str(x["findings"]))) if x.get("findings") else None
+    belief = (f'<p class="inv-belief">{mark("belief")} <a href="{E(fu)}">The fuller write-up of what we believe</a>'
+              f' <span class="muted small">· {E(title_of(os.path.join(PAGES, x["findings"])))}</span></p>') if fu else ""
     o.append(f'<details class="xs-full inv-all no-words" id="all-experiments"><summary>All experiments and flags of this investigation</summary><div class="xs-body">{meta_h}{belief}{record}'
              f'<p class="muted small">This page is written by hand in <code>{E(LABREL)}/pages/{E(rel)}</code>' + (f", last revised {E(eu_date(inv['revised']))}" if inv["revised"] else "") + ".</p></div></details>")
     wd = sec("words used")
@@ -6483,7 +6515,7 @@ def line_page(lid):
     mine = [n for n, e in X.items() if placed(e)[0] == lid]
     sec = [n for n, e in X.items() if placed(e)[1] == lid and n not in mine]
     names = mine + sec
-    who = lambda by: {"archmage": "the Archmage", "you": "you", "worker": "a Hand"}.get(by, by or "the Archmage")  # noqa: E731
+    who = lambda by: {"archmage": "the Archmage", "you": "you", "worker": "a Hand"}.get(str(by), E(str(by or "the Archmage")))  # noqa: E731
     o = []
     meta = [pill_raw({"open": "good", "proposed": "mid", "closed": "warn"}[x["state"]], {"open": "open", "proposed": "suggested", "closed": "closed"}[x["state"]])]
     meta.append(f"{'on' if x['state'] == 'proposed' else 'suggested'} {E(eu_text(x.get('created') or ''))} by {who(x.get('proposed_by'))}" if x.get("created") else "")
@@ -6508,8 +6540,9 @@ def line_page(lid):
     asks, o = o, []
     o.append(f'<h2>The main question</h2><p class="line-q">{E(x["question"])}</p>')
     o.append("<h2>What we currently believe</h2>")
-    if x.get("findings"):
-        o.append(f'<div class="prose line-lead">{findings_lead(x["findings"])}</div><p class="small">From <a href="/{E(x["findings"])}">{E(title_of(os.path.join(PAGES, x["findings"])))}</a>'
+    fu = on_site("/" + urllib.parse.quote(str(x["findings"]))) if x.get("findings") else None
+    if fu:
+        o.append(f'<div class="prose line-lead">{findings_lead(x["findings"])}</div><p class="small">From <a href="{E(fu)}">{E(title_of(os.path.join(PAGES, x["findings"])))}</a>'
                  + (f", {E(x['findings_note'])}" if x.get("findings_note") else "") + ".</p>")
     else:
         o.append('<p class="muted">No findings page holds the answer to this investigation yet; what is known stands on the experiment pages below.</p>')
@@ -6692,8 +6725,9 @@ def builder_html(p):
         head = pill_raw("mid", "reading" if st == "running" else "queued") + f" He is {'reading' if st == 'running' else 'about to read'} the {n} code file{'s' if n != 1 else ''} of this proposal. His findings appear here; they do not hold the commit."
     elif st == "done":
         rec = next((r for r in reversed(castlib.log_read("maintainability")) if r.get("rule_run") == rid), None)
+        link = on_site((rec or {}).get("link"))
         head = (pill_raw(RULING_CLS.get((rec or {}).get("ruling"), "good"), (rec or {}).get("ruling") or "done") + f" He read the {n} code file{'s' if n != 1 else ''} and recorded {len(fs)} finding{'s' if len(fs) != 1 else ''}."
-                + (f' <a href="{E(rec["link"])}">His report</a>.' if rec and str(rec.get("link") or "").startswith("/") else "") + (f' {E(rec["reason"])}' if rec and rec.get("reason") else ""))
+                + (f' <a href="{E(link)}">His report</a>.' if link else "") + (f' {E(rec["reason"])}' if rec and rec.get("reason") else ""))
     else:
         head = pill_raw("warn", st) + " " + E((item or {}).get("note") or "His run did not finish, so there are no findings for this proposal.")
     rows = "".join(f'<li><div><b>{E(f["title"])}</b> <span class="pill {"warn" if f.get("results") else "good"}">could change results: {"yes" if f.get("results") else "no"}</span> '
@@ -8046,7 +8080,8 @@ def check_head(c, title):
     reg = castlib.registry()
     who = reg.get(c["who"]) or {}
     rul = c.get("ruling")
-    target = f'<a href="/{E(c["page"])}">{E(c["page"])}</a>' if c.get("page") else f"<code>{E(c.get('target') or '')}</code>"
+    pu = on_site("/" + urllib.parse.quote(str(c["page"]))) if c.get("page") else None
+    target = f'<a href="{E(pu)}">{E(c["page"])}</a>' if pu else f"<code>{E(c.get('target') or '')}</code>"
     return (f'<p class="muted small"><a href="/cast/{E(c["who"])}">{E(who.get("name", c["who"]))}</a> · check {E(c["id"])} · started {E(f_when(c.get("created")))} by the rule \u201c{E(c.get("because") or "")}\u201d</p>'
             f'<h1>{E(title)}</h1><p class="lead">{target}' + (f' · section \u201c{E(c["scope"])}\u201d' if c.get("scope") not in (None, "file") else "") + "</p>"
             + f'<p>{pill_raw("good" if c.get("state") == "closed" else "bad" if c.get("state") == "failed" else "mid", check_state(c.get("state"), c.get("state") or ""))}'
@@ -8082,7 +8117,7 @@ def text_page(cid):
             a = applied.get(("mechanical", f["k"]))
             act = ""
             if a and not a.get("undone"):
-                act = f'<button type="button" class="chk-act" data-act="undo" data-k="{a["k"]}">Undo</button>'
+                act = f'<button type="button" class="chk-act" data-act="undo" data-k="{E(str(a["k"]))}">Undo</button>'
             elif a:
                 act = '<span class="pill warn">undone</span>'
             elif f.get("status") == "proposed":
@@ -8101,7 +8136,7 @@ def text_page(cid):
         state = ('<span class="pill good">passed the second look</span>' + (" applied to the page" if p.get("status") == "applied" and c.get("apply") else " in the proposed change" if p.get("status") == "proposed" else f" {E(p.get('why') or '')}")
                  if p.get("passed") else '<span class="pill bad">still fails: yours to decide</span>' if p.get("passed") is False else f'<span class="pill bad">{E(p["error"])}</span>' if p.get("error") else '<span class="pill mid">waiting</span>')
         a = applied.get(("rewrite", p["k"]))
-        undo = f' <button type="button" class="chk-act" data-act="undo" data-k="{a["k"]}">Undo</button>' if a and not a.get("undone") else ""
+        undo = f' <button type="button" class="chk-act" data-act="undo" data-k="{E(str(a["k"]))}">Undo</button>' if a and not a.get("undone") else ""
         rest = "".join(f'<li><b>{E(f["rule"])}</b>: {E(f.get("aim") or "")} <span class="small muted">(marked in the rewrite)</span></li>' for f in two.values() if f["kind"] == "judgment")
         marked = p.get("final") or p.get("rewrite") or ""
         for f in two.values():
@@ -8109,7 +8144,7 @@ def text_page(cid):
                 marked_html = mark_in(marked, f["where"]); break
         else:
             marked_html = E(marked)
-        o.append(f'<section class="chk-p"><h3>Passage {p["k"]} {state}{undo}</h3><p class="small">The Scribe\'s note: <b>{E(p["rule"])}</b>. A rewrite must achieve: {E(p["aim"])}</p>'
+        o.append(f'<section class="chk-p"><h3>Passage {E(str(p["k"]))} {state}{undo}</h3><p class="small">The Scribe\'s note: <b>{E(p["rule"])}</b>. A rewrite must achieve: {E(p["aim"])}</p>'
                  + (f'<p class="small muted">Written from: {E(", ".join(p["sources"]))}</p>' if p.get("sources") else "")
                  + f'<div class="chk-2"><div><h4>As it was</h4><pre class="chk-t">{E(p["where"])}</pre></div><div><h4>The Writer\'s rewrite</h4><pre class="chk-t">{marked_html}</pre></div></div>'
                  + (f'<p class="small">What still fails after the second look:</p><ul>{rest}</ul>' if rest else "") + "</section>")
@@ -8206,19 +8241,21 @@ def look_page(cid):
     c = checklib.load(cid)
     if not c or c.get("kind") != "look":
         return None
-    pics = {p["name"]: p for p in c.get("pictures") or [] if p.get("name")}
+    plain = lambda n: isinstance(n, str) and n not in (".", "..") and re.fullmatch(r"[^/\\?#]+", n)  # noqa: E731  a picture is a file of the check's folder, by its own name
+    pics = {p["name"]: p for p in c.get("pictures") or [] if plain(p.get("name"))}
     for f in c.get("findings") or []:   # a finding may name a picture that the list does not hold (an older check)
-        if f.get("picture") and f["picture"] not in pics:
+        if plain(f.get("picture")) and f["picture"] not in pics:
             pics[f["picture"]] = dict(name=f["picture"], path=os.path.join(checklib.DIR, cid, f["picture"]), what="")
     sizes = {n: png_size(p.get("path") or os.path.join(checklib.DIR, cid, n)) for n, p in pics.items()}
     title = {"tour": "Look review: the Lab's screens", "pdf": "Look review: the report's PDF"}.get(c.get("look"), "Look review")
-    src = lambda n: f"/checks/{E(cid)}/{E(n)}"  # noqa: E731
+    src = lambda n: f"/checks/{E(cid)}/{E(urllib.parse.quote(n, safe=''))}"  # noqa: E731
     reg = castlib.registry()
     who = reg.get(c.get("who") or "viewer") or {}
     fs = sorted(c.get("findings") or [], key=lambda f: (0 if f.get("kind") == "right" else 1, f.get("round") or 1, f.get("k") or 0))
     nr, nj = sum(f.get("kind") == "right" for f in fs), sum(f.get("kind") != "right" for f in fs)
+    pu = on_site("/" + urllib.parse.quote(str(c["page"]))) if c.get("page") else None
     looked = ({"tour": "the Lab's screens (fixed tour)"}.get(c.get("look"))
-              or (f'<a href="/{E(c["page"])}">{E(c["page"])}</a>' if c.get("page") else f"<code>{E(c.get('target') or '')}</code>" if c.get("target") else "not recorded"))
+              or (f'<a href="{E(pu)}">{E(c["page"])}</a>' if pu else f"<code>{E(c.get('target') or '')}</code>" if c.get("target") else "not recorded"))
     rul = c.get("ruling")
     st = c.get("state")
     stat = lambda k, v, cls="": f'<div class="lk-stat {cls}"><span>{k}</span><b>{v}</b></div>'  # noqa: E731
@@ -8262,12 +8299,12 @@ def look_page(cid):
         stx = f.get("status") or ("sent to a Hand" if f.get("sent") else "")
         own = f.get("owner")
         btn = (f'<span class="pill {"good" if own == "agreed" else "warn"}">{E(own)}</span>' + (f' <span class="small">{E(f.get("owner_why") or "")}</span>' if f.get("owner_why") else "") if own else
-               f'<span class="look-v"><button type="button" class="chk-act" data-act="agreed" data-k="{f.get("k")}">agreed</button><input class="look-why" type="text" placeholder="why it is not a problem (one line)" aria-label="Why it is not a problem"><button type="button" class="chk-act quiet" data-act="notproblem" data-k="{f.get("k")}">not a problem</button></span>')
+               f'<span class="look-v"><button type="button" class="chk-act" data-act="agreed" data-k="{E(str(f.get("k")))}">agreed</button><input class="look-why" type="text" placeholder="why it is not a problem (one line)" aria-label="Why it is not a problem"><button type="button" class="chk-act quiet" data-act="notproblem" data-k="{E(str(f.get("k")))}">not a problem</button></span>')
         meta = [f"{E(n)}" + (f": {E(p.get('what'))}" if p.get("what") else "")]
         if (f.get("round") or 1) > 1:
             meta.append(f"round {f['round']}")
         if f.get("of"):
-            meta.append(f"of finding {f['of']}")
+            meta.append(f"of finding {E(str(f['of']))}")
         o.append(f'<article class="lk-card {kind}" id="finding-{E(str(f.get("k")))}"><button type="button" class="lk-crop" data-lb-f="{i}" aria-label="Open the whole picture {E(n)} for finding {E(str(f.get("k")))}">{crop}</button>'
                  f'<div class="lk-txt"><p class="lk-tags"><span class="lk-tag {kind}">{words[kind]}</span>'
                  + (f" {pill_raw('good' if stx == 'fixed' else 'bad' if stx == 'still fails' else 'mid', stx)}" if stx else "") + f'<span class="lk-k">#{E(str(f.get("k")))}</span></p>'
@@ -8279,7 +8316,7 @@ def look_page(cid):
     marks = {}
     for f in data_f:
         marks.setdefault(f["picture"], []).append(f["kind"])
-    data_p = [dict(name=n, src=f"/checks/{cid}/{n}", what=p.get("what") or "", url=p.get("url"), w=(sizes.get(n) or (0, 0))[0], h=(sizes.get(n) or (0, 0))[1]) for n, p in pics.items()]
+    data_p = [dict(name=n, src=f"/checks/{cid}/{urllib.parse.quote(n, safe='')}", what=p.get("what") or "", url=p.get("url"), w=(sizes.get(n) or (0, 0))[0], h=(sizes.get(n) or (0, 0))[1]) for n, p in pics.items()]
     o.append('<h2 id="pictures">All pictures</h2><p class="muted small">' + f"{len(pics)} picture{'s' if len(pics) != 1 else ''}; a mark shows how many findings a picture has. "
              "Kept with the check in the Lab's state, not in git.</p><div class=\"lk-grid\">")
     for i, (n, p) in enumerate(pics.items()):
@@ -8400,7 +8437,8 @@ def proposals_page():
     rows = []
     for i in items:
         page = i.get("page") or ""
-        link = f'<a href="/{E(page)}">{E(title_of(os.path.join(PAGES, page)) if page.endswith(".md") else page)}</a>' if os.path.exists(os.path.join(PAGES, page)) and page else E(page)
+        pu = on_site("/" + urllib.parse.quote(page)) if page and os.path.exists(os.path.join(PAGES, page)) and inside(os.path.join(PAGES, page), PAGES) else None
+        link = f'<a href="{E(pu)}">{E(title_of(os.path.join(PAGES, page)) if page.endswith(".md") else page)}</a>' if pu else E(page)
         rows.append(f'<tr><td class="num small">{E(f_when(i.get("t")))}</td><td><b>{E(i["question"])}</b>' + (f'<p class="small muted">Rival: {E(i["rival"])}</p>' if i.get("rival") else "")
                     + f'</td><td class="small">{E(i["bar"])}</td><td class="num">{i["minutes"]:g} min</td><td class="small"><code>{E(i["script"])}</code></td><td class="small">{link}</td>'
                     f'<td>{pill_raw("mid", i.get("state") or "proposed")}</td></tr>')
@@ -8744,7 +8782,7 @@ class H(BaseHTTPRequestHandler):
                 if "refresh" in qs:
                     poll_once()
                 with LOCK:
-                    return self.send(json.dumps(dict(STATUS, machines=machines_client(), agents=work_file(), news=news_today(), digest=herald_view(), needs=needs_view(), handed=needs_handed(), arch=dict(busy=ARCH_RUN["busy"], activity=ARCH_RUN["activity"], since=ARCH_RUN["since"], refused=arch_refused()), experiments=exp_running(), rules=rules_view(), cast_now=cast_now(), advisors=advisors_now(), now=time.time())), "application/json")
+                    return self.send(json.dumps(dict(STATUS, machines=machines_client(), agents=[dict(w, link=on_site(w.get("link"))) for w in work_file()], news=news_today(), digest=herald_view(), needs=needs_view(), handed=needs_handed(), arch=dict(busy=ARCH_RUN["busy"], activity=ARCH_RUN["activity"], since=ARCH_RUN["since"], refused=arch_refused()), experiments=exp_running(), rules=rules_view(), cast_now=cast_now(), advisors=advisors_now(), now=time.time())), "application/json")
             if path == "/api/archmage":
                 return self.send(json.dumps(arch_view()), "application/json")
             v = re.fullmatch(r"/api/advisor/([a-z]+)(?:/thread/([a-z0-9]+))?", path)
@@ -8839,7 +8877,7 @@ class H(BaseHTTPRequestHandler):
                 return self.send(cast_page(cid, int(pg) if pg.isdigit() else 0))
             if path == "/search":
                 q = qs.get("q", [""])[0]; res = search(q)
-                items = "".join(f'<li><a href="/{r}">{html.escape(t)}</a><span class="muted">{html.escape(r)}</span>' + "".join(f"<p>… {s} …</p>" for s in sn) + "</li>" for _, r, t, sn in res)
+                items = "".join(f'<li><a href="/{urllib.parse.quote(r)}">{html.escape(t)}</a><span class="muted">{html.escape(r)}</span>' + "".join(f"<p>… {s} …</p>" for s in sn) + "</li>" for _, r, t, sn in res)
                 return self.send(shell(f"Search: {q}", "", f'<h1>Search</h1><p class="muted">{len(res)} page{"s" if len(res) != 1 else ""} for “{html.escape(q)}”</p><ul class="results">{items}</ul>'))
             m = re.fullmatch(r"/assets/cast/([A-Za-z0-9_]+?)(?:-(\d+))?\.(?:jpe?g|png|webp)", path)
             if m and m.group(1) in portraits()[0]:   # a portrait: the size asked for, or a middle size for a page that names only the picture

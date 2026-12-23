@@ -32,7 +32,7 @@ if "project" not in sys.modules:   # the tools read LAB_DIR once: with the other
 import server  # noqa: E402
 
 FILES = {"websec-inj.md": "# Injected\n\n<script>alert(1)</script>\n", "websec.svg": '<svg xmlns="http://www.w3.org/2000/svg"/>',
-         "websec.html": "<p>hi</p>", "websec.pdf": "%PDF-1.4\n"}
+         "websec.html": "<p>hi</p>", "websec.pdf": "%PDF-1.4\n", 'websec"<b>q.md': "# Found\n\nzqwebsecword\n"}
 
 
 class WebSafety(unittest.TestCase):
@@ -139,6 +139,11 @@ class WebSafety(unittest.TestCase):
         script = body.split(f'<script nonce="{self.nonce(csp)}">window.NB_CHECK', 1)[1].split("</script>", 1)[0]
         self.assertIn("window.NB_LOOK", script)
         self.assertNotIn("<", script)
+
+    def test_search_result_address(self):
+        body = self.get("/search?q=zqwebsecword")[2]
+        self.assertNotIn("<b>", body)
+        self.assertIn('href="/websec%22%3Cb%3Eq.md"', body)
 
     def test_redirect_has_csp(self):
         with mock.patch.object(server, "short_of", return_value="experiments/e1/short.md"):
@@ -357,6 +362,47 @@ class WebSafety(unittest.TestCase):
         for n in range(2, 12):
             self.assertIn(f"subject &lt;{n}&gt;", page)
         self.assertIn("and 2 more", page)
+
+    def test_cast_color_adds_no_declarations(self):
+        """A color in cast.json is only ever a hex color in a style: anything else would cover the Lab's own controls."""
+        bad = "#000; position:fixed; inset:0; z-index:9999; background:url(/api/status?refresh=1)"
+        reg = {k: dict(v, color=bad) for k, v in server.castlib.registry().items()}
+        self.assertTrue(reg)
+        with mock.patch.object(server.castlib, "registry", return_value=reg):
+            for path in ("/", "/cast", "/cast/" + sorted(reg)[0]):
+                body = self.get(path)[2]
+                self.assertNotIn("position:fixed", body, path)
+                self.assertIn("--c:#8d8c84", body, path)
+
+    def test_cast_portrait_is_a_file_name(self):
+        """A portrait in cast.json is only ever the name of a file of assets/cast: a path would make every page ask for
+        an address whose GET does work."""
+        import json
+        reg = {k: dict(v, portrait="../../api/status?refresh=1&x=.jpg") for k, v in server.castlib.registry().items()}
+        self.assertTrue(reg)
+        with mock.patch.object(server.castlib, "registry", return_value=reg):
+            for path in ("/", "/cast", "/cast/" + sorted(reg)[0]):
+                body = self.get(path)[2]
+                self.assertNotIn("api/status", body, path)
+                self.assertIn('src="/assets/cast/unknown.jpg"', body, path)
+            self.assertEqual({c["img"] for c in server.cast_client().values()}, {"unknown.jpg"})
+        for bad in ("/x.jpg", "a/b.jpg", "..", ".hidden", "a\\b.jpg", "a b.jpg", "a?b", "a#b", "", None, 5, ["a"]):
+            self.assertEqual(server.portrait_src(bad, 44), ("/assets/cast/unknown.jpg", ""), repr(bad))
+        kept = json.loads(json.dumps(server.cast_client()))   # the names the app ships stay as they are
+        self.assertEqual({cid: c["img"] for cid, c in kept.items()}, {cid: c["portrait"] for cid, c in server.castlib.registry().items()})
+        self.assertEqual(server.portrait_src("my-face.v2.jpg", 44), ("/assets/cast/my-face.v2.jpg", ""))
+
+    def test_status_links_as_the_server_prints_them(self):
+        """A work entry's link reaches the script as on_site gives it: a control's fragment rewritten, a link off the pages gone."""
+        import json
+        work = [{"name": "a", "status": "done", "started": 1, "ended": 2, "link": "/reviews/r.md#where"},
+                {"name": "b", "status": "done", "started": 1, "ended": 2, "link": "/x%2f..%2f..%2fapi/status?refresh=1"}]
+        with mock.patch.object(server, "work_file", return_value=work):
+            got = json.loads(self.get("/api/status")[2])["agents"]
+        self.assertEqual([a["link"] for a in got], ["/reviews/r.md#pg-where", None])
+        c, r = {"id": "worker"}, {"result": "ok"}
+        self.assertIn('href="/reviews/r.md#pg-where">Open the result', server.run_html(c, dict(r, link="/reviews/r.md#where")))
+        self.assertNotIn("Open the result", server.run_html(c, dict(r, link="/api/status?refresh=1")))
 
 
 if __name__ == "__main__":

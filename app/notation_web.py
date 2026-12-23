@@ -11,6 +11,7 @@ import difflib
 import html
 import re
 import time
+import urllib.parse
 
 import notation as N
 from dates import eu_date, eu_when
@@ -167,7 +168,7 @@ def pages_html(rec):
     for k, pg in enumerate(pages):
         reps = "".join(f'<div class="nc-rep"><span class="nc-ln">line {r["line"]}</span><div class="nc-bef">{excerpt_diff(r["before"], r["after"])[0]}</div><div class="nc-aft">{excerpt_diff(r["before"], r["after"])[1]}</div>'
                        f'<div class="nc-what"><code>{E(r["old"])}</code> → <code>{E(r["new"])}</code>{" ×" + str(r["n"]) if r["n"] > 1 else ""}</div></div>' for r in pg["reps"])
-        o.append(f'<details class="nc-pg"{" open" if k == 0 else ""}><summary><span class="nc-pgn">{pg["n"]}</span><a href="/{E(pg["rel"])}">{E(pg["rel"])}</a>'
+        o.append(f'<details class="nc-pg"{" open" if k == 0 else ""}><summary><span class="nc-pgn">{pg["n"]}</span><a href="{E(S().on_site("/" + urllib.parse.quote(pg["rel"])) or "#")}">{E(pg["rel"])}</a>'
                  f'<span class="muted small">{pg["n"]} replacement{"s" if pg["n"] != 1 else ""} on {len(pg["reps"])} line{"s" if len(pg["reps"]) != 1 else ""}</span></summary>{reps}</details>')
     return "".join(o) + "</section>"
 
@@ -176,7 +177,7 @@ def listed_html(rec):
     L = rec.get("listed") or []
     if not L:
         return ""
-    rows = "".join(f'<tr><td class="nc-where">' + (f'<a href="/{E(x["rel"])}">{E(x["rel"])}</a>' if x.get("rel") else f'<code>{E(x["where"])}</code>') + f'<span class="muted small"> line {x["line"]}</span></td>'
+    rows = "".join(f'<tr><td class="nc-where">' + (f'<a href="{E(S().on_site("/" + urllib.parse.quote(x["rel"])) or "#")}">{E(x["rel"])}</a>' if x.get("rel") else f'<code>{E(x["where"])}</code>') + f'<span class="muted small"> line {x["line"]}</span></td>'
                    f'<td>{inline(x["text"], x.get("old"))}</td><td class="small">{E(x["why"])}</td></tr>' for x in L)
     return (f'<section class="nc-sec" data-math><h2 id="listed">Listed, not changed</h2><p class="muted small">Places that use a changed or removed symbol and that this change does not touch. '
             f'They need changing by hand, or by a later change.</p><div class="nc-tw"><table class="nc-lst"><tr><th>Where</th><th>The line</th><th>Why it is not changed</th></tr>{rows}</table></div></section>')
@@ -209,7 +210,7 @@ def decide_html(rec, live_hash):
                 '<div class="nc-btns"><button type="button" data-act="redo">Ask her to redo it on the current page</button><span class="form-msg small"></span></div></section>')
     words = {"declined": "Declined", "withdrawn": "Withdrawn"}.get(st, st)
     return (f'<section class="nc-decide out" id="decide"><h2>{E(words)}</h2><p>{E(words)} {E(when(d.get("t")))}' + (f': {E(d["why"])}' if d.get("why") else "") + ".</p>"
-            + (f'<p class="small">Replaced by <a href="/notation/change/{E(d["why"].split()[-1])}">the later change set</a>.</p>' if st == "withdrawn" and "replaced by" in (d.get("why") or "") else "") + "</section>")
+            + (f'<p class="small">Replaced by <a href="{E(S().on_site("/notation/change/" + urllib.parse.quote(d["why"].split()[-1], safe="")) or "#")}">the later change set</a>.</p>' if st == "withdrawn" and "replaced by" in (d.get("why") or "") else "") + "</section>")
 
 
 def change_page(cid, view=None):

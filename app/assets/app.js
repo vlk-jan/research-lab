@@ -94,7 +94,7 @@ function workItems() {
       for (const j of h.done) done.push({kind: "job", where: m.label, name: j.name, status: j.state, since: "ran " + j.elapsed, note: j.max_gb ? `used ${j.max_gb.toFixed(1)} of ${j.req_gb.toFixed(0)} GB` : "", flags: j.flags});
     }
   }
-  for (const a of (S.agents || [])) (/(running|working|waiting)/.test(a.status) ? live : done).push(Object.assign({kind: "agent"}, a));
+  for (const a of (S.agents || [])) (/(running|working|waiting)/.test(a.status) ? live : done).push(Object.assign({}, a, {kind: "agent"}));
   return {live, done, idle};
 }
 // The cast as characters: portrait, name and color by the "who" of an entry.
@@ -107,6 +107,25 @@ const sayKey = w => w.key || (w.name + "|" + Math.trunc((w.started || 0) * 1000)
 let SAYING = null, TYPER = null;
 function seen() { try { return JSON.parse(localStorage.getItem("nb-said") || "[]"); } catch (e) { return []; } }
 const SHOT = new URLSearchParams(location.search).has("shot");   // a picture taken by the Lab for the Painter: no passing message over the page
+// a link an agent supplied is followed only to a page of this site, and not to /api/ or /owner/, whose GET does work:
+// checked by the server's rule (scrub.py's _url: decoded, \ as /, dot segments resolved before and after, no //); nor to #owner= or an id of the Lab's own
+// controls. The fragment follows the server's rule (scrub.py's _frag, its lists in NB_LAB): on a page the Lab makes
+// itself a plain anchor stays and a control's name is refused, on a page of the pages folder every id of the Lab is,
+// and one that does not decode to a plain name anywhere. Without the lists every fragment but a page's pg- one is refused.
+const onSite = l => { l = String(l || ""); if (!/^\/(?![\/\\\s\x85])/.test(l) || /[\t\n\r]|[\x00-\x20]$/.test(l)) return false;
+  const segs = x => { const o = []; for (const s of x.split("/")) { if (s === "..") o.pop(); else if (s && s !== ".") o.push(s); } return o; };
+  let p = l, path = l.split(/[?#]/)[0], dots = "/" + segs(path.replace(/\\/g, "/")).join("/");   // dot segments resolved before decoding, and after
+  try { for (let i = 0; i < 5; i++) [p, path, dots] = [p, path, dots].map(decodeURIComponent); } catch (e) { return false; }
+  p = p.replace(/\\/g, "/"); path = path.replace(/\\/g, "/");
+  if (path.includes("//") || /^\/[\s\x85]/.test(p) || /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(p) || /[\x00-\x1f\x7f]/.test(p)) return false;
+  const top = segs(path)[0] || "";
+  if ([top, dots.replace(/\\/g, "/").split("/")[1] || ""].some(x => /^(api|owner)$/i.test(x))) return false;
+  if (!l.includes("#")) return true;
+  const f = l.slice(l.indexOf("#") + 1);   // the server prints a fragment it had to decode or rewrite otherwise than written
+  if (!f || /%[0-9a-fA-F]{2}|[\x00-\x20\x7f]/.test(f)) return false;
+  if (f.startsWith("pg-")) return true;
+  const own = Array.isArray(LAB.own) && LAB.own.includes(top), ids = own ? LAB.ctl : LAB.ids, pre = own ? LAB.ctl_pre : LAB.id_pre;
+  return Array.isArray(ids) && Array.isArray(pre) && !ids.includes(f) && !pre.some(x => f.startsWith(x)); };
 function say(w) {
   const c = CAST[w.who]; if (!c || !w.say || SHOT) return;
   SAYING = sayKey(w); try { localStorage.setItem("nb-said", JSON.stringify(seen().concat(SAYING).slice(-80))); } catch (e) {}
@@ -114,7 +133,7 @@ function say(w) {
   b.style.setProperty("--who", c.col); b.classList.toggle("gpt", !!c.gpt); b.hidden = false; b.classList.remove("in"); void b.offsetWidth; b.classList.add("in");
   const src = w.source && w.source !== "herald" ? CAST[w.source] : null;
   b.innerHTML = `${pic(c.img, 128, `alt="${esc(c.name)}"`)}${src ? pic(src.img, 44, `class="say-src" alt="${esc(src.name)}" title="Reported by ${esc(src.name)}"`) : ""}<div class="say-m"><div class="say-h"><b>${esc(w.headline || c.name)}</b><span>${w.headline ? esc(c.name) + (src ? " · from " + esc(src.name) : "") : esc(c.job) + (c.plain ? "" : " review")}${/fail/.test(w.status || "") ? " · did not finish" : ""}</span></div>
-    <p id="say-t"></p><div class="say-f">${w.link ? `<a href="${esc(w.link)}">Read the report</a>` : ""}<button type="button" id="say-x">Close</button></div></div>`;
+    <p id="say-t"></p><div class="say-f">${onSite(w.link) ? `<a href="${esc(w.link)}">Read the report</a>` : ""}<button type="button" id="say-x">Close</button></div></div>`;
   const t = $("say-t"), full = w.say; clearInterval(TYPER);
   if (matchMedia("(prefers-reduced-motion: reduce)").matches) t.textContent = full;
   else { let k = 0; TYPER = setInterval(() => { k += 2; t.textContent = full.slice(0, k); if (k >= full.length) clearInterval(TYPER); }, 18); t.addEventListener("click", () => { clearInterval(TYPER); t.textContent = full; }); }
@@ -135,9 +154,9 @@ const sentWords = w => w.sent_by === "rule" ? "started by a rule" + (w.because ?
   : isAdvisor(w.sent_by) ? "sent by " + CAST[w.sent_by].name.replace(/^T/, "t") : "";
 function item(w) {
   const cls = /running|working/.test(w.status) ? "mid" : /completed|done/.test(w.status) ? "good" : /pending|waiting/.test(w.status) ? "warn" : "bad";
-  const name = w.link ? `<a href="${esc(w.link)}">${esc(w.name)}</a>` : esc(w.name);
+  const name = onSite(w.link) ? `<a href="${esc(w.link)}">${esc(w.name)}</a>` : esc(w.name);
   const face = CAST[w.who] ? `<button type="button" class="face" data-say="${esc(sayKey(w))}" title="${esc(CAST[w.who].name)}${w.say ? ": hear the message again" : ""}">${pic(faceOf(w), 36)}</button>` : "";
-  return `<li>${face}<div class="w-h">${sentMark(w)}<span class="tag">${w.kind}</span><span class="mono w-n">${name}</span><span class="pill ${cls}">${esc(w.status)}</span></div>
+  return `<li>${face}<div class="w-h">${sentMark(w)}<span class="tag">${esc(w.kind)}</span><span class="mono w-n">${name}</span><span class="pill ${cls}">${esc(w.status)}</span></div>
     <div class="muted small">${esc(w.where || "")}${w.since ? " · " + esc(w.since) : ""}${w.note ? " · " + mdi(noteOf(w.note)) : ""}</div>${sentWords(w) ? `<div class="why">${mdi(sentWords(w))}</div>` : ""}
     ${(w.flags || []).length ? `<div class="flags">${w.flags.map(f => `<span class="pill warn">${esc(f)}</span>`).join(" ")}</div>` : ""}</li>`;
 }
@@ -233,7 +252,7 @@ function traceRow(r, adv) {
     const name = r.who === "worker" ? "A Hand" : c ? c.name : "A helper of the type " + (r.sub || "?"), what = r.desc || r.name || "";
     const st = r.status || "", cls = /running|working/.test(st) ? "mid" : /done|completed/.test(st) ? "good" : /waiting|still/.test(st) ? "warn" : "bad";
     const pills = (r.ruling ? `<span class="pill ${RULING[r.ruling] || "mid"}">${esc(r.ruling)}</span> ` : "") + (st ? `<span class="pill ${cls}">${esc(st === "running" ? "working" : st)}${r.seconds != null ? ", " + secs(r.seconds) : ""}</span>` : "");
-    return li(r.k === "started" ? "started" : "sent", face, `${esc(name)}${what ? ": " + esc(what) : ""} ${pills}${r.doing ? `<span class="why">${mdi(r.doing)}</span>` : ""}${r.reason ? `<span class="why">${mdi(r.reason)}</span>` : ""}<span class="why">${traceWhy(r)}${r.link ? ` · <a href="${esc(r.link)}">report</a>` : ""}</span>`);
+    return li(r.k === "started" ? "started" : "sent", face, `${esc(name)}${what ? ": " + esc(what) : ""} ${pills}${r.doing ? `<span class="why">${mdi(r.doing)}</span>` : ""}${r.reason ? `<span class="why">${mdi(r.reason)}</span>` : ""}<span class="why">${traceWhy(r)}${onSite(r.link) ? ` · <a href="${esc(r.link)}">report</a>` : ""}</span>`);
   }
   if (r.k === "ran") return li("ran", ico("›"), mono(r.what || ""));
   if (r.k === "job") return li("job", ico("⇢"), r.what === "continue" ? `Sent job ${esc(r.desc || "?")} back to its Hand with a follow-up` : `Handed a job to the Lab: ${esc(r.desc || "")}<span class="why">it runs on its own; he is woken when it ends</span>`);
@@ -261,8 +280,8 @@ function jobsHtml() {
   const J = ARCH.jobs || []; if (!J.length) return "";
   return `<div class="jobs-h">${J.length === 1 ? "A job he sent is running" : plural(J.length, "job") + " he sent"} · he is woken when ${J.length === 1 ? "it ends" : "each ends"}</div>` + J.map(j => {
     const run = j.status === "running", face = pic(faceOf({who: "worker", task: j.task}), 24, 'alt=""');
-    const st = run ? `running <span data-since="${j.started}">${mins(j.started)}</span>` : `waiting to start · <span data-since="${j.queued}">${mins(j.queued)}</span>`;
-    const step = j.stopping ? "stopping…" : run && j.step ? `${esc(j.step)}${j.step_t ? ` · <span data-since="${j.step_t}">${mins(j.step_t)}</span>` : ""}` : "";
+    const st = run ? `running <span data-since="${Number(j.started) || 0}">${mins(Number(j.started) || 0)}</span>` : `waiting to start · <span data-since="${Number(j.queued) || 0}">${mins(Number(j.queued) || 0)}</span>`;
+    const step = j.stopping ? "stopping…" : run && j.step ? `${esc(j.step)}${j.step_t ? ` · <span data-since="${Number(j.step_t) || 0}">${mins(Number(j.step_t) || 0)}</span>` : ""}` : "";
     return `<div class="job" data-job="${esc(j.id)}">${face}<div class="job-t"><b>${esc(j.name || j.id)}</b> <span class="muted">${st}</span>${step ? `<div class="job-s"><i class="ring on"></i> ${step}</div>` : ""}</div>`
       + (j.stopping ? "" : `<button type="button" class="quiet job-stop" data-stop="${esc(j.id)}" title="Stop this job; the Archmage is told that you stopped it">${JOB_SURE.has(j.id) ? "Stop it? Press again" : "Stop"}</button>`) + `</div>`; }).join("");
 }
@@ -510,11 +529,11 @@ function needs() {
   return out.sort((x, y) => (x.old ? 1 : 0) - (y.old ? 1 : 0) || (x.level === "bad" ? 0 : 1) - (y.level === "bad" ? 0 : 1) || (y.t || 0) - (x.t || 0));
 }
 const whenWords = t => { if (!t) return ""; const d = new Date(t * 1000), n = new Date(); return d.toDateString() === n.toDateString() ? "today " + d.toTimeString().slice(0, 5) : euWhen(d, d.getFullYear() !== n.getFullYear()); };
-const leadsTo = x => x.open && x.open.startsWith("page:") ? `<a href="${esc(x.open.slice(5))}">${esc(x.open.slice(5).replace(/^\//, ""))}</a>` : x.open === "news" ? '<a href="#" data-goto="news">the Herald\'s news</a>' : x.open === "archmage" ? '<a href="#" data-goto="archmage">the Archmage</a>' : '<a href="#" data-goto="work">background work</a>';
+const leadsTo = x => x.open && x.open.startsWith("page:") && onSite(x.open.slice(5)) ? `<a href="${esc(x.open.slice(5))}">${esc(x.open.slice(5).replace(/^\//, ""))}</a>` : x.open === "news" ? '<a href="#" data-goto="news">the Herald\'s news</a>' : x.open === "archmage" ? '<a href="#" data-goto="archmage">the Archmage</a>' : '<a href="#" data-goto="work">background work</a>';
 function needsDetail() {
   const nd = needs(), fresh = nd.filter(x => !x.old), old = nd.filter(x => x.old);
-  const row = x => { const c = CAST[x.who] || CAST.herald; return `<li data-need-key="${esc(x.key || "")}"><span class="face">${pic(c.img, 36)}</span><div class="w-h"><b>${x.open && x.open.startsWith("page:") ? `<a href="${esc(x.open.slice(5))}">${esc(x.title || c.name)}</a>` : esc(x.title || c.name)}</b><span class="pill ${x.level === "bad" ? "bad" : "warn"}">${x.level === "bad" ? "did not finish" : "waits for you"}</span></div>
-    <div class="small">${esc(x.what || "")}</div><div class="muted small">${esc(c.name)} · ${esc(whenWords(x.t))} · ${x.open && x.open.startsWith("page:") ? `<a class="nd-go" href="${esc(x.open.slice(5))}">Open the report →</a>` : "leads to " + leadsTo(x)}${x.key ? ` · <button type="button" class="quiet nd-x" data-dismiss="${esc(x.key)}"${x.local ? ' data-local="1"' : ""}>Dismiss</button>` : ""}${x.key && x.level === "bad" ? ` <button type="button" class="nd-fin" data-finish="${esc(x.key)}" title="Send this to the Archmage as your message: he finds what was left undone and has it completed">Have it finished</button>` : ""}</div></li>`; };
+  const row = x => { const c = CAST[x.who] || CAST.herald; return `<li data-need-key="${esc(x.key || "")}"><span class="face">${pic(c.img, 36)}</span><div class="w-h"><b>${x.open && x.open.startsWith("page:") && onSite(x.open.slice(5)) ? `<a href="${esc(x.open.slice(5))}">${esc(x.title || c.name)}</a>` : esc(x.title || c.name)}</b><span class="pill ${x.level === "bad" ? "bad" : "warn"}">${x.level === "bad" ? "did not finish" : "waits for you"}</span></div>
+    <div class="small">${esc(x.what || "")}</div><div class="muted small">${esc(c.name)} · ${esc(whenWords(x.t))} · ${x.open && x.open.startsWith("page:") && onSite(x.open.slice(5)) ? `<a class="nd-go" href="${esc(x.open.slice(5))}">Open the report →</a>` : "leads to " + leadsTo(x)}${x.key ? ` · <button type="button" class="quiet nd-x" data-dismiss="${esc(x.key)}"${x.local ? ' data-local="1"' : ""}>Dismiss</button>` : ""}${x.key && x.level === "bad" ? ` <button type="button" class="nd-fin" data-finish="${esc(x.key)}" title="Send this to the Archmage as your message: he finds what was left undone and has it completed">Have it finished</button>` : ""}</div></li>`; };
   const hd = S.handed || [], hrow = h => { const c = CAST[h.who] || CAST.herald; return `<li><span class="face">${pic(c.img, 28)}</span><div class="w-h"><b>${esc(h.title || c.name)}</b><span class="pill mid">handed ${esc(new Date(h.handed * 1000).toTimeString().slice(0, 5))}</span></div><div class="muted small">${esc(c.name)} · ${esc(h.what || "")}</div></li>`; };
   return (fresh.length ? `<ul class="work">${fresh.map(row).join("")}</ul>` : '<p class="muted">Nothing new waits for you.</p>')
     + (old.length ? `<details><summary>${plural(old.length, "item")} older than a day</summary><ul class="work">${old.map(row).join("")}</ul></details>` : "")
@@ -544,7 +563,7 @@ function inbox() { return (S.digest || []).map(asSay); }
 const NEWS_OPEN = new Set();
 function newsDetail() {
   const H = S.hosts, all = inbox(), items = all.filter(m => m.importance !== "skip"), minor = all.filter(m => m.importance === "skip"), read = store("nb-read");
-  const row = m => { const c = CAST[m.source] || CAST.herald, unread = !read.includes(sayKey(m)); return `<li${unread ? ' class="unread"' : ""}><button type="button" class="face" data-say="${esc(m.key)}" title="Hear it again">${pic(c.img, 36)}</button><div class="w-h">${unread ? '<i class="dot-new" title="not read"></i>' : ""}<b>${esc(m.headline)}</b>${m.needs_you ? '<span class="pill warn">needs you</span>' : m.importance === "now" ? '<span class="pill mid">now</span>' : ""}</div><div class="small">${esc(m.say)}</div><div class="muted small">${esc(c.name)} · ${new Date(m.ended * 1000).toTimeString().slice(0, 5)}${m.link ? ` · <a href="${esc(m.link)}">full report</a>` : ""}</div></li>`; };
+  const row = m => { const c = CAST[m.source] || CAST.herald, unread = !read.includes(sayKey(m)); return `<li${unread ? ' class="unread"' : ""}><button type="button" class="face" data-say="${esc(m.key)}" title="Hear it again">${pic(c.img, 36)}</button><div class="w-h">${unread ? '<i class="dot-new" title="not read"></i>' : ""}<b>${esc(m.headline)}</b>${m.needs_you ? '<span class="pill warn">needs you</span>' : m.importance === "now" ? '<span class="pill mid">now</span>' : ""}</div><div class="small">${esc(m.say)}</div><div class="muted small">${esc(c.name)} · ${new Date(m.ended * 1000).toTimeString().slice(0, 5)}${onSite(m.link) ? ` · <a href="${esc(m.link)}">full report</a>` : ""}</div></li>`; };
   const groups = {};
   for (const m of items) { const k = m.gkey || "other"; (groups[k] = groups[k] || {key: k, label: m.group || "Other", items: []}).items.push(m); }
   const gl = Object.values(groups).map(g => Object.assign(g, {items: g.items.sort((a, b) => b.ended - a.ended)})).sort((a, b) => b.items[0].ended - a.items[0].ended);
@@ -567,7 +586,7 @@ function render() {
   // who needs you: the first one steps into the bar with a mark over the head
   const nall = needs(), nd = nall.filter(x => !x.old), n0 = nd[0] || nall[0], nb = $("need");
   if (nb) nb.innerHTML = n0 ? `<button type="button" class="quest ${n0.level}${nd.length ? "" : " folded"}" data-need="0" title="${esc(nall.length > 1 ? plural(nall.length, "item") + " wait for you: open the list" : n0.why)}">${pic((CAST[n0.who] || CAST.herald).img, 44)}<i class="mark">!</i><span class="pp-t">${esc((CAST[n0.who] || CAST.herald).name)}<small>${esc((n0.why || "").slice(0, 44))}</small></span>${nd.length > 1 ? `<span class="more">+${nd.length - 1}</span>` : ""}</button>` : "";
-  if (n0) nb.querySelector(".quest").onclick = () => { if (nall.length > 1) { if (OPEN !== "needs") openDrawer("needs"); return; } if (n0.open.startsWith("page:")) { location.href = n0.open.slice(5); return; } if (OPEN !== n0.open) openDrawer(n0.open); render(); };
+  if (n0) nb.querySelector(".quest").onclick = () => { if (nall.length > 1) { if (OPEN !== "needs") openDrawer("needs"); return; } if (n0.open.startsWith("page:")) { if (onSite(n0.open.slice(5))) location.href = n0.open.slice(5); return; } if (OPEN !== n0.open) openDrawer(n0.open); render(); };
   // who is working: faces with a thin bar (time run against the usual time), and a count of jobs on the machines
   const ag = live.filter(w => w.kind === "agent" && CAST[w.who] && w.who !== "main" && /running|working/.test(w.status)), jobs = live.filter(w => w.kind === "job"), wk = $("working");
   if (wk) { wk.hidden = !(ag.length || jobs.length);
@@ -993,7 +1012,7 @@ if (window.NB_LOOK && Array.isArray(window.NB_LOOK.pics) && Array.isArray(window
 // smooth scroll runs (and, when the page cannot scroll the heading up to the line, until the reader scrolls again).
 (function () {
   const nav = own("nav.toc"); if (!nav) return;
-  const links = [...nav.querySelectorAll('a[href^="#"]')], heads = links.map(a => document.getElementById(decodeURIComponent(a.getAttribute("href").slice(1))));
+  const links = [...nav.querySelectorAll('a[href^="#"]')], heads = links.map(a => { try { return document.getElementById(decodeURIComponent(a.getAttribute("href").slice(1))); } catch (e) { return null; } });
   if (!links.length) return;
   links.forEach((a, i) => { const h = heads[i]; if (h && /^H[3-6]$/.test(h.tagName)) a.classList.add("toc-sub"); });   // a list with nested levels
   let cur = -1, held = -1, settling = false, frame = 0, timer = 0;

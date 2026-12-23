@@ -24,6 +24,7 @@ import os
 import re
 import threading
 import time
+import urllib.parse
 
 from dates import eu_date, eu_when
 
@@ -418,7 +419,10 @@ def figure_html(fig):
         inner = scrub.scrub(re.sub(r"<\?xml[^>]*\?>\s*", "", sv.read_text(full)).strip())
         w = figure_width(path, inner)
     else:
-        inner, w = f'<img src="/{E(path)}" alt="">', figure_width(path, "")
+        u = sv.on_site("/" + urllib.parse.quote(path))   # a ? or # in a file name is part of the name, and never /api/
+        if not u:
+            return ""
+        inner, w = f'<img src="{E(u)}" alt="">', figure_width(path, "")
     return sv.agent_box(f'<figure class="nb-fig fd-fig" style="max-width:{w}px">{inner}' + (f"<figcaption>{sv.md_inline(cap)}</figcaption>" if cap else "") + "</figure>")
 
 
