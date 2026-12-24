@@ -373,12 +373,13 @@ details.sg > summary { color: var(--fg2); font-weight: 400; }
 .side.filtering details.lg > .lb { display: flex !important; } .side [data-hide] { display: none !important; }
 @media (prefers-reduced-motion: reduce) { .m.fold { transition: none; } }
 /* the strip: while a drawer is wider than narrow (and on a narrow screen) the panel folds to its section marks; it
-   opens over the page on hover or on a click of a mark */
+   opens over the page on a click of an icon */
 body.side-strip .side { width: var(--strip); }
 body.side-strip .side-full { display: none; } body.side-strip .strip-i { display: flex; flex-direction: column; align-items: center; gap: calc(.35 * var(--r)); padding: calc(.8 * var(--r)) 0; }
 .strip-i button { border: 0; background: none; padding: calc(.45 * var(--r)); border-radius: 7px; color: var(--fg3); } .strip-i button:hover { background: var(--panel); color: var(--fg); } .strip-i .m { width: 15px; height: 15px; }
-body.side-strip .side.peek, body.side-strip .side:hover { width: var(--side); box-shadow: 8px 0 24px var(--shadow); }
-body.side-strip .side.peek .side-full, body.side-strip .side:hover .side-full { display: flex; } body.side-strip .side.peek .strip-i, body.side-strip .side:hover .strip-i { display: none; }
+body.side-strip .side.peek { width: var(--side); box-shadow: 8px 0 24px var(--shadow); }
+body.side-strip .side.peek .side-full { display: flex; } body.side-strip .side.peek .strip-i { display: none; }
+.side.peek { z-index: 5; }
 @media (max-width: 1100px) { :root { --side: calc(15 * var(--r)); } .toc { display: none; } .frame { grid-template-columns: minmax(0, 1fr); padding: 0 1.25rem 0 1.5rem; } .main.wide { grid-column: 1; }
   body.drawer-open.dw-narrow:not(.chat-page) { --rp: 0px; } body.dw-narrow .drawer { box-shadow: -8px 0 24px var(--shadow); } }
 @media (max-width: 760px) { body:not(.chat-page) { --lp: var(--strip); } .side { width: var(--strip); } .side-full { display: none; } .strip-i { display: flex; flex-direction: column; align-items: center; gap: .35rem; padding: .8rem 0; }
@@ -653,7 +654,8 @@ details.exp-run > *:not(summary) { margin-left: .8rem !important; margin-right: 
 .side .strip-i a { padding: calc(.45 * var(--r)); border-radius: 7px; color: var(--fg3); }
 .side .strip-i a:hover { background: var(--panel); color: var(--fg); }
 .side .strip-i .m { width: 15px; height: 15px; }
-.side .strip-i .strip-gear { display: block; margin: calc(.4 * var(--r)) 0 0; }
+.side .strip-i { height: 100%; }
+.side .strip-i .strip-gear { display: block; margin: auto 0 0; }
 
 /* /settings: the Lab's own pages, behind the link at the bottom of the panel */
 .set-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(17rem, 1fr)); gap: .5rem 2.5rem; align-items: start; }
