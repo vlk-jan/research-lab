@@ -336,8 +336,9 @@ function archBuild() {
 // ---- the advisors (the Librarian, the Arithmancer): chats with Claude Code, kept by the server as threads, one per topic
 const ADV = {};   // per advisor: {tid: the open thread or null for the list, list, thread, timer}
 const advOf = () => OPEN && OPEN.startsWith("adv:") ? OPEN.slice(4) : null;
-const advSt = id => ADV[id] || (ADV[id] = {tid: (() => { try { return sessionStorage.getItem("nb-adv-" + id) || null; } catch (e) { return null; } })(), list: null, thread: null, t: null});
-async function advPost(id, act, body, agent) { try { return await (await fetch(`/api/advisor/${id}/${act}`, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body || {}), agent})).json(); } catch (e) { return {error: "The Lab's server did not answer."}; } }
+const advSt = id => ADV[id] || (ADV[id] = {tid: (() => { try { return sessionStorage.getItem("nb-adv-" + id) || null; } catch (e) { return null; } })(), list: null, thread: null, t: null, draft: Object.create(null)});
+async function advPost(id, act, body, agent) { try { const r = await fetch(`/api/advisor/${id}/${act}`, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body || {}), agent}), d = await r.json(); return r.ok && d.ok ? d : {...d, error: d.error || "The Lab's server could not do it."}; } catch (e) { return {error: "The Lab's server did not answer."}; } }   // every success says ok
+const advHere = (id, tid) => advOf() === id && advSt(id).tid === tid;   // an answer that comes back after another conversation was opened is dropped
 function advOpen(id, tid) {
   if (PAGE_CHAT && PAGE_CHAT !== "adv:" + id) { window.open("/chat/" + id + (tid ? "/" + tid : ""), "_blank"); return; }
   const a = advSt(id); a.tid = tid || null; a.thread = null; try { tid ? sessionStorage.setItem("nb-adv-" + id, tid) : sessionStorage.removeItem("nb-adv-" + id); } catch (e) {}
@@ -381,35 +382,39 @@ function advLog(id) {
   if ($("adv-arch")) $("adv-arch").textContent = T.archived ? "Restore" : "Archive";
 }
 async function advLoad(id) {
-  const a = advSt(id); clearTimeout(a.t); if (advOf() !== id) return;
+  const a = advSt(id), tid = a.tid; clearTimeout(a.t); if (advOf() !== id) return;
   try {
-    if (a.tid) { const d = await (await fetch(`/api/advisor/${id}/thread/${a.tid}`)).json(); if (d.error) return advOpen(id, null); a.thread = d; advLog(id); }
-    if (!a.tid || advFull()) { a.list = await (await fetch(`/api/advisor/${id}`)).json(); const b = $("adv-list"); if (b && !(document.activeElement && document.activeElement.id === "adv-new-in" && $("adv-new-in").value)) { b.innerHTML = advListHtml(id); const on = a.tid && b.querySelector(`[data-thread="${a.tid}"]`); if (on) on.classList.add("on"); } }
+    if (tid) { const d = await (await fetch(`/api/advisor/${id}/thread/${tid}`)).json(); if (!advHere(id, tid)) return; if (d.error) return advOpen(id, null); a.thread = d; advLog(id); }
+    if (!tid || advFull()) { const L = await (await fetch(`/api/advisor/${id}`)).json(); if (!advHere(id, tid)) return; a.list = L; const b = $("adv-list"); if (b && !(document.activeElement && document.activeElement.id === "adv-new-in" && $("adv-new-in").value)) { b.innerHTML = advListHtml(id); const on = a.tid && b.querySelector(`[data-thread="${a.tid}"]`); if (on) on.classList.add("on"); } }
   } catch (e) {}
-  if (advOf() === id) a.t = setTimeout(() => advLoad(id), a.thread && a.tid && a.thread.busy ? 1500 : 8000);
+  if (advHere(id, tid)) a.t = setTimeout(() => advLoad(id), a.thread && a.tid && a.thread.busy ? 1500 : 8000);
 }
 async function advSend(id) {
-  const a = advSt(id), t = $("adv-in"), text = t.value.trim(); if (!text || !a.thread || a.thread.busy) return;
-  t.value = ""; a.thread.chat.push(Object.assign({role: "you", text}, a.thread.pending || {})); a.thread.pending = null; a.thread.busy = true; a.thread.since = Date.now() / 1000; a.thread.activity = ""; a.thread.partial = ""; a.thread.trace = []; advLog(id);
-  const d = await advPost(id, "send", {thread: a.tid, text}), m = own("#adv-form .form-msg"); if (m) { m.textContent = d.error || ""; m.classList.toggle("bad", !!d.error); }   // beside Send, where advLoad does not wipe it
-  if (d.error) { if (!t.value) t.value = text; a.thread.busy = false; advLog(id); }
+  const a = advSt(id), tid = a.tid, th = a.thread, t = $("adv-in"), typed = t.value, text = typed.trim(); if (!text || !a.thread || a.thread.busy) return;
+  t.value = ""; a.draft[a.tid] = ""; a.thread.chat.push(Object.assign({role: "you", text}, a.thread.pending || {})); a.thread.pending = null; a.thread.busy = true; a.thread.since = Date.now() / 1000; a.thread.activity = ""; a.thread.partial = ""; a.thread.trace = []; advLog(id);
+  const d = await advPost(id, "send", {thread: tid, text}), here = advHere(id, tid), m = here && own("#adv-form .form-msg"); if (m) { m.textContent = d.error || ""; m.classList.toggle("bad", !!d.error); }   // beside Send, where advLoad does not wipe it
+  if (d.error) {   // late: the panel may have been built again, the owner may have typed more or left; newer text wins
+    th.busy = false; if (!a.draft[tid]) { a.draft[tid] = typed; const n = here && $("adv-in"); if (n && !n.value) n.value = typed; }
+    if (here) advLog(id);
+  }
   advLoad(id);
 }
 function advBuild(id) {
-  const a = advSt(id), c = CAST[id], full = advFull(), list = `<div id="adv-list" class="adv" data-adv-panel="${id}">${advListHtml(id)}</div>`; $("drawer-t").textContent = c.name;
+  const a = advSt(id), tid = a.tid, c = CAST[id], full = advFull(), list = `<div id="adv-list" class="adv" data-adv-panel="${id}">${advListHtml(id)}</div>`; $("drawer-t").textContent = c.name;
   if (!a.tid) { $("drawer-b").innerHTML = full ? `<div class="adv-cols">${list}<div class="adv-none">Choose a thread, or start one.</div></div>` : list; advLoad(id); return; }
   const conv = `<div class="owl adv" data-adv-panel="${id}"><div class="adv-head">${full ? "" : '<button type="button" id="adv-back" title="All threads">‹ Threads</button>'}<b id="adv-title"></b><span><button type="button" id="adv-ren" class="quiet">Rename</button><button type="button" id="adv-arch" class="quiet">Archive</button></span></div>
     <div id="adv-log" class="owl-log"></div><div id="adv-quote" class="owl-quote" hidden></div>
     <form id="adv-form"><textarea id="adv-in" rows="3" placeholder="${id === "writer" ? "Ask what the page says, or name a passage that is unclear…" : id === "skeptic" ? "A conclusion to test, or a question about one…" : id === "proof" ? "Ask about a formula, a symbol, a derivation…" : "Ask what is known, what a work says, whether an idea is new…"}"></textarea><div class="owl-f"><span class="form-msg"></span><span id="adv-model" class="small muted"></span><span><button type="button" id="adv-stop" hidden>Stop</button> <button type="submit" id="adv-send">Send</button></span></div></form></div>`;
   $("drawer-b").innerHTML = full ? `<div class="adv-cols">${list}${conv}</div>` : conv;
   $("adv-form").addEventListener("submit", e => { e.preventDefault(); advSend(id); });
+  $("adv-in").value = a.draft[a.tid] || ""; $("adv-in").addEventListener("input", e => { a.draft[a.tid] = e.target.value; });   // a rebuild of the panel keeps what was typed
   $("adv-in").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); advSend(id); } });
   if ($("adv-back")) $("adv-back").addEventListener("click", () => advOpen(id, null));
-  $("adv-stop").addEventListener("click", async () => { const d = await advPost(id, "stop", {thread: a.tid}); if (d.error) return alert(d.error); advLoad(id); });
-  $("adv-arch").addEventListener("click", async () => { const d = await advPost(id, "archive", {thread: a.tid, archived: !(a.thread && a.thread.archived)}); if (d.error) return alert(d.error); advOpen(id, null); });
+  $("adv-stop").addEventListener("click", async () => { const d = await advPost(id, "stop", {thread: tid}); if (!advHere(id, tid)) return; if (d.error) return alert(d.error); advLoad(id); });
+  $("adv-arch").addEventListener("click", async () => { const d = await advPost(id, "archive", {thread: tid, archived: !(a.thread && a.thread.archived)}); if (!advHere(id, tid)) return; if (d.error) return alert(d.error); advOpen(id, null); });
   $("adv-ren").addEventListener("click", () => {
     const h = $("adv-title"); if ($("adv-title-in")) return; h.innerHTML = `<input type="text" id="adv-title-in" value="${esc(a.thread ? a.thread.title : "")}">`; const i = $("adv-title-in"); i.focus(); i.select();
-    const save = async () => { const v = i.value.trim(); i.remove(); if (v && a.thread && v !== a.thread.title) { const d = await advPost(id, "rename", {thread: a.tid, title: v}); if (d.error) alert(d.error); else a.thread.title = v; } h.textContent = a.thread ? a.thread.title : ""; };
+    const save = async () => { const v = i.value.trim(); i.remove(); if (v && a.thread && v !== a.thread.title) { const d = await advPost(id, "rename", {thread: tid, title: v}); if (!advHere(id, tid)) return; if (d.error) alert(d.error); else a.thread.title = v; } h.textContent = a.thread ? a.thread.title : ""; };
     i.addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); save(); } if (e.key === "Escape") { e.stopPropagation(); i.value = ""; save(); } }); i.addEventListener("blur", save);
   });
   advLoad(id);
@@ -465,7 +470,7 @@ const objGet = k => { try { const v = JSON.parse(localStorage.getItem(k) || "{}"
 const objPut = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
 const sizeKey = k => k && k.startsWith("m:") ? "machines" : k;
 function sizeOf(k) { if (PAGE_CHAT && k === PAGE_CHAT) return "full"; const z = objGet("nb-size")[sizeKey(k)]; return SIZES.includes(z) ? z : k === "adv:proof" ? "half" : "narrow"; }
-function setSize(k, v) { const z = objGet("nb-size"), was = sizeOf(k); z[sizeKey(k)] = v; objPut("nb-size", z); if (v === "full" && was !== "full") PREV_SIZE[k] = was; applySize(); if (k === OPEN && advOf() && (was === "full") !== (v === "full")) { $("drawer-b").innerHTML = ""; advBuild(advOf()); } }
+function setSize(k, v) { const z = objGet("nb-size"), was = sizeOf(k); z[sizeKey(k)] = v; objPut("nb-size", z); if (v === "full" && was !== "full") PREV_SIZE[k] = was; applySize(); if (k === OPEN && advOf() && (was === "full") !== (v === "full")) { const t = $("adv-in"), f = t && t === document.activeElement, c = f && [t.selectionStart, t.selectionEnd]; $("drawer-b").innerHTML = ""; advBuild(advOf()); if (f) { $("adv-in").focus({preventScroll: true}); $("adv-in").setSelectionRange(...c); } } }
 function stepSize() { if (!OPEN || PAGE_CHAT) return; const cur = sizeOf(OPEN); setSize(OPEN, SIZES[(SIZES.indexOf(cur) + 1) % SIZES.length]); }
 const chatUrl = k => k === "archmage" || k === "owl" ? "/chat/" + k : k && k.startsWith("adv:") ? "/chat/" + k.slice(4) + (advSt(k.slice(4)).tid ? "/" + advSt(k.slice(4)).tid : "") : null;
 function applySize() {
