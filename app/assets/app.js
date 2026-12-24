@@ -291,13 +291,16 @@ function sinceTick(root) { (root || document).querySelectorAll("[data-since]").f
 const finishQ = m => `<div class="owl-q by-button"><div class="why"><span class="corner btn" title="Written by the app from the item you clicked">✓</span> Sent by your click on <b>Have it finished</b></div>${esc(m.headline || "")}<details class="rule-text"><summary>The message</summary>${esc(m.text)}</details></div>`;
 // Under an answer, outside what the agent wrote: the model that wrote it (or is writing it) and how long it took.
 const modelLine = (m, s) => m ? `<div class="small muted">${esc(m)}${s != null ? " · " + secs(s) : ""}</div>` : "";
+// By the input, outside what the agent wrote: the model and effort the next message gets (from the Lab's settings), linked to where they are changed.
+const nextModel = (m, id) => m ? `Model: ${esc(m.model || m.default)}; effort: ${esc(m.effort || (m.engine === "codex" ? "Codex" : "Claude Code") + "'s default")} · <a href="/cast/${esc(id)}#settings">change</a>` : "";
 function archLog() {
   const l = $("arch-log"); if (!l || !ARCH) return;
   const jb = $("arch-jobs"); if (jb) { const js = JSON.stringify((ARCH.jobs || []).map(j => [j.id, j.status, j.step, j.step_t, j.stopping, j.task, JOB_SURE.has(j.id)])); if (jb.dataset.n !== js) { jb.dataset.n = js; jb.innerHTML = jobsHtml(); jb.hidden = !(ARCH.jobs || []).length; } }
-  const atEnd = l.scrollHeight - l.scrollTop - l.clientHeight < 60, n = l.dataset.n, sig = ARCH.chat.length + "|" + ARCH.busy + "|" + ARCH.activity + "|" + ARCH.activity_t + "|" + (ARCH.partial || "").length + "|" + JSON.stringify(ARCH.trace || []) + "|" + JSON.stringify(ARCH.waiting || []) + "|" + ARCH.run_model;
+  const atEnd = l.scrollHeight - l.scrollTop - l.clientHeight < 60, n = l.dataset.n, sig = ARCH.chat.length + "|" + ARCH.busy + "|" + ARCH.activity + "|" + ARCH.activity_t + "|" + (ARCH.partial || "").length + "|" + JSON.stringify(ARCH.trace || []) + "|" + JSON.stringify(ARCH.waiting || []) + "|" + ARCH.run_model + "|" + JSON.stringify(ARCH.model);
   sinceTick(jb);
   if (n === sig) { sinceTick(l); return; }
   l.dataset.n = sig;
+  if ($("arch-model")) $("arch-model").innerHTML = nextModel(ARCH.model, "main");
   const last = ARCH.chat.length - 1, tk = (m, i) => m.turn || "m" + i;
   if (TRACE_ASK && !ARCH.busy && last >= 0 && !l.dataset.asked) { l.dataset.asked = 1; TRACE_OPEN.add(tk(ARCH.chat[last], last)); }
   l.innerHTML = (ARCH.chat.length ? "" : `<p class="muted small">The Archmage is the main agent. He can read and change the project, run commands, use the machines and start the reviewers. Nobody approves his steps here; he works in the permission mode set on <a href="/cast/main#settings">his page</a>. This conversation is kept and continues until you press New conversation. He does not know what was said in the terminal.</p>`)
@@ -319,7 +322,7 @@ function archBuild() {
   $("drawer-t").textContent = "The Archmage";
   $("drawer-b").innerHTML = `<div class="owl"><div id="arch-log" class="owl-log"></div>
     <div id="arch-jobs" class="arch-jobs" hidden></div>
-    <form id="arch-form"><textarea id="arch-in" rows="3" placeholder="Tell the Archmage what to do, or ask him…"></textarea><div class="owl-f"><button type="button" id="arch-new">New conversation</button><span><button type="button" id="arch-stop" hidden>Stop</button> <button type="submit" id="arch-send">Send</button></span></div></form></div>`;
+    <form id="arch-form"><textarea id="arch-in" rows="3" placeholder="Tell the Archmage what to do, or ask him…"></textarea><div class="owl-f"><button type="button" id="arch-new">New conversation</button><span id="arch-model" class="small muted"></span><span><button type="button" id="arch-stop" hidden>Stop</button> <button type="submit" id="arch-send">Send</button></span></div></form></div>`;
   $("arch-form").addEventListener("submit", e => { e.preventDefault(); archSend(); });
   $("arch-in").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); archSend(); } });
   $("arch-stop").addEventListener("click", () => archPost("/api/archmage/stop"));
@@ -355,9 +358,10 @@ function advListHtml(id) {
 }
 function advLog(id) {
   const a = advSt(id), T = a.thread, l = $("adv-log"), c = CAST[id]; if (!l || !T) return;
-  const sig = T.chat.length + "|" + T.busy + "|" + T.activity + "|" + (T.partial || "").length + "|" + JSON.stringify(T.trace || []) + "|" + l.querySelectorAll(".prop .pill.good").length + "|" + T.title + "|" + T.chat.map(m => (m.html || "").length).join(",") + "|" + T.run_model;
+  const sig = T.chat.length + "|" + T.busy + "|" + T.activity + "|" + (T.partial || "").length + "|" + JSON.stringify(T.trace || []) + "|" + l.querySelectorAll(".prop .pill.good").length + "|" + T.title + "|" + T.chat.map(m => (m.html || "").length).join(",") + "|" + T.run_model + "|" + JSON.stringify(T.model);
   if (l.dataset.n === sig) { const w = $("arch-since"); if (w && T.busy) w.textContent = mins(T.since); return; }
   const atEnd = l.scrollHeight - l.scrollTop - l.clientHeight < 60; l.dataset.n = sig;
+  if ($("adv-model")) $("adv-model").innerHTML = nextModel(T.model, id);
   const face = pic(c.img, 30), tk = (m, i) => T.id + ":" + (m.turn || i);
   const live = () => { const rows = T.trace || [], now = `<li><span class="k">now</span><span class="ico"><i class="ring on"></i></span><span class="t">${esc(T.activity || "Thinking")} · <span id="arch-since">${mins(T.since)}</span></span></li>`;
     return `<details class="trace live" data-tk="live"${LIVE_SHUT ? "" : " open"}><summary><i class="ring on"></i> ${rows.length ? traceSum(rows) : "working"}</summary><ul class="steps">${rows.map(r => traceRow(r, id)).join("")}${now}</ul></details>`; };
@@ -396,7 +400,7 @@ function advBuild(id) {
   if (!a.tid) { $("drawer-b").innerHTML = full ? `<div class="adv-cols">${list}<div class="adv-none">Choose a thread, or start one.</div></div>` : list; advLoad(id); return; }
   const conv = `<div class="owl adv" data-adv-panel="${id}"><div class="adv-head">${full ? "" : '<button type="button" id="adv-back" title="All threads">‹ Threads</button>'}<b id="adv-title"></b><span><button type="button" id="adv-ren" class="quiet">Rename</button><button type="button" id="adv-arch" class="quiet">Archive</button></span></div>
     <div id="adv-log" class="owl-log"></div><div id="adv-quote" class="owl-quote" hidden></div>
-    <form id="adv-form"><textarea id="adv-in" rows="3" placeholder="${id === "writer" ? "Ask what the page says, or name a passage that is unclear…" : id === "skeptic" ? "A conclusion to test, or a question about one…" : id === "proof" ? "Ask about a formula, a symbol, a derivation…" : "Ask what is known, what a work says, whether an idea is new…"}"></textarea><div class="owl-f"><span class="form-msg"></span><span><button type="button" id="adv-stop" hidden>Stop</button> <button type="submit" id="adv-send">Send</button></span></div></form></div>`;
+    <form id="adv-form"><textarea id="adv-in" rows="3" placeholder="${id === "writer" ? "Ask what the page says, or name a passage that is unclear…" : id === "skeptic" ? "A conclusion to test, or a question about one…" : id === "proof" ? "Ask about a formula, a symbol, a derivation…" : "Ask what is known, what a work says, whether an idea is new…"}"></textarea><div class="owl-f"><span class="form-msg"></span><span id="adv-model" class="small muted"></span><span><button type="button" id="adv-stop" hidden>Stop</button> <button type="submit" id="adv-send">Send</button></span></div></form></div>`;
   $("drawer-b").innerHTML = full ? `<div class="adv-cols">${list}${conv}</div>` : conv;
   $("adv-form").addEventListener("submit", e => { e.preventDefault(); advSend(id); });
   $("adv-in").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); advSend(id); } });

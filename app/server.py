@@ -2189,7 +2189,7 @@ def arch_view():
         activity, act_t = f"waiting for {who}" + (f": {r['desc']}" if r.get("desc") else "") + (f" ({r['doing']})" if r.get("doing") else ""), r.get("t") or act_t
     return dict(chat=chat, busy=busy, activity=activity, activity_t=act_t, since=ARCH_RUN["since"], trace=trace,
                 partial=md_chat(ARCH_RUN["partial"]) if busy and ARCH_RUN["partial"] else "", waiting=d.get("waiting") or [], jobs=jobs_view(), now=time.time(),
-                run_model=ARCH_RUN.get("model") if busy else None)
+                run_model=ARCH_RUN.get("model") if busy else None, model=model_now(castlib.registry().get("main") or {}, chat=True))
 
 
 def arch_refused():
@@ -2521,7 +2521,7 @@ def adv_thread_view(cid, tid):
     return dict(id=tid, advisor=cid, name=c["name"], title=t["title"], kind=t["kind"], by=who_words(t.get("by")) if t["kind"] == "consult" else None, archived=bool(t.get("archived")), chat=chat,
                 pending=None if t.get("started") or t["chat"] and t["chat"][0]["role"] == "you" else {k: t[k] for k in ("quote", "page") if t.get(k)} or None,
                 busy=busy, activity=run.get("activity") or "" if busy else "", since=run.get("since") or 0, trace=run.get("trace") or [] if busy else [],
-                partial=md_chat(run["partial"]) if busy and run.get("partial") else "", run_model=run.get("model") if busy else None)
+                partial=md_chat(run["partial"]) if busy and run.get("partial") else "", run_model=run.get("model") if busy else None, model=model_now(c, chat=True))
 
 
 def advisors_now():

@@ -4,7 +4,9 @@ And of model_now, the model and effort a character's next run gets: the same as 
     python3 -m unittest discover -s tests        (from the top of the app; no model is called)
 """
 import atexit
+import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -24,6 +26,8 @@ if "project" not in sys.modules:   # the tools read LAB_DIR once: with the other
     subprocess.run(["git", "init", "-q", os.path.join(TMP, "proj")], check=True)
     subprocess.run([sys.executable, os.path.join(APP, "lab.py"), "init", os.path.join(TMP, "proj"), "--name", "Test"], check=True, capture_output=True)
     os.environ["LAB_DIR"] = os.path.join(TMP, "proj", "lab")
+
+NODE = shutil.which("node")   # found before a test narrows PATH
 
 import cast  # noqa: E402
 import project  # noqa: E402
@@ -224,6 +228,64 @@ class ModelNowIsWhatRuns(unittest.TestCase):
                 cmd = run.call_args[0][0]
                 self.assertEqual(self.flag(cmd, "-m"), want["model"])
                 self.assertIn(f'model_reasoning_effort="{want["effort"]}"', cmd)
+
+
+class ChatShowsNextModel(unittest.TestCase):
+    def setUp(self):
+        path = mock.patch.dict(os.environ, {"PATH": "/usr/bin:/bin"}); path.start(); self.addCleanup(path.stop)   # no real claude
+        self.reg = cast.registry()
+
+    def thread(self, cid, **kw):
+        reg = dict(self.reg, **{cid: dict(self.reg[cid], **kw)})
+        t = server.adv_new(cid)
+        self.addCleanup(server.adv_change, cid, lambda d: d.update(threads=[x for x in d["threads"] if x["id"] != t["id"]]))
+        with mock.patch.object(cast, "registry", return_value=reg):
+            return server.adv_thread_view(cid, t["id"])["model"]
+
+    def test_archmage_follows_the_setting(self):
+        for s, want in ((dict(model="sonnet", effort="high"), "sonnet"), ({}, None)):
+            reg = dict(self.reg, main=dict(self.reg["main"], settings=s))
+            with mock.patch.object(cast, "registry", return_value=reg):
+                m = server.arch_view()["model"]
+            self.assertEqual(m["model"], want)
+        self.assertEqual(m["default"], "Claude Code's default")
+
+    def test_advisor_follows_the_agent_file(self):
+        self.assertEqual(self.thread("proof", agent=agent(self, "model: sonnet\n"))["model"], "sonnet")
+        self.assertIsNone(self.thread("proof", agent=agent(self, ""))["model"])
+
+    def test_chatgpt_writer_chat_is_claude_opus(self):
+        m = self.thread("writer", family="chatgpt", settings=dict(model="gpt-x", effort="high"))
+        self.assertEqual((m["engine"], m["model"]), ("claude", "opus"))
+
+
+class Shown(unittest.TestCase):
+    """What app.js writes into the chat from the data above, run in node with stubs for the page."""
+    def run_js(self, call):
+        if not NODE:
+            self.skipTest("node is not installed: what app.js shows was not run")   # said, not passed over
+        with open(os.path.join(APP, "app", "assets", "app.js"), encoding="utf-8") as f:
+            js = f.read()
+        part = lambda a, b: re.search(a + r".*?\n(?=" + b + ")", js, re.S).group(0)
+        src = part(r"const nextModel = ", "function archLog") + part(r"function archLog", "function archBuild") + part(r"function advLog", "function ")
+        code = ("const esc = s => String(s).replace(/[&<>\"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '\"': '&quot;'}[c]));\n"
+                "const els = {}, el = () => ({dataset: {}, scrollHeight: 0, scrollTop: 0, clientHeight: 0, querySelectorAll: () => []});\n"
+                "const $ = id => els[id], sinceTick = () => {};\n" + src + "\n" + call)
+        return json.loads(subprocess.run([NODE, "-e", code], capture_output=True, text=True, check=True).stdout)
+
+    def test_archmage_chat_label_and_link(self):
+        got = self.run_js("""els["arch-log"] = el(); els["arch-model"] = el();
+            let ARCH = {chat: [], jobs: [], model: {model: "sonnet", effort: "high", engine: "claude", default: "x"}};
+            try { archLog(); } catch (e) {}   // the rest of the chat needs the whole page
+            console.log(JSON.stringify(els["arch-model"].innerHTML));""")
+        self.assertEqual(got, 'Model: sonnet; effort: high · <a href="/cast/main#settings">change</a>')
+
+    def test_advisor_thread_label_and_link(self):
+        got = self.run_js("""els["adv-log"] = el(); els["adv-model"] = el();
+            const CAST = {proof: {}}, advSt = () => ({thread: {chat: [], model: {model: null, effort: null, engine: "claude", default: "Claude Code's default"}}});
+            try { advLog("proof"); } catch (e) {}
+            console.log(JSON.stringify(els["adv-model"].innerHTML));""")
+        self.assertEqual(got, "Model: Claude Code's default; effort: Claude Code's default · <a href=\"/cast/proof#settings\">change</a>")
 
 
 if __name__ == "__main__":
