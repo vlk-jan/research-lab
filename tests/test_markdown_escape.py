@@ -236,6 +236,29 @@ class Escape(unittest.TestCase):
             if ok:
                 self.assertEqual(server.on_site(link), link, link)
 
+    @unittest.skipUnless(NODE, "node is not installed")
+    def test_outside_link_new_tab(self):
+        """A link to another origin gets a tab of its own at click time; the Lab's own links, mailto: and #fragments do not."""
+        import json
+        import re
+        with open(os.path.join(APP, "app", "assets", "app.js"), encoding="utf-8") as f:
+            js = f.read()
+        fn = re.search(r"const outside = .*?\n", js).group(0)
+        code = ('const location = {href: "http://127.0.0.1:8765/page.md", origin: "http://127.0.0.1:8765"};\n' + fn +
+                'console.log(JSON.stringify(%s.map(outside)));' % json.dumps(["https://example.org", "http://other", "http://127.0.0.1:9999", "/finding/x",
+                                                                           "page.md#a", "http://127.0.0.1:8765/x", "mailto:a@b.c", "#frag", "javascript:alert(1)"]))
+        got = json.loads(subprocess.run([NODE, "-e", code], capture_output=True, text=True, check=True).stdout)
+        self.assertEqual(got, [True, True, True, False, False, False, False, False, False])
+        # the real handler, on stub links: the outside one is changed, the Lab's own is not
+        handler = re.search(r'document\.addEventListener\("click", e => \{ const a = .*?\n', js).group(0)
+        code = ('const location = {href: "http://127.0.0.1:8765/page.md", origin: "http://127.0.0.1:8765"};\n' + fn +
+                'let click; const document = {addEventListener: (t, f, cap) => { if (t === "click" && cap === true) click = f; }};\n' + handler +
+                'const links = ["https://example.org", "/finding/x"].map(h => ({getAttribute: () => h}));\n'
+                'links.forEach(a => click({target: {closest: s => s === "a[href]" ? a : null}}));\n'
+                'console.log(JSON.stringify(links.map(a => [a.target, a.rel])));')
+        got = json.loads(subprocess.run([NODE, "-e", code], capture_output=True, text=True, check=True).stdout)
+        self.assertEqual(got, [["_blank", "noopener noreferrer"], [None, None]])
+
     def test_links_off_site(self):
         out = server.md_inline("[a](/\\evil) [b](/api/status?refresh=1) [c](/ok.md)")
         self.assertEqual(out.count("href="), 1)

@@ -5977,7 +5977,7 @@ def library_front(body):
                      + (f'<p class="lib-what">{E(n["what"])}</p>' if n["what"] else "")
                      + (f'<div class="lib-qs">{chips}</div>' if chips else "")
                      + f'<div class="lib-act"><a class="lib-read" href="{E(n["url"])}">Read the note</a>'
-                     + (f'<a class="lib-open" href="{E(n["link"])}" target="_blank" rel="noopener">Open the paper <span aria-hidden="true">↗</span></a>' if n["link"] else "")
+                     + (f'<a class="lib-open" href="{E(n["link"])}" target="_blank" rel="noopener noreferrer">Open the paper <span aria-hidden="true">↗</span></a>' if n["link"] else "")
                      + f'{talk}</div></article>')
     # the hand-written index: its title goes, its first paragraph stays as the lead, the rest under a fold
     rest = re.sub("^" + re.escape(AGENT[0]) + r"\s*<h1[^>]*>.*?</h1>\s*", AGENT[0], body, flags=re.S)

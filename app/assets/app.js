@@ -857,6 +857,9 @@ document.addEventListener("click", e => {
   const b = e.target.closest(".inv-end button.la[data-act=close]"); if (!b || !mine(b)) return;
   if (!confirm("Close this investigation? It moves to the closed ones, and you can open it again on this page.")) { e.preventDefault(); e.stopPropagation(); }
 }, true);
+// a link to another site opens in a tab of its own; set at click time, the address is never rewritten
+const outside = h => { try { const u = new URL(h, location.href); return /^https?:$/.test(u.protocol) && u.origin !== location.origin; } catch (e) { return false; } };
+document.addEventListener("click", e => { const a = e.target.closest && e.target.closest("a[href]"); if (a && outside(a.getAttribute("href"))) { a.target = "_blank"; a.rel = "noopener noreferrer"; } }, true);
 // ---- the open items: ask the Chatelaine to look now; on the page of old items, the owner's three choices
 async function oiPost(body) { try { return await (await fetch("/api/open-items", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)})).json(); } catch (e) { return {error: "The Lab's server did not answer."}; } }
 if ($("oi-look")) $("oi-look").addEventListener("click", async e => { const b = e.currentTarget, m = b.parentNode.querySelector(".form-msg"); b.disabled = true; const d = await oiPost({act: "look"}); m.textContent = d.error || d.note || ""; m.classList.toggle("bad", !!d.error); if (d.error) b.disabled = false; });
