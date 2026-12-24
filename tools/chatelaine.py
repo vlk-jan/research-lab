@@ -508,7 +508,7 @@ def write_briefing(plain=False):
             matters = open(os.path.join(PAGES, "guide", "what-matters.md"), encoding="utf-8").read()
         except OSError:
             matters = "(no page)"
-        prompt = brief + "\n\nTheir own statement of what matters, which you follow:\n\n" + matters + "\n\n" + BRIEFING_TASK + "\n\nThe facts (JSON):\n" + json.dumps(f, indent=1, ensure_ascii=False)
+        prompt = brief + "\n\n" + cast.lessons_text("herald") + "\n\nTheir own statement of what matters, which you follow:\n\n" + matters + "\n\n" + BRIEFING_TASK + "\n\nThe facts (JSON):\n" + json.dumps(f, indent=1, ensure_ascii=False)
         fd, out = tempfile.mkstemp(suffix=".md"); os.close(fd)
         t0, r, a = time.time(), None, None
         try:
