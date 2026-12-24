@@ -6890,7 +6890,7 @@ def line_post(handler, lid, act, q):
 # ------------------------------------------------------------------ the commit page: the owner commits, the Lab runs git
 # A Hand prepares a proposal (tools/commit.py propose); the page lists what is changed in groups, marks in amber what
 # should not go in without a look, and shows the message and the Builder's findings. The two buttons are the only
-# place where the Lab runs `git add`, `git commit` and `git push`, and they run exactly what the page shows: the
+# place where the Lab runs `git commit` and `git push`, and they run exactly what the page shows: the
 # ticked files, the message in the box, the current branch to its upstream. No model takes part at the click.
 def f_size(n):
     return f"{n} B" if n < 1000 else f"{n / 1e3:.0f} KB" if n < 1e6 else f"{n / 1e6:.1f} MB"
@@ -6948,13 +6948,14 @@ def commit_page():
     named = commitlib.apply_include(ch, include)   # the proposal names what it is about: only that is ticked, also in a new folder
     fold = {fo["path"]: fo for fo in ch["folders"]}
     head = (f'<p class="lead">For the repository <code>{E(ch["repo"])}</code>, on the branch <b>{E(ch["branch"] or "(not on a branch)")}</b> at <code>{E(ch["short"] or "no commit yet")}</code>. '
-            "Ticked files go into the commit: the Lab runs <code>git add</code> for exactly those and <code>git commit</code> with the message below. Nothing is staged until you press Commit.</p>")
+            "Ticked files go into the commit as this page shows them: the Lab puts exactly those into an index of its own and runs <code>git commit</code> on it with the message below, hooks included. "
+            "Your own index changes only after the commit is made, and only for the committed files. A hook that changes what is committed makes the Lab take its own commit back: then nothing is committed. Commits a hook makes on its own are named and left as they are.</p>")
     warn = ""
     if ch["busy"]:
         warn += f'<p class="cm-warn">{pill_raw("bad", "cannot commit")} {E(ch["busy"][:1].upper() + ch["busy"][1:])}. Finish or abort it in a terminal first.</p>'
     if ch["staged"]:
         warn += (f'<div class="cm-warn" id="cm-staged"><p>{pill_raw("warn", "already staged")} The index already holds staged changes that this page did not make ({len(ch["staged"])} file{"s" if len(ch["staged"]) != 1 else ""}):</p>'
-                 '<ul class="mono small">' + "".join(f"<li>{E(s)}</li>" for s in ch["staged"][:30]) + (f"<li>and {len(ch['staged']) - 30} more</li>" if len(ch["staged"]) > 30 else "") + "</ul>"
+                 '<ul class="mono small">' + "".join(f'<li>{E(s)} <details class="cm-diff" data-path="{E(s)}" data-staged="1"><summary>the staged copy, which including them commits</summary><pre class="mono">loading…</pre></details></li>' for s in ch["staged"][:30]) + (f"<li>and {len(ch['staged']) - 30} more</li>" if len(ch["staged"]) > 30 else "") + "</ul>"
                  '<label><input type="radio" name="cm-staged" value="include"> include them in this commit</label> <label><input type="radio" name="cm-staged" value="leave"> leave them staged, and commit only the ticked files</label></div>')
     if p:
         who = castlib.registry().get(p.get("by") or "worker") or {}
@@ -6995,8 +6996,8 @@ def commit_page():
     elif last and ps and ps.get("error") and last.get("hash") and commitlib.git("merge-base", "--is-ancestor", last["hash"], "HEAD")[0] == 0:
         push = f'<div class="cm-push" id="cm-push"><h3>Push</h3><p class="small">{E(ps["error"])}</p><div class="cform-f"><button type="button" id="cm-push-b" data-once="{E(approve_token(f'push:{ch["head"] or ""}|{ps.get("branch")}|{ps.get("upstream")}'))}">Push</button><span class="form-msg muted small"></span></div></div>'
     msg = (p or {}).get("message") or ""
-    form = (f'<div class="cm-form" id="cm-form" data-token="{E(ch["token"])}" data-once="{E(approve_token("commit:" + ch["token"]))}"><h3>Message</h3><textarea id="cm-msg" rows="{max(6, min(18, msg.count(chr(10)) + 3))}" spellcheck="true">{E(msg)}</textarea>'
-            f'<p class="muted small">A short subject line, an empty line, then what and why. It is used exactly as written; no line is added to it.</p>'
+    form = (f'<div class="cm-form" id="cm-form" data-token="{E(ch["token"])}" data-once="{E(approve_token("commit:" + ch["token"]))}" data-proposal="{E(str((p or {}).get("t") or ""))}"><h3>Message</h3><textarea id="cm-msg" rows="{max(6, min(18, msg.count(chr(10)) + 3))}" spellcheck="true">{E(msg)}</textarea>'
+            f'<p class="muted small">A short subject line, an empty line, then what and why. No line is added to it; a hook or git\'s own whitespace cleanup may still change it, and then the page shows it as committed.</p>'
             f'<div class="cform-f"><button type="button" id="cm-commit"{" disabled" if ch["busy"] or not ch["files"] else ""}>Commit the ticked files</button><span class="muted small" id="cm-count"></span>'
             '<span class="form-msg muted small"></span></div><div id="cm-done"></div></div>') if ch["files"] else ""
     body = (f'<h1>Commit</h1>{head}{warn}{prop}{builder_html(p)}{legend}{nothing}{"".join(groups)}{form}{push}'
@@ -8874,7 +8875,7 @@ class H(BaseHTTPRequestHandler):
                     return self.send(json.dumps(dict(error=err)), "application/json", code=403)
                 with COMMIT_LOCK:
                     r = commitlib.do_commit([f for f in files if isinstance(f, str)], q.get("message") if isinstance(q.get("message"), str) else "", q.get("staged") if q.get("staged") in ("include", "leave") else None,
-                                            q.get("token") if isinstance(q.get("token"), str) else None)
+                                            q.get("token") if isinstance(q.get("token"), str) else None, q.get("proposal"))
                 if r.get("error"):   # a press that committed nothing gets a new token, so that the page can be used again
                     r["once"] = token_add("commit:" + str(q.get("token")))
                 return self.send(json.dumps(r), "application/json")
@@ -9107,10 +9108,10 @@ class H(BaseHTTPRequestHandler):
             if path.rstrip("/") == "/commit":
                 return self.send(commit_page().encode("utf-8", "surrogateescape"))   # a name that is not UTF-8 stays as git gave it
             if path == "/api/commit/diff":
-                rel = qs.get("path", [""])[0]
-                if rel not in {f["path"] for f in commitlib.changes()["files"]}:
+                rel, staged, ch = qs.get("path", [""])[0], qs.get("staged") == ["1"], commitlib.changes()
+                if rel not in ({f["path"] for f in ch["files"]} if not staged else ch["staged"]):
                     return self.send(json.dumps(dict(error="not a changed file")), "application/json", code=404)
-                text, more = commitlib.diff_of(rel)
+                text, more = commitlib.diff_of(rel, staged)
                 return self.send(json.dumps(dict(text=text, more=more)), "application/json")
             if path == "/api/commit/builder":
                 return self.send(json.dumps(dict(html=builder_html(commitlib.load().get("proposal")))), "application/json")

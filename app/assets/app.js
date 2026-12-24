@@ -716,7 +716,7 @@ if ($("cm-form") || $("cm-push")) {
   all(".cm-all").forEach(a => a.addEventListener("change", () => { a.closest(".cm-g").querySelectorAll(".cm-tick").forEach(t => { t.checked = a.checked; }); sync(); }));
   ticks().forEach(t => t.addEventListener("change", sync)); sync();
   all(".cm-diff").forEach(d => d.addEventListener("toggle", async () => { if (!d.open || d.dataset.done) return; d.dataset.done = 1; const pre = d.querySelector("pre");
-    try { const r = await (await fetch("/api/commit/diff?path=" + encodeURIComponent(d.dataset.path))).json(); pre.textContent = r.error || (r.text || "(no difference)") + (r.more ? `\n… ${r.more} more line${r.more > 1 ? "s" : ""} not shown` : ""); }
+    try { const r = await (await fetch("/api/commit/diff?path=" + encodeURIComponent(d.dataset.path) + (d.dataset.staged ? "&staged=1" : ""))).json(); pre.textContent = r.error || (r.text || "(no difference)") + (r.more ? `\n… ${r.more} more line${r.more > 1 ? "s" : ""} not shown` : ""); }
     catch (e) { pre.textContent = "The Lab's server did not answer."; } }));
   const say = (b, text, bad) => { const m = b.parentNode.querySelector(".form-msg"); m.textContent = text; m.classList.toggle("bad", !!bad); };
   if ($("cm-commit")) $("cm-commit").addEventListener("click", async e => {
@@ -724,11 +724,11 @@ if ($("cm-form") || $("cm-push")) {
     if (!files.length) return say(b, "Nothing is ticked.", true);
     if (!$("cm-msg").value.trim()) return say(b, "The message is empty.", true);
     b.disabled = true; say(b, "Committing…");
-    try { const d = await (await fetch("/api/commit", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({files, message: $("cm-msg").value, staged, token: $("cm-form").dataset.token, once: $("cm-form").dataset.once})})).json();
+    try { const d = await (await fetch("/api/commit", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({files, message: $("cm-msg").value, staged, token: $("cm-form").dataset.token, once: $("cm-form").dataset.once, proposal: $("cm-form").dataset.proposal})})).json();
       if (d.once) $("cm-form").dataset.once = d.once;   // a press that committed nothing gets a new one-time token
       if (d.error) { say(b, d.error, true); b.disabled = false; return; }
-      $("cm-done").innerHTML = `<div class="cm-ok"><p><span class="pill good">committed</span> <code>${esc(d.short)}</code> ${esc(d.summary)}</p><pre class="mono small">${esc(d.stat || "")}</pre><p class="small">${d.files.length} file${d.files.length > 1 ? "s" : ""} in the commit. The page reloads in a moment to show what is left and the Push step.</p></div>`;
-      say(b, ""); setTimeout(() => location.reload(), 2500);
+      $("cm-done").innerHTML = `<div class="cm-ok"><p><span class="pill good">committed</span> <code>${esc(d.short)}</code> ${esc(d.summary)}</p><pre class="mono small">${esc(d.stat || "")}</pre>${d.message ? `<pre class="mono small">${esc(d.message)}</pre>` : ""}<p class="small">${d.files.length} file${d.files.length > 1 ? "s" : ""} in the commit.${d.message ? " A hook or git's own cleanup changed the message; the commit holds it as below." : ""} The page reloads in a moment to show what is left and the Push step.</p></div>`;
+      say(b, ""); setTimeout(() => location.reload(), d.message ? 10000 : 2500);
     } catch (err) { say(b, "The Lab's server did not answer.", true); b.disabled = false; }
   });
   if ($("cm-push-b")) $("cm-push-b").addEventListener("click", async e => {
