@@ -715,6 +715,13 @@ def research_tabs(X, L, hue, cur, cur_name):
     rows = [f'<a class="r lf{" on" if cur == "/library/index.md" else ""}" href="/library/index.md" title="The front page of the Library" data-t="library front page">{mark("book")}<span class="t">Library front page</span><span class="x"></span></a>']
     rows += [f'<a class="r{" on" if u == cur else ""}" href="{E(u)}" title="{E(t)}" data-t="{E(t.lower())}">{mark("doc")}<span class="t">{E(t)}</span><span class="x"></span></a>' for u, t in notes]
     out.append(f'<section class="ng" id="nav-lib" data-sec="library"><div class="gh">{mark("book")}<span>Library</span><i>{len(notes)}</i></div>{"".join(rows)}</section>')
+    # Papers: the pages under pages/papers, when there are any
+    pp = section_pages("papers")
+    front = os.path.exists(os.path.join(PAGES, "papers", "index.md"))
+    if pp or front:
+        rows = [f'<a class="r lf{" on" if cur == "/papers/index.md" else ""}" href="/papers/index.md" title="The front page of the papers" data-t="papers front page">{mark("doc")}<span class="t">Papers front page</span><span class="x"></span></a>'] if front else []
+        rows += [f'<a class="r{" on" if u == cur else ""}" href="{E(urllib.parse.quote(u))}" title="{E(t)}" data-t="{E(t.lower())}">{mark("doc")}<span class="t">{E(t)}</span><span class="x"></span></a>' for u, t in pp]
+        out.append(f'<section class="ng" id="nav-papers" data-sec="papers"><div class="gh">{mark("doc")}<span>Papers</span><i>{len(pp)}</i></div>{"".join(rows)}</section>')
     return out
 
 
@@ -783,7 +790,8 @@ def nav_html(cur):
     # (key, icon, tooltip, badge, section): the badge is the number of suggested questions
     tabs = ([("now", "now", "Now", len(live), "nav-now")] if live else []) + [
         ("questions", "inv", f"Investigations ({len(props)} to confirm)" if props else "Investigations", len(props), "nav-lines"),
-        ("experiments", "flask", "Experiments, by day", 0, "nav-exps"), ("findings", "bulb", "Findings", 0, "nav-finds"), ("library", "book", "Library", 0, "nav-lib")]
+        ("experiments", "flask", "Experiments, by day", 0, "nav-exps"), ("findings", "bulb", "Findings", 0, "nav-finds"), ("library", "book", "Library", 0, "nav-lib")] + (
+        [("papers", "doc", "Papers", 0, "nav-papers")] if section_pages("papers") or os.path.exists(os.path.join(PAGES, "papers", "index.md")) else [])
     # the folded panel (a wide drawer, a narrow screen): the search, the tabs and the settings as icons
     tog = lambda: f'<button type="button" class="side-tog" data-side-tog title="Hide the panel ([)" aria-label="Hide the panel" aria-expanded="true" aria-controls="side">{mark("pane-l")}</button>'  # noqa: E731
     strip = tog() + "".join(f'<button type="button" data-strip="{sid}" title="{tt}" aria-label="{tt}">{mark(icon)}</button>' for k, icon, tt, n, sid in [("q", "srch", "Search pages", 0, "nav-q")] + tabs)
@@ -794,6 +802,8 @@ def nav_html(cur):
         cur_sec = "findings"
     elif cur.startswith("/library/"):
         cur_sec = "library"
+    elif cur.startswith("/papers/"):
+        cur_sec = "papers"
     elif re.fullmatch(r"/log/\d{4}-\d\d-\d\d\.md", cur):
         cur_sec = "experiments"
     elif lm:
