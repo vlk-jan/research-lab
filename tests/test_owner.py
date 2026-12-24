@@ -451,6 +451,17 @@ class OwnerSession(unittest.TestCase):
         self.assertEqual(json.loads(body), dict(ok=True))
         self.assertEqual(self.starts(po), [])
 
+    def test_new_conversation_keeps_chat_when_copy_fails(self):
+        raw = json.dumps(dict(session="s", chat=[dict(role="owner", text="hi")], waiting=[]))
+        old = open(server.ARCH_FILE).read() if os.path.exists(server.ARCH_FILE) else None   # the chat of the shared test Lab comes back as it was
+        self.addCleanup(lambda: server.castlib.write_atomic(server.ARCH_FILE, old) if old is not None else os.path.exists(server.ARCH_FILE) and os.remove(server.ARCH_FILE))
+        with open(server.ARCH_FILE, "w") as f:
+            f.write(raw)
+        with mock.patch.object(server, "arch_archive", side_effect=OSError("disk full")):
+            code, _, body = self.open("/api/archmage/new", {}, owner=self.session())
+        self.assertIn("disk full", body)
+        self.assertEqual(open(server.ARCH_FILE).read(), raw)
+
 
 def printed(out, n=1):
     for _ in range(100):   # the address is printed by a thread of its own

@@ -1678,6 +1678,32 @@ def arch_save(d):
     castlib.write_atomic(ARCH_FILE, json.dumps(d, indent=1))
 
 
+def arch_archive():
+    """Keep the chat that New conversation is about to clear: its bytes, as they are, in state/archmage/<time>.json (the newest 20).
+    The name is made here. Raises OSError when the copy cannot be written: then nothing is cleared. Call it under ARCH_LOCK."""
+    raw = read_inside(ARCH_FILE, STATE)   # agent-writable: a link there would have a file from elsewhere copied into the state folder
+    if raw is None:
+        if not os.path.lexists(ARCH_FILE):
+            return
+        raise OSError("state/archmage.json is a link or cannot be read")
+    try:
+        d = json.loads(raw)
+        if isinstance(d, dict) and not d.get("chat") and not d.get("waiting"):
+            return   # what New conversation leaves: copying it would push the real chats out of the 20
+    except ValueError:
+        pass   # unreadable: copied as it is, then cleared
+    folder = os.path.join(STATE, "archmage")
+    ns = time.time_ns()
+    path = os.path.join(folder, time.strftime("%Y%m%d-%H%M%S", time.localtime(ns // 10**9)) + f"-{ns % 10**9:09d}.json")
+    if os.path.islink(folder) or not inside(folder, STATE) or not project.writable(path):   # agent-writable: a link would lead the copy and the removals elsewhere (writable: the rule of the shared writer, tools/cast.py write_atomic)
+        raise OSError("state/archmage is a link or lies outside the state folder")
+    os.makedirs(folder, exist_ok=True)
+    with open(path, "xb") as f:   # x: never over an existing copy, which write_atomic would replace
+        f.write(raw)
+    for name in sorted(n for n in os.listdir(folder) if n.endswith(".json"))[:-20]:
+        os.remove(os.path.join(folder, name))
+
+
 def arch_work(verb, note=None, asked=None, rule=None):
     cmd = [sys.executable, WORK_TOOL, verb, "Archmage", "--who", "main"] + (["--note", note] if note else []) + (["--asked", asked] if asked else []) + (["--sent-by", "rule", "--because", rule] if rule else [])
     subprocess.run(cmd, capture_output=True)
@@ -9165,6 +9191,12 @@ class H(BaseHTTPRequestHandler):
                 if ARCH_RUN["busy"]:
                     return self.send(json.dumps(dict(error="Stop him first.")), "application/json")
                 with ARCH_LOCK:
+                    if ARCH_RUN["busy"]:   # a report may have started his turn since the check above
+                        return self.send(json.dumps(dict(error="Stop him first.")), "application/json")
+                    try:
+                        arch_archive()
+                    except OSError as e:
+                        return self.send(json.dumps(dict(error=f"The old chat could not be kept ({e}), so it was not cleared.")), "application/json")
                     arch_save(dict(session=None, started=False, chat=[], waiting=[]))
                 return self.send(json.dumps(arch_view()), "application/json")
             page = os.path.normpath(str(q.get("page") or "").lstrip("/"))
