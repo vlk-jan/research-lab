@@ -107,6 +107,12 @@ def keep_sources(out, task, src):
         print(f"(the sources of the draft were not kept: {e!r})", file=sys.stderr)
 
 
+def outside(path, top=True):
+    """Whether a path lies outside the project once every link is followed; top: the project's own folder counts as inside."""
+    real, root = os.path.realpath(path), os.path.realpath(ROOT)
+    return not (real.startswith(root + os.sep) or top and real == root)
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("task")
@@ -119,9 +125,13 @@ if __name__ == "__main__":
     ap.add_argument("--by", default=None, choices=["chatgpt", "opus"], help="who writes for this call: Claude Opus through the claude command line, or the ChatGPT model through Codex; "
                     "the default follows the family of the Writer in cast.json")
     a = ap.parse_args()
-    if a.out and not os.path.realpath(a.out).startswith(os.path.realpath(ROOT) + os.sep):   # a link at --out is followed when the draft is written
-        sys.exit(f"--out must name a file inside the project, and {a.out} does not. Nothing was written.")
     me = cast.registry().get("writer") or {}
+    instruction = me.get("instruction") or f"{LABREL}/pages/guide/writer.md"
+    # the Writer reads its sources and its instruction from the top of the project (a Codex Writer with no guard of its own),
+    # and a link at --out is followed when the draft is written: --out names a file, so not the top itself
+    for what, f in [("--from", os.path.join(ROOT, s)) for s in a.src] + ([("--out", os.path.abspath(a.out))] if a.out else []) + [("the Writer's instruction in cast.json", os.path.join(ROOT, str(instruction)))]:
+        if outside(f, top=what != "--out"):
+            sys.exit(f"The Writer cannot write: {what} names {f}, which lies outside the project. Nothing was written.")
     family, me["settings"] = cast.family_now(me)   # on a fallback no model setting of his own family is used
     if me.get("family") not in (None, "", *cast.FAMILIES):
         sys.exit("The Writer cannot write: " + cast.family_problem(me.get("family")) + " Nothing was written.")
@@ -133,7 +143,6 @@ if __name__ == "__main__":
     problem = cast.family_problem(family if own else "claude" if a.by == "opus" else "chatgpt")   # the family that writes, an explicit --by too: private images or an unreadable cast.json stop both, a missing key stops MetaCentrum
     if problem:
         sys.exit("The Writer cannot write: " + problem + " Nothing was written.")
-    instruction = me.get("instruction") or f"{LABREL}/pages/guide/writer.md"
     prompt = RULES.format(instruction=instruction, guide=f"{LABREL}/pages/guide/writing.md", sources=", ".join(a.src) or "(none named; find what the task needs)", task=a.task,
                           words=f"\n- At most {a.words} words." if a.words else "", lessons=("\n" + cast.lessons_text("writer") + "\n") if cast.lessons_text("writer") else "")
     run, t0, r, text = cast.new_run(), time.time(), None, ""

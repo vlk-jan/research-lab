@@ -33,6 +33,12 @@ known, or the check itself fails, the call is refused.
                              list), line.py list, commit.py status and experiment.py status, approved and flag list; writing
                              <Lab>/pages/open-items.md, and in <Lab>/pages/index.md only the section "Needs your attention".
                              No helpers, no web.
+    reader                   the owl, the Writer and the Herald on Claude: Read, Grep and Glob, and only inside the project
+                             (by the real path, so a link out of it is refused; a pattern may not be absolute, hold
+                             a brace, a ~ or a .., and the folder before its first wildcard must lie inside). Nothing else, and no helpers.
+    The advisors' and the Chatelaine's reading (an advisor's own and a Searcher's) and the words of their grep, rg, find,
+    cat, head, tail, wc, ls and git stay inside the project the same way; what a pattern or a wildcard matches now is
+    looked at too, and the options that follow links (grep -R, -S, rg -L, find -L, -H, -follow) are refused.
 
 In every profile, and for the calls of every helper (a Hand, a reviewer, a Searcher), the steps of git that commit,
 push, stage files, rewrite commits or throw work away are refused first (see "nobody but the owner commits" below):
@@ -48,6 +54,7 @@ a line "armed": the server stops the run if that line is missing, since then Cla
 """
 import fnmatch
 import functools
+import glob as globbing
 import itertools
 import json
 import os
@@ -151,6 +158,14 @@ def named_as(path):
     return out
 
 
+def lab_file(full, rel, root, labrel):
+    """Whether a run may write `full` as a file of the Lab's folder `rel` (pages/library, state/drafts/notation): the named
+    file is not a link, nor is the Lab's top folder of it (pages, state), and by its real path it lies in that folder and in
+    that top folder, so neither a linked page nor a linked folder leads out. A Lab reached through a link still passes."""
+    lab = os.path.join(root, labrel)
+    return not os.path.islink(full) and not os.path.islink(os.path.join(lab, rel.split("/")[0])) and inside(full, os.path.join(lab, rel)) and inside(full, os.path.join(lab, rel.split("/")[0]))
+
+
 def bash(cmd, cwd, root, labrel):
     """None if the Archmage may run this command, else the reason he may not."""
     w, glob = words(cmd)
@@ -222,7 +237,9 @@ HELPER = {"SubagentHandback"}   # how a helper delivers its report to the one wh
 # Searching files is done with the shell in Claude Code 2.1.3xx (it has no Grep or Glob tool of its own), so an advisor
 # may run these, each as one plain command. None of them writes; the options that would run a program are refused.
 SEARCH = {"grep", "rg", "find", "cat", "head", "tail", "wc"}
-SEARCH_BAD = {"find": ("-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0", "-fprintf", "-fls"), "rg": ("--pre", "--pre-glob", "--hostname-bin")}
+SEARCH_BAD = {"find": ("-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0", "-fprintf", "-fls", "-follow"), "rg": ("--pre", "--pre-glob", "--hostname-bin", "--follow"),
+              "grep": ("--dereference-recursive", "--dereference-files")}
+LINKS = {"grep": "RS", "rg": "L", "find": "HL", "ls": "L"}   # short options that follow links, which may lead out of the project; also inside a group such as -rS
 # "web-fetch" is the helper through which Claude Code 2.1.3xx opens a web page for a session; its WebFetch call is read like any other.
 ADVISOR = {"librarian": dict(name="the Librarian", does="he reads, searches and keeps the Library", web=True, helpers={"searcher", "web-fetch"}, write=("library",), tools=("work.py", "ask.py", "discuss.py", "library.py")),
            "arithmancer": dict(name="the Arithmancer", does="she reads, derives and proposes; the notation page is written by the Lab when the owner presses Adopt or Agree", web=False, helpers=set(), write=(),
@@ -282,11 +299,18 @@ def bash_advisor(cmd, cwd, root, labrel, p, check):
                 + ("; a text with a backslash or a dollar sign, such as a formula, must stand in single quotes" if "\\" in cmd or "$" in cmd else ""))
     if not w:
         return "it is empty"
-    if w[0] in ("ls", "pwd"):
+    if w[0] in SEARCH or w[0] in ("ls", "git"):   # what they read stays in the project: no word, nor the value of an option, names a place outside it
+        # every tail of a short option may be a glued value (-rf/etc/hosts), and the shell expands a wildcard before the command runs
+        out = next((a for a in w[1:] for v in ([a.split("=", 1)[-1]] if a.startswith("--") else [a[i:] for i in range(2, len(a))] if a.startswith("-") else [a])
+                    if leads_out(v, cwd, root) or any(leads_out(m, cwd, root) for m in globbing.glob(os.path.join(cwd, v)))), None)
+        if out:
+            return f"{out} names a place outside the project (a path from /, ~, .. or through a link); a text to search for that begins with / can be written without it"
+    if w[0] == "pwd":
         return None
-    if w[0] in SEARCH:
-        bad = [a for a in w[1:] if a.split("=")[0] in SEARCH_BAD.get(w[0], ())]
-        return f"the option {bad[0]} runs a program or changes files" if bad else None
+    if w[0] in SEARCH or w[0] == "ls":   # a long option may be cut short (grep --dere)
+        bad = [a for a in w[1:] if any(b == a.split("=")[0] or (a.startswith("--") and len(a.split("=")[0]) > 2 and b.startswith(a.split("=")[0])) for b in SEARCH_BAD.get(w[0], ()))
+               or (a[:1] == "-" and a[1:2] != "-" and set(a[1:]) & set(LINKS.get(w[0], "")))]
+        return f"the option {bad[0]} runs a program, changes files or follows links" if bad else None
     if glob:
         return "it has a wildcard outside quotes"
     if w[0] == "git":
@@ -315,6 +339,9 @@ def judge_advisor(d, root, labrel, profile):
     inp = inp if isinstance(inp, dict) else {}
     if name in WEB:
         return web(inp, root, labrel) if p["web"] else ("refuse", "the web is not on the list", "")
+    why = read_refusal(name, inp, str(d.get("cwd") or root), root) if name in ADV_READ else None   # his own reading and a Searcher's stay in the project
+    if why:
+        return "refuse", why, ""
     if isinstance(d.get("agent_id"), str) and d["agent_id"]:   # a helper: a Searcher. It reads and searches, and changes nothing.
         return ("pass", "", "") if name in ADV_READ or name in PLAN or name in HELPER else ("refuse", f"a Searcher only reads and searches; the tool {name} is not on its list", "")
     if name in ADV_READ or name in PLAN or name in STEER:
@@ -326,10 +353,10 @@ def judge_advisor(d, root, labrel, profile):
         return "refuse", ("the only helpers are a Searcher (subagent type \"searcher\"), which reads and searches the web, and \"web-fetch\", which opens one web page" if p["helpers"] else "no helpers are on the list") + f"; not {t!r}", ""
     if name in WRITE:
         paths = [os.path.join(str(d.get("cwd") or root), str(x)) for x in (inp.get("file_path"), inp.get("notebook_path")) if x]   # each field on its own: a decoy in one may not carry the other
-        folders = [os.path.join(root, labrel, "pages", f) for f in p["write"] + (("reviews",) if check else ())]
+        folders = ["pages/" + f for f in p["write"] + (("reviews",) if check else ())]
         if p.get("drafts"):   # the Arithmancer's drafts of the notation page, which tools/notation.py turns into a change set for the owner
-            folders.append(os.path.join(root, labrel, p["drafts"]))
-        if paths and all(full.endswith(".md") and "." not in os.path.basename(full)[:-3] and any(inside(full, f) for f in folders) for full in paths):
+            folders.append(p["drafts"])
+        if paths and all(full.endswith(".md") and "." not in os.path.basename(full)[:-3] and any(lab_file(full, f, root, labrel) for f in folders) for full in paths):
             return "allow", "", ""
         where = " or ".join([f"{labrel}/pages/{f}/" for f in p["write"] + (("reviews",) if check else ())] + ([f"{labrel}/{p['drafts']}/"] if p.get("drafts") else []))
         return "refuse", (f"only Markdown files inside {where} may be written, with no decimal point in the name" if where else "no file may be changed"), ""
@@ -352,11 +379,12 @@ def outside_section(text, head=ATTENTION):
 def steward_write(d, root, labrel):
     """None when this change of a file is hers to make, else the reason."""
     name, inp = d.get("tool_name"), d.get("tool_input") if isinstance(d.get("tool_input"), dict) else {}
-    path = os.path.realpath(os.path.join(str(d.get("cwd") or root), str(inp.get("file_path") or inp.get("notebook_path") or "")))
+    paths = [os.path.join(str(d.get("cwd") or root), str(x)) for x in (inp.get("file_path"), inp.get("notebook_path")) if x]   # each field on its own, as for the advisors
     items, home = os.path.realpath(os.path.join(root, labrel, "pages", "open-items.md")), os.path.realpath(os.path.join(root, labrel, "pages", "index.md"))
-    if same(path, items) and name in ("Write", "Edit", "MultiEdit"):
+    ok = name in ("Write", "Edit", "MultiEdit") and paths and all(lab_file(p, "pages", root, labrel) for p in paths)
+    if ok and all(same(p, items) for p in paths):
         return None
-    if not same(path, home) or name not in ("Write", "Edit", "MultiEdit"):
+    if not ok or not all(same(p, home) for p in paths):
         return f"she may change only {labrel}/pages/open-items.md and the section \"{ATTENTION}\" of {labrel}/pages/index.md"
     try:
         cur = open(home, encoding="utf-8").read()
@@ -382,17 +410,12 @@ def steward_bash(cmd, cwd, root, labrel):
         return "it is more than one plain command (a pipe, a redirection, a second command, a variable, a substitution or an escape)"
     if not w:
         return "it is empty"
-    if w[0] in ("ls", "pwd") or (w[0] == "date" and all(a.startswith("+") for a in w[1:])):
+    if w[0] in SEARCH or w[0] in ("ls", "pwd", "git"):   # she reads as the advisors do: inside the project only
+        return bash_advisor(cmd, cwd, root, labrel, None, False)
+    if w[0] == "date" and all(a.startswith("+") for a in w[1:]):
         return None
-    if w[0] in SEARCH:
-        bad = [a for a in w[1:] if a.split("=")[0] in SEARCH_BAD.get(w[0], ())]
-        return f"the option {bad[0]} runs a program or changes files" if bad else None
     if glob:
         return "it has a wildcard outside quotes"
-    if w[0] == "git":
-        if len(w) < 2 or w[1] not in GIT_READ:
-            return "of git only status, log, diff and show are allowed, with the word right after git"
-        return "that option of git writes a file or runs a program" if any(a.startswith(("--ou", "--ext")) for a in w[2:]) else None
     if w[0] in ("python3", "python") and len(w) >= 2:
         tool = os.path.realpath(os.path.join(cwd, w[1]))
         t = lambda n: os.path.realpath(os.path.join(root, labrel, "tools", n))  # noqa: E731
@@ -405,6 +428,9 @@ def steward_bash(cmd, cwd, root, labrel):
 
 def judge_steward(d, root, labrel):
     name, inp = d.get("tool_name"), d.get("tool_input") if isinstance(d.get("tool_input"), dict) else {}
+    why = read_refusal(name, inp, str(d.get("cwd") or root), root) if name in ADV_READ else None
+    if why:
+        return "refuse", why
     if name in ADV_READ or name in PLAN or name in STEER or name in HELPER:
         return "pass", ""
     if name in WRITE:
@@ -414,6 +440,43 @@ def judge_steward(d, root, labrel):
         why = steward_bash(str(inp.get("command") or ""), str(d.get("cwd") or root), root, labrel)
         return ("allow", "") if why is None else ("refuse", "this command is not allowed: " + why)
     return "refuse", f"the tool {name} is not on her list (no helpers, no web)"
+
+
+def reader_refusal(d, root):
+    """None when a call may go on under the profile reader, else the reason."""
+    name, inp = d.get("tool_name"), d.get("tool_input") if isinstance(d.get("tool_input"), dict) else {}
+    if name == "StructuredOutput":   # how a call with a JSON schema gives its answer
+        return None
+    if name not in ("Read", "Grep", "Glob"):
+        return f"the tool {name} is not one that only reads"
+    return read_refusal(name, inp, str(d.get("cwd") or root), root)
+
+
+def leads_out(p, cwd, root):
+    """Whether a path, or a pattern with wildcards, taken from cwd may name a file outside the project: by ~, by .., or
+    because the path or the folder before its first wildcard lies outside once every link is followed. What a wildcard
+    matches is not looked at here, so a link under one is not seen; read_refusal and bash_advisor expand the wildcards
+    first and ask about each match. bash_advisor refuses the options with which a search follows the links it meets."""
+    pre = re.split(r"[*?\[]", p)[0]
+    return p.startswith("~") or ".." in re.split(r"[\\/]", p) or not all(same(f, root) or inside(f, root) for f in (os.path.join(cwd, p), os.path.join(cwd, pre if pre == p else pre[:pre.rfind("/") + 1])))
+
+
+def read_refusal(name, inp, cwd, root):
+    """Why a call of a tool that reads (Read, Grep, Glob, LS, NotebookRead) may reach outside the project, or None.
+    For the reader and the advisors."""
+    for k in ("file_path", "path", "notebook_path"):
+        p = inp.get(k)
+        if p is not None and leads_out(str(p), cwd, root):
+            return f"{p} is outside the project"
+    for k in ("pattern", "glob") if name == "Glob" else ("glob",):   # Grep's pattern is a regular expression, not a path
+        p, base = str(inp.get(k) or ""), os.path.join(cwd, str(inp.get("path") or ""))
+        if os.path.isabs(p) or p.startswith(("/", "\\")) or any(x in p for x in ("{", "}", "~", "..")) or leads_out(p, base, root):
+            return f"the pattern {p} may reach outside the project"   # a brace list can hold a .. or a / of its own
+        # a wildcard before the first folder ([s]ecret_dir/x) hides a link from the test above: what the pattern matches now must stay inside too
+        hits = list(itertools.islice(globbing.iglob(os.path.join(globbing.escape(base), p), recursive=True, include_hidden=True), 5000))
+        if len(hits) == 5000 or any(leads_out(h, base, root) for h in hits):
+            return f"the pattern {p} may reach outside the project (it matches a file outside, or too many files to look at)"
+    return None
 
 
 # ------------------------------------------------------------------ nobody but the owner commits
@@ -1088,6 +1151,16 @@ def main():
               f"She may write {labrel}/pages/open-items.md and the section \"{ATTENTION}\" of {labrel}/pages/index.md, and run, each as one plain command: "
               f"python3 {labrel}/tools/work.py ..., python3 {labrel}/tools/chatelaine.py check|list, python3 {labrel}/tools/line.py list, python3 {labrel}/tools/commit.py status, "
               f"python3 {labrel}/tools/experiment.py status|approved <folder>, git status, git log, git diff, git show, ls, pwd, date, grep, rg, find, cat, head, tail, wc.", file=sys.stderr)
+        return 2
+    if profile == "reader":
+        try:
+            why = reader_refusal(d, root)
+        except Exception as e:  # noqa: BLE001
+            why = f"the Lab's check failed ({e!r})"
+        if why is None:
+            return 0
+        note(notes, blocked=str(d.get("tool_name")), what=what, why=why[:300])
+        print(f"Refused by the Lab: {why}. Here you may only read and search the files of the project. Do not try another way; say in your answer what you could not read.", file=sys.stderr)
         return 2
     if profile != "archmage":
         note(notes, blocked=str(d.get("tool_name")), what=what, why="unknown profile")

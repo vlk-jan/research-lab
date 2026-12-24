@@ -357,7 +357,7 @@ class PathsInside(unittest.TestCase):
         r = subprocess.run([sys.executable, os.path.join(APP, "tools", "write.py"), "Write one line.", "--quiet", "--out", os.path.join(self.out, "d.md")], capture_output=True, text=True,
                            cwd=project.ROOT, env=dict(os.environ, LAB_DIR=project.LAB))
         self.assertEqual(r.returncode, 1)
-        self.assertIn("--out must name a file inside the project", r.stderr)
+        self.assertIn("--out names", r.stderr); self.assertIn("which lies outside the project. Nothing was written.", r.stderr)
         self.assertEqual(os.listdir(self.out), ["secret.txt"])
 
     def test_a_lab_at_the_top_of_the_project_keeps_report_files(self):

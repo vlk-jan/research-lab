@@ -38,7 +38,7 @@ import server  # noqa: E402
 
 LAUNCH = server.lab_launch   # the real one: the tests below patch it in setUp
 
-OWNER_ONLY = ("/api/experiment/e1/approve", "/api/commit", "/api/commit/push", "/api/cast/citations/instruction", "/api/cast/citations/settings",
+OWNER_ONLY = ("/api/ask", "/api/experiment/e1/approve", "/api/commit", "/api/commit/push", "/api/cast/citations/instruction", "/api/cast/citations/settings",
               "/api/advisor/proof/adopt", "/api/advisor/writer/place", "/api/advisor/writer/undo", "/api/advisor/citations/discuss",
               "/api/advisor/citations/new", "/api/advisor/citations/send", "/api/advisor/citations/stop", "/api/advisor/citations/rename",
               "/api/advisor/citations/archive", "/api/advisor/citations/paper", "/api/archmage", "/api/archmage/new", "/api/archmage/stop",
@@ -131,12 +131,12 @@ class OwnerSession(unittest.TestCase):
             with self.subTest(site):
                 self.assertEqual(self.open("/api/advisor/citations/ask", dict(question="q"), site=site)[0], code)
         self.assertEqual(self.acts["adv_post"].call_count, 2)
-        s = self.session()   # the owner's own page asks the owl; the same request from another site is refused by its site alone
+        s = self.session()   # the owner's own page asks the owl; the same request from another site is refused by its site, even with the owner's header
         with mock.patch.object(server, "ask_owl", return_value=("an answer", None)) as owl:
             self.assertEqual(self.open("/api/ask", dict(question="q"), owner=s)[0], 200)
             code, _, body = self.open("/api/ask", dict(question="q"), owner=s, site="cross-site")
             self.assertEqual(code, 403)
-            self.assertIn("a page of another site cannot ask the Lab", body)
+            self.assertIn("not sent by a browser from the Lab's own page", body)
             self.assertEqual(owl.call_count, 1)
 
     def test_ask_tool_still_asks(self):   # tools/ask.py sends neither Sec-Fetch-Site nor Origin

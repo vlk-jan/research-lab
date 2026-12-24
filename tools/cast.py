@@ -19,8 +19,10 @@ import fcntl
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import uuid
@@ -337,17 +339,24 @@ def claude_json(prompt, schema=None, model=None, effort=None, read=False, timeou
     """One call of `claude -p` that changes nothing and keeps no session. Returns a dict: answer (an object of the form of
     the schema, or the text when no schema is given; None when there is none), error (in words, or None), model (the one
     that answered), tokens_in, tokens_out. It never raises. With read, it runs at the top of the project with the tools
-    that only read; without, in an empty folder with no tools, so that it sees nothing but the prompt. --safe-mode
-    leaves out CLAUDE.md, hooks, plugins and MCP servers: the call gets the brief it is given and nothing else."""
+    that only read, under the guard's profile reader (app/guard.py), which keeps them inside the project; without, in
+    an empty folder with no tools, so that it sees nothing but the prompt. --safe-mode leaves out CLAUDE.md, the hooks
+    of settings files, plugins and MCP servers: the call gets the brief it is given and nothing else; the guard's hook,
+    given with --settings, must still run, or the answer is dropped."""
     out = dict(answer=None, error=None, model=model or CLAUDE_MODEL, tokens_in=None, tokens_out=None)
     if project.config()["private_images"]: return dict(out, error=project.IMAGES)   # asked here too, for callers that start Claude without family_problem
     tools = "Read,Grep,Glob" if read else ""
     cmd = ["claude", "-p", "--safe-mode", "--model", out["model"], "--tools", tools, "--permission-mode", "dontAsk", "--no-session-persistence", "--output-format", "json"]
     cmd += (["--allowed-tools", tools] if read else []) + (["--effort", effort] if effort in EFFORTS else []) + (["--json-schema", json.dumps(schema)] if schema else [])
     env = {k: v for k, v in os.environ.items() if k not in ("CLAUDECODE", "METACENTRUM_API_KEY")}   # a call from inside Claude Code is otherwise refused as nested; the key is for Codex only
-    empty = None if read else tempfile.mkdtemp(prefix="lab-claude-")
+    empty = tempfile.mkdtemp(prefix="lab-claude-")   # without read the folder it runs in; with read the guard's notes
+    notes = os.path.join(empty, "guard.jsonl")
+    if read:   # as server.arch_guard builds it: a hook that fails blocks the call
+        hook = dict(type="command", command=" ".join(shlex.quote(x) for x in (sys.executable, os.path.join(project.APP, "app", "guard.py"), ROOT, project.LABREL, notes, "reader")) + " || exit 2", timeout=30)
+        cmd += ["--settings", json.dumps(dict(hooks=dict(PreToolUse=[dict(matcher="*", hooks=[dict(hook, onFailure="block")])], SessionStart=[dict(hooks=[hook])]))), "--strict-mcp-config"]
     try:   # the prompt goes in on standard input: one argument of a command may hold 128 KB only
-        r = subprocess.run(cmd, input=prompt, capture_output=True, text=True, timeout=timeout, cwd=empty or ROOT, env=env)
+        r = subprocess.run(cmd, input=prompt, capture_output=True, text=True, timeout=timeout, cwd=ROOT if read else empty, env=env)
+        armed = not read or os.path.exists(notes) and '{"armed": true' in open(notes, encoding="utf-8").read()
     except FileNotFoundError:
         return dict(out, error=claude_problem() or "the claude command line could not be started")
     except subprocess.TimeoutExpired:
@@ -355,8 +364,7 @@ def claude_json(prompt, schema=None, model=None, effort=None, read=False, timeou
     except (OSError, ValueError) as e:
         return dict(out, error=repr(e)[:300])
     finally:
-        if empty:
-            shutil.rmtree(empty, ignore_errors=True)
+        shutil.rmtree(empty, ignore_errors=True)
     try:
         ev = json.loads((r.stdout or "").strip().splitlines()[-1])
     except (ValueError, IndexError):
@@ -375,6 +383,8 @@ def claude_json(prompt, schema=None, model=None, effort=None, read=False, timeou
     said = ((r.stderr or "").strip().splitlines() or [""])[-1]   # when the answer says nothing, the reason may be what it printed on the side
     if ev.get("is_error"):
         return dict(out, error=(text or str(ev.get("subtype") or said or "it ended with an error"))[:300])
+    if not armed and (text or ev.get("structured_output") is not None):   # Claude Code did not load the guard: what it read is not known, so the answer is not used
+        return dict(out, error="the Lab's check of the steps could not be switched on")
     if not schema:
         return dict(out, answer=text or None, error=None if text else (said or "the answer was empty")[:300])
     got = ev.get("structured_output")

@@ -2372,7 +2372,9 @@ def adv_start(cid, tid, text, by="you", depth=None, consult=False):
         limit = project.config()["run_limit"]   # not for a question of ask.py (consult): whoever asks already holds a place
         if not consult and sum(1 for r in ADV_RUNS.values() if r.get("busy")) + sum(1 for i in rules.load() if i.get("status") == "running") >= limit:
             return f"{limit} runs are going at once, which is the most (run_limit in lab.json). Try again when one has ended."
-        ADV_RUNS[tid] = dict(busy=True, who=cid, activity="", partial="", proc=None, since=time.time(), stopped=False, trace=[], refused=0)
+        if consult and sum(1 for r in ADV_RUNS.values() if r.get("busy") and r.get("consult")) >= limit:   # the route is open without the session: consultations have a limit of their own
+            return f"{limit} consultations are going at once, which is the most (run_limit in lab.json). Try again when one has ended."
+        ADV_RUNS[tid] = dict(busy=True, who=cid, activity="", partial="", proc=None, since=time.time(), stopped=False, trace=[], refused=0, consult=consult)
     threading.Thread(target=adv_turn, args=(cid, tid, text, by, depth if depth in ADV_DEPTH else None), daemon=True).start()
     return None
 
@@ -2401,7 +2403,7 @@ def adv_run(cid, tid, text, by, depth=None):
         t["updated"] = t0
         return dict(t), prompt
     t, prompt = adv_change(cid, begin)
-    if cid == WRITER:   # the tools that only read, as for the owl: no guard is needed, since he can neither edit nor run anything
+    if cid == WRITER:   # the tools that only read, as for the owl, and the guard keeps them inside the project
         chat_brief = next((cast_path(c, x["path"]) for x in c.get("also") or [] if str(x.get("path", "")).endswith("/writer_chat.md")), WRITER_BRIEF)   # editable on his page
         system = (WRITER_FRAME.format(date=eu_date(time.localtime()), lab=LABREL) + read_text(chat_brief).strip() + "\n\n" + with_lessons(cid, brief(cid))
                   + "\n\n" + read_text(os.path.join(PAGES, "guide", "writing.md")).strip())
@@ -2411,7 +2413,8 @@ def adv_run(cid, tid, text, by, depth=None):
         s = s if family == "claude" else {}
         cmd += ["--model", str(s.get("model") or "opus")] + (["--effort", s["effort"]] if s.get("effort") in castlib.EFFORTS else [])
         cmd += ["--resume", t["session"]] if t.get("started") else ["--session-id", t["session"]]
-        notes = None
+        extra, notes = arch_guard(t["session"], "reader")
+        cmd += extra + ["--safe-mode"]
     else:
         frame = ADV_FRAME.format(name=c["name"], date=eu_date(time.localtime()), can=ADV_CAN.get(cid, "").format(lab=LABREL))
         cmd = ["claude", "-p", prompt, "--output-format", "stream-json", "--verbose", "--permission-mode", "auto", "--append-system-prompt", frame + with_lessons(cid, brief(cid))]
@@ -2613,6 +2616,8 @@ def adv_post(cid, act, q):
         err = adv_start(cid, t["id"], text[:20000], depth=q.get("depth"))
         return dict(error=err, thread=t["id"]) if err else dict(ok=True, thread=t["id"])
     if act == "ask":   # tools/ask.py: a consultation, in a thread of its own
+        if cid not in castlib.advisors():   # the route is open without the session: the Writer's chat is the owner's
+            return dict(error="Only an advisor can be consulted this way.")
         text, depth, by = str(q.get("question") or "").strip(), q.get("depth"), re.sub(r"[^a-z]", "", str(q.get("by") or "terminal").lower())[:20] or "terminal"
         if not text:
             return dict(error="The question is empty.")
