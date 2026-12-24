@@ -1453,7 +1453,7 @@ def needs_view():
             if (e or {}).get("retried"):
                 continue   # started again: the second run stands for it (cleared when it succeeds, shown when it fails too)
             if e and any(i.get("status") == "done" and (i.get("who"), i.get("page"), i.get("because")) == (e.get("who"), e.get("page"), e.get("because"))
-                         and (i.get("queued") or 0) > (e.get("queued") or 0) for i in rl.values()):
+                         and rules.num(i.get("queued")) > rules.num(e.get("queued")) for i in rl.values()):
                 continue   # a later run of the same reviewer, on the same page and by the same rule, succeeded
             level = "bad"
         else:
@@ -2982,7 +2982,7 @@ def cast_now():
         if i.get("status") == "waiting" and i.get("who") in out and i.get("kind") == "job":
             out[i["who"]].append(dict(what=f"waiting to start: {i.get('name')} (a job sent with send.py)", since=i.get("queued") or 0))
         elif i.get("status") == "waiting" and i.get("who") in out:
-            out[i["who"]].append(dict(what=f"waiting to start (rule: {i.get('because')})" + (f", not before {f_when(i['not_before'])}" if (i.get("not_before") or 0) > time.time() else ""), since=i.get("queued") or 0))
+            out[i["who"]].append(dict(what=f"waiting to start (rule: {i.get('because')})" + (f", not before {f_when(i['not_before'])}" if rules.num(i.get("not_before")) > time.time() else ""), since=i.get("queued") or 0))
     if ARCH_RUN["busy"] and "main" in out:
         out["main"].insert(0, dict(what="answering in the chat" + (": " + ARCH_RUN["activity"] if ARCH_RUN["activity"] else ""), since=ARCH_RUN["since"]))
     if HERALD_RUN["busy"] and "herald" in out:
@@ -3636,6 +3636,7 @@ def job_watch(jid, out):
 
 def job_close(item, out, timeout, err):
     """Write down how a job ended and mark it for the Archmage's wake-up."""
+    import jobkeep
     import work as worklib
     jid, now, got = item["id"], time.time(), rule_output(out)
     stopped = JOB_STOP.pop(jid, None) or item.get("stop")
@@ -3643,7 +3644,7 @@ def job_close(item, out, timeout, err):
     if stopped:
         status, why = "stopped", f"stopped by {stopped}"
     elif timeout:
-        status, why = "ran out of time", f"stopped after {f_dur(item.get('limit_s') or 0)}, the limit of the job"
+        status, why = "ran out of time", f"stopped after {f_dur(rules.num(item.get('limit_s')))}, the limit of the job"
     elif err or got.get("error") or not has_result:
         status = "failed"
         why = err or (f"Claude Code ended with an error: {got['error'][:200]}" if got.get("error") else failure_words(out, out + ".err", got, None))
@@ -3656,6 +3657,7 @@ def job_close(item, out, timeout, err):
     use = {k: got[k] for k in ("tokens_in", "tokens_out", "cost_usd") if got.get(k) is not None}
     rules.change(lambda items: [i.update(status=status, ended=now, seconds=secs, note=why, wake="pending", report=report[:400], **use, **({"model_used": got["model"]} if got.get("model") else {}))
                                 for i in items if i.get("id") == jid])
+    jobkeep.keep(joblib.find(jid))   # the queue drops old entries; send.py finds the ended one here
     with WORK_LOCK:   # an entry the Hand opened in the list of work and could not close (stopped, out of time, crashed)
         items = worklib.load()
         for w in items:
@@ -3803,7 +3805,7 @@ def rule_follow(item, adopt=False):
                 rules.change(lambda items: [i.update(pid=pid) for i in items if i.get("id") == rid])
                 if job and JOB_STOP.get(rid):   # a Stop that came before there was a pid to signal
                     stop_group(pid)
-        deadline = (item.get("started") or time.time()) + (item.get("limit_s") or 1200)
+        deadline = (rules.num(item.get("started")) or time.time()) + (rules.num(item.get("limit_s")) or 1200)
         notes, armed = rule_notes(item, c), False
         while err is None:
             if not (proc.poll() is None if proc else pid_alive(pid, ("LAB_JOB=" if job else "") + rid, item.get("started"))):
@@ -3906,7 +3908,7 @@ def rule_close(item, c, out, timeout, err):
     import work as worklib   # the list of background work (tools/work.py)
     rid, who, now, got = item["id"], item["who"], time.time(), rule_output(out)
     err = err or got["error"]
-    limit = f_dur(item.get("limit_s") or 0)
+    limit = f_dur(rules.num(item.get("limit_s")))
     why = f"ran out of time: stopped after {limit}, the limit of a rule run" if timeout else (f"did not finish: {err}" if err else None)
     use = {k: got[k] for k in ("model", "tokens_in", "tokens_out", "cost_usd") if got[k] is not None}
     notes = rule_notes(item, c)
@@ -3960,7 +3962,7 @@ def rules_tick():
     open(rules.ALIVE, "w").close()
     now, items = time.time(), rules.load()
     running = [i for i in items if i.get("status") == "running"]
-    due = [i for i in items if i.get("status") == "waiting" and (i.get("not_before") or 0) <= now]
+    due = [i for i in items if i.get("status") == "waiting" and rules.num(i.get("not_before")) <= now]
     lost = [i for i in running if i["id"] not in RULE_LIVE]
     limit = project.config()["run_limit"]   # jobs and rule runs share it with the advisors
     if not lost and not (due and len(running) + sum(1 for r in list(ADV_RUNS.values()) if r.get("busy")) < limit):
@@ -3975,8 +3977,8 @@ def rules_tick():
                     adopt.append(dict(i))
                 else:   # the server stopped between taking the entry and starting it
                     i.update(status="waiting", started=None); n -= 1
-        for i in sorted(items, key=lambda i: i.get("queued") or 0):
-            if i.get("status") == "waiting" and (i.get("not_before") or 0) <= now and n < limit:
+        for i in sorted(items, key=lambda i: rules.num(i.get("queued"))):
+            if i.get("status") == "waiting" and rules.num(i.get("not_before")) <= now and n < limit:
                 i.update(status="running", started=now); n += 1; start.append(dict(i))
     with ADV_LOCK:   # an advisor cannot start between the count and the pick; adv_start takes no lock of rules.json
         rules.change(pick)

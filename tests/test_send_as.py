@@ -76,8 +76,8 @@ class SendAs(unittest.TestCase):
         self.assertTrue(hook.endswith(" steward || exit 2"), hook)
 
     def test_continue_keeps_who(self):
-        old = dict(kind="job", name="a job", request=BRIEF, status="done", started=1, session="s-old")   # an old job has no "who"
-        rules.change(lambda items: items.extend([dict(old, id="jtester", who="tester", session="s-tester"), dict(old, id="jold")]))
+        old = dict(kind="job", name="a job", request=BRIEF, status="done", started=1, session="0b1c2d3e-0000-4000-8000-000000000001")   # an old job has no "who"
+        rules.change(lambda items: items.extend([dict(old, id="jtester", who="tester", session="0b1c2d3e-0000-4000-8000-000000000002"), dict(old, id="jold")]))
         for jid, who in (("jtester", "tester"), ("jold", "worker")):
             code, got, err = self.send("continue", jid, "A follow-up message for the Hand.")
             self.assertEqual(code, 0, err)

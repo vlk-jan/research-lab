@@ -19,10 +19,12 @@ without a ruling is started once more; the two entries name each other).
 """
 import fcntl
 import json
+import math
 import os
 import time
 
 import cast
+import jobkeep
 from project import STATE
 
 FILE = os.path.join(STATE, "rules.json")
@@ -32,12 +34,23 @@ LIMIT_S = {"referee": 15 * 60, "speed": 25 * 60, "resources": 15 * 60, "audit": 
 KEEP = 120
 
 
+def num(v):
+    """A time or a length of an entry (queued, not_before, started, ended, limit_s, seconds): written by agents, so anything but a number is 0."""
+    return v if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) else 0
+
+
+TIMES = ("queued", "not_before", "started", "ended", "limit_s", "seconds")
+
+
 def load():
     try:
         d = json.load(open(FILE, encoding="utf-8"))
-        return [i for i in d if isinstance(i, dict)] if isinstance(d, list) else []   # written by agents: skip what is not an entry
     except (OSError, ValueError):
         return []
+    items = [i for i in d if isinstance(i, dict)] if isinstance(d, list) else []   # written by agents: skip what is not an entry
+    for i in items:   # and a time that is no number is no time, for every reader of the queue at once
+        i.update({k: None for k in TIMES if i.get(k) is not None and num(i[k]) is not i[k]})
+    return items
 
 
 def change(fn):
@@ -47,9 +60,13 @@ def change(fn):
         fcntl.flock(lk, fcntl.LOCK_EX)
         items = load()
         out = fn(items)
-        live = [i for i in items if i.get("status") in ("waiting", "running")]
-        past = [i for i in items if i.get("status") not in ("waiting", "running")][-KEEP:]
-        cast.write_atomic(FILE, json.dumps(sorted(past + live, key=lambda i: i.get("queued") or 0), indent=1, ensure_ascii=False) + "\n")
+        live = [i for i in items if i.get("status") in ("waiting", "running") or i.get("wake") not in (None, "told")]   # a report not yet told is never dropped
+        past = [i for i in items if i not in live]
+        for i in past[:-KEEP]:   # an ended job leaves the queue only with its kept copy, even when job_close could not write it
+            if i.get("kind") == "job" and jobkeep.load(i.get("id")) is None:
+                jobkeep.keep(i)
+        past = past[-KEEP:]
+        cast.write_atomic(FILE, json.dumps(sorted(past + live, key=lambda i: num(i.get("queued"))), indent=1, ensure_ascii=False) + "\n")
     return out
 
 

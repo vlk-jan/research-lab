@@ -23,8 +23,9 @@ default 4, with the rule runs and the advisors); the others wait their turn.
 
 Entry fields besides those of a rule run: kind ("job"), name, session (the id of its Claude Code session), resume
 (true for a follow-up), parent (the job it follows up), sent_by and turn (who sent it, from LAB_SENT_BY and LAB_TURN),
-task, stop (who stopped it), seconds, wake (None, "pending": the Archmage is still to be told, "told": he was told,
-with told_turn), report (the first lines of the final report).
+task, stop (who stopped it), seconds, wake (None, "pending", "telling", "told" with told_t; app/jobwake.py),
+report (the first lines of the final report). The ended entry is also kept in <Lab>/state/jobs/<id>.json (tools/jobkeep.py),
+so `status` and `continue` find a job that fell out of the queue.
 """
 import argparse
 import json
@@ -35,6 +36,7 @@ import time
 import uuid
 
 import cast
+import jobkeep
 import rules
 from project import LABREL, STATE
 
@@ -52,12 +54,24 @@ def report_file(jid):
     return os.path.join(DIR, jid + ".md")
 
 
+def read_kept(p):
+    """The text of a log or a report. The folder is written by agents: a link (a hard one too), or what is not a file of the folder, is not read."""
+    if os.path.islink(p) or not os.path.isfile(p) or os.stat(p).st_nlink != 1 or not os.path.realpath(p).startswith(os.path.realpath(DIR) + os.sep):
+        raise OSError("not a file of the jobs folder")
+    return open(p, encoding="utf-8", errors="replace").read()
+
+
+def given(jid):
+    """An id put() gave. An entry is written by agents and its id becomes a file name, so no other id names a log or a report."""
+    return bool(re.fullmatch(r"j[0-9a-f]{7}", str(jid)))
+
+
 def jobs():
     return [i for i in rules.load() if i.get("kind") == "job"]
 
 
 def find(jid):
-    return next((i for i in jobs() if i.get("id") == jid), None)
+    return next((i for i in jobs() if i.get("id") == jid), None) or jobkeep.load(jid)   # one that fell out of the queue
 
 
 def dur(s):
@@ -140,7 +154,7 @@ def step_of(lines, bg=None):
 
 def last_step(jid):
     try:
-        return step_of(open(log_file(jid), encoding="utf-8", errors="replace").read().splitlines())
+        return step_of(read_kept(log_file(jid)).splitlines()) if given(jid) else None
     except OSError:
         return None
 
@@ -152,8 +166,13 @@ def put(name, request, session, resume=False, parent=None, model=None, minutes=N
                 limit_s=int((minutes or LIMIT_MIN) * 60), status="waiting", started=None, ended=None, pid=None, session=session, resume=bool(resume),
                 sent_by=os.environ.get("LAB_SENT_BY") if os.environ.get("LAB_SENT_BY") in cast.SENT_BY else "you", turn=os.environ.get("LAB_TURN") or None,
                 **({"parent": parent} if parent else {}), **({"model": model} if model else {}), **({"task": task} if task else {}))
-    rules.change(lambda items: items.append(item))
-    return item
+
+    def add(items):   # the session is checked under the queue's lock: of two follow-ups sent at once, one is queued
+        if any(i.get("session") == session and i.get("status") in LIVE for i in items):
+            return None
+        items.append(item)
+        return item
+    return rules.change(add)
 
 
 def ack(item):
@@ -222,7 +241,13 @@ def cmd_continue(a):
     old = find(a.id)
     if old is None:
         sys.exit(f"There is no job {a.id}. See: send.py list")
-    chain = [i for i in jobs() if i.get("session") == old.get("session")]
+    who = old.get("who") or "worker"
+    c = cast.registry().get(who)
+    if who != "worker" and (not c or not c.get("subagent") or c.get("kind") not in ("worker", "reviewer") or who in cast.ADVISORS.values() or cast.tier(c) == "advisor"):
+        sys.exit(f"Job {a.id} names {who}: only a worker or a reviewer of the cast with a subagent can take a job (not an advisor). Send a new one with send.py hand.")
+    if not re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}", str(old.get("session"))):   # a job's session is a uuid4 (cmd_hand); the entry is written by agents
+        sys.exit(f"Job {a.id} has no session of a job, so there is nothing to continue. Send a new one with send.py hand.")
+    chain = [i for i in jobs() if i.get("session") == old.get("session")] + [old]   # old may have fallen out of the queue, while a follow-up is still in it
     if any(i.get("status") in LIVE for i in chain):
         sys.exit(f"Job {a.id} (or a follow-up of it) is still {next(i['status'] for i in chain if i.get('status') in LIVE)}. Its report wakes you when it ends; continue it then.")
     if not any(i.get("started") for i in chain):
@@ -231,24 +256,27 @@ def cmd_continue(a):
     if not msg:
         sys.exit("Give the message for the Hand: send.py continue <job id> '<message>'.")
     base = old.get("name") or "job"
-    ack(put(base if base.endswith("(follow-up)") else base + " (follow-up)", msg, old["session"], resume=True, parent=old["id"],
-            model=a.model or old.get("model"), minutes=a.minutes, task=old.get("task"), page=old.get("page"), who=old.get("who") or "worker"))
+    item = put(base if base.endswith("(follow-up)") else base + " (follow-up)", msg, old["session"], resume=True, parent=old["id"],
+               model=a.model or old.get("model"), minutes=a.minutes, task=old.get("task"), page=old.get("page"), who=who)
+    if item is None:
+        sys.exit(f"Job {a.id} (or a follow-up of it) is still waiting. Its report wakes you when it ends; continue it then.")
+    ack(item)
 
 
 def line(i):
     st = i.get("status")
     if st == "running":
-        t = f"running for {dur(time.time() - (i.get('started') or time.time()))}" + (f", {last_step(i['id'])}" if last_step(i["id"]) else "")
+        t = f"running for {dur(time.time() - (rules.num(i.get('started')) or time.time()))}" + (f", {last_step(i['id'])}" if last_step(i["id"]) else "")
     elif st == "waiting":
         t = "waiting to start"
     else:
-        t = f"{st} after {dur(i.get('seconds') or ((i.get('ended') or 0) - (i.get('started') or i.get('ended') or 0)))}"
+        t = f"{st} after {dur(rules.num(i.get('seconds')) or (rules.num(i.get('ended')) - (rules.num(i.get('started')) or rules.num(i.get('ended')))))}"
     return f"{i['id']}  {i.get('name')}: {t}"
 
 
 def cmd_list(a):
     today = time.strftime("%Y-%m-%d")
-    got = [i for i in jobs() if i.get("status") in LIVE or time.strftime("%Y-%m-%d", time.localtime(i.get("ended") or 0)) == today]
+    got = [i for i in jobs() if i.get("status") in LIVE or time.strftime("%Y-%m-%d", time.localtime(rules.num(i.get("ended")))) == today]
     if not got:
         print("No job runs or waits, and none ended today.")
     for i in got:
@@ -264,7 +292,9 @@ def cmd_status(a):
         print("Note: " + str(i["note"]))
     if i.get("status") not in LIVE:
         try:
-            print("\nThe Hand's final report:\n\n" + open(report_file(i["id"]), encoding="utf-8").read().strip())
+            if not given(i["id"]):
+                raise OSError("no id of a job")
+            print("\nThe Hand's final report:\n\n" + read_kept(report_file(i["id"])).strip())
         except OSError:
             print("\nNo final report was kept.")
 
