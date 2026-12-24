@@ -20,6 +20,7 @@ import sys
 import time
 
 import cast
+import rules
 from dates import eu_date
 from project import STATE
 
@@ -29,9 +30,15 @@ FILE = os.path.join(STATE, "discuss.json")
 def load():
     try:
         d = json.load(open(FILE, encoding="utf-8"))
-        return d if isinstance(d, list) else []
     except (OSError, ValueError):
         return []
+    # the file is writable by agents: an item without its texts is left out, an optional field of another shape is emptied
+    items = [dict(i) for i in d if isinstance(i, dict) and all(isinstance(i.get(k), str) for k in ("id", "advisor", "title", "about", "status"))] if isinstance(d, list) else []
+    for i in items:
+        i.update({k: None for k in ("page", "by", "thread") if not isinstance(i.get(k), str)}, added=rules.num(i.get("added")))
+        if not 0 <= i["added"] < 1e11:   # a time the date formatting cannot show
+            i["added"] = 0
+    return items
 
 
 def change(fn):

@@ -2378,7 +2378,12 @@ def adv_state(cid):
         d = json.load(open(adv_file(cid), encoding="utf-8"))
     except (OSError, ValueError):
         d = {}
-    d.setdefault("threads", [])
+    d = d if isinstance(d, dict) else {}   # the file is writable by agents: a thread is a dict with an id, a title, a kind and a list of messages
+    d["threads"] = [t for t in d.get("threads") or [] if isinstance(t, dict) and all(isinstance(t.get(k), str) for k in ("id", "title", "kind")) and isinstance(t.get("chat"), list)] if isinstance(d.get("threads"), list) else []
+    for t in d["threads"]:
+        t["chat"] = [m for m in t["chat"] if isinstance(m, dict) and isinstance(m.get("role"), str) and isinstance(m.get("text"), str)]
+        t["updated"] = rules.num(t.get("updated"))   # the threads are sorted by it
+        t["by"] = t.get("by") if isinstance(t.get("by"), str) else None
     return d
 
 
@@ -2395,11 +2400,16 @@ def adv_thread(d, tid):
     return next((t for t in d["threads"] if t.get("id") == tid), None)
 
 
-def adv_new(cid, title="", kind="owner", **more):
+def adv_make(title="", kind="owner", **more):
     import uuid
     now = time.time()
     t = dict(id=castlib.new_run()[:10], kind=kind, title=" ".join(str(title).split())[:100] or "New thread", session=str(uuid.uuid4()), started=False, chat=[], created=now, updated=now, archived=False)
     t.update({k: v for k, v in more.items() if v})
+    return t
+
+
+def adv_new(cid, title="", kind="owner", **more):
+    t = adv_make(title, kind, **more)
     adv_change(cid, lambda d: d["threads"].append(t))
     return t
 
@@ -2650,7 +2660,7 @@ def adv_thread_view(cid, tid):
         return dict(error="There is no such thread.")
     run, c = ADV_RUNS.get(tid) or {}, castlib.registry()[cid]
     busy = bool(run.get("busy"))
-    chat = [dict({k: v for k, v in m.items() if k != "rewrites"}, html=(writer_html(m["text"], i, m.get("rewrites")) if cid == WRITER else adv_html(m["text"], i)) if m["role"] != "you" else None)
+    chat = [dict({k: v for k, v in m.items() if k != "rewrites"}, html=(md_chat(m["text"]) if m.get("opened") else writer_html(m["text"], i, m.get("rewrites")) if cid == WRITER else adv_html(m["text"], i)) if m["role"] != "you" else None)
             for i, m in enumerate(t["chat"])][-80:]
     return dict(id=tid, advisor=cid, name=c["name"], title=t["title"], kind=t["kind"], by=who_words(t.get("by")) if t["kind"] == "consult" else None, archived=bool(t.get("archived")), chat=chat,
                 pending=None if t.get("started") or t["chat"] and t["chat"][0]["role"] == "you" else {k: t[k] for k in ("quote", "page") if t.get(k)} or None,
@@ -2690,8 +2700,16 @@ def adv_post(cid, act, q):
             if item is None:
                 return dict(error="That item is no longer on the list.")
             first = f"**{item['title']}**\n\n{item['about']}" + (f"\n\nIt concerns the page [{item['page']}](/{item['page']})." if item.get("page") else "")
-            t = adv_new(cid, item["title"], preface=first, page=item.get("page") if item.get("page") and os.path.exists(os.path.join(PAGES, str(item["page"]))) and inside(os.path.join(PAGES, str(item["page"])), PAGES) else None, discuss=item["id"])
-            adv_change(cid, lambda d: adv_thread(d, t["id"])["chat"].append(dict(role="advisor", text=first, t=time.time(), opened=True)))
+            ipage = item.get("page") if item.get("page") and os.path.exists(os.path.join(PAGES, str(item["page"]))) and inside(os.path.join(PAGES, str(item["page"])), PAGES) else None
+            def open_it(d):   # find or make in one step, so two clicks at once make one conversation
+                t = adv_thread(d, item.get("thread")) or next((x for x in d["threads"] if x.get("discuss") == item["id"]), None)
+                if t is None:
+                    t = adv_make(item["title"], preface=first, page=ipage, discuss=item["id"])
+                    t["chat"].append(dict(role="advisor", text=first, t=time.time(), opened=True))
+                    d["threads"].append(t)
+                t["archived"] = False
+                return t
+            t = adv_change(cid, open_it)
             discuss.change(lambda items: [i.update(thread=t["id"]) for i in items if i.get("id") == item["id"]])
         else:
             t = adv_new(cid, title or (" ".join(quote.split())[:60] if quote else ""), quote=quote, page=page)
@@ -2759,7 +2777,7 @@ def adv_post(cid, act, q):
         t = adv_thread(adv_state(cid), tid)
         try:
             m = t["chat"][int(q.get("msg"))]
-            p = proposals(m["text"])[int(q.get("k"))] if m.get("role") == "advisor" else None
+            p = proposals(m["text"])[int(q.get("k"))] if m.get("role") == "advisor" and not m.get("opened") else None   # the item's text, written by whoever added it, is not the advisor's
         except (IndexError, TypeError, ValueError):
             p = None
         if not p or not p["ok"]:
@@ -2907,7 +2925,7 @@ def rw_act(tid, i, k, act):
     t = adv_thread(adv_state(WRITER), tid)
     try:
         m = t["chat"][i]
-        p = rewrites(m["text"])[k] if m.get("role") != "you" else None
+        p = rewrites(m["text"])[k] if m.get("role") != "you" and not m.get("opened") else None
     except (IndexError, TypeError, KeyError):
         p = None
     if not p:
