@@ -1212,8 +1212,8 @@ def ask_owl(page, selection, question, history):
     t0, r, status = time.time(), None, "failed"
     OWL_RUN.append(t0)
     try:
-        r = subprocess.run(["codex", "exec", "-s", "read-only", "--ephemeral", "--color", "never", "--json", "-C", ROOT, *castlib.codex_args("owl", s=s), "-o", out, "\n\n".join(parts)],
-                           capture_output=True, text=True, timeout=240, stdin=subprocess.DEVNULL)
+        r = subprocess.run(["codex", "exec", "-s", "read-only", "--ephemeral", "--color", "never", "--json", "-C", ROOT, *castlib.codex_args("owl", s=s, family=family), "-o", out, "\n\n".join(parts)],
+                           capture_output=True, text=True, timeout=240, stdin=subprocess.DEVNULL, env=castlib.codex_env(family))
         text = open(out, encoding="utf-8").read().strip() if os.path.exists(out) else ""
         if not text:
             return None, castlib.codex_error(r.stdout, r.stderr)
@@ -1326,8 +1326,8 @@ def herald_once():
             a = castlib.claude_json(prompt, HERALD_SCHEMA, s.get("model"), s.get("effort"), read=True, timeout=300)
             got = {d["key"]: d for d in (a["answer"] or {}).get("items", [])}
         else:
-            r = subprocess.run(["codex", "exec", "-s", "read-only", "--ephemeral", "--color", "never", "--json", "-C", ROOT, *castlib.codex_args("herald", s=s), "--output-schema", sch, "-o", out, prompt],
-                               capture_output=True, text=True, timeout=300, stdin=subprocess.DEVNULL)
+            r = subprocess.run(["codex", "exec", "-s", "read-only", "--ephemeral", "--color", "never", "--json", "-C", ROOT, *castlib.codex_args("herald", s=s, family=family), "--output-schema", sch, "-o", out, prompt],
+                               capture_output=True, text=True, timeout=300, stdin=subprocess.DEVNULL, env=castlib.codex_env(family))
             got = {d["key"]: d for d in json.load(open(out, encoding="utf-8")).get("items", [])}
     except Exception:  # noqa: BLE001
         got = {}
@@ -2913,7 +2913,7 @@ def color_of(c):
 def cast_client():
     """The cast as the browser needs it (assets/app.js): name, short label, the name of the portrait, color, by id."""
     return {cid: dict(name=c["name"], job=c.get("label", ""), img=face_name(c["portrait"]), col=color_of(c), plain=bool(c.get("plain")),
-                      gpt=c.get("family") == "chatgpt", does=c.get("job", ""), kind=c.get("kind", ""), tier=castlib.tier(c)) for cid, c in castlib.registry().items()}
+                      gpt=c.get("family") in castlib.CODEX_FAMILIES, does=c.get("job", ""), kind=c.get("kind", ""), tier=castlib.tier(c)) for cid, c in castlib.registry().items()}
 
 
 def cast_files(c):
@@ -2957,7 +2957,7 @@ def codex_models():
     if project.config()["private"] or project.config()["private_images"]: return []   # a private project sends nothing to Codex, one with private images starts nothing
     if time.time() - CODEX_MODELS["t"] > 600:
         try:
-            r = subprocess.run(["codex", "debug", "models"], capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL)
+            r = subprocess.run(["codex", "debug", "models"], capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL, env=castlib.codex_env("chatgpt"))
             CODEX_MODELS.update(t=time.time(), items=[m["slug"] for m in json.loads(r.stdout)["models"] if m.get("visibility") == "list"])
         except Exception:  # noqa: BLE001
             CODEX_MODELS.update(t=time.time() - 540)
@@ -3009,7 +3009,7 @@ def now_html(items):
 
 
 def face(c, size=44):
-    return pic(c["portrait"], size, f'class="cface{" gpt" if c.get("family") == "chatgpt" else ""}" style="--c:{color_of(c)}" alt=""')
+    return pic(c["portrait"], size, f'class="cface{" gpt" if c.get("family") in castlib.CODEX_FAMILIES else ""}" style="--c:{color_of(c)}" alt=""')
 
 
 def runs_today(recs):
@@ -3117,8 +3117,8 @@ def pill_raw(cls, text):
 
 def model_words(c, recs):
     s, last = c.get("settings") or {}, next((r["model"] for r in reversed(recs) if r.get("model")), None)
-    if c.get("family") == "chatgpt":
-        return f"ChatGPT, through the Codex command line: {E(s.get('model') or 'the default model of Codex')}, thinking effort {E(str(s.get('effort') or 'default'))}."
+    if c.get("family") in castlib.CODEX_FAMILIES:
+        return f"{'MetaCentrum' if c['family'] == 'metacentrum' else 'ChatGPT'}, through the Codex command line: {E(s.get('model') or 'the default model of Codex')}, thinking effort {E(str(s.get('effort') or 'default'))}."
     if c.get("kind") == "main":
         return f"Claude, through Claude Code: {E(s.get('model') or 'the default model')}" + (f" (the last run used {E(last)})" if last and not s.get("model") else "") + "."
     if claude_cli(c):
@@ -3143,7 +3143,7 @@ def claude_default(c):
 def settings_html(c):
     s, o = c.get("settings") or {}, []
     sel = lambda name, cur, opts: f'<select name="{name}">' + "".join(f'<option value="{E(v)}"{" selected" if v == cur else ""}>{E(t)}</option>' for v, t in opts) + "</select>"  # noqa: E731
-    if c.get("family") == "chatgpt":
+    if c.get("family") in castlib.CODEX_FAMILIES:
         ms = codex_models(); cur = str(s.get("model") or "")
         o.append("<label>Model" + sel("model", cur, [("", "default of Codex")] + [(m, m) for m in ms] + ([(cur, cur + " (not in the list of Codex)")] if cur and cur not in ms else [])) + "</label>")
         o.append("<label>Thinking effort" + sel("effort", s.get("effort") or "medium", [(e, e) for e in castlib.EFFORTS]) + "</label>")
@@ -3173,7 +3173,7 @@ def settings_html(c):
 def cast_page(cid, page=0):
     reg = castlib.registry(); c = reg[cid]
     recs = castlib.log_read(cid)
-    gpt = c.get("family") == "chatgpt"
+    gpt = c.get("family") in castlib.CODEX_FAMILIES
     who = (f'<section id="who" class="who" style="--c:{color_of(c)}">' + pic(c["portrait"], 168, f'class="portrait{" gpt" if gpt else ""}" alt="Portrait of {E(c["name"])}"')
            +
            f'<div><p class="muted small"><a href="/cast">The cast</a></p><h1>{E(c["name"])}</h1><p class="lead">{E(c.get("job", ""))}</p><p class="muted">{model_words(c, recs)}</p></div></section>')
@@ -3285,10 +3285,10 @@ DIAGRAM = """<figure class="cast-map"><svg viewBox="0 0 780 250" role="img" aria
 
 def diagram(reg):
     """The figure of who calls whom, with a round box for each of the owl, the Writer and the Herald that runs on ChatGPT."""
-    out, gpt = DIAGRAM, [cid for cid in ("owl", "writer", "herald") if (reg.get(cid) or {}).get("family") == "chatgpt"]
+    out, gpt = DIAGRAM, [cid for cid in ("owl", "writer", "herald") if (reg.get(cid) or {}).get("family") in castlib.CODEX_FAMILIES]
     for cid in ("owl", "writer", "herald"):
         out = out.replace(cid.upper() + "_CLS", "gpt" if cid in gpt else "").replace(cid.upper() + "_RX", "20" if cid in gpt else "8")
-    return out.replace("WHO_RUNS_ON", "Round boxes run on ChatGPT, square boxes on Claude." if gpt else "All of them run on Claude.")
+    return out.replace("WHO_RUNS_ON", "Round boxes run through Codex, square boxes on Claude." if gpt else "All of them run on Claude.")
 
 
 def cast_index():
@@ -3373,9 +3373,9 @@ def cast_post(cid, act, q):
         return dict(ok=True, verdict=v)
     if act == "settings":
         new = {}
-        if c.get("family") == "chatgpt":
+        if c.get("family") in castlib.CODEX_FAMILIES:
             if "model" in q:
-                if q["model"] and q["model"] != (c.get("settings") or {}).get("model") and q["model"] not in codex_models():   # the stored one may stay when Codex is not asked
+                if q["model"] and q["model"] != (c.get("settings") or {}).get("model") and (not re.fullmatch(r"[A-Za-z0-9._-]{1,80}", str(q["model"])) if c["family"] == "metacentrum" else q["model"] not in codex_models()):   # the stored one may stay when Codex is not asked
                     return dict(error="Codex does not list that model.")
                 new["model"] = q["model"] or ""
             if "effort" in q:
@@ -3445,7 +3445,7 @@ def child_env():
     server runs in a short-lived environment that `uv` puts first in PATH and removes when the server stops; a
     reviewer or an experiment must find the Python it would find in a terminal, and keep it over a restart."""
     mine = {os.path.realpath(sys.prefix)} | {os.path.realpath(p).split(os.sep + "lib" + os.sep)[0] for p in sys.path if os.sep + "lib" + os.sep in p and "site-packages" in p}
-    env = {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE") and k not in ("UV_RUN_RECURSION_DEPTH", "LAB_RULE_STUB", "LAB_RULE_KEEP", "LAB_STREAM_DUMP", "LAB_DEV", "LAB_RULE_MODEL")}
+    env = {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE") and k not in ("UV_RUN_RECURSION_DEPTH", "LAB_RULE_STUB", "LAB_RULE_KEEP", "LAB_STREAM_DUMP", "LAB_DEV", "LAB_RULE_MODEL", "METACENTRUM_API_KEY")}   # the key is for Codex only
     env["PATH"] = os.pathsep.join(d for d in env.get("PATH", "").split(os.pathsep) if os.path.realpath(os.path.dirname(d.rstrip(os.sep))) not in mine)
     if os.path.realpath(env.get("VIRTUAL_ENV") or os.sep) in mine:
         env.pop("VIRTUAL_ENV", None); env.pop("VIRTUAL_ENV_PROMPT", None)
@@ -7495,7 +7495,7 @@ def text_writer(cid):
             continue
         checklib.change(cid, lambda dd, k=p["k"], found=found: next(x for x in dd["passages"] if x["k"] == k).update(found=found))
         out = os.path.join(d, f"rewrite-{p['k']}.md")
-        r = subprocess.run([sys.executable, WRITE_TOOL, task, "--from", c["target"], *src, "--out", out, "--no-mark"], capture_output=True, text=True, timeout=1000, cwd=ROOT, env=child_env())
+        r = subprocess.run([sys.executable, WRITE_TOOL, task, "--from", c["target"], *src, "--out", out, "--no-mark"], capture_output=True, text=True, timeout=1000, cwd=ROOT, env=dict(child_env(), **{k: v for k, v in os.environ.items() if k == "METACENTRUM_API_KEY" and castlib.family_now(castlib.registry().get("writer") or {})[0] == "metacentrum"}))   # a Writer on MetaCentrum needs it; write.py keeps it from Claude
         text = writelib.strip_mark(read_text(out)) if r.returncode == 0 else ""   # the note on unaudited sources is never text for the page
         checklib.change(cid, lambda dd, k=p["k"], text=text, err=(r.stderr or r.stdout).strip()[-300:], src=src: next(x for x in dd["passages"] if x["k"] == k).update(
             rewrite=text or None, error=None if text else ("the Writer returned nothing: " + err), sources=src))
@@ -7672,7 +7672,7 @@ def second_derivation(cid):
         tin = sum(r.get("tokens_in") or 0 for r in rows.values()); tout = sum(r.get("tokens_out") or 0 for r in rows.values())
         castlib.log_put(castlib.record(run=castlib.new_run(), who="proof", name="Second derivation", asked=f"{len(rows)} equation{'s' if len(rows) != 1 else ''} of {c['target']}, by {words}",
                                        started=c["rounds"][-1].get("closed"), ended=time.time(), status="done", result=", ".join(verdict(e, rows.get(e["k"]))[0] for e in c["equations"]),
-                                       model=(second["model"] if second["family"] == "claude" else "ChatGPT through Codex" + (f" ({second['model']})" if second["model"] else "")) + ", high effort", tokens_in=tin or None, tokens_out=tout or None, link=f"/proof/{cid}", sent_by="rule", because=c["because"]))
+                                       model=(second["model"] if second["family"] == "claude" else ("MetaCentrum" if second["family"] == "metacentrum" else "ChatGPT") + " through Codex" + (f" ({second['model']})" if second["model"] else "")) + ", high effort", tokens_in=tin or None, tokens_out=tout or None, link=f"/proof/{cid}", sent_by="rule", because=c["because"]))
     proof_close(cid)
 
 
@@ -7731,7 +7731,7 @@ def shoot(url, out, width, height):
     prof = tempfile.mkdtemp(prefix="lab-shot-")
     try:
         r = subprocess.run([exe, "--headless", "--disable-gpu", "--hide-scrollbars", "--no-first-run", "--no-default-browser-check", f"--user-data-dir={prof}", f"--window-size={width},{height}",
-                            "--virtual-time-budget=6000", f"--screenshot={out}", with_shot(url)], capture_output=True, text=True, timeout=90, stdin=subprocess.DEVNULL)
+                            "--virtual-time-budget=6000", f"--screenshot={out}", with_shot(url)], capture_output=True, text=True, timeout=90, stdin=subprocess.DEVNULL, env=child_env())
         return None if os.path.isfile(out) else ("Chromium made no picture: " + (r.stderr.strip().splitlines() or ["no message"])[-1][:200])
     except (OSError, subprocess.TimeoutExpired) as e:
         return f"Chromium did not finish: {e!r}"[:200]
@@ -7752,7 +7752,7 @@ def page_height(url, width):
     prof = tempfile.mkdtemp(prefix="lab-shot-")
     try:
         r = subprocess.run([exe, "--headless", "--disable-gpu", "--no-first-run", f"--user-data-dir={prof}", f"--window-size={width},1100", "--virtual-time-budget=6000", "--dump-dom",
-                            with_shot(url)], capture_output=True, text=True, timeout=90, stdin=subprocess.DEVNULL)
+                            with_shot(url)], capture_output=True, text=True, timeout=90, stdin=subprocess.DEVNULL, env=child_env())
         m = re.search(r'data-shot-h="(\d+)"', r.stdout or "")
         return int(m.group(1)) if m else 2200
     except (OSError, subprocess.TimeoutExpired):
@@ -9039,9 +9039,9 @@ def check():
         print(f"CONFIG {LABREL}/lab.json: {p}"); bad += 1
     for cid, c in castlib.registry().items():
         if c.get("family") not in (None, "", *castlib.FAMILIES):
-            print(f"CAST {LABREL}/cast.json: {cid}: family {c['family']!r} is not \"claude\" or \"chatgpt\""); bad += 1
+            print(f"CAST {LABREL}/cast.json: {cid}: family {c['family']!r} is not \"claude\", \"chatgpt\" or \"metacentrum\""); bad += 1
         if c.get("fallback") is not None and (c["fallback"] not in castlib.FAMILIES or c["fallback"] == ("chatgpt" if c.get("family") in (None, "") else c["family"])):
-            print(f"CAST {LABREL}/cast.json: {cid}: fallback {c['fallback']!r} is not the other family, \"claude\" or \"chatgpt\" (a fallback to ChatGPT is never taken in a private project or while private_words is set)"); bad += 1
+            print(f"CAST {LABREL}/cast.json: {cid}: fallback {c['fallback']!r} is not another family, \"claude\", \"chatgpt\" or \"metacentrum\" (a fallback to ChatGPT or MetaCentrum is never taken in a private project or while private_words is set)"); bad += 1
     for rel in sorted(all_pages()):
         try:
             body, _, _ = render_md(rel)

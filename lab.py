@@ -340,7 +340,7 @@ def cmd_check(a):
 
 def version(cmd):
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL)
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL, env={k: v for k, v in os.environ.items() if k != "METACENTRUM_API_KEY"})
         return ((r.stdout or r.stderr).strip().splitlines() or [""])[0][:70]
     except (OSError, subprocess.TimeoutExpired):
         return ""
@@ -360,11 +360,12 @@ def cmd_doctor(a):
     if lab and os.path.isfile(os.path.join(lab, "cast.json")):
         use_lab(lab)
         import cast
-        now = " (on its fallback, Claude, until Codex can be used)"   # such a one does not stop without Codex
-        on = [c["name"] + (now if cast.family_now(c)[0] == "claude" else "") for c in cast.registry().values() if c.get("family") in (None, "", "chatgpt")]   # a missing or empty family means chatgpt
-        on += [c["name"] + " (only as a fallback)" for c in cast.registry().values() if c.get("fallback") == "chatgpt" and c.get("family") not in (None, "", "chatgpt")]
+        codex = (None, "", *cast.CODEX_FAMILIES)   # a missing or empty family means chatgpt
+        now = lambda f: f" (on its fallback, Claude, until {'MetaCentrum' if f == 'metacentrum' else 'Codex'} can be used)"   # such a one does not stop without Codex  # noqa: E731
+        on = [c["name"] + (now(c.get("family")) if cast.family_now(c)[0] == "claude" else "") for c in cast.registry().values() if c.get("family") in codex]
+        on += [c["name"] + " (only as a fallback)" for c in cast.registry().values() if c.get("fallback") in cast.CODEX_FAMILIES and c.get("family") not in codex]
         sm = cast.project.config()["second_model"]
-        w = (now if cast.second_model()["family"] == "claude" else "") if sm["family"] == "chatgpt" else " (only as a fallback)" if sm.get("fallback") == "chatgpt" else None
+        w = (now(sm["family"]) if cast.second_model()["family"] == "claude" else "") if sm["family"] in cast.CODEX_FAMILIES else " (only as a fallback)" if sm.get("fallback") in cast.CODEX_FAMILIES else None
         on += [f"the reading check for flags{w}", f"the second derivation of equations{w}"] if w is not None else []
     has = bool(shutil.which("claude"))
     row(has, "claude (Claude Code)", (version(["claude", "--version"]) + "; whether it is signed in is not checked") if has else "without it: no Archmage chat, no Hands, no reviewers")
@@ -373,10 +374,12 @@ def cmd_doctor(a):
     elif on == []:
         row(None, "codex (Codex)", "not used: every character and the second model of this project run on Claude")
     elif shutil.which("codex"):
-        r = subprocess.run(["codex", "login", "status"], capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        r = subprocess.run(["codex", "login", "status"], capture_output=True, text=True, stdin=subprocess.DEVNULL, env={k: v for k, v in os.environ.items() if k != "METACENTRUM_API_KEY"})
         row(r.returncode == 0, "codex (Codex)", version(["codex", "--version"]) + ("; signed in" if r.returncode == 0 else "; NOT signed in: run `codex login`. Until then: " + CODEX_WITHOUT) + (f"; used by {', '.join(on)}" if on else ""))
     else:
         row(False, "codex (Codex)", "without it: " + CODEX_WITHOUT + (f"; used by {', '.join(on)}" if on else ""))
+    if on and not cast.project.config()["private"] and "metacentrum" in [c.get(k) for c in [*cast.registry().values(), sm] for k in ("family", "fallback")]:   # a fallback counts, as above
+        row(bool(os.environ.get("METACENTRUM_API_KEY")), "METACENTRUM_API_KEY", "set; Codex passes it to MetaCentrum" if os.environ.get("METACENTRUM_API_KEY") else "not set: those on MetaCentrum stop as without Codex")
     row(bool(shutil.which("ssh")), "ssh", "asks the machines" if shutil.which("ssh") else "without it: no machine can be watched")
     browser = next((b for b in ("chromium", "chromium-browser", "google-chrome", "chrome") if shutil.which(b)), None)
     row(bool(browser), "a Chromium browser", (browser + "; the Painter takes pictures of pages with it") if browser else "without it: the Painter (look review) cannot take pictures of pages")

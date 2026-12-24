@@ -123,12 +123,12 @@ if __name__ == "__main__":
     family, me["settings"] = cast.family_now(me)   # on a fallback no model setting of his own family is used
     if me.get("family") not in (None, "", *cast.FAMILIES):
         sys.exit("The Writer cannot write: " + cast.family_problem(me.get("family")) + " Nothing was written.")
+    own = {"opus": "claude", "chatgpt": "chatgpt"}.get(a.by, family) == family   # his settings and provider belong to the family that writes; --by chatgpt is never MetaCentrum
     a.by = a.by or ("opus" if family == "claude" else "chatgpt")
     setting = str((me.get("settings") or {}).get("model") or "")
-    own = (family == "claude") == (a.by == "opus")   # the model setting belongs to the path that writes
     if setting and not re.fullmatch(r"[A-Za-z0-9._\[\]-]{1,80}", setting):
         sys.exit(f"The Writer's model in cast.json is not the name of a model: {setting!r}. Nothing was written.")
-    problem = cast.family_problem("claude" if a.by == "opus" else "chatgpt")   # an explicit --by too: private images or an unreadable cast.json stop both
+    problem = cast.family_problem(family if own else "claude" if a.by == "opus" else "chatgpt")   # the family that writes, an explicit --by too: private images or an unreadable cast.json stop both, a missing key stops MetaCentrum
     if problem:
         sys.exit("The Writer cannot write: " + problem + " Nothing was written.")
     instruction = me.get("instruction") or f"{LABREL}/pages/guide/writer.md"
@@ -139,6 +139,7 @@ if __name__ == "__main__":
         subprocess.run([sys.executable, WORK, "start", "Writing", "--who", "writer", "--no-log", "--note", a.task[:90]], capture_output=True)
     fd, tmp = tempfile.mkstemp(suffix=".md"); os.close(fd)
     ok, model, tin, tout = False, None, None, None
+    label = "metacentrum" if own and family == "metacentrum" else "chatgpt"   # how a run through Codex is named when no model is: by the family it went to
     try:
         if a.by == "opus":
             effort = a.effort or (me.get("settings") or {}).get("effort")
@@ -150,13 +151,13 @@ if __name__ == "__main__":
                 sys.exit("The Writer (Claude) returned nothing: " + (err or "no answer"))
             print(f"(written by {model})", file=sys.stderr)
         else:
-            args = cast.codex_args("writer", a.effort, me["settings"])
+            args = cast.codex_args("writer", a.effort, me["settings"], family if own else "chatgpt")
             if not own and "-m" in args:   # a Claude model named for the Writer is not one Codex knows
                 i = args.index("-m"); del args[i:i + 2]
             r = subprocess.run(["codex", "exec", "-s", "read-only", "--ephemeral", "--color", "never", "--json", "-C", ROOT, *args, "-o", tmp, prompt],
-                               capture_output=True, text=True, timeout=900, stdin=subprocess.DEVNULL)
+                               capture_output=True, text=True, timeout=900, stdin=subprocess.DEVNULL, env=cast.codex_env(family if own else "chatgpt"))
             text = open(tmp, encoding="utf-8").read().strip()
-            model, (tin, tout) = (cast.codex_model("writer", me["settings"]) if own else None) or "chatgpt", cast.codex_usage(r.stdout)   # Codex does not say which model it chose
+            model, (tin, tout) = (cast.codex_model("writer", me["settings"]) if own else None) or label, cast.codex_usage(r.stdout)   # Codex does not say which model it chose
             ok = bool(text)
             if not ok:
                 sys.exit("The Writer returned nothing: " + cast.codex_error(r.stdout, r.stderr))
@@ -181,7 +182,7 @@ if __name__ == "__main__":
         try:
             cast.log_put(cast.record(run=run, who="writer", name="Writing", asked=a.task, started=t0, ended=time.time(), status="done" if ok else "failed",
                                      result=(f"{len(text.split())} words" + (f", saved to {a.out}" if a.out else ", returned to the caller")) if ok else "no text",
-                                     model=model or ("chatgpt" if a.by == "chatgpt" else "opus"), tokens_in=tin, tokens_out=tout, **cast.origin("writer")))
+                                     model=model or (label if a.by == "chatgpt" else "opus"), tokens_in=tin, tokens_out=tout, **cast.origin("writer")))
         except Exception as e:  # noqa: BLE001
             print(f"(log not written: {e!r})", file=sys.stderr)
         if not a.quiet:

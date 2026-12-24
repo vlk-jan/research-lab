@@ -6,11 +6,12 @@ read the same registry and write the same log. The paths in cast.json are writte
     registry()            the characters by id, in the order of cast.json
     lessons_text(id)      the lessons of a character as a block to append to a prompt ("" when there are none)
     log_put(record)       add a run to <Lab folder>/state/log/<who>.jsonl, or replace the record with the same run id
-    codex_args(id)        the model and thinking effort of a ChatGPT character as arguments for `codex exec`
+    codex_args(id)        the model and thinking effort of a ChatGPT character as arguments for `codex exec`, and the provider for MetaCentrum
+    codex_env(family)     the environment of a Codex call: the MetaCentrum key for that family only
     codex_usage(stdout)   tokens in and out from the output of `codex exec --json`
     codex_problem()       None when Codex can be used, else a sentence saying what is missing
     claude_json(prompt, schema, ...)  one read-only call of Claude that returns JSON for a schema, with its model and tokens
-    family_problem(family)            the same as codex_problem() for the family "chatgpt" or "claude"; a sentence for any other family, or for any but "claude" in a private project
+    family_problem(family)            the same as codex_problem() for the family "chatgpt" or "claude"; for "metacentrum" also a sentence when its key is unset; a sentence for any other family, or for any but "claude" in a private project
     family_now(c)         (family, settings) a character runs on now: its own family, or its "fallback" with no settings when only the own family has a problem
     second_model()        the model of the reading check for flags and of the second derivation (second_model in lab.json)
 """
@@ -200,9 +201,13 @@ def log_change(cid, run, fn, add=False):
 
 
 # ------------------------------------------------------------------ ChatGPT characters run through `codex exec`
-def codex_args(cid, effort=None, s=None):
-    s = family_now(registry().get(cid) or {})[1] if s is None else s   # a caller that chose the family passes its settings, so both come from one reading
+def codex_args(cid, effort=None, s=None, family=None):
+    if s is None:   # a caller that chose the family passes it and its settings, so both come from one reading
+        family, s = family_now(registry().get(cid) or {})
+    elif family is None:   # settings alone would lose the provider, and a MetaCentrum character's text would go to OpenAI
+        raise ValueError("codex_args: settings were passed without their family")
     out, model, eff = [], str(s.get("model") or ""), effort or s.get("effort")
+    out += ["-c", 'model_provider="metacentrum"'] if family == "metacentrum" else []   # a provider of that name in ~/.codex/config.toml, which reads METACENTRUM_API_KEY
     if re.fullmatch(r"[A-Za-z0-9._-]+", model):
         out += ["-m", model]
     if eff in EFFORTS:
@@ -221,13 +226,18 @@ def codex_problem(fresh=False):
             problem = "Codex is not installed on this computer. Install the Codex command line and sign in with `codex login`."
         else:
             try:
-                r = subprocess.run(["codex", "login", "status"], capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL)
+                r = subprocess.run(["codex", "login", "status"], capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL, env=codex_env("chatgpt"))
                 if r.returncode != 0:
                     problem = "Codex is installed but not signed in. Run `codex login` in a terminal."
             except (OSError, subprocess.TimeoutExpired):
                 problem = "Codex did not answer when asked whether it is signed in."
         _CODEX.update(t=time.time(), problem=problem)
     return _CODEX["problem"]
+
+
+def codex_env(family):
+    """The environment of a Codex call for a character of this family: the MetaCentrum key for that family only."""
+    return {k: v for k, v in os.environ.items() if k != "METACENTRUM_API_KEY" or family == "metacentrum"}
 
 
 def codex_model(cid, s=None):
@@ -292,7 +302,8 @@ def claude_problem():
     return None if shutil.which("claude") else "The claude command line is not installed on this computer."
 
 
-FAMILIES = ("claude", "chatgpt")   # a missing family means chatgpt
+CODEX_FAMILIES = ("chatgpt", "metacentrum")   # both run through `codex exec`
+FAMILIES = ("claude", *CODEX_FAMILIES)   # a missing family means chatgpt
 
 
 def family_problem(family):
@@ -303,19 +314,21 @@ def family_problem(family):
     if project.config()["private"] and family != "claude":
         return "This project is private: only Claude is used."
     if family not in FAMILIES:
-        return f"The family {family!r} is not one the Lab knows (\"claude\" or \"chatgpt\"), so nothing was sent."
+        return f"The family {family!r} is not one the Lab knows (\"claude\", \"chatgpt\" or \"metacentrum\"), so nothing was sent."
+    if family == "metacentrum" and not codex_problem() and not os.environ.get("METACENTRUM_API_KEY"):
+        return "METACENTRUM_API_KEY is not set in the environment the Lab was started from."
     return claude_problem() if family == "claude" else codex_problem()
 
 
 def family_now(c):
     """A model named for one family is not one the other knows: a fallback runs on its default model. The fallback's
-    problem is asked too, so a private project never falls back to ChatGPT, and neither does one with private_words
-    (whether claude can be used depends on the PATH of the caller)."""
+    problem is asked too, so a private project never falls back to ChatGPT or MetaCentrum, and neither does one with
+    private_words (whether claude can be used depends on the PATH of the caller)."""
     family, fb = c.get("family"), c.get("fallback")
     family = "chatgpt" if family in (None, "") else family   # as in family_problem: any other value is refused there
     cfg = project.config()
     words = cfg["private_words"] or any(p.startswith("private_words") for p in cfg["problems"])
-    if family in FAMILIES and fb in FAMILIES and fb != family and family_problem(family) and not family_problem(fb) and not (fb == "chatgpt" and words):
+    if family in FAMILIES and fb in FAMILIES and fb != family and family_problem(family) and not family_problem(fb) and not (fb in CODEX_FAMILIES and words):
         return fb, {}
     return family, c.get("settings") or {}
 
@@ -331,7 +344,7 @@ def claude_json(prompt, schema=None, model=None, effort=None, read=False, timeou
     tools = "Read,Grep,Glob" if read else ""
     cmd = ["claude", "-p", "--safe-mode", "--model", out["model"], "--tools", tools, "--permission-mode", "dontAsk", "--no-session-persistence", "--output-format", "json"]
     cmd += (["--allowed-tools", tools] if read else []) + (["--effort", effort] if effort in EFFORTS else []) + (["--json-schema", json.dumps(schema)] if schema else [])
-    env = {k: v for k, v in os.environ.items() if k != "CLAUDECODE"}   # a call from inside Claude Code is otherwise refused as nested
+    env = {k: v for k, v in os.environ.items() if k not in ("CLAUDECODE", "METACENTRUM_API_KEY")}   # a call from inside Claude Code is otherwise refused as nested; the key is for Codex only
     empty = None if read else tempfile.mkdtemp(prefix="lab-claude-")
     try:   # the prompt goes in on standard input: one argument of a command may hold 128 KB only
         r = subprocess.run(cmd, input=prompt, capture_output=True, text=True, timeout=timeout, cwd=empty or ROOT, env=env)
@@ -386,7 +399,7 @@ def second_model():
 def second_words(s=None):
     """The second model (s as second_model() gave it, or the setting now) as the subject of a sentence: "the ChatGPT model", or "Claude (claude-opus-5-6)"."""
     s = s or second_model()
-    return f"Claude ({s['model']})" if s["family"] == "claude" else "the ChatGPT model" + (f" ({s['model']})" if s["model"] else "")
+    return f"Claude ({s['model']})" if s["family"] == "claude" else ("the MetaCentrum model" if s["family"] == "metacentrum" else "the ChatGPT model") + (f" ({s['model']})" if s["model"] else "")
 
 
 if __name__ == "__main__":

@@ -48,7 +48,7 @@ if args[:2] == ["login", "status"]:
     sys.exit(0)
 text = sys.stdin.read() if name == "claude" or args[-1] == "-" else args[-1]
 with open({CALLS!r}, "a") as f:
-    f.write(json.dumps(dict(name=name, args=args, cwd=os.getcwd(), files=os.listdir("."), prompt=text, nested="CLAUDECODE" in os.environ, lab_dir="LAB_DIR" in os.environ, pwd=os.environ.get("PWD"))) + "\\n")
+    f.write(json.dumps(dict(name=name, args=args, cwd=os.getcwd(), files=os.listdir("."), prompt=text, nested="CLAUDECODE" in os.environ, lab_dir="LAB_DIR" in os.environ, pwd=os.environ.get("PWD"), key="METACENTRUM_API_KEY" in os.environ)) + "\\n")
 answer = open({ANSWER!r}).read()
 if name == "codex":
     open(args[args.index("-o") + 1], "w").write(answer)
@@ -347,8 +347,60 @@ class Herald(Base):
         fig = server.diagram(reg)
         self.assertNotIn("ChatGPT", fig); self.assertNotIn("_CLS", fig); self.assertNotIn("_RX", fig)
         reg["herald"]["family"] = "chatgpt"
-        self.assertIn("Round boxes run on ChatGPT", server.diagram(reg))
+        self.assertIn("Round boxes run through Codex", server.diagram(reg))
         self.assertEqual(server.diagram(reg).count('class="gpt"'), 1)
+
+    def test_metacentrum_runs_codex_with_its_provider_and_key(self):
+        herald("metacentrum"); os.environ["METACENTRUM_API_KEY"] = "k"
+        write(json.dumps(dict(items=[self.item(k) for k in range(3)])))
+        server.herald_once()
+        c = calls()[0]
+        self.assertEqual((c["name"], c["key"]), ("codex", True))
+        self.assertIn('model_provider="metacentrum"', c["args"])
+        self.assertTrue(server.cast_client()["herald"]["gpt"])
+        reg = {k: dict(family="claude") for k in ("owl", "writer")}; reg["herald"] = dict(family="metacentrum")
+        self.assertEqual(server.diagram(reg).count('class="gpt"'), 1)
+
+    def test_metacentrum_without_the_key_passes_items_on_unjudged(self):
+        herald("metacentrum"); os.environ.pop("METACENTRUM_API_KEY", None)
+        server.herald_once()
+        self.assertEqual(calls(), [])
+        self.assertEqual(set(server.herald_load()), set(self.keys))
+        self.assertTrue(all(x["unjudged"] for x in server.herald_load().values()))
+        self.assertIn("METACENTRUM_API_KEY", cast.family_problem("metacentrum"))
+
+    def test_a_fallback_to_metacentrum_gets_the_provider(self):
+        herald("claude"); fallback("herald", "metacentrum"); os.environ["METACENTRUM_API_KEY"] = "k"
+        self.without("claude")
+        write(json.dumps(dict(items=[self.item(k) for k in range(3)])))
+        server.herald_once()
+        self.assertEqual([c["name"] for c in calls()], ["codex"])
+        self.assertIn('model_provider="metacentrum"', calls()[0]["args"])
+
+    def test_with_private_words_there_is_no_fallback_to_metacentrum(self):
+        herald("claude"); fallback("herald", "metacentrum"); os.environ["METACENTRUM_API_KEY"] = "k"
+        self.without("claude")
+        raw = json.load(open(project.CONFIG, encoding="utf-8"))
+        cast.write_atomic(project.CONFIG, json.dumps(dict(raw, private_words=["Doe"]))); project._CACHE["mtime"] = None
+        server.herald_once()
+        self.assertEqual(calls(), [])
+        self.assertTrue(all(x["unjudged"] for x in server.herald_load().values()))
+
+    def test_settings_without_their_family_are_refused(self):
+        with self.assertRaises(ValueError):   # the provider would be lost and the text go to OpenAI
+            cast.codex_args("herald", s={})
+        self.assertIn('model_provider="metacentrum"', cast.codex_args("herald", s={}, family="metacentrum"))
+        self.assertNotIn('model_provider="metacentrum"', cast.codex_args("herald", s={}, family="chatgpt"))
+
+    def test_a_private_project_sends_nothing_to_metacentrum(self):
+        private(True); os.environ["METACENTRUM_API_KEY"] = "k"
+        herald("metacentrum")
+        server.herald_once()
+        herald("claude"); fallback("herald", "metacentrum"); self.without("claude"); os.remove(server.HERALD_FILE)
+        server.herald_once()
+        self.assertEqual(calls(), [])
+        self.assertEqual(set(server.herald_load()), set(self.keys))
+        self.assertTrue(all(x["unjudged"] for x in server.herald_load().values()))
 
     def test_a_private_project_sends_nothing_to_codex(self):
         private(True)
@@ -409,6 +461,13 @@ class Unknown(Base):
             server.check()
         self.assertEqual(len([ln for ln in out.getvalue().splitlines() if "fallback" in ln and ("herald" in ln or "owl" in ln)]), 2)
 
+    def test_lab_check_knows_metacentrum(self):
+        herald("metacentrum"); fallback("herald", "chatgpt")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            server.check()
+        self.assertNotIn("herald", out.getvalue())
+
 
 class Reading(Base):
     FLAGS = [dict(id="fam-1", what="a slow loop", recognize="a loop over all cases")]
@@ -450,6 +509,14 @@ class Reading(Base):
         self.assertEqual(self.read(), ({"fam-1": "it loops"}, None))
         self.assertEqual([c["name"] for c in calls()], ["codex"])
         self.assertNotIn("-m", calls()[0]["args"])
+
+    def test_on_metacentrum(self):
+        second(dict(family="metacentrum")); os.environ["METACENTRUM_API_KEY"] = "k"
+        write(json.dumps(dict(applies=[dict(id="fam-1", why="it loops")])))
+        self.assertEqual(self.read(), ({"fam-1": "it loops"}, None))
+        self.assertIn('model_provider="metacentrum"', calls()[0]["args"])
+        private(True)
+        self.assertIn("private", self.read()[1]); self.assertEqual(len(calls()), 1)
 
     def test_a_private_project_calls_nothing(self):
         private(True)
@@ -531,6 +598,14 @@ class Derivation(Base):
         self.assertEqual([k["name"] for k in calls()], ["codex"])
         self.assertEqual(c["second_by"], "the ChatGPT model")
         self.assertIn("ChatGPT", cast.log_read("proof")[-1]["model"])
+
+    def test_on_metacentrum(self):
+        second(dict(family="metacentrum")); os.environ["METACENTRUM_API_KEY"] = "k"
+        write(json.dumps(dict(derived="b = 2", agrees=True, reason="r")))
+        c = self.run_it()
+        self.assertIn('model_provider="metacentrum"', calls()[0]["args"])
+        self.assertIn("MetaCentrum", c["second_by"])
+        self.assertIn("MetaCentrum", cast.log_read("proof")[-1]["model"])
 
     def test_a_private_project_calls_nothing(self):
         private(True)
@@ -657,13 +732,16 @@ class Engines(Base):
         second(None)
         write(json.dumps(dict(derived="b = 2", agrees=True, reason="r")))
         prompt = "équation ∑ " * 25000   # above 200 KB, not ASCII
-        with mock.patch.dict(os.environ, {"LAB_DIR": project.LAB}):
+        with mock.patch.dict(os.environ, {"LAB_DIR": project.LAB, "METACENTRUM_API_KEY": "k"}):
             a = engines.run_json(prompt, server.SECOND_SCHEMA, "low", cast.second_model())
+            engines.run_json(prompt, server.SECOND_SCHEMA, "low", dict(family="metacentrum", model=""))
         self.assertEqual(a["answer"]["derived"], "b = 2")
-        c = calls()[0]
-        self.assertTrue(os.path.basename(c["cwd"]).startswith("lab-second-")); self.assertEqual(c["files"], ["schema.json"])
-        self.assertEqual((c["lab_dir"], c["pwd"]), (False, None))
-        self.assertEqual(c["prompt"], prompt); self.assertEqual(c["args"][-1], "-")
+        for c, key in zip(calls(), (False, True)):   # the key reaches Codex for the MetaCentrum family only
+            self.assertTrue(os.path.basename(c["cwd"]).startswith("lab-second-")); self.assertEqual(c["files"], ["schema.json"])
+            self.assertEqual((c["lab_dir"], c["pwd"], c["key"]), (False, None, key))
+            self.assertEqual(c["prompt"], prompt); self.assertEqual(c["args"][-1], "-")
+            self.assertEqual('model_provider="metacentrum"' in c["args"], key)
+        self.assertEqual(len(calls()), 2)
 
     def test_an_unknown_family_calls_nothing(self):
         import engines
@@ -683,6 +761,100 @@ class Engines(Base):
 
 
 class Voices(Base):
+    def test_claude_never_gets_the_metacentrum_key(self):
+        os.environ["METACENTRUM_API_KEY"] = "k"
+        self.assertFalse("METACENTRUM_API_KEY" in server.child_env())   # assertNotIn would print the environment
+        answer(dict(applies=[]))
+        cast.claude_json("p", dict(type="object"))
+        self.assertEqual((calls()[0]["name"], calls()[0]["key"]), ("claude", False))
+
+    def test_every_voice_on_metacentrum_gets_the_provider(self):
+        os.environ["METACENTRUM_API_KEY"] = "k"
+        for cid in ("herald", "owl", "writer"):
+            herald("metacentrum", cid=cid)
+        write("One line.")
+        self.assertEqual(server.ask_owl("", "", "What is this?", []), ("One line.", None))
+        with mock.patch.object(chatelaine, "briefing_facts", lambda: {}), mock.patch.object(chatelaine, "change", lambda fn: None):
+            path, by = chatelaine.write_briefing()
+        os.remove(path)
+        r = subprocess.run([sys.executable, os.path.join(APP, "tools", "write.py"), "Write one line.", "--quiet"], capture_output=True, text=True,
+                           env=dict(os.environ, LAB_DIR=project.LAB))
+        self.assertEqual((by, r.returncode, r.stdout.strip()), ("herald", 0, "One line."), r.stderr)
+        self.assertEqual([(c["name"], 'model_provider="metacentrum"' in c["args"], c["key"]) for c in calls()], [("codex", True, True)] * 3)
+        self.assertIn("(written by metacentrum)", r.stderr)   # no model is named: the run is not called ChatGPT's
+        self.assertEqual(cast.log_read("writer")[-1]["model"], "metacentrum")
+
+    def test_codex_on_chatgpt_never_gets_the_metacentrum_key(self):
+        os.environ["METACENTRUM_API_KEY"] = "k"
+        for cid in ("herald", "owl", "writer"):
+            herald("chatgpt", cid=cid)
+        write("One line.")
+        self.assertEqual(server.ask_owl("", "", "What is this?", []), ("One line.", None))
+        with mock.patch.object(chatelaine, "briefing_facts", lambda: {}), mock.patch.object(chatelaine, "change", lambda fn: None):
+            path, by = chatelaine.write_briefing()
+        os.remove(path)
+        r = subprocess.run([sys.executable, os.path.join(APP, "tools", "write.py"), "Write one line.", "--quiet"], capture_output=True, text=True,
+                           env=dict(os.environ, LAB_DIR=project.LAB))
+        self.assertEqual((by, r.returncode, r.stdout.strip()), ("herald", 0, "One line."), r.stderr)
+        with mock.patch.object(server, "news_today", lambda: []), mock.patch.object(server, "work_file", lambda: [dict(name="one", who="worker", started=1, ended=1, status="done", say="m")]):
+            server.herald_once()
+        self.assertEqual([(c["name"], 'model_provider="metacentrum"' in c["args"], c["key"]) for c in calls()], [("codex", False, False)] * 4)
+        self.assertIn("(written by chatgpt)", r.stderr)
+        herald("claude", cid="writer")   # a Claude Writer asked to write through Codex: ChatGPT, without the key
+        r = subprocess.run([sys.executable, os.path.join(APP, "tools", "write.py"), "Write one line.", "--quiet", "--by", "chatgpt"], capture_output=True, text=True,
+                           env=dict(os.environ, LAB_DIR=project.LAB))
+        self.assertEqual((r.returncode, calls()[-1]["name"], calls()[-1]["key"]), (0, "codex", False), r.stderr)
+
+    def test_the_writer_asked_for_chatgpt_leaves_metacentrum(self):
+        os.environ["METACENTRUM_API_KEY"] = "k"
+        herald("metacentrum", cid="writer", model="meta-x")
+        write("One line.")
+        for by in ([], ["--by", "chatgpt"]):   # his own family by default; ChatGPT when the command line says so
+            r = subprocess.run([sys.executable, os.path.join(APP, "tools", "write.py"), "Write one line.", "--quiet", *by], capture_output=True, text=True,
+                               env=dict(os.environ, LAB_DIR=project.LAB))
+            self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual([('model_provider="metacentrum"' in c["args"], "meta-x" in c["args"], c["key"]) for c in calls()], [(True, True, True), (False, False, False)])
+        self.assertEqual([x["model"] for x in cast.log_read("writer")[-2:]], ["meta-x", "chatgpt"])
+        herald("chatgpt", cid="writer", model="gpt-x")   # the other direction: a ChatGPT Writer asked for Claude
+        answer(None, result="One line.")
+        r = subprocess.run([sys.executable, os.path.join(APP, "tools", "write.py"), "Write one line.", "--quiet", "--by", "opus"], capture_output=True, text=True,
+                           env=dict(os.environ, LAB_DIR=project.LAB))
+        self.assertEqual((r.returncode, calls()[-1]["name"], calls()[-1]["key"]), (0, "claude", False), r.stderr)
+        self.assertEqual(calls()[-1]["args"][calls()[-1]["args"].index("--model") + 1], "opus")
+
+    def test_the_writer_on_metacentrum_stops_without_the_key(self):
+        os.environ.pop("METACENTRUM_API_KEY", None)
+        herald("metacentrum", cid="writer")
+        r = subprocess.run([sys.executable, os.path.join(APP, "tools", "write.py"), "Write one line.", "--quiet"], capture_output=True, text=True,
+                           env=dict(os.environ, LAB_DIR=project.LAB))
+        self.assertNotEqual(r.returncode, 0)   # the problem of the family that writes is asked, not ChatGPT's
+        self.assertIn("METACENTRUM_API_KEY", r.stderr); self.assertIn("Nothing was written", r.stderr)
+        self.assertEqual(calls(), [])
+
+    def test_no_probe_browser_or_other_writer_sees_the_metacentrum_key(self):
+        os.environ["METACENTRUM_API_KEY"] = "k"
+        rec = f"#!{sys.executable}\nimport json, os, sys\nopen({CALLS!r}, 'a').write(json.dumps(dict(name=os.path.basename(sys.argv[0]), args=sys.argv[1:], key='METACENTRUM_API_KEY' in os.environ)) + '\\n')\nprint(json.dumps(dict(models=[])))\n"
+        for name in ("codex", "claude", "chromium", "write.py"):
+            p = os.path.join(BIN, name)
+            with open(p, "w", encoding="utf-8") as f:
+                f.write(rec)
+            os.chmod(p, os.stat(p).st_mode | stat.S_IXUSR)
+        cast.codex_problem(fresh=True)
+        server.CODEX_MODELS.update(t=0); server.codex_models()
+        with mock.patch.object(server, "chromium", lambda: os.path.join(BIN, "chromium")):
+            server.shoot("http://localhost/", os.path.join(TMP, "none.png"), 10, 10); server.page_height("http://localhost/", 10)
+        subprocess.run([sys.executable, os.path.join(APP, "lab.py"), "doctor", project.LAB], capture_output=True, text=True)
+        c = dict(target="page.md", passages=[dict(k=1)], apply=True)
+        with mock.patch.multiple(server, WRITE_TOOL=os.path.join(BIN, "write.py"), read_text=lambda p: "x", passage_now=lambda *a: "x",
+                                 writer_sources=lambda f: ("t", []), writer_task=lambda *a: "task"), \
+                mock.patch.multiple(server.checklib, DIR=TMP, load=lambda cid: c, change=lambda *a: None, scope_of=lambda *a: (0, 1)):
+            herald("chatgpt", cid="writer"); server.text_writer("c1")
+            herald("metacentrum", cid="writer"); server.text_writer("c1")   # only a Writer on MetaCentrum is handed the key
+        got = [(x["name"], x["args"][:2], x["key"]) for x in calls()]
+        self.assertEqual({n for n, a, k in got}, {"codex", "claude", "chromium", "write.py"})
+        self.assertFalse([g for g in got[:-1] if g[2]], got)
+        self.assertEqual((got[-1][0], got[-1][2]), ("write.py", True))
+
     def test_the_owl_calls_claude_safely(self):
         herald("claude", cid="owl")
         write(json.dumps(dict(type="result", is_error=False, result="It loops.", modelUsage={"claude-test": dict(inputTokens=10, outputTokens=7)})))
@@ -725,6 +897,7 @@ class Config(unittest.TestCase):
         self.assertEqual(self.check(second_model=dict(family="claude")), (dict(family="claude", model="claude-opus-5-6"), []))
         self.assertEqual(self.check(second_model=dict(family="chatgpt", model="gpt-x")), (dict(family="chatgpt", model="gpt-x"), []))
         self.assertEqual(project.check_config([])[0]["second_model"], dict(family="chatgpt", model=""))
+        self.assertEqual(self.check(second_model=dict(family="metacentrum", fallback="chatgpt")), (dict(family="metacentrum", model="", fallback="chatgpt"), []))
 
     def test_problems_are_named(self):
         for bad in ("claude", None, dict(model="x"), dict(family="other")):
@@ -796,7 +969,8 @@ class Images(Base):
         with open(os.path.join(project.ROOT, "images_script.py"), "w", encoding="utf-8") as f:
             f.write("run()\n")
         self.addCleanup(os.remove, os.path.join(project.ROOT, "images_script.py"))
-        for family in ("claude", "chatgpt"):
+        os.environ["METACENTRUM_API_KEY"] = "k"
+        for family in cast.FAMILIES:
             with self.subTest(family=family):
                 for cid in ("herald", "owl", "writer"):
                     herald(family, cid=cid)
