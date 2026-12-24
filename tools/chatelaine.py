@@ -423,7 +423,10 @@ def write_log(day, writer_cmd=None):
     else:
         new = mark + "\n" + text + "\n"
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    cast.write_atomic(path, new)
+    try:
+        cast.write_atomic(path, new)
+    except PermissionError:   # pages/log is a link out of the pages folder
+        return None, "the log folder lies outside the pages folder, so no log was written"
     return path, f"{len(text.split())} words, from {os.path.relpath(mp, ROOT)}"
 
 

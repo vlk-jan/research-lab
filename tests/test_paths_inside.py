@@ -61,6 +61,15 @@ class PathsInside(unittest.TestCase):
     def unchanged(self):
         self.assertEqual(open(self.secret, encoding="utf-8").read(), SECRET)
 
+    def test_a_file_with_a_second_name_is_not_read(self):
+        f = os.path.join(project.STATE, "paths-twin.txt")
+        os.link(self.secret, f); self.addCleanup(lambda: os.path.exists(f) and os.remove(f))
+        self.assertIsNone(server.read_inside(f, project.STATE))
+        os.remove(f)
+        with open(f, "w", encoding="utf-8") as fh:
+            fh.write("own")
+        self.assertEqual(server.read_inside(f, project.STATE), b"own")
+
     # ---- the Scribe
     def test_round1_changes_no_file_outside(self):
         for apply in (True, False):
@@ -205,10 +214,11 @@ class PathsInside(unittest.TestCase):
         p = os.path.join(self.out, "p.md")
         open(p, "w").close()
         page = os.path.relpath(p, project.PAGES)
-        started = []
+        started, seen = [], os.path.join(project.STATE, "paths-seen.json")
+        self.addCleanup(lambda: os.path.exists(seen) and os.remove(seen))
         with mock.patch.object(server, "work_file", return_value=[dict(who="worker", task="figure", ended=1, run="r-paths", status="done", page=page)]), \
                 mock.patch.object(server.experiment, "load", return_value={}), mock.patch.object(server, "seen_load", return_value=dict(scored={}, hands=[])), \
-                mock.patch.object(server, "CHECK_SEEN", os.path.join(self.out, "seen.json")), mock.patch.object(server, "look_start", side_effect=lambda *a, **k: started.append(k)):
+                mock.patch.object(server, "CHECK_SEEN", seen), mock.patch.object(server, "look_start", side_effect=lambda *a, **k: started.append(k)):
             server.moments_tick()
         self.assertEqual(started, [])
 
@@ -246,6 +256,21 @@ class PathsInside(unittest.TestCase):
         self.assertTrue(by["paths bad"]["ended"])
         self.assertEqual(by["paths number"]["status"], "failed")   # a number is no file name the Lab gives either
         self.assertTrue(any(f.startswith(good["id"] + ".") for f in os.listdir(server.RULE_DIR)))   # the honest one ran, with its file in the Lab
+
+    def test_a_running_entry_whose_id_is_no_string_is_refused(self):
+        for p in (mock.patch.dict(server.ADV_RUNS, clear=True), mock.patch.dict(server.RULE_LIVE, clear=True)):
+            p.start(); self.addCleanup(p.stop)
+        kept = rules.load()
+        self.addCleanup(lambda: rules.change(lambda items: (items.clear(), items.extend(kept))))
+        rules.change(lambda items: items.clear())
+        rules.put("referee", "paths list", "a.md", "look")
+        rules.change(lambda items: items[0].update(id=["x"], status="running", pid=1))
+        server.rules_tick()
+        self.assertEqual(rules.load()[0]["status"], "failed")
+
+    def test_a_picture_whose_ref_is_no_string_is_refused(self):
+        notes = self.pictures([dict(kind="image", ref=["x"], what="i"), dict(kind="shot", ref=5, what="s")])[2]
+        self.assertEqual(notes, ["i: not a file of the project", "s: not a page of the Lab"])
 
     def test_the_ids_the_lab_gives_fit(self):
         for i in (cast.new_run(), "j" + uuid.uuid4().hex[:7], str(uuid.uuid4()), "rule_" + cast.new_run()):

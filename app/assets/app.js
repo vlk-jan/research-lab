@@ -877,7 +877,7 @@ document.addEventListener("click", async e => {
     if (!why) { if (i) i.focus(); if (msg) { msg.textContent = "Say in one line why it is not a problem; the line is added to the figure guide and to the Painter's lessons."; msg.className = "form-msg small warn"; } return; } body.why = why; }
   b.disabled = true;
   try { const d = await (await fetch(`/api/check/${C.kind}/${C.id}/${act}`, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)})).json();
-    if (d.error) { b.disabled = false; if (msg) { msg.textContent = d.error; msg.className = "form-msg small bad"; } } else location.reload(); }
+    if (d.error) { b.disabled = false; if (msg) { msg.textContent = d.error; msg.className = "form-msg small bad"; } } else if (d.note && msg) { msg.textContent = d.note; msg.className = "form-msg small warn"; } else location.reload(); }
   catch (x) { b.disabled = false; if (msg) msg.textContent = "The Lab's server did not answer."; }
 });
 

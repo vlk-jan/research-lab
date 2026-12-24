@@ -20,6 +20,7 @@ import secrets
 import shlex
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import threading
@@ -488,7 +489,7 @@ def _mt(path):
 def exp_sig():
     """What the index of experiments is computed from: it is computed again when any of it changed."""
     sig = [_mt(lines.FILE), _mt(experiment.FILE), _mt(rules.FILE), _mt(os.path.join(PAGES, "experiments", "index.md")), time.strftime("%Y-%m-%d")]
-    sig += [(n, _mt(lines.page_path(n))) for n in lines.experiments()]
+    sig += [(n, _mt(os.path.join(PAGES, "experiments", n, "index.md"))) for n in lines.experiments(True)]   # with the folders whose name the Lab cannot run
     logd = os.path.dirname(castlib.log_path("x"))
     sig += [(f, _mt(os.path.join(logd, f))) for f in (sorted(os.listdir(logd)) if os.path.isdir(logd) else []) if f.endswith(".jsonl")]
     return tuple(sig)
@@ -551,7 +552,7 @@ def exp_index():
     outcomes = {u: o for _, u, _, o in experiment_rows()}
     today = time.strftime("%Y-%m-%d")
     out = {}
-    for name in lines.experiments():
+    for name in lines.experiments(True):   # a folder whose name the Lab cannot run is listed and named as such
         page = f"experiments/{name}/index.md"
         text = read_text(os.path.join(PAGES, page))
         title = next((ln[2:].strip() for ln in text.splitlines() if ln.startswith("# ")), name)
@@ -839,6 +840,26 @@ def inside(path, base):
         return False
     path, base = os.path.realpath(path), os.path.realpath(base)
     return path == base or path.startswith(base + os.sep)
+
+
+def read_inside(full, base):
+    """The bytes of full, or None unless the file opened is a regular file and the one inside base: a link put in after
+    a check of the name is not followed (the last part by O_NOFOLLOW, a folder above by comparing what was opened with
+    the name), a file that also has a name elsewhere (a hard link) is not shown, and a pipe is not waited on."""
+    try:
+        fd = os.open(full, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and inside(full, base) and os.path.samestat(st, os.stat(full)):
+            with open(fd, "rb", closefd=False) as f:
+                return f.read()
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+    return None
 
 
 def on_site(link):
@@ -2492,7 +2513,7 @@ def notation_rows():
 
 def notation_adopt(p, where):
     """Add the proposed line to the notation page, or replace the line of the same symbol. The rows that the template
-    ships as examples go when the first line is adopted."""
+    ships as examples go when the first line is adopted. Gives back {"error": ...} when the page may not be written."""
     lines, rows = notation_rows()
     row = f"| \\({p['latex']}\\) | {p['meaning']} | `{p['latex']}` | {where} |"
     if p["latex"] in rows:
@@ -2504,7 +2525,10 @@ def notation_adopt(p, where):
         else:
             lines.insert(last + 1, row)
     lines = [ln for i, ln in enumerate(lines) if not any(i == j and w.startswith("Example") and k != p["latex"] for k, (j, _, w) in rows.items())]
-    castlib.write_atomic(NOTATION, "\n".join(lines).rstrip("\n") + "\n")
+    try:
+        castlib.write_atomic(NOTATION, "\n".join(lines).rstrip("\n") + "\n")
+    except PermissionError:   # its folder is a link out of the pages folder
+        return dict(error="The notation page lies outside the pages folder, so nothing was changed.")
 
 
 def proposal_html(p, i, k):
@@ -2670,7 +2694,9 @@ def adv_post(cid, act, q):
             return dict(error="There is no such proposal in this thread.")
         where = f"Proposed by the Arithmancer in the thread “{t['title'].replace('|', '/')}”, adopted {eu_date(time.localtime())}" + (f"; {p['status'].replace('|', '/')}" if p["status"] else "")
         before = read_text(NOTATION)
-        notation_adopt(p, where)
+        err = notation_adopt(p, where)
+        if err:
+            return err
         notation_web.after_adopt(before, read_text(NOTATION), p["latex"], t)   # the log of the notation page: a change of one line, agreed at once
         return dict(ok=True, latex=p["latex"])
     if act in ("place", "undo", "dismiss"):   # the owner's buttons on a rewording the Writer proposed
@@ -4025,7 +4051,7 @@ def rules_tick():
     now, items = time.time(), rules.load()
     running = [i for i in items if i.get("status") == "running"]
     due = [i for i in items if i.get("status") == "waiting" and rules.num(i.get("not_before")) <= now]
-    lost = [i for i in running if i["id"] not in RULE_LIVE]
+    lost = [i for i in running if not (isinstance(i.get("id"), str) and i["id"] in RULE_LIVE)]   # a bad id counts as lost, so that pick refuses it
     limit = project.config()["run_limit"]   # jobs and rule runs share it with the advisors
     if not lost and not (due and len(running) + sum(1 for r in list(ADV_RUNS.values()) if r.get("busy")) < limit):
         return
@@ -7543,7 +7569,9 @@ def text_undo(cid, k):
         return dict(error="There is no such change in this check.")
     if a.get("undone"):
         return dict(error="This change was already undone.")
-    full = os.path.join(ROOT, c["target"])
+    full = check_file(c)
+    if not full:
+        return dict(error="The file of this check lies outside the project, so nothing was changed.")
     text = read_text(full)
     if checklib.occurrences(text, a["after_ctx"]) == 1:
         text = text.replace(a["after_ctx"], a["before_ctx"], 1)
@@ -7566,7 +7594,9 @@ def text_apply_proposed(cid):
         return dict(error="This change was already applied.")
     if c.get("state") not in ("closed", "failed"):
         return dict(error="The check is not finished; wait until the Scribe's second look has ended.")
-    full = os.path.join(ROOT, c["target"])
+    full = check_file(c)
+    if not full:
+        return dict(error="The file of this check lies outside the project, so nothing was changed.")
     new, problems = proposed_text(c, read_text(full))
     if problems:
         return dict(error="The file changed since the change was prepared, so nothing was applied: " + "; ".join(problems[:3]) + ".")
@@ -7982,7 +8012,7 @@ def take_pictures(cid, rnd):
         tmp = os.path.join(d, "tmp.png")
         if kind in ("shot", "page") and not on_site(ref):   # base + ref stays on this Lab (its own address would rename a drawer's #name)
             notes.append(f"{what}: not a page of the Lab"); continue
-        if kind in ("image", "pdf") and not inside(os.path.join(ROOT, ref), ROOT):
+        if kind in ("image", "pdf") and not (isinstance(ref, str) and inside(os.path.join(ROOT, ref), ROOT)):
             notes.append(f"{what}: not a file of the project"); continue
         if kind == "shot":
             err = shoot(base + ref, tmp, width, spec.get("h") or 1000)
@@ -8386,8 +8416,10 @@ def text_page(cid):
                  + (f'<p class="small muted">Written from: {E(", ".join(p["sources"]))}</p>' if p.get("sources") else "")
                  + f'<div class="chk-2"><div><h4>As it was</h4><pre class="chk-t">{E(p["where"])}</pre></div><div><h4>The Writer\'s rewrite</h4><pre class="chk-t">{marked_html}</pre></div></div>'
                  + (f'<p class="small">What still fails after the second look:</p><ul>{rest}</ul>' if rest else "") + "</section>")
-    if not c.get("apply"):
-        full = os.path.join(ROOT, c["target"])
+    full = check_file(c)
+    if not c.get("apply") and not full:
+        o.append(f'<h2>The proposed change to the file</h2><p class="bad">{E(str(c.get("target")))}: The file of this check lies outside the project, so nothing was changed.</p>')
+    elif not c.get("apply"):
         cur = read_text(full)
         new, problems = proposed_text(c, cur)
         diff = "".join(difflib.unified_diff(cur.splitlines(True), new.splitlines(True), fromfile=c["target"] + " (now)", tofile=c["target"] + " (with the change)", n=2))
@@ -8579,7 +8611,7 @@ def look_verdict(cid, k, v, why):
         return dict(error="There is no such finding.")
     if v not in ("agreed", "not a problem"):
         return dict(error="The word is agreed or not a problem.")
-    why = " ".join(str(why or "").split())[:300]
+    why, note = " ".join(str(why or "").split())[:300], None
     if v == "not a problem":
         if not why:
             return dict(error="Say in one line why it is not a problem.")
@@ -8588,14 +8620,20 @@ def look_verdict(cid, k, v, why):
         text = read_text(guide).rstrip("\n")
         line = f"- {day}: {why} (the Painter had flagged: {f['what'][:160].rstrip('.')})"
         text = (text + "\n" if re.search(r"^## Learned from reviews[ \t]*$", text, re.M) else text + "\n\n## Learned from reviews\n\nWhat the owner said was not a problem in a finding of the Painter, one line each.\n\n") + line + "\n"
-        castlib.write_atomic(guide, text)
+        try:
+            castlib.write_atomic(guide, text)
+        except PermissionError:   # pages/guide is a link out of the pages folder
+            return dict(error="The figure guide lies outside the pages folder, so nothing was changed.")
         viewer = castlib.registry().get("viewer") or {}
         if viewer.get("lessons"):
-            les = os.path.join(ROOT, viewer["lessons"])
-            base = read_text(les).rstrip("\n") or "# Lessons for the Painter"
-            castlib.write_atomic(les, base + ("\n" if base.splitlines()[-1].startswith("- ") else "\n\n") + f"- {day}: Not a problem: {f['what'][:160].rstrip('.')}. Why: {why}\n")
+            try:
+                les = cast_path(viewer, viewer["lessons"])
+                base = read_text(les).rstrip("\n") or "# Lessons for the Painter"
+                castlib.write_atomic(les, base + ("\n" if base.splitlines()[-1].startswith("- ") else "\n\n") + f"- {day}: Not a problem: {f['what'][:160].rstrip('.')}. Why: {why}\n")
+            except (TypeError, ValueError, PermissionError):
+                note = "The line was added to the figure guide; the Painter's lesson was not written, because cast.json names a file the Lab does not write."
     checklib.change(cid, lambda d: next(x for x in d["findings"] if x["k"] == k).update(owner=v, owner_why=why or None, owner_t=time.time()))
-    return dict(ok=True)
+    return dict(ok=True, note=note) if note else dict(ok=True)
 
 
 def owner_refusal(handler):
@@ -9141,9 +9179,11 @@ class H(BaseHTTPRequestHandler):
             if path.startswith("/paper/"):   # the page of one paper folder (app/papers_web.py)
                 import papers_web
                 pdf = papers_web.pdf(path[7:-9]) if path.endswith("/main.pdf") else None
-                data = pdf and papers_web.read(pdf)
-                if data is not None:   # the paper's PDF, with the policy of a raw PDF of the project
-                    self.raw_file = "application/pdf"; return self.send(data, "application/pdf")
+                b = papers_web.read(pdf) if pdf else None
+                if b is not None:   # the paper's PDF, with the policy of a raw PDF of the project
+                    self.raw_file = "application/pdf"; return self.send(b, "application/pdf")
+                if pdf:
+                    return self.send("not found", code=404)
                 page = papers_web.page(path[7:])
                 return self.send(page) if page else self.send(shell("Not found", "", "<h1>Not found</h1><p>No such paper.</p>"), code=404)
             pm = re.fullmatch(r"/papers/([A-Za-z0-9][A-Za-z0-9_.-]*?)(?:\.md|/(?:index\.md)?)?", path)
@@ -9240,7 +9280,9 @@ class H(BaseHTTPRequestHandler):
                 return self.send(shell(title, "/" + rel, f'<article class="prose">{body}</article>', list(toc) + out.get("toc", [])))
             if os.path.isfile(full):
                 ctype = mimetypes.guess_type(full)[0] or "application/octet-stream"
-                b = open(full, "rb").read()
+                b = read_inside(full, ASSETS if full.startswith(ASSETS + os.sep) else PAGES)
+                if b is None:
+                    return self.send("not found", code=404)
                 self.raw_file = ctype   # all but the inert types (HTML, SVG, web archives, ...) sandboxed: their scripts never run as the Lab
                 return self.send(b, ctype)
             return self.send(shell("Not found", "", "<h1>Not found</h1><p>No such page.</p>"), code=404)
@@ -9297,7 +9339,7 @@ def check():
             print(f"CAST {LABREL}/cast.json: {cid}: family {c['family']!r} is not \"claude\", \"chatgpt\" or \"metacentrum\""); bad += 1
         if c.get("fallback") is not None and (c["fallback"] not in castlib.FAMILIES or c["fallback"] == ("chatgpt" if c.get("family") in (None, "") else c["family"])):
             print(f"CAST {LABREL}/cast.json: {cid}: fallback {c['fallback']!r} is not another family, \"claude\", \"chatgpt\" or \"metacentrum\" (a fallback to ChatGPT or MetaCentrum is never taken in a private project or while private_words is set)"); bad += 1
-    for n in lines.experiments():
+    for n in lines.experiments(True):
         if not experiment.NAME.fullmatch(n):
             print(f"NOTE experiments/{n}: {experiment.BADNAME}")
     for rel in sorted(all_pages()):

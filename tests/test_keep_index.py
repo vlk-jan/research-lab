@@ -35,7 +35,7 @@ class KeepIndex(unittest.TestCase):
         self.addCleanup(shutil.rmtree, d, True)
         os.makedirs(os.path.join(d, "state"))
         for p in (mock.patch.object(C, "ROOT", os.path.join(d, "repo")), mock.patch.object(C, "STATE", os.path.join(d, "state")),
-                  mock.patch.object(C, "FILE", os.path.join(d, "state", "commit.json")), mock.patch.object(C, "queue_builder", return_value=None),
+                  mock.patch.object(C, "FILE", os.path.join(d, "state", "commit.json")), mock.patch.object(C, "queue_builder", return_value=None), mock.patch.object(C.cast.project, "LAB", d),
                   mock.patch.dict(os.environ, {"PATH": "/usr/bin:/bin"})):
             p.start(); self.addCleanup(p.stop)
         subprocess.run(["git", "init", "-q", "-b", "main", C.ROOT], check=True)

@@ -43,7 +43,8 @@ import sys
 import time
 
 import cast
-from project import LAB, LABREL, PAGES, STATE
+import experiment
+from project import LAB, LABREL, PAGES, STATE, inside
 
 FILE = os.path.join(LAB, "lines.json")
 STATES = ("proposed", "open", "closed")
@@ -108,13 +109,23 @@ def merged_into(d, ref):
 
 # ------------------------------------------------------------------ the rows of an experiment page
 def page_path(name):
-    return os.path.join(PAGES, "experiments", name, "index.md")
+    """The page of an experiment; a name lines.json or a link could lead out of the pages with is refused."""
+    path = os.path.join(PAGES, "experiments", str(name), "index.md")
+    if not experiment.NAME.fullmatch(str(name)) or not inside(path, PAGES):
+        raise ValueError(f"The experiment page {name!r} is not a folder under {LABREL}/pages/experiments; nothing was changed.")
+    return path
 
 
-def experiments():
-    """The folder names of the experiment pages, newest first."""
+def experiments(any_name=False):
+    """The folder names of the experiment pages, newest first. A name or link that leads out of the pages is left out.
+    With any_name a folder whose name the Lab cannot run (experiment.NAME) is listed too: the server's list and
+    `lab check` name it as such; page_path still refuses it, so nothing is written to its page."""
     d = os.path.join(PAGES, "experiments")
-    return sorted((n for n in os.listdir(d) if os.path.isfile(page_path(n))), reverse=True) if os.path.isdir(d) else []
+
+    def page(n):
+        path = os.path.join(d, n, "index.md")
+        return (any_name or experiment.NAME.fullmatch(n)) and inside(os.path.join(d, n), PAGES) and inside(path, PAGES) and os.path.isfile(path)
+    return sorted((n for n in os.listdir(d) if page(n)), reverse=True) if os.path.isdir(d) else []
 
 
 def rows_of(text):

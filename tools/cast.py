@@ -108,6 +108,9 @@ def registry():
 
 
 def write_atomic(path, text):
+    if not project.writable(path):
+        raise PermissionError(f"{path} lies outside the project, through a link or a .. in a name; nothing was written")
+    path = os.path.join(os.path.realpath(os.path.dirname(os.path.abspath(path))), os.path.basename(path))   # the folder writable() judged
     os.makedirs(os.path.dirname(path), exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path))
     with os.fdopen(fd, "w", encoding="utf-8") as f:

@@ -21,6 +21,9 @@ project is read from that folder; the app's own folder holds no project data.
               "model": "...", "fallback": the other family when its own cannot be used}; without it, ChatGPT through Codex. tools/cast.py second_model() reads it), and run_limit (how many runs
               go at once: advisors, rule runs and jobs together; 4), and private (true: only Claude is used, nothing goes to Codex; false). In watch, "who" names characters by id or by name
               ("scribe", "arithmancer", "duelist", "painter", "librarian"); tools/cast.py resolve() turns names into ids.
+    writable(path)      True when the Lab may write path: not a link, and in the project or the Lab folder once its folder's links are followed, never in a .git, and a page only
+                        in the pages folder (tools/cast.py write_atomic refuses the rest)
+    inside(path, base)  True when path is base or lies under it, after links are followed (the tools' copy of app/server.py's)
 """
 import json
 import os
@@ -37,6 +40,36 @@ SCHEMES = {"current": "Current neutral", "slate": "Night slate", "oak": "Lamp an
 KEYS = ("project", "port", "machines", "private_words", "watch", "commit_large_file_mb", "builder_evening", "report_dir", "colors", "chatelaine_morning", "chatelaine_evening",
         "screen_width", "second_model", "run_limit", "private", "private_images")   # every key of lab.json that check_config reads
 IMAGES = "This project may hold private images (private_images in lab.json, or a lab.json that cannot be trusted): the Lab calls no model for it until OS-level separation exists."
+
+
+def inside(path, base):
+    """True when path is base or lies under it, after links are followed."""
+    if "\0" in path:   # no file is named so, and realpath would raise
+        return False
+    path, base = os.path.realpath(path), os.path.realpath(base)
+    return path == base or path.startswith(base + os.sep)
+
+
+def writable(path):
+    """True when the Lab may write path: not a link itself, no .. in it, and its folder, links followed, lies in the project or the Lab
+    folder, not in a .git, and for a path under pages/ in the pages folder."""
+    if "\0" in path or ".." in path.split(os.sep) or os.path.islink(path):   # the system follows a link before its .., the check would not
+        return False
+    real = os.path.join(os.path.realpath(os.path.dirname(os.path.abspath(path))), os.path.basename(path))
+    if ".git" in [p.casefold() for p in real.split(os.sep)]:   # its hooks and config would run as the owner; letter case as a Mac volume ignores it
+        return False
+    d = os.path.dirname(os.path.abspath(path))
+    while True:   # a page stays in the pages folder, whatever link its folder is; the pages are found by identity, not spelling (letter case, a linked parent)
+        try:
+            pages = os.path.samefile(d, PAGES)
+        except OSError:
+            pages = os.path.realpath(d).casefold() == os.path.realpath(PAGES).casefold()
+        if pages and not inside(real, PAGES):
+            return False
+        if pages or os.path.dirname(d) == d:
+            break
+        d = os.path.dirname(d)
+    return inside(real, ROOT) or inside(real, LAB)
 
 
 def _lab():

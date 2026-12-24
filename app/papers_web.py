@@ -7,7 +7,7 @@ main.pdf is older than its sources.
     stale(folder)   (name, mtime) of the newest source when main.pdf is older than it, else None
     page(name)      the page of one paper, or None when there is no such paper
     pdf(name)       the path of the paper's main.pdf that the server sends (/paper/<name>/main.pdf), or None
-    read(full)      the bytes of such a main.pdf, read without following a link in its last part, or None
+    read(full)      the bytes of such a main.pdf, read without following a link put in since (the server's read_inside), or None
 
 Only the names and times of files are read here, never what is in them. A name from an address is only compared
 with the names listed; a folder or file that leads out of the papers folder is left out. The status page an
@@ -18,7 +18,6 @@ import html
 import json
 import os
 import re
-import stat
 from itertools import islice
 
 from dates import eu_when
@@ -125,15 +124,5 @@ def pdf(name):
 
 
 def read(full):
-    # pdf() checked the path, but main.pdf or its folder may have been swapped for a link since: open it without
-    # following a last link (and without waiting on a pipe), then check what was opened
-    try:
-        fd = os.open(full, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
-    except OSError:
-        return None
-    try:
-        if stat.S_ISREG(os.fstat(fd).st_mode) and S().inside(os.path.dirname(full), base()):
-            with os.fdopen(fd, "rb", closefd=False) as f:
-                return f.read()
-    finally:
-        os.close(fd)
+    # pdf() checked the path, but main.pdf or its folder may have been swapped for a link since
+    return S().read_inside(full, base())

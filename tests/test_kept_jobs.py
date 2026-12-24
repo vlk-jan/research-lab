@@ -155,7 +155,8 @@ class KeptJobs(unittest.TestCase):
 
     def test_a_report_or_log_that_is_a_link_is_not_read(self):
         outside = os.path.join(os.path.dirname(project.ROOT), "outside.md")
-        cast.write_atomic(outside, json.dumps(dict(type="assistant", message=dict(content=[dict(type="tool_use", name="WebSearch")]))) + "\n")
+        with open(outside, "w", encoding="utf-8") as f:   # not by cast.write_atomic, which writes no file outside the project
+            f.write(json.dumps(dict(type="assistant", message=dict(content=[dict(type="tool_use", name="WebSearch")]))) + "\n")
         self.addCleanup(os.remove, outside)   # after the links, which close() takes away
         self.close("j0000008")
         for f in (send.report_file("j0000008"), send.log_file("j0000008")):

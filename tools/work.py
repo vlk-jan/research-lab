@@ -52,7 +52,6 @@ In a project the command is the wrapper <Lab folder>/tools/work.py, which finds 
 import argparse
 import json
 import os
-import tempfile
 import time
 
 import cast
@@ -72,11 +71,7 @@ def load():
 
 
 def save(items):
-    os.makedirs(os.path.dirname(PATH), exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(PATH))
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        json.dump(items[-60:], f, indent=1)
-    os.replace(tmp, PATH)
+    cast.write_atomic(PATH, json.dumps(items[-60:], indent=1))
 
 
 if __name__ == "__main__":

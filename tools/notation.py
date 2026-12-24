@@ -44,7 +44,7 @@ import sys
 import time
 
 import cast
-from project import LAB, LABREL, PAGES, ROOT, STATE
+from project import LAB, LABREL, PAGES, ROOT, STATE, inside, writable
 
 REL = "guide/notation.md"
 NOTATION = os.path.join(PAGES, REL)
@@ -58,6 +58,11 @@ CODE = re.compile(r"^(```|~~~).*?^\1[ \t]*$|`[^`\n]+`", re.S | re.M)
 MODIFIERS = {"hat", "widehat", "tilde", "widetilde", "bar", "overline", "underline", "vec", "dot", "ddot", "check", "breve", "acute", "grave", "mathring",
              "mathrm", "mathbf", "mathcal", "mathbb", "mathsf", "mathit", "mathfrak", "boldsymbol", "bm", "operatorname", "overrightarrow", "text", "textrm"}
 STATES = {"waiting": "waits for the owner", "agreed": "agreed and applied", "declined": "declined", "withdrawn": "withdrawn", "outdated": "out of date"}
+
+
+def in_pages(rel):
+    """True for a Markdown file under the pages: the paths of a change set are written on the owner's click, and an agent can write the set's file."""
+    return isinstance(rel, str) and rel.endswith(".md") and inside(os.path.join(PAGES, rel), PAGES)
 
 
 def sha(text):
@@ -523,6 +528,11 @@ def apply(cid, seen=None, now=None):
             return dict(error="There is no such change set.")
         if rec.get("state") != "waiting":
             return dict(error=f"This change set is {STATES.get(rec.get('state'), rec.get('state'))}; only a waiting one can be agreed to.")
+        out = [str(pg.get("rel")) for pg in rec.get("pages") or [] if not in_pages(pg.get("rel"))]
+        if out:
+            rec.update(state="outdated", decided=dict(t=now or time.time(), how="outdated", why="it names files outside the pages of the Lab: " + ", ".join(out)))
+            save(rec)
+            return dict(error="Nothing was applied: the change set names files outside the pages of the Lab (" + ", ".join(out) + ").", outdated=True)
         live = read(NOTATION)
         stale = []
         if sha(live) != rec["base_hash"]:
@@ -535,6 +545,9 @@ def apply(cid, seen=None, now=None):
             save(rec)
             return dict(error="Nothing was applied: " + ", ".join(stale) + " changed since the change set was made. Ask her to make it again on the page as it is now.", outdated=True)
         writes = [(NOTATION, live, rec["proposed_text"])] + [(os.path.join(PAGES, pg["rel"]), read(os.path.join(PAGES, pg["rel"])), pg["new_text"]) for pg in rec.get("pages") or []]
+        out = [os.path.relpath(full, ROOT) for full, _, _ in writes if not writable(full)]
+        if out:   # a page or its folder may be a link that leads out of the project
+            return dict(error="Nothing was applied: " + ", ".join(out) + " leads outside the project through a link.")
         import tempfile
         done, tmps = [], []
         try:
@@ -573,6 +586,9 @@ def undo_refusal(rec):
         return "nothing of this change set was applied"
     if rec.get("undone"):
         return "it was already undone"
+    out = [rel for rel in [*a["backups"], *a["after"]] if not in_pages(rel)]
+    if out:
+        return "it names files outside the pages of the Lab: " + ", ".join(out)
     moved = [rel for rel, h in a["after"].items() if sha(read(os.path.join(PAGES, rel))) != h]
     if moved:
         return "these files changed after it was applied, so putting the old text back would lose that: " + ", ".join(f"{LABREL}/pages/{r}" for r in moved)
