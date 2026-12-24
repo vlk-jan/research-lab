@@ -5273,19 +5273,19 @@ def exp_combined(rel, srel):
     sh1 = sh1 or f"<h1>{E(ftitle)}</h1>"
     top, h2, rest = sbody.partition("<h2")
     sbody = LINE_ROW.sub("", top) + h2 + rest   # a Line: row is shown in the header already
-    # its links to the full record stay on this page: they open the fold (assets/app.js opens a fold that holds the target)
-    sbody = re.sub(r'href="(?:\./|/%s/)?index\.md(#[^"]*)?"' % re.escape(os.path.dirname(srel).replace(os.sep, "/")), lambda x: f'href="{x.group(1) or "#" + FULL_ID}"', sbody)
     # an id the full record uses too (the list of words, a "Corrections") is renamed on the short page; the record keeps its own
     taken = set(re.findall(r'\bid="([^"]+)"', record)) | {FULL_ID}
     dup = {k for k in re.findall(r'\bid="([^"]+)"', sbody) if k in taken}
     if dup:
         sbody = re.sub(r'\b(id|href)="(#?)([^"]+)"', lambda x: f'{x.group(1)}="{x.group(2)}{scrub.safe_id("s-" + x.group(3))}"' if x.group(3) in dup and (x.group(1) == "id" or x.group(2)) else x.group(0), sbody)
         stoc = [(scrub.safe_id("s-" + k) if k in dup else k, n) for k, n in stoc]
+    # its links to the full record stay on this page: they open the fold (assets/app.js opens a fold that holds the target); made after the renaming, so that they keep the record's ids
+    sbody = re.sub(r'href="(?:\./|/%s/)?index\.md(#[^"]*)?"' % re.escape(os.path.dirname(srel).replace(os.sep, "/")), lambda x: f'href="{x.group(1) or "#" + FULL_ID}"', sbody)
     rt, st = (re.sub(r"<[^>]+>", "", x).strip() for x in (fh1, sh1))
     es = experiment.status(experiment.name_of(rel.replace(os.sep, "/")))
     plan = not es["older"] and (not es["launch"] or es["pending"])   # not launched yet, or declared ready for a new launch
     fold = (f'<details class="xs-full{" xs-plan" if plan else ""}" id="{FULL_ID}"><summary>{E(PLAN_LABEL if plan else FULL_LABEL)}</summary><div class="xs-body words-scope">'
-            + (f'<p class="xs-rt">{E(rt)}</p>' if rt and rt != st else "") + record + "</div></details>")
+            + (f'<p class="xs-rt">{E(html.unescape(rt))}</p>' if rt and rt != st else "") + record + "</div></details>")
     a = head.find('<div class="exp-ask">')
     if a >= 0:   # waiting for the owner: the approval box goes under the short text and holds the exact text, folded, above its controls
         b = close_of(head, a, "div")
@@ -5294,9 +5294,9 @@ def exp_combined(rel, srel):
         intro, controls = box[len('<div class="exp-ask">'):c], box[c:-len("</div>")]
         h = re.match(r"\s*<h3>.*?</h3>", intro, re.S)
         title, shown = (h.group(0), intro[h.end():]) if h else ("<h3>Needs your approval</h3>", intro)
-        shown = re.sub(r'<h4>Bars</h4>.*?(?=<h4>Start command</h4><pre class="exp-cmd">|\Z)', "", shown, flags=re.S)   # the bars and setup are in the fold, shown once
-        cmd = shown.find('<h4>Start command</h4><pre class="exp-cmd">')   # the Lab's own (the Bars' Markdown can write a heading "Start command", never this pre)
-        before, after = (shown[:cmd], shown[cmd:]) if cmd >= 0 else (shown, "")
+        shown = re.sub(r'<h4>Bars</h4>.*?(?=<h4>[^<]*</h4><pre class="exp-cmd">|\Z)', lambda m: "".join(re.findall(r'<h4>Cost</h4><p class="exp-cost">.*?</p>', m.group(0))), shown, flags=re.S)   # the bars and setup are in the fold, shown once
+        cmd = re.search(r'<h4>[^<]*</h4><pre class="exp-cmd">', shown)   # the Lab's own, by its pre whatever the heading says (the Bars' Markdown is shown as text, never this pre)
+        before, after = (shown[:cmd.start()], shown[cmd.start():]) if cmd else (shown, "")
         fold = (f'<div class="exp-ask xs-ask" id="approve-box">{title}<p class="xs-ask-lead">You approve the exact bars below and the cost; the text above is a summary of them. The Setup is in the same fold, for reading: the Judge has checked it.</p>'
                 + before + fold + after + controls + "</div>")
         k = head.find('<span class="xt-badge need">', max(0, head.find('<div class="xt-row">')))   # the Lab's pill, after the agent's provenance line
