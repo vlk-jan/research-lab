@@ -318,6 +318,8 @@ def family_problem(family):
     if project.config()["private_images"]: return project.IMAGES   # no family at all: its images may reach neither Claude nor ChatGPT
     if not registry():   # a cast.json that cannot be read says nothing of who runs on what: nothing is sent on a guess
         return "The Lab cannot read cast.json, so nothing was sent."
+    if str(family).startswith("fallback of "):   # what family_now returns for a fallback that is not a family
+        return f"The {family} is not a family the Lab knows, so nothing was sent."
     if project.config()["private"] and family != "claude":
         return "This project is private: only Claude is used."
     if family not in FAMILIES:
@@ -333,6 +335,8 @@ def family_now(c):
     private_words (whether claude can be used depends on the PATH of the caller)."""
     family, fb = c.get("family"), c.get("fallback")
     family = "chatgpt" if family in (None, "") else family   # as in family_problem: any other value is refused there
+    if fb not in (None, "") and fb not in FAMILIES:   # not a family: the run is refused as for an unknown family, always, as lab check reports it
+        return f"fallback of {c.get('id')}: {fb}", {}
     cfg = project.config()
     words = cfg["private_words"] or any(p.startswith("private_words") for p in cfg["problems"])
     if family in FAMILIES and fb in FAMILIES and fb != family and family_problem(family) and not family_problem(fb) and not (fb in CODEX_FAMILIES and words):

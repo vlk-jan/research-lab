@@ -133,8 +133,8 @@ if __name__ == "__main__":
         if outside(f, top=what != "--out"):
             sys.exit(f"The Writer cannot write: {what} names {f}, which lies outside the project. Nothing was written.")
     family, me["settings"] = cast.family_now(me)   # on a fallback no model setting of his own family is used
-    if me.get("family") not in (None, "", *cast.FAMILIES):
-        sys.exit("The Writer cannot write: " + cast.family_problem(me.get("family")) + " Nothing was written.")
+    if family not in cast.FAMILIES:   # an unknown family or fallback stops the run, an explicit --by too
+        sys.exit("The Writer cannot write: " + cast.family_problem(family) + " Nothing was written.")
     own = {"opus": "claude", "chatgpt": "chatgpt"}.get(a.by, family) == family   # his settings and provider belong to the family that writes; --by chatgpt is never MetaCentrum
     a.by = a.by or ("opus" if family == "claude" else "chatgpt")
     setting = str((me.get("settings") or {}).get("model") or "")

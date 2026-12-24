@@ -3327,7 +3327,7 @@ def model_now(c, recs=None, chat=False):
         if c.get("fallback") in castlib.FAMILIES and c["fallback"] != own and time.time() - castlib._CODEX["t"] > 60 and not project.config()["private"]:
             family, fb = own, None   # family_now would ask Codex whether it is signed in, which takes seconds
         else:
-            family, s = castlib.family_now(c); fb = family != own
+            family, s = castlib.family_now(c); fb = family != own and family in castlib.FAMILIES
         out.update(family=family, fallback=fb)
         eff = s.get("effort") if s.get("effort") in castlib.EFFORTS else None
         if chat and cid == WRITER and family != "claude":

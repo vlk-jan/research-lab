@@ -309,11 +309,18 @@ class Herald(Base):
                 herald(bad, cid=cid)
             self.nothing_starts(repr(bad))
 
-    def test_a_fallback_that_is_not_a_name_is_not_taken(self):
+    def test_a_fallback_that_is_not_a_name_is_refused(self):
         for bad in (False, 0, [], {}):
             for cid in ("herald", "owl", "writer"):
                 herald("chatgpt", cid=cid); fallback(cid, bad)
-            self.assertEqual(cast.family_now(cast.registry()["owl"])[0], "chatgpt")
+            self.assertEqual(cast.family_now(cast.registry()["owl"])[0], "fallback of owl: " + str(bad))   # refused, as a family that is not one
+
+    def test_a_fallback_that_is_not_a_family_stops_the_writer_even_with_by(self):
+        herald("chatgpt", cid="writer"); fallback("writer", "nonsense")
+        for by in ([], ["--by", "opus"], ["--by", "chatgpt"]):
+            r = subprocess.run([sys.executable, os.path.join(APP, "tools", "write.py"), "Write one line.", "--quiet", *by], capture_output=True, text=True, env=dict(os.environ, LAB_DIR=project.LAB))
+            self.assertNotEqual(r.returncode, 0); self.assertIn("Nothing was written", r.stderr)
+        self.assertEqual(calls(), [])
 
     def test_a_cast_json_that_cannot_be_read_sends_nothing(self):
         write(json.dumps(dict(items=[])))
