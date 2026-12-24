@@ -3,7 +3,7 @@
 The server (server.py: arch_run for the Archmage, adv_run for an advisor, rule_cmd for every rule run) starts
 Claude Code with this file as a hook, for that one run only:
 
-    python guard.py <project root> <Lab folder from the root> <notes file> [<profile>]
+    python guard.py <project root> <Lab folder from the root> <notes file> [<profile>] [<the app's folder>]
 
 Claude Code runs it before every tool call of the session and gives it the call as JSON on standard input. A call made
 by a subagent (a Hand, a reviewer, a Searcher) carries the field "agent_id"; a call made by the session itself does
@@ -44,7 +44,9 @@ In every profile, and for the calls of every helper (a Hand, a reviewer, a Searc
 push, stage files, rewrite commits or throw work away are refused first (see "nobody but the owner commits" below):
 the owner commits by pressing the button on the commit page, and an agent prepares a proposal with tools/commit.py.
 Then the editing tools may not change a standing instruction: a brief, a lesson, cast.json, lab.json, the project's
-CLAUDE.md and the files like it, or this guard (standing_refusal). The owner changes them.
+CLAUDE.md and the files like it, or this guard (standing_refusal); nor the Lab's own code, the files of the project
+that choose which copy of it runs, or the folders of this guard's copy and of the notes (program_refusal), which also
+refuses a shell line that writes any of these or a standing instruction. The owner changes them.
 
 What may leave the machine: in an advisor's run every WebSearch and WebFetch call, his own or a Searcher's, is read
 first. It is refused when its query, address or question contains an entry of the list "private_words" of lab.json
@@ -562,11 +564,74 @@ def read_script(path, cwd):
     """The text of a script file that a command runs, when it exists now (at most 256 KB), else None."""
     full = os.path.join(cwd, os.path.expanduser(path))
     try:
+        full = os.path.join(full, "__main__.py") if os.path.isdir(full) else full   # python FOLDER
         if os.path.isfile(full) and os.path.getsize(full) <= 256 * 1024:
             return open(full, encoding="utf-8", errors="replace").read()
     except OSError:
         pass
     return None
+
+
+# python's options up to the -m that ends them, with the module's name where it is glued (-Bmpkg.tool)
+MODULE = re.compile(r"-[bBdEhiIOPqRsStuvVx?]*m(.*)", re.S)
+
+
+# modules that run a script or a module named among their words, or code from their words or their input
+RUNNERS = {"cProfile", "profile", "pdb", "trace", "runpy", "coverage", "timeit", "code", "asyncio", "IPython", "ipdb", "bdb", "debugpy", "kernprof", "line_profiler", "memory_profiler",
+           "scalene", "pyinstrument", "viztracer", "torch", "accelerate"}
+PYPATH = []   # what the call gives PYTHONPATH, each as the folders of one value; None for a value the check cannot read
+
+
+def module_files(name, args=()):
+    """The files python -m NAME runs, from the folder it stands in: the module or the package's __main__, and each part of
+    the name on the way, which Python loads first; for one of RUNNERS also each of its words, as a script and as a module."""
+    names = [name]
+    if name.split(".")[0] in RUNNERS:
+        names += [w for a in args for m in [MODULE.fullmatch(a)] for w in {a, a.split("=", 1)[-1], m.group(1) if m else a}]
+    out = names[1:]
+    for parts in (n.split(".") for n in names):
+        out += [os.path.join(*parts, "__main__.py")] + [f for k in range(1, len(parts) + 1) for f in (os.path.join(*parts[:k]) + ".py", os.path.join(*parts[:k], "__init__.py"))]
+    return list(dict.fromkeys(out))
+
+
+def python_path(words):
+    """Keep in PYPATH what the words of a command (its variables put in) give PYTHONPATH; None also for PYTHONHOME and
+    PYTHONUSERBASE, which move the modules of Python itself."""
+    for w in words:
+        m = re.fullmatch(r"(PYTHONPATH|PYTHONHOME|PYTHONUSERBASE)(?:\[[^]]*\])?(\+?)=(.*)", w, re.S)
+        if m:
+            v = re.sub(r"(?<![^:])\$\{PYTHONPATH:?-([\w./:-]+)\}(?![^:])", r"\1", m.group(3))   # its old value or this one
+            v = re.sub(r"\$\{PYTHONPATH(?::?-|:?\+:?\$\{?PYTHONPATH\}?:?)?\}|\$PYTHONPATH\b", "", v)   # its own old value, read where it was set
+            PYPATH.append(None if m.group(1) != "PYTHONPATH" or set("$`") & set(v) or m.group(2) and v[:1] != ":" else v.split(":"))
+        elif re.search(r"\$\{PYTHONPATH:?=", w) or w == "PYTHONPATH" and set(words) & {"read", "printf", "for", "mapfile", "readarray", "getopts", "declare", "typeset", "local"}:
+            PYPATH.append(None)
+
+
+# the options of uv run that take no value: a plain word after another one may be its value
+UV_PLAIN = re.compile(r"-[nqvU]+|--(?:no-(?:sync|project|dev|cache|config|progress|editable|env-file|default-groups|index|build|binary)|all-\w+|only-dev|dev|frozen|locked|isolated|active|exact|offline|quiet|verbose|refresh|upgrade|reinstall|managed-python)")
+
+
+def uv_run(words):
+    """The words of `uv run` with the python it starts written out: before -m, before -, a script (NAME.py, -s) or a folder's path."""
+    if os.path.basename(words[0].lstrip("\\")).lower() != "uv" or "run" not in words:
+        return words
+    for k in range(words.index("run") + 1, len(words)):
+        a, before = words[k], words[k - 1]
+        m = re.fullmatch(r"-[nqvU]*m(.*)|--module(?:=(.*))?", a, re.S)
+        if m:
+            name = m.group(1) or m.group(2)
+            return words[:k] + ["python3", "-m"] + [name] * bool(name) + words[k + 1:]
+        if a in ("-s", "--script", "--gui-script"):
+            return words[:k] + ["python3"] + words[k + 1:]
+        if a == "-" or a[:1] != "-" and (a.lower().endswith((".py", ".pyw")) or re.fullmatch(r"\.{1,2}|.*/", a)):
+            return words[:k] + ["python3"] + words[k:]
+        if a == "--" or a[:1] == "-":
+            continue
+        if re.fullmatch(r"python[\d.]*", os.path.basename(a)):   # written out already
+            break
+        if k == words.index("run") + 1 or before[:1] != "-" or before == "--" or "=" in before or UV_PLAIN.fullmatch(before):   # the program: what follows is its own
+            break
+    return words
 
 
 def code_refusal(text):
@@ -761,17 +826,23 @@ def dot_git(word, cwd):
 
 def expansions(raw):
     """The line with the variables it sets plainly put in, as far as a text can follow them (p=.gi; ${p}t, ${p:-.gi}t,
-    ${p%x}t, a=(.gi), ${!r}, for p in a b). A value set at run time (p=$(...), read p) is not seen. Two lists come back:
-    the whole line, in at most 20 values of a name and 50 combinations; and, where that left a value out, each word that
-    holds a variable, on its own, in every combination of its values. Past 20000 of those the second is None: the line
-    cannot be read."""
-    sets = {}
-    for name, val in re.findall(r"(?<![\w$])([A-Za-z_]\w*)\+?=((?:'[^']*'|\"[^\"]*\"|[^\s;&|()<>'\"])*)", raw):
-        if "$" not in val and "`" not in val:
-            sets.setdefault(name, []).append(val.replace("'", "").replace('"', ""))
+    ${p%x}t, a=(.gi), ${!r}, for p in a b). A value set at run time (p=$(...), read p) is not seen; one that holds another
+    variable (p=$HOME/.gi) is put in as it is written and filled in again. Two lists come back: the whole line, in at
+    most 20 values of a name and 50 combinations; and, where that left a value out, each word that holds a variable, on
+    its own, in every combination of its values. Past 20000 of those the second is None: the line cannot be read."""
+    sets, held = {}, {}
+    for name, val in re.findall(r"(?<![\w$])([A-Za-z_]\w*)\+?=((?:'[^']*'|\"[^\"]*\"|[^ \t\n;&|()<>'\"])*)", raw):
+        if "`" not in val and "$(" not in val and not val.endswith("$") and not re.search(r"\$\{?" + name + r"\b", val):   # not p=$(...), nor PATH=$PATH:x, which names itself
+            # $a as ${a}, so that the text after it stays apart: p=$a; ${p}t is ${a}t
+            (held if "$" in val else sets).setdefault(name, []).append(re.sub(r"\$([A-Za-z_]\w*)", r"${\1}", val.replace("'", "").replace('"', "")))
+    for name, val in re.findall(r"\$\{([A-Za-z_]\w*):?=([^}]*)\}", raw):   # ${p:=x} and ${p=x} set p where it is not set
+        if "`" not in val and "$(" not in val:
+            (held if "$" in val else sets).setdefault(name, []).append(val.replace("'", "").replace('"', ""))
     for name, vals in re.findall(r"(?<![\w$])([A-Za-z_]\w*)\+?=\(([^)]*)\)", raw) + re.findall(r"\bfor\s+([A-Za-z_]\w*)\s+in\s+([^;\n]*)", raw):
         if "$" not in vals and "`" not in vals:
             sets.setdefault(name, []).extend(v.strip("'\"") for v in vals.split())
+    for name, vals in held.items():   # after the plain values, so that one that holds a variable never pushes a plain one out of the 20 that are read
+        sets.setdefault(name, []).extend(vals)
     sets = {name: list(dict.fromkeys(vals)) for name, vals in sets.items()}
     def result(v, o):   # what ${p%x}, ${p#x}, ${p/a/b} give; for any other form (${p:0}, ${a[0]}) the plain value
         if o.startswith("/"):
@@ -786,11 +857,14 @@ def expansions(raw):
                 return v[:i] if m.group(1)[0] == "%" else v[i:]
         return v
     def fill(text, most, each=None):   # the text in the combinations of the values of the names it holds, and whether some were left out
-        held = set(re.findall(r"\$\{?!?([A-Za-z_]\w*)", text))
-        held |= {v for n in held for v in sets.get(n, ())}   # ${!r} names the variable whose name r holds
+        named, more = set(), set(re.findall(r"\$\{?!?([A-Za-z_]\w*)", text))
+        while more - named:   # ${!r} names the variable whose name r holds; p=$a holds a
+            named |= more
+            more = {x for n in named for v in sets.get(n, ()) for x in [v] + re.findall(r"\$\{([A-Za-z_]\w*)", v)}
         out, cut = [text], False
-        for form, put in ((r"\$\{!%s\b", lambda v, m: "${" + v), (r"\$(?:%s\b|\{%s\b([^}]*)\})", lambda v, m: result(v, m.group(1) or ""))):
-            for name in [n for n in sets if n in held]:
+        forms = ((r"\$\{!%s\b", lambda v, m: "${" + v), (r"\$(?:%s\b|\{%s\b([^}]*)\})", lambda v, m: result(v, m.group(1) or "")))
+        for form, put in forms + forms[1:] * (3 if any("$" in v for n in named for v in sets.get(n, ())) else 0):   # again where a value held a variable
+            for name in [n for n in sets if n in named]:
                 new = list(dict.fromkeys(re.sub(form.replace("%s", name), lambda m: put(v, m), t) for t in out for v in sets[name][:each]))
                 cut, out = cut or len(new) > most or len(sets[name]) > len(sets[name][:each]), new[:most]
         return out, cut
@@ -864,12 +938,13 @@ def hashes(raw):
 HASHES = "it holds )# more than three times, or too many # inside an open ${...}, `...`, [[ ]] or (( )), where the check cannot tell a comment from a word: write a space before each # that opens a comment, and long text to a file first"
 
 
-def heredocs(raw, ran=True):
-    """The line without the body of each here-document: a body is text for the program that reads it, not words of the
-    line. What the shell runs inside a body ($(...), `...`) stays, each as a line of its own (with ran). A `<<` inside
-    a quote or after a `#` opens nothing, and a substitution on the line of a `<<` may go on over the next lines, which
-    the shell then runs: from there on the line is left as it stands."""
-    seen = [0, False]   # where the last here-document ended; whether a `<<` stood in a quote or a comment, or beside a substitution
+def heredocs(raw, ran=True, runs=lambda line: False):
+    """The line without the body of each here-document, and the bodies left out: a body is text for the program that
+    reads it, not words of the line. What the shell runs inside a body ($(...), `...`) stays, each as a line of its own
+    (with ran), and a body stays whole when runs(the line that opens it) says so (line_writes: a shell reads the body as
+    commands). A `<<` inside a quote or after a `#` opens nothing, and a substitution on the line of a `<<` may go on
+    over the next lines, which the shell then runs: from there on the line is left as it stands."""
+    seen, out = [0, False], []   # where the last here-document ended; whether a `<<` stood in a quote or a comment, or beside a substitution
 
     def cut(m):
         head = QUOTED.sub(lambda q: "\0" if q.group(1) is not None else "", raw[seen[0]:m.start()])
@@ -878,9 +953,14 @@ def heredocs(raw, ran=True):
             seen[1] = True
             return m.group(0)
         seen[0] = m.end()
-        runs = ["$(" + s + ")" for s in substitutions(m.group(4))] + re.findall(r"`[^`]*`", m.group(4)) if ran else []
-        return "<<" + m.group(2) + m.group(3) + "".join("\n: " + s for s in runs)
-    return re.sub(r"(?<!<)<<-?[ \t]*(['\"]?)(\w+)\1(?![^\s;&|<>()])([^\n]*)\n(.*?)\n[ \t]*\2[ \t]*(?=\n|$)", cut, raw, flags=re.S)
+        if runs(raw[raw.rfind("\n", 0, m.start()) + 1:m.start()] + m.group(3)):
+            return m.group(0)
+        if not m.group(1) and re.search(r"\$\{[^}]*=", m.group(4)):   # an unquoted body that sets a variable (${p:=x}) sets it for the rest of the line: read it whole
+            return m.group(0)
+        out.append(m.group(4))
+        ran_ = ["$(" + s + ")" for s in substitutions(m.group(4))] + re.findall(r"`[^`]*`", m.group(4)) if ran else []
+        return "<<" + m.group(2) + m.group(3) + "".join("\n: " + s for s in ran_)
+    return re.sub(r"(?<!<)<<-?[ \t]*(['\"]?)(\w+)\1(?![^\s;&|<>()])([^\n]*)\n(.*?)\n[ \t]*\2[ \t]*(?=\n|$)", cut, raw, flags=re.S), out
 
 
 def shell_refusal(cmd, cwd, depth=0, read=False):
@@ -892,10 +972,10 @@ def shell_refusal(cmd, cwd, depth=0, read=False):
     if ways != [raw]:
         return HASHES if ways is None else next((why for t in ways for why in [shell_refusal(t, cwd, depth, True)] if why), None)
     # a here-document that only cat or tee writes to a file is text, not code: its body is left out, but for what the shell runs in it ($(...), `...`)
-    bare = heredocs(raw, False)
+    bare = heredocs(raw, False)[0]
     try:
         if bare != raw and {os.path.basename(s[0]).lower() for s in segments(tokens(bare)) if s} <= {"cat", "tee", "echo", "printf"}:
-            raw = heredocs(raw)
+            raw = heredocs(raw)[0]
     except ValueError:
         pass
     # what stays open: this reads the text of a line and is not a wall; a run in profile open that is set on it can still reach git or .git by a program of its own (only OS-level separation stops that)
@@ -961,14 +1041,32 @@ def names_git(raw):   # asked once for a line, not once for each of its commands
     return bool(re.search(r"(?<![\w.-])git(?![\w-])", unquoted(raw), re.I))
 
 
+def wrapped(prog, rest, var=True):
+    """Where in rest, the words after the wrapper prog, the program it runs begins, when that is one the check reads (git,
+    gh, eval, a shell, an interpreter, another wrapper; with var, a word that holds a variable), else None: the first such
+    word after the wrapper's own options. After xargs and parallel only the program word decides."""
+    for k, a in enumerate(rest):
+        b = os.path.basename(a.lstrip("\\")).lower()
+        if b in ("git", "gh", "eval") or b in SHELLS or b in INTERP or re.fullmatch(r"python3(\.\d+)?", b) or b in WRAPPERS - {"time", "then", "do", "else", "if", "while", "until", "!"} or (var and "$" in a):
+            return k
+        if prog in ("xargs", "parallel") and not a.startswith("-") and not (k and (rest[k - 1] in ("-I", "-n", "-P", "-L", "-s", "-d", "-E", "-a", "-j", "-S", "-N", "-J", "-R", "-C", "--jobs") or rest[k - 1].startswith("--") and "=" not in rest[k - 1]
+                and rest[k - 1] not in ("--null", "--verbose", "--no-run-if-empty", "--interactive", "--open-tty", "--exit"))):   # --max-args 1: the 1 is its value
+            return None   # the program is the first word after the options; a later word is its argument (xargs grep -l git)
+    return None
+
+
+ASSIGN = re.compile(r"[A-Za-z_]\w*(?:\[[^]]*\])?\+?=.*", re.S)   # NAME=value, NAME+=value or NAME[0]=value: before a program the shell sets it and runs the program
+
+
 def words_refusal(words, cwd, raw, depth):
     env = GIT_ENV if names_git(raw) else GIT_ENV[:1]
-    while words and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", words[0]):   # NAME=value before the program
-        if words[0].upper().startswith(env):
+    while words and ASSIGN.fullmatch(words[0]):   # NAME=value before the program
+        if words[0].replace("+=", "=", 1).upper().startswith(env):
             return "it sets git configuration through the environment"
         words = words[1:]
     if not words:
         return None
+    words = uv_run(words)
     prog = os.path.basename(words[0].lstrip("\\")).lower()   # a volume that ignores letter case finds GIT as git
     rest = words[1:]
     if prog in SETS_ENV and any(re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", a) and a.upper().startswith(env) for a in rest):   # env NAME=value git, export NAME=value
@@ -1000,6 +1098,10 @@ def words_refusal(words, cwd, raw, depth):
         k = 0
         while k < len(rest):
             a = rest[k]
+            m = MODULE.fullmatch(a) if prog.startswith(("python", "pypy", "ipython")) else None
+            if m:
+                texts = [t for f in module_files(m.group(1) or "".join(rest[k + 1:k + 2]), rest[k + 1:]) for t in [read_script(f, cwd)] if t is not None]
+                return next((why for t in texts for why in [code_refusal(t)] if why), None) or written_here(raw)
             if code(a) and (shell or k + 1 < len(rest)):
                 return None
             if a in takes:   # an option with its value (bash -o errexit, python3 -W ignore)
@@ -1018,22 +1120,18 @@ def words_refusal(words, cwd, raw, depth):
             why = shell_refusal(" ".join(rest), cwd, depth + 1)
             if why:
                 return why
-        for k, a in enumerate(rest):   # the first word after the wrapper's own options that is a program the check reads
-            b = os.path.basename(a.lstrip("\\")).lower()
-            if b in ("git", "gh", "eval") or b in SHELLS or b in INTERP or b in WRAPPERS - {"time", "then", "do", "else", "if", "while", "until", "!"} or "$" in a:
-                j = k   # git may come after more wrappers: xargs env git, xargs timeout 5 git
-                while j < len(rest) and os.path.basename(rest[j].lstrip("\\")).lower() != "git" and (os.path.basename(rest[j]).lower() in WRAPPERS or re.fullmatch(r"-.*|[\d.]+[smhd]?|[A-Za-z_]\w*=.*", rest[j])):
-                    j += 1
-                g = prog in ("xargs", "parallel") and j < len(rest) and os.path.basename(rest[j].lstrip("\\")).lower() == "git"
-                if g and GIT_VERB_WORD.search(unquoted(raw)):   # xargs adds words from its input that the check cannot see
-                    return "xargs hands git words the check cannot see, and the line names a refused step of git"
-                if g and git_verb(rest[j + 1:] + ["commit"], cwd) == GIT_NEVER["commit"]:   # a word put in place of the verb becomes it
-                    return "xargs hands git its verb from the input, which the check cannot see"
-                return words_refusal(rest[k:], cwd, raw, depth + 1)
-            if prog in ("xargs", "parallel") and not a.startswith("-") and not (k and (rest[k - 1] in ("-I", "-n", "-P", "-L", "-s", "-d", "-E", "-a", "-j", "-S", "-N", "-J", "-R", "-C", "--jobs") or rest[k - 1].startswith("--") and "=" not in rest[k - 1]
-                    and rest[k - 1] not in ("--null", "--verbose", "--no-run-if-empty", "--interactive", "--open-tty", "--exit"))):   # --max-args 1: the 1 is its value
-                return None   # the program is the first word after the options; a later word is its argument (xargs grep -l git)
-        return None
+        k = wrapped(prog, rest)
+        if k is None:
+            return None
+        j = k   # git may come after more wrappers: xargs env git, xargs timeout 5 git
+        while j < len(rest) and os.path.basename(rest[j].lstrip("\\")).lower() != "git" and (os.path.basename(rest[j]).lower() in WRAPPERS or re.fullmatch(r"-.*|[\d.]+[smhd]?|[A-Za-z_]\w*=.*", rest[j])):
+            j += 1
+        g = prog in ("xargs", "parallel") and j < len(rest) and os.path.basename(rest[j].lstrip("\\")).lower() == "git"
+        if g and GIT_VERB_WORD.search(unquoted(raw)):   # xargs adds words from its input that the check cannot see
+            return "xargs hands git words the check cannot see, and the line names a refused step of git"
+        if g and git_verb(rest[j + 1:] + ["commit"], cwd) == GIT_NEVER["commit"]:   # a word put in place of the verb becomes it
+            return "xargs hands git its verb from the input, which the check cannot see"
+        return words_refusal(rest[k:], cwd, raw, depth + 1)
     if words[0].endswith((".sh", ".bash")) or words[0].startswith(("./", "/", "~/")):   # a script run by its path
         text = read_script(words[0], cwd)
         if text:
@@ -1086,16 +1184,309 @@ STANDING_ROOT = ("CLAUDE.md", "CLAUDE.local.md", ".claude/CLAUDE.md", ".claude/r
 def standing_refusal(d, root, labrel):
     """Why a call of an editing tool is refused because it changes a standing instruction, or None. For every profile and
     helper: the lessons, the briefs, cast.json, lab.json, the Writer's file, the project's block and the files above, and
-    this guard; in any letter case, through a link, and before the file exists (may_be). Not covered: a write through
-    the shell (sed -i, a redirection, a script), which needs confinement by the operating system;
-    pages/guide/what-matters.md and writing.md, which agents keep current; the app/guard.py this copy
-    is made from, and the rest of the Lab's code."""
+    this guard; in any letter case, through a link, and before the file exists (may_be). A write through the shell is
+    read by line_writes (program_refusal), for these files too. Not covered:
+    pages/guide/what-matters.md and writing.md, which agents keep current. The Lab's own code is program_refusal's."""
     if d.get("tool_name") not in WRITE:
         return None
     guarded = [os.path.join(root, labrel, p) for p in STANDING] + [os.path.join(root, p) for p in STANDING_ROOT] + [os.path.abspath(__file__)]
     for path, full in targets(d, root):
         if any(may_be(full, g) for g in guarded):
             return f"{path} is a standing instruction of the Lab"
+    return None
+
+
+# ------------------------------------------------------------------ the Lab's own code is not its agents' to change
+# programs that only read whatever path they are given, apart from the options named here, which run a program or write a
+# file. Not READ_PROGS: that is the list for a line that names .git, where a pattern of its own catches what cd, find and echo can write
+CODE_READ = {"cat", "head", "tail", "ls", "grep", "rg", "wc", "stat", "file", "less", "more", "du", "realpath", "readlink", "test", "[", "find", "sed", "diff"}
+CODE_READ_BAD = {"rg": ("--pre", "--pre-glob", "--hostname-bin"), "find": SEARCH_BAD["find"], "file": ("-C", "--compile"), "less": ("-o", "-O", "--log-file", "--LOG-FILE"),
+                 "sed": ("-i", "-f", "--in-place", "--file")}
+# a way for code to write a file it names: an open for writing, a delete, a rename, a copy, a program it runs (other code only reads);
+# not a shell's 2>&1, 2>&- or >/dev/null, each up to the end of its word (>&1x and >/dev/null/x name a file)
+WRITES = re.compile(r"""write|append|unlink|remove|rename|replace|rmtree|rmdir|\brm|truncate|link|touch|chmod|shutil|copy|move|system|subprocess|popen|spawn|exec|>(?!(?:&[ \t]*(?:\d+-?|-)|>?[ \t]*/dev/null)(?:[ \t\n;&|)]|\Z))|['"][rbtU]*[wax+][<>rbtU+]*['"]""", re.I)
+GIT_READS = GIT_READ | {"blame", "ls-files", "ls-tree", "shortlog", "rev-parse", "cat-file"}   # the verbs of git that only read; git_verb has its say on the rest of the line too
+
+
+def reads_only(prog, args, cwd):
+    """Whether a program on a shell line only reads the paths it is given."""
+    if prog == "git":
+        i = 0
+        while i < len(args) and args[i].startswith("-"):   # git's own options before the verb, as git_verb reads them
+            i += 2 if args[i] in ("-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--super-prefix", "--exec-path") else 1
+        return i < len(args) and args[i] in GIT_READS and git_verb(args, cwd or "/") is None and not any(a.startswith(("--ou", "--ext")) for a in args)
+    if prog not in CODE_READ:
+        return False
+    for a in args:   # a long option may be cut short (sed --in); a short one may stand in a group (sed -ni) or carry its value (less -ofile)
+        key, short = a.split("=")[0], re.match(r"-([A-Za-z]+)", a) if a[:2] != "--" else None
+        if any(key == b or (b[:2] == key[:2] == "--" and len(key) > 2 and b.startswith(key)) or (short and len(b) == 2 and b[1] in short.group(1)) for b in CODE_READ_BAD.get(prog, ())):
+            return False
+    # sed: a w or W command writes a file and e runs one; a word that is no file here may be its script
+    return prog != "sed" or (cwd is not None and not any(re.search(r"[wWe]", re.sub(r"s(.)(?:\\.|(?!\1).)*\1(?:\\.|(?!\1).)*\1|/(?:\\.|[^/])*/", "", a)) and not os.path.lexists(os.path.join(cwd, os.path.expanduser(a))) for a in args))
+
+
+def program_refusal(d, root, labrel, app, notes):
+    """Why a call is refused because it writes the Lab's own code, its check or a standing instruction, or None. For every
+    profile and helper: the app's folder (`app`, from the hook line), unless lab.json says "lab_is_project" and the app
+    is this project; <Lab>/lab, <Lab>/tools/ and <Lab>/state/lab_home, which choose which copy of the app runs; the
+    folder of the copy of this guard that runs and the folder of the notes of the runs. The editing tools are read as
+    in standing_refusal, which keeps them off the standing instructions; a shell line is read by line_writes, for
+    those and for the standing instructions alike (lab_is_project lifts neither these nor the check's folders)."""
+    name, inp = d.get("tool_name"), d.get("tool_input")
+    inp = inp if isinstance(inp, dict) else {}
+    code = [os.path.join(root, labrel, p) for p in ("lab", "tools", os.path.join("state", "lab_home"))]
+    if app and not (same(app, root) and json.load(open(os.path.join(root, labrel, "lab.json"), encoding="utf-8")).get("lab_is_project") is True):
+        code.append(app)
+    mine = os.path.abspath(__file__)   # the copy guard_install made lives in a folder of its own; app/guard.py itself is the app's code
+    own = [mine if os.path.basename(mine) == "guard.py" else os.path.dirname(mine)] + ([os.path.dirname(os.path.abspath(notes))] if notes else [])
+    if name in WRITE:
+        for path, full in targets(d, root):
+            if any(may_be(full, g) for g in code + own):
+                return f"{path} is the Lab's own code or its check, or names which copy of it runs"
+    if name == "Bash":
+        standing = [os.path.join(labrel, p) for p in STANDING] + list(STANDING_ROOT)
+        names = [os.path.join(labrel, "lab"), os.path.join(labrel, "tools"), os.path.join(labrel, "state", "lab_home")] + standing \
+            + [x for g in own + [mine] + ([app] if app in code else []) for x in (g, os.path.realpath(g))]
+        guarded = code + own + [os.path.join(root, p) for p in standing] + [mine]
+        PYPATH[:] = []
+        reads = lambda: line_writes(str(inp.get("command") or ""), str(d.get("cwd") or root), guarded, names, os.path.join(root, labrel, "tools"), root)  # noqa: E731
+        return reads() or (PYPATH or None) and reads()   # once more where the line sets PYTHONPATH: a function may run before the words that set it are read
+    return None
+
+
+def line_writes(raw, cwd, guarded, names, tools, root, depth=0, filled=False, parts=(), read=False):
+    """Why a shell line may write one of the guarded paths, or None. Only by its words: a redirection to a path that names
+    one, or such a path given to a program that may write (sed -i, tee, cp, an interpreter's code, git apply among them;
+    a program's name is read in any letter case, as words_refusal reads it). A word names one by its text, or as a path:
+    `~` expanded, a relative one read from the working directory of the call or of a `cd` before it on the line, links
+    followed; also the value after `=`, the tail of a short option (-tDIR), a variable the line sets plainly
+    (expansions, as the .git rule reads it), and a wildcard by what it matches now and by what it could match. A `cd` to
+    a plain path is followed whether the folder is there or not (one that is not there is read from the old folder too,
+    since a failed cd leaves the line there); after a `cd` that cannot be read (a variable, a substitution, `cd -`) a
+    relative word is read from the project and from each folder of it above a guarded path, and so is a folder above a
+    guarded path given to mv, rm, rmdir or ln. The words of echo and printf, and a here-document (heredocs), are text
+    unless the line pipes them into a program that takes names from its input; the sources of cp are read, not written.
+    A script that a shell or an interpreter runs, or one run by its path, is read when it exists (python3 -m NAME
+    as the files module_files names), and code given to an interpreter (-c, -e, a pipe, a here-document) is refused when it names a guarded path, also as a relative literal,
+    and holds a way to write (an open for writing, a delete, a rename, a copy, a program it runs). Running one of the
+    Lab's tools writes nothing here: the script is not a path it may write, also after NAME=value words, a wrapper
+    (`env`, `timeout`, `uv run`; the program after it is found by wrapped) and the interpreter's flags, and what such a
+    tool is handed in a sentence (a brief, a note, a question) or as commit.py's --include is not read as a path. A
+    program that builds a path at run time gets past this."""
+    if depth > 6:
+        return "it nests commands too deeply to be read"
+    ways = [raw] if filled or read else hashes(raw)
+    if ways != [raw]:
+        return HASHES if ways is None else next((why for t in ways for why in [line_writes(t, cwd, guarded, names, tools, root, depth, read=True)] if why), None)
+    if not filled:   # the line as it stands, then with the variables it sets plainly put in (one set through another by reading again)
+        first, words = expansions(raw)
+        if words is None:
+            return "the line sets variables to more values than the check can follow (20000 fillings of its words)"
+        texts = [raw] + first
+        for t in texts[:50]:   # ponytail: at most 100 readings of one line; where a value was left out, the words that hold a variable are read on their own (parts)
+            texts += [e for e in expansions(t)[0] if e not in texts][:max(0, 100 - len(texts))]
+        return next((why for k, t in enumerate(texts) for why in [line_writes(t, cwd, guarded, names, tools, root, depth, True, () if k else words)] if why), None)
+    fold = lambda p: unicodedata.normalize("NFC", p).casefold()  # noqa: E731
+    named = re.compile("|".join(r"(?<![\w.-])" + re.escape(fold(n)) + r"(?![\w.-])" for n in names))
+    real = [(fold(x), fold(x).split(os.sep)) for g in guarded for x in (os.path.normpath(g), os.path.realpath(g))]
+    reals, within = {g for g, _ in real}, tuple(g + os.sep for g, _ in real)
+    ids = {(st.st_dev, st.st_ino) for g in guarded if os.path.exists(g) for st in [os.stat(g)]}
+    top = os.path.realpath(root)
+    bases = {top}   # where a cd the check cannot read may have gone, as far as a relative word could then name a guarded path
+    for g in guarded:
+        up = os.path.dirname(os.path.realpath(g))
+        while up.startswith(top + os.sep):
+            bases.add(up); up = os.path.dirname(up)
+        up = os.path.dirname(os.path.realpath(g))   # its own folder also outside the project (~/.ssh, before config is made), unless that is guarded as a whole
+        bases |= set() if any(fold(up) == x or fold(up).startswith(x + os.sep) for x, _ in real) else {up}
+
+    def hit(full):   # may_be(full, g) for every guarded g at once: one realpath and one stat for each folder above, where a long line has thousands of words
+        rp = os.path.realpath(full)
+        f = fold(rp)
+        if any(f == g or f.startswith(g + os.sep) for g, _ in real):
+            return True
+        while True:   # the path or a folder above it that the file system calls the same as a guarded one (a volume that ignores letter case)
+            try:
+                st = os.stat(rp)
+                if (st.st_dev, st.st_ino) in ids:
+                    return True
+            except OSError:
+                pass
+            if os.path.dirname(rp) == rp:
+                return False
+            rp = os.path.dirname(rp)
+
+    # a folder of bases that is guarded as a whole (.claude) for the files named in it: any new name is in it, so after a cd the check cannot follow only those files count
+    closed = {b: deep for b in bases if fold(b) in reals for deep in [[x for x in real if x[0].startswith(fold(b) + os.sep)]]}
+
+    def could(pattern, among=real):   # a pattern that could match a guarded path or a file inside one; ** may stand for any number of folders
+        pat = fold(pattern)
+        cut, parts = pat[:pat.rfind(os.sep, 0, min(pat.find(c) for c in "*?[" if c in pat)) + 1], pat.split(os.sep)   # the folder before the first wildcard
+        return any((g + os.sep).startswith(cut) and len(parts) >= len(gp) and ("**" in parts[:len(gp)] or all(fnmatch.fnmatchcase(y, x) for x, y in zip(parts, gp)))
+                   for g, gp in among)
+
+    def uses(w, at, here, path=False):
+        """Does this word name a guarded path? A bare word is read as a path only where a file of that name exists, so
+        that `git status` is not a file named status."""
+        if named.search(fold(w)):
+            return True
+        tails = [w[i:] for i in range(2, len(w)) if w[1:i].isalpha()] if w[:1] == "-" and w[1:2] != "-" else []
+        for p in {w, w.split("=", 1)[-1], *tails}:
+            if not p or "\0" in p:
+                continue
+            # after a cd the check cannot follow, a relative path is read from each folder where it could name a guarded one
+            for at_ in ([at] + ([was] if was else []) if at is not None else ["/"] if p.startswith(("/", "~")) else bases):
+                full = os.path.normpath(os.path.join(at_, os.path.expanduser(p)))
+                if at is None and at_ in closed and fold(full).startswith(fold(at_) + os.sep):
+                    to = os.path.realpath(full) if begins(p, at_) else full   # a link in it may lead out
+                    if any((fold(x) + os.sep).startswith(g + os.sep) for x in (full, to) for g, _ in closed[at_]) or set("*?[") & set(full) and could(full, closed[at_]) or not fold(to).startswith(fold(at_) + os.sep) and hit(to):
+                        return True
+                    continue
+                if set("*?[") & set(full):   # what it matches now, and what it could match once a file of that name is made
+                    cut = full[:full.rfind(os.sep, 0, min(full.find(c) for c in "*?[" if c in full)) + 1]
+                    if could(full) or could(os.path.realpath(cut) + os.sep + full[len(cut):]) or any(hit(m) for m in globbing.glob(full)):
+                        return True
+                    continue
+                f = fold(full)   # by its name, also before it is made (cd ~/.ssh && tee config, mkdir -p .venv/bin && tee .venv/bin/x); a bare word inside a guarded folder only when it is there
+                if f in reals or (os.sep in p or p.startswith("~")) and f.startswith(within):
+                    return True
+                if not (path or here or begins(p, at_)):   # nothing of it is there, so it is no file of a folder that is: one look for each word of a long line
+                    continue
+                if (path or os.sep in p or p.startswith("~") or os.path.lexists(full)) and hit(full):
+                    return True
+        return False
+
+    def code_names(text, at, here, shell=False):   # code an interpreter runs: a guarded path in its text, or a literal that is one from here, in code that may write
+        return (shell or WRITES.search(text)) and (named.search(fold(text)) or any(uses(lit, at, here) for lit in re.findall(r"""['"]([^'"\s]+)['"]""", text)))
+
+    # the body of a here-document for a program that is no shell is text, not commands (an interpreter's is read whole below)
+    kept, body = heredocs(raw, runs=lambda ln: any(os.path.basename(w).lower() in SHELLS for w in re.split(r"[\s;&|()]+", ln)))
+    kept = re.sub(r"(\bPYTHONPATH\+?=[^\s;&|()<>`]*)(?:\$\(pwd\)|`pwd`)", r"\1$PWD", kept)   # the usual way to write the folder the line stands in
+    try:
+        toks = tokens(kept)
+    except ValueError:
+        return "the line names the Lab's own code or a standing instruction and cannot be read" if named.search(fold(raw)) else None
+    interp = lambda w: os.path.basename(w.lstrip("\\")).lower() in INTERP | SHELLS or bool(re.fullmatch(r"python3(\.\d+)?", os.path.basename(w).lower()))  # noqa: E731
+    # text (echo's words, a here-document) is read as names only where a pipe hands it to a program that takes names from its input
+    feeds = any(t in ("|", "|&") and k + 1 < len(toks) and (interp(toks[k + 1]) or os.path.basename(toks[k + 1]).lower() in WRAPPERS) for k, t in enumerate(toks)) or any(os.path.basename(t).lower() in ("xargs", "parallel", "read") for t in toks)
+    if feeds and body and code_names("\n".join(body), cwd, hit(cwd), True):
+        return "a here-document piped to a program that takes names from it names the Lab's own code, its check, or a standing instruction"
+    vals, at, was, stack, fed, cur, skip = {}, cwd, None, [], set(), [], False
+    sub = lambda w: re.sub(r"\$\{?([A-Za-z_]\w*)\}?", lambda m: vals.get(m.group(1), m.group(0)), w) if vals and "$" in w else w  # noqa: E731  $NAME of an assignment earlier on the line, as the shell has it there
+    here = hit(at)   # the call stands in a guarded folder: a new file there has no part that exists yet
+    for w in parts:   # a word that holds a variable, filled in on its own: read from here and, since a cd may stand before it, from the project
+        try:
+            ws = tokens(w)
+        except ValueError:
+            ws = [w]
+        if any(uses(x, a, a is not None and here) for x in ws for a in (at, None)):
+            return "a word of the line, with the variables the line sets put in, names the Lab's own code, its check, a standing instruction, or the files that name which copy of it runs"
+    toks.append(";")
+    for i, t in enumerate(toks):
+        if skip:
+            skip = False; continue
+        if not (t in SPLIT or (t and set(t) <= set(";&|()"))):   # as segments(): an operator ends a command, a redirection is read with its target
+            if REDIR.match(t) or (t and set(t) <= set("<>&")):
+                if ">" in t and i + 1 < len(toks) and uses(sub(toks[i + 1]), at, here, True):
+                    return "the line writes the Lab's own code, its check, a standing instruction, or the files that name which copy of it runs"
+                skip = True
+            else:
+                cur.append(t)
+            continue
+        s, cur = cur, []
+        pre, led = [], False   # led: a wrapper leads to mv, rm, rmdir or ln among its words (find -exec rm stays find's, as without the wrapper)
+        while s and ASSIGN.fullmatch(s[0]):   # NAME=value before the program, or alone: read as words, and a later $NAME is its value
+            name, val = s[0].split("=", 1)
+            pre.append(sub(s[0])); vals[name.rstrip("+")] = (vals.get(name[:-1], "") if name[-1:] == "+" else "") + sub(val); s = s[1:]
+        s = [sub(w) for w in s]
+        python_path(pre + s)
+        if s and s[0] in ("export", "declare", "typeset", "readonly", "local"):   # NAME=value through a builtin
+            vals.update(w.split("=", 1) for w in s[1:] if ASSIGN.fullmatch(w))
+        while s and os.path.basename(s[0].lstrip("\\")).lower() in WRAPPERS | {"eval"}:   # a wrapper and its words, then the line of the program it runs
+            s = uv_run(s)
+            k = wrapped(os.path.basename(s[0].lstrip("\\")).lower(), s[1:], False)   # not a word that holds a variable: it stays a word to read
+            if k is not None:
+                pre += s[1:k + 1]; s = s[k + 1:]
+                continue
+            # a program the check does not read as code (mv, cat): the first word that is not the wrapper's option, a number or NAME=value
+            k = next((j for j, a in enumerate(s[1:]) if not re.fullmatch(r"-.*|[\d.]+[smhd]?|[A-Za-z_]\w*=.*", a, re.S)), None)
+            if k is None or re.search(r"\s", s[1 + k]):   # a line in one word (env -S '...', eval '...') stays words to read
+                why = k is not None and line_writes(s[1 + k], at, guarded, names, tools, root, depth + 1)   # and is read as a line too
+                if why:
+                    return why
+                break
+            led = led or any(os.path.basename(a).lower() in ("mv", "rm", "rmdir", "ln") for a in s[1:])
+            pre += s[1:k + 2]; s = s[k + 1:]   # the program's own word stays a word to read: the first plain word of `script FILE` or `strace -o FILE` is a file it writes
+        if s:
+            prog = os.path.basename(s[0].lstrip("\\")).lower()   # as words_refusal: a volume that ignores letter case finds SED as sed
+            args, script, code, cw, module = s[1:] if prog not in ("for", "select") else [], None, None, None, None   # for NAME in WORDS: the words are read where $NAME stands (expansions)
+            if interp(s[0]):   # the script it runs is not a path it may write: the first word after its options that is not code
+                flag = r"-[A-Za-z]*c.*" if prog in SHELLS or prog.startswith("python") else r"-[A-Za-z]*[eEp].*|--eval.*|--print.*"
+                k, mod = 0, prog.startswith(("python", "pypy", "ipython")) and MODULE.fullmatch
+                while k < len(args) and args[k].startswith("-") and not re.fullmatch(flag, args[k], re.S) and not (mod and mod(args[k])):
+                    k += 2 if args[k] in ("-W", "-X", "-o", "-O") else 1
+                m = mod and k < len(args) and mod(args[k])
+                if m:   # python -m NAME: a script found by the module's name
+                    script = k if m.group(1) or k + 1 == len(args) else k + 1
+                    module = m.group(1) or args[script]
+                elif k < len(args) and re.fullmatch(flag, args[k], re.S):   # code (-c, -e), also glued to its option (-c"..."); a shell's is read as a line
+                    m = re.fullmatch(r"-[A-Za-z]*?c(.*)", args[k], re.S)
+                    code = m and (m.group(1) or (args[k + 1] if k + 1 < len(args) else ""))
+                    cw = k if not re.fullmatch(r"-[A-Za-z]+|--eval|--print", args[k]) else k + 1   # the word that holds the code, read below as code
+                elif k < len(args) and args[k] != "-":
+                    script = k
+                else:
+                    fed.add(prog in SHELLS)   # the code comes from a pipe or a here-document
+            direct = not interp(s[0]) and (s[0].endswith((".sh", ".bash")) or s[0].startswith(("./", "/", "~/")))   # a script run by its path, as words_refusal reads it
+            run = args[script] if script is not None else s[0] if direct else ""
+            # one of the Lab's tools: what it is handed in a sentence is a brief, a note or a question, not a path
+            tool = at is not None and bool(re.fullmatch(r"[\w-]+\.py", os.path.basename(run))) and fold(os.path.realpath(os.path.dirname(os.path.normpath(os.path.join(at, run))))) == fold(os.path.realpath(tools))
+            said = lambda k, w: tool and (re.search(r"\s", w) or (os.path.basename(run) == "commit.py" and (w.startswith("--include=") or (k and args[k - 1] == "--include"))))  # noqa: E731
+            first = next((j for j, a in enumerate(args) if a[:1] != "-"), len(args))
+            if prog == "cp" and not any(re.match(r"-[A-Za-z]*[ls]|--l|--sy", a) for a in args) and not any(a[:1] == "-" and a != "-" for a in args[first + 1:]):   # its sources are read, unless it makes links to them (-l, -s): the target is the last word, or the folder of -t; GNU cp also takes options after them (cp a b -S .bak), and then every word is read
+                t_ = any(re.fullmatch(r"-[A-Za-z]*t.*", a) or a.startswith("--target-directory") for a in args)
+                args = [w for k, w in enumerate(args) if w[:1] == "-" or (k and re.fullmatch(r"-[A-Za-z]*t|--target-directory", args[k - 1])) or (not t_ and k == max((j for j, a in enumerate(args) if a[:1] != "-"), default=-1))]
+            text_ = prog in ("echo", "printf") and not (feeds or "$(" in raw or "`" in raw)   # words to print, not names, unless a program or a substitution takes them as names
+            given = pre + ([] if text_ or reads_only(prog, args, at) else [w for k, w in enumerate(args) if k not in (script, cw) and not said(k, w)])
+            above = lambda w: any(g.startswith(fold(os.path.realpath(os.path.join(b, os.path.expanduser(w)))).rstrip(os.sep) + os.sep) for g, _ in real for b in ([at] if at else bases))  # noqa: E731
+            if any(uses(w, at, here) for w in given) or ((prog in ("mv", "rm", "rmdir", "ln") or (led and prog != "find" and not text_ and not reads_only(prog, args, at))) and any(above(w) for w in pre + args)) or (interp(s[0]) and prog not in SHELLS and any(code_names(w, at, here) for k, w in enumerate(args) if k != script and not said(k, w))):
+                return f"{prog} is given a path of the Lab's own code, its check, a standing instruction, or the files that name which copy of it runs"
+            if code and prog in SHELLS:
+                why = line_writes(code, at, guarded, names, tools, root, depth + 1)
+                if why:
+                    return why
+            if run and not tool:   # a script that is there now is read
+                files, froms = module_files(module, args[script:]) if module else [run], [at] if at is not None else sorted(bases) if module else ["/"]
+                if prog.startswith(("python", "pypy", "ipython")):   # the folders of PYTHONPATH, which Python searches too, and what it runs from them at every start
+                    if module and (None in PYPATH or any(p and os.path.isfile(os.path.join(b, os.path.expanduser(p))) for v in PYPATH for p in v or () for b in froms)):
+                        return "python -m may take its module from a part of PYTHONPATH (or from PYTHONHOME, PYTHONUSERBASE) that the check cannot read: write its folders out"
+                    files = files + [os.path.join(p, f) for v in PYPATH for p in v or () for f in (files if module else []) + ["sitecustomize.py", "usercustomize.py"]]
+                if module and module.split(".")[0] in RUNNERS:
+                    fed.add(False)   # its words and its input may be code
+                texts = [(f, x) for b in froms for f in files for x in [read_script(f, b)] if x is not None]
+                if (module or not any(f == run for f, _ in texts)) and code_names(raw, cwd, hit(cwd)):   # written on this line, then run
+                    return f"the script {run} writes the Lab's own code, its check, a standing instruction, or the files that name which copy of it runs"
+                for _, text in texts:
+                    why = module and code_refusal(text)   # the git rule reads a module from the folder of the call only
+                    if why:
+                        return f"{run} is a module, and {why}"
+                    sh = prog in SHELLS or (direct and (not text.startswith("#!") or "sh" in text.split("\n", 1)[0]))
+                    if line_writes(text, at, guarded, names, tools, root, depth + 1) if sh else code_names(text, at, here):
+                        return f"the script {run} writes the Lab's own code, its check, a standing instruction, or the files that name which copy of it runs"
+            if prog in ("cd", "pushd", "popd"):   # later relative paths are read from where it goes
+                to = next((a for a in args if a == "-" or a[:1] != "-"), "~") if prog != "popd" else "-"
+                to = None if at is None or to == "-" or set(to) & (GLOB | set("$`")) else os.path.normpath(os.path.join(at, os.path.expanduser(to)))
+                # a folder not there yet is followed too (mkdir d && cd d); since a cd that fails leaves the line where it was, the old folder is read as well
+                was = None if to is None or os.path.isdir(to) else at
+                at = to and (os.path.realpath(to) if os.path.isdir(to) else to)
+                here = at is not None and (hit(at) or bool(was and hit(was)))
+        for ch in t:   # a subshell's cd ends with it
+            if ch == "(":
+                stack.append((at, was, here))
+            elif ch == ")" and stack:
+                at, was, here = stack.pop()
+    if fed and code_names(raw, cwd, hit(cwd), True in fed):
+        return "the code an interpreter reads from a pipe or a here-document names the Lab's own code, its check, or a standing instruction"
     return None
 
 
@@ -1115,6 +1506,8 @@ def allow(reason):
 def main():
     root, labrel, notes = sys.argv[1:4]
     profile = sys.argv[4] if len(sys.argv) > 4 else "archmage"
+    here = os.path.abspath(__file__)   # the app's folder: from the hook line, or above app/ when this is app/guard.py itself; a copy without it knows none
+    app = sys.argv[5] if len(sys.argv) > 5 else os.path.dirname(os.path.dirname(here)) if here.endswith(os.path.join(os.sep, "app", "guard.py")) else None
     try:
         d = json.load(sys.stdin)
     except Exception:  # noqa: BLE001
@@ -1150,6 +1543,17 @@ def main():
              **(dict(agent=str(d.get("agent_type") or "helper")) if d.get("agent_id") else {}))
         print(f"Refused by the Lab: {swhy}. The owner changes it on the character's page /cast/<id> or by hand. Do not try another way; "
               "say in your report what ought to change and why.", file=sys.stderr)
+        return 2
+    try:   # then, for every profile and every helper: the Lab's own code is not its agents' to change
+        pwhy = program_refusal(d, root, labrel, app, notes)
+    except Exception as e:  # noqa: BLE001
+        pwhy = f"the Lab's check of its own code failed ({e!r})"
+    if pwhy:
+        inp = d.get("tool_input") if isinstance(d.get("tool_input"), dict) else {}
+        note(notes, blocked=str(d.get("tool_name")), what=str(inp.get("command") or inp.get("file_path") or inp.get("notebook_path") or "")[:300], why=pwhy[:300],
+             **(dict(agent=str(d.get("agent_type") or "helper")) if d.get("agent_id") else {}))
+        print(f"Refused by the Lab: {pwhy}. The Lab's own code, {labrel}/lab, {labrel}/tools/, {labrel}/state/lab_home, the Lab's check and the standing instructions are changed by the owner only "
+              f"(where the project is the Lab itself, lab.json says \"lab_is_project\": true). Do not try another way; say in your report what ought to change and why.", file=sys.stderr)
         return 2
     if profile == "open":   # a run that may do anything else: a reviewer started by a rule, the Archmage with "May do the work himself" on
         return 0

@@ -38,7 +38,7 @@ POLL_S = 90
 CLAUDE_MODEL = "claude-opus-5-6"   # the Claude model of the Herald and of the second model when none is named
 SCHEMES = {"current": "Current neutral", "slate": "Night slate", "oak": "Lamp and oak", "desk": "Lit desk"}   # app/assets/app.css holds their colors
 KEYS = ("project", "port", "machines", "private_words", "watch", "commit_large_file_mb", "builder_evening", "report_dir", "colors", "chatelaine_morning", "chatelaine_evening",
-        "screen_width", "second_model", "run_limit", "private", "private_images")   # every key of lab.json that check_config reads
+        "screen_width", "second_model", "run_limit", "private", "private_images", "lab_is_project")   # every key of lab.json the Lab knows: check_config reads them, and the guard reads lab_is_project (app/guard.py)
 IMAGES = "This project may hold private images (private_images in lab.json, or a lab.json that cannot be trusted): the Lab calls no model for it until OS-level separation exists."
 
 

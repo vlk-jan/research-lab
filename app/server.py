@@ -2168,7 +2168,7 @@ def arch_guard(sid, profile="archmage"):
     # hook says onFailure "block" (checked with Claude Code 2.1.332); the "|| exit 2" holds the same if that field is ever dropped
     if not os.path.isfile(GUARD_HOOK["path"]):   # the owner removed it while the server ran
         guard_install()
-    hook = dict(type="command", command=" ".join(shlex.quote(x) for x in (stable_python(), GUARD_HOOK["path"], ROOT, LABREL, notes, profile)) + " || exit 2", timeout=30)
+    hook = dict(type="command", command=" ".join(shlex.quote(x) for x in (stable_python(), GUARD_HOOK["path"], ROOT, LABREL, notes, profile, APP)) + " || exit 2", timeout=30)
     return ["--settings", json.dumps(dict(hooks=dict(PreToolUse=[dict(matcher="*", hooks=[dict(hook, onFailure="block")])], SessionStart=[dict(hooks=[hook])]))), "--strict-mcp-config"], notes   # a guarded run loads no MCP server
 
 

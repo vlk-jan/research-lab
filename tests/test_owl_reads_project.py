@@ -76,7 +76,7 @@ def family(cid, value):
 def guard(tool, inp, root, profile="reader"):
     """The guard's exit code for one call of the session, as Claude Code runs it."""
     d = dict(hook_event_name="PreToolUse", tool_name=tool, tool_input=inp, cwd=root)
-    return subprocess.run([sys.executable, GUARD, root, "lab", os.path.join(TMP, "notes.jsonl"), profile], input=json.dumps(d), capture_output=True, text=True).returncode
+    return subprocess.run([sys.executable, GUARD, root, "lab", os.path.join(TMP, "notes", "notes.jsonl"), profile], input=json.dumps(d), capture_output=True, text=True).returncode
 
 
 class Stand(unittest.TestCase):
@@ -148,7 +148,7 @@ class Stand(unittest.TestCase):
             server.adv_run(server.WRITER, t["id"], "Hello.", "you")
         cmd, notes = follow.call_args[0][0], follow.call_args[0][4]
         self.assertIn("--safe-mode", cmd); self.assertIn("--strict-mcp-config", cmd)
-        self.assertIn(" reader || exit 2", cmd[cmd.index("--settings") + 1])
+        self.assertIn(f" reader {server.APP} || exit 2", cmd[cmd.index("--settings") + 1])
         self.assertTrue(notes)   # claude_follow stops a run that did not load the guard
 
     def test_consultations_have_a_limit(self):
@@ -229,7 +229,7 @@ class Reader(unittest.TestCase):
         for c in ("grep -r x sub", "rg x sub", "find sub"):   # a link met while walking is not followed
             self.assertEqual(guard("Bash", dict(command=c), r, "librarian"), 0, c)
         d = dict(hook_event_name="PreToolUse", tool_name="Read", tool_input=dict(file_path="/etc/hosts"), cwd=r, agent_id="a1", agent_type="searcher")   # a Searcher of the Librarian
-        self.assertEqual(subprocess.run([sys.executable, GUARD, r, "lab", os.path.join(TMP, "notes.jsonl"), "librarian"], input=json.dumps(d), capture_output=True, text=True).returncode, 2)
+        self.assertEqual(subprocess.run([sys.executable, GUARD, r, "lab", os.path.join(TMP, "notes", "notes.jsonl"), "librarian"], input=json.dumps(d), capture_output=True, text=True).returncode, 2)
 
     def test_steward_reads_inside(self):
         r = self.root

@@ -10,7 +10,6 @@ import os
 import subprocess
 import sys
 import tempfile
-import time
 import unittest
 
 APP = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -43,9 +42,15 @@ os.symlink(os.path.join(ROOT, ".git"), os.path.join(HOME, "lnk"))
 def run_guard(tool, inp, profile="open"):
     payload = {"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": inp, "cwd": ROOT}
     env = {k: v for k, v in os.environ.items() if k != "XDG_CONFIG_HOME"}
-    proc = subprocess.run([sys.executable, GUARD, ROOT, "lab", os.path.join(TMP.name, "notes.jsonl"), profile],
+    proc = subprocess.run([sys.executable, GUARD, ROOT, "lab", os.path.join(TMP.name, "notes", "notes.jsonl"), profile],
                           input=json.dumps(payload), text=True, capture_output=True, env=dict(env, HOME=HOME))
     return proc.returncode, proc.stderr
+
+
+def guard_seconds():
+    """The processor time of the guard's runs that have ended: what a speed test measures, since the wall clock also counts whatever else the machine is doing."""
+    t = os.times()
+    return t.children_user + t.children_system
 
 
 class GuardPaths(unittest.TestCase):
@@ -258,9 +263,9 @@ class GuardPaths(unittest.TestCase):
 
     def test_a_long_here_document_is_read_in_a_moment(self):   # each of its lines is a command to the check: nothing may be done once for each over the whole text
         body = "\n".join(f"x{i} = open('data/run{i}/out.json').read() + 'a/b/c'; y = x{i} / 2  # see src/mod{i}.py" for i in range(2000))
-        t = time.time()
+        t = guard_seconds()
         self.assertEqual(run_guard("Bash", {"command": "python3 - <<'EOT'\n" + body + "\nEOT"})[0], 0)
-        self.assertLess(time.time() - t, 10)
+        self.assertLess(guard_seconds() - t, 10)
 
 
 if __name__ == "__main__":

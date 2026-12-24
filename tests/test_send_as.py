@@ -74,7 +74,7 @@ class SendAs(unittest.TestCase):
         self.assertEqual(code, 0)
         cmd = server.rule_cmd(got[0], cast.registry()["steward"])
         hook = json.loads(cmd[cmd.index("--settings") + 1])["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
-        self.assertTrue(hook.endswith(" steward || exit 2"), hook)
+        self.assertTrue(hook.endswith(f" steward {server.APP} || exit 2"), hook)
 
     def test_continue_keeps_who(self):
         old = dict(kind="job", name="a job", request=BRIEF, status="done", started=1, session="0b1c2d3e-0000-4000-8000-000000000001")   # an old job has no "who"

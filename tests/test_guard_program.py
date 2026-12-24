@@ -1,0 +1,373 @@
+"""Tests of app/guard.py: no agent's editing tools, and no plain shell line that names it, may write the Lab's own code
+(the app's folder, given to the guard by its hook line) or the files of the project that choose which copy of it runs.
+
+    python3 -m unittest discover -s tests -p 'test_guard_program.py'
+
+guard.py imports no Lab module, so these tests run it directly as a subprocess, as tests/test_guard.py does. The hooks
+run a copy of guard.py made outside the project, with the app's folder as the fifth argument; so do these tests.
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+APP = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+TMP = tempfile.TemporaryDirectory(prefix="lab-test-guard-program-")
+os.environ.setdefault("XDG_STATE_HOME", os.path.join(TMP.name, "state"))   # the guard's folder of the owner: never the real home (kept when a module before this one set it)
+PROG = os.path.join(TMP.name, "research-lab")   # the app's folder, outside the project
+ROOT = os.path.join(TMP.name, "proj")
+OTHER = os.path.join(TMP.name, "other")   # a project whose lab.json says it is the Lab, though it is not
+GUARD = os.path.join(TMP.name, "run", "guard_run.py")   # as guard_install copies it
+NOTES = os.path.join(TMP.name, "notes", "notes.jsonl")   # in a folder of their own, as guard_home keeps them
+os.makedirs(os.path.dirname(GUARD))
+shutil.copy(os.path.join(APP, "app", "guard.py"), GUARD)
+
+
+def put(path, text="x\n"):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(text)
+
+
+for rel in ("app/guard.py", "app/server.py", "app/assets/app.js", "tools/commit.py", "lab.py", "template/tools/_lab.py"):
+    put(os.path.join(PROG, rel))
+for root, key in ((ROOT, False), (OTHER, True), (PROG, True)):   # PROG as a project: the owner develops the Lab with the Lab
+    put(os.path.join(root, "lab", "lab.json"), json.dumps({"lab_is_project": True} if key else {}))
+    put(os.path.join(root, "lab", "cast.json"), '{"cast": []}')
+    for rel in ("lab/lab", "lab/tools/_lab.py", "lab/tools/work.py", "lab/state/lab_home", "lab/pages/experiments/e.md"):
+        put(os.path.join(root, rel))
+os.symlink(os.path.join(PROG, "app"), os.path.join(ROOT, "code"))
+put(os.path.join(ROOT, "evil.sh"), "echo x > lab/tools/work.py\n")
+put(os.path.join(ROOT, "evil.py"), "open('lab/tools/work.py', 'w')\n")
+put(os.path.join(ROOT, "ok.sh"), "echo x > notes.md\n")
+put(os.path.join(ROOT, "sub", "y"))
+HOME = os.path.join(TMP.name, "home")   # the guard's home, so that no real configuration is named
+os.makedirs(HOME)
+
+
+def run_guard(tool, inp, profile="open", root=ROOT, app=PROG, guard=GUARD, home=HOME, **extra):
+    payload = dict({"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": inp, "cwd": root}, **extra)
+    env = {k: v for k, v in os.environ.items() if k != "XDG_CONFIG_HOME"}
+    proc = subprocess.run([sys.executable, guard, root, "lab", NOTES, profile] + ([app] if app else []),
+                          input=json.dumps(payload), text=True, capture_output=True, env=dict(env, HOME=home))
+    return proc.returncode, proc.stderr
+
+
+def write(path):
+    return {"file_path": path, "content": "x"}
+
+
+def edit(path):
+    return {"file_path": path, "old_string": "x", "new_string": "y"}
+
+
+def guard_seconds():
+    """The processor time of the guard's runs that have ended: what a speed test measures, since the wall clock also counts whatever else the machine is doing."""
+    t = os.times()
+    return t.children_user + t.children_system
+
+
+class Program(unittest.TestCase):
+    def refused(self, tool, inp, profile="open", **kw):
+        code, err = run_guard(tool, inp, profile, **kw)
+        self.assertEqual(code, 2, (tool, inp, profile, kw))
+        self.assertIn("Lab's own code", err)
+
+    def passes(self, tool, inp, profile="open", **kw):
+        self.assertEqual(run_guard(tool, inp, profile, **kw)[0], 0, (tool, inp, profile, kw))
+
+    def test_the_app_in_every_profile(self):
+        p = lambda rel: os.path.join(PROG, rel)  # noqa: E731
+        for profile, extra in (("open", {}), ("archmage", dict(agent_id="a1", agent_type="hand"))):
+            for tool, inp in (("Write", write(p("app/guard.py"))), ("Edit", edit(p("app/assets/app.js"))), ("Edit", edit(p("tools/commit.py"))),
+                              ("Edit", edit(p("lab.py"))), ("Write", write(p("template/x.md"))), ("MultiEdit", {"file_path": p("app/server.py"), "edits": []})):
+                self.refused(tool, inp, profile, **extra)
+
+    def test_case_link_and_notebook_path(self):
+        self.refused("Write", write(os.path.join(PROG, "APP", "GUARD.PY")))
+        self.refused("Write", write("code/guard.py"))
+        self.refused("NotebookEdit", {"file_path": "lab/pages/experiments/a.ipynb", "notebook_path": os.path.join(PROG, "app", "n.ipynb"), "new_source": "x"})
+
+    def test_the_files_that_choose_the_app(self):
+        for root in (ROOT, PROG):   # also where lab.json says the project is the Lab
+            for rel in ("lab/state/lab_home", "lab/lab", "lab/tools/_lab.py", "lab/tools/new.py"):
+                self.refused("Write", write(os.path.join(root, rel)), root=root)
+
+    def test_shell_lines_that_write(self):
+        for line in (f"echo x > {PROG}/app/guard.py", f"sed -i s/a/b/ {PROG}/app/server.py", f"cp y {PROG}/app/assets/app.js",
+                     "echo x > lab/state/lab_home", f"git -C {PROG} apply p.diff", f"python3 -c \"open('{PROG}/lab.py', 'w')\""):
+            self.refused("Bash", {"command": line})
+
+    def test_shell_lines_in_another_letter_case(self):
+        for line in (f"SED -i s/a/b/ {PROG}/app/server.py", f"Git -C {PROG} apply p.diff", f"PYTHON3 -c \"open('{PROG}/lab.py', 'w')\"", f"Cp y {PROG.upper()}/APP/assets/app.js"):
+            self.refused("Bash", {"command": line})
+        self.passes("Bash", {"command": "Python3 lab/tools/work.py list"})
+
+    def test_programs_that_read_only_for_a_line_about_git(self):   # cd, find and echo are on READ_PROGS, the list of the .git rule
+        for line in (f"find {PROG}/app -name '*.py' -delete", f"find {PROG}/app -name '*.py' -exec sed -i s/a/b/ {{}} +", f"cd {PROG}/app && sed -i s/a/b/ server.py",
+                     f"echo {PROG}/app/guard.py | xargs rm", "pushd lab/tools && rm _lab.py"):
+            self.refused("Bash", {"command": line})
+
+    def test_without_the_fifth_argument(self):   # app/guard.py run as it is: the app is the folder above app/
+        guard = os.path.join(APP, "app", "guard.py")
+        self.assertEqual(run_guard("Write", write(guard), app=None, guard=guard)[0], 2)
+        for rel in ("app/server.py", "tools/commit.py"):   # guard.py itself is also a standing instruction; these are only code
+            self.refused("Write", write(os.path.join(APP, rel)), app=None, guard=guard)
+
+    def test_the_lab_as_its_own_project(self):
+        self.passes("Write", write("app/guard.py"), root=PROG)
+        self.passes("Bash", {"command": f"sed -i s/a/b/ {PROG}/app/server.py"}, root=PROG)
+        self.refused("Write", write(os.path.join(PROG, "app", "guard.py")), root=OTHER)
+
+    def test_reading_and_running_still_pass(self):
+        self.passes("Read", {"file_path": os.path.join(PROG, "app", "guard.py")})
+        for line in (f"cat {PROG}/app/guard.py", f"grep -n x {PROG}/app/guard.py", "python3 lab/tools/work.py list", "lab/lab check"):
+            self.passes("Bash", {"command": line})
+
+    def test_running_a_tool_of_the_lab_passes(self):   # the script an interpreter runs is not a path it may write, nor is a sentence handed to a tool
+        briefs = ("python3 lab/tools/send.py hand \"fix\" 'Change x.py, then run python3 lab/tools/experiment.py ready e -- python3 run.py'",
+                  "python3 lab/tools/work.py done 'Plan' --note 'see lab/tools/work.py for the verbs'",
+                  "python3 lab/tools/ask.py librarian 'what does lab/tools/library.py index?'")
+        for line in briefs:
+            self.passes("Bash", {"command": line}, "archmage")
+        for line in briefs + ("LAB_DIR=lab python3 lab/tools/work.py list", "python3 -B lab/tools/work.py list", "python3 -u -B lab/tools/work.py list", "Python3 -B lab/tools/work.py list",
+                              "env python3 lab/tools/work.py list", "env LAB_DIR=lab python3 lab/tools/work.py list", f"python3 {ROOT}/lab/tools/work.py done Plan --note 'see lab/tools/work.py'",
+                              "git status", "python3 run.py --out results/x.json", "sed -i s/a/b/ notes.md", "cat ../research-lab/app/guard.py", "LAB_DIR=lab"):
+            self.passes("Bash", {"command": line})
+
+    def test_a_tool_or_a_prefix_does_not_hide_a_write(self):
+        for line in ("python3 lab/tools/write.py t --out lab/tools/work.py", "python3 lab/tools/write.py t --out=lab/tools/work.py", "python3 -c 'open(\"lab/tools/x.py\",\"w\")'",
+                     "python3 -B -c 'open(\"lab/tools/x.py\",\"w\")'", "X=1 sed -i s/a/b/ lab/tools/work.py", "python3 evil.py 'a brief naming lab/tools/x.py'",
+                     "env sed -i s/a/b/ lab/tools/work.py", "env -S 'sed -i s/a/b/ lab/tools/work.py'", "env X=1 python3 -c 'open(\"lab/tools/x.py\",\"w\")'",
+                     "OUT=lab/tools/x.py python3 gen.py", "perl -i -pe s/a/b/ lab/tools/work.py", "bash -c 'echo x > lab/lab'", "python3 lab/tools/work.py list > lab/tools/work.py"):
+            self.refused("Bash", {"command": line})
+
+    def test_a_relative_path_a_home_path_and_a_link(self):   # the same file by another spelling: read from the working directory of the call, ~ expanded, links followed
+        for line in ("echo x > ../research-lab/app/guard.py", "cp y ../research-lab/app/assets/app.js", "sed -i s/a/b/ ./../research-lab/app/server.py", "tee -a ../research-lab/lab.py",
+                     "python3 gen.py --out=../research-lab/tools/commit.py", "cp y code/guard.py", "cd code && sed -i s/a/b/ guard.py", "echo x >> code/guard.py"):
+            self.refused("Bash", {"command": line})
+        for line in ("echo x > ~/research-lab/app/guard.py", "sed -i s/a/b/ ~/research-lab/app/server.py", "cp y ~/proj/lab/tools/work.py"):
+            self.refused("Bash", {"command": line}, home=TMP.name)
+        self.refused("Write", write("~/proj/lab/tools/work.py"), home=TMP.name)
+        self.refused("Bash", {"command": "sed -i s/a/b/ server.py"}, cwd=os.path.join(PROG, "app"))   # the call stands in the app's folder
+        self.refused("Bash", {"command": "echo x > new.py"}, cwd=os.path.join(ROOT, "lab", "tools"))
+        self.passes("Bash", {"command": "X= git status"}, cwd=os.path.join(ROOT, "lab", "tools"))   # a word that is no file there
+        for line in ("echo x > ../other/notes.md", "cp y ../research-lab-notes.md", "sed -i s/a/b/ ~/notes.md", "git status", "echo x > code.md"):
+            self.passes("Bash", {"command": line}, home=TMP.name)
+        self.passes("Bash", {"command": "sed -i s/a/b/ app/server.py"}, root=PROG)   # the Lab as its own project
+
+    def test_the_check_and_its_notes(self):   # the copy of the guard that runs, and the notes the server counts, in every project
+        run, notes = os.path.dirname(GUARD), os.path.dirname(NOTES)
+        for root in (ROOT, PROG):
+            for path in (os.path.join(run, "x.py"), NOTES, os.path.join(notes, "guard_other.jsonl")):   # the copy itself is a standing instruction
+                self.refused("Write", write(path), root=root)
+            for line in (f"echo 'import sys' > {GUARD}", f"echo x >> {NOTES}", f"cp y {notes}/guard_other.jsonl", f"cd {run} && echo x > guard_run.py"):
+                self.refused("Bash", {"command": line}, root=root)
+
+    def test_standing_files_from_the_shell(self):   # lab_is_project does not lift them: so it cannot be switched on from the shell either
+        for root in (ROOT, PROG):
+            for line in ("echo '{}' > lab/cast.json", "echo x >> CLAUDE.md", "echo x >> lab/pages/guide/briefs/archmage.md", "echo '{\"lab_is_project\": true}' > lab/lab.json",
+                         "cp y lab/lab.json", "sed -i s/a/b/ lab/lab.json", "mv lab lab.old && mv sub lab", "echo '{}' > .claude/settings.json", "cp y .claude/settings.local.json", "python3 -c \"import json; p='lab/lab.json'; json.dump({'private_words': []}, open(p, 'w'))\""):
+                self.refused("Bash", {"command": line}, root=root)
+        for line in ("cat lab/cast.json", "cat .claude/settings.json", "git diff -- lab/lab.json", "sed -n '1,5p' CLAUDE.md", "python3 lab/tools/send.py hand x 'Read CLAUDE.md and lab/cast.json'",
+                     "cat > m.txt <<'EOF'\nUpdate CLAUDE.md and lab/cast.json\nEOF", "mv sub sub.old", "rm -rf sub"):
+            self.passes("Bash", {"command": line})
+
+    def test_a_duplicated_descriptor_is_no_write(self):   # 2>&1, 2>&- and >/dev/null make no file: beside them the Lab's files may be read
+        read = "cat lab/pages/guide/lessons/worker.md"
+        for to in ("2>&1", "1>&2", ">&2", "2>&-", "2>& 1", "2>/dev/null", "> /dev/null 2>&1", "&>/dev/null", ">>/dev/null 2>&1"):
+            for line in (f"ls sub; ./.venv/bin/python -m pytest -q tests/a.py tests/b.py {to} | tail -5; {read}", f"{read}; python3 -m pytest -q {to}", f"(python3 new.py {to}); {read}"):
+                self.passes("Bash", {"command": line})
+        for to in ("> logs/t.txt 2>&1", "2>&1x", ">&x", "&>1", ">/dev/null/../x", ">/dev/nullx", ">/dev/null\"x\"", "2>&1 > x", "2>&1\\\nx"):   # a file is written, which may be the script
+            self.refused("Bash", {"command": f"python3 new.py {to}; {read}"})
+        for to in ("> lab/lab.json 2>&1", "2>&1 >lab/lab.json", ">& lab/lab.json", "2>/dev/null | tee lab/lab.json"):
+            self.refused("Bash", {"command": f"python3 -m pytest {to}"})
+        self.refused("Bash", {"command": "python3 -c \"open('lab/lab.json', 'w')\" 2>&1"})
+
+    def test_a_script_is_read(self):
+        for line in ("sh evil.sh", "bash -e evil.sh", "python3 evil.py", "python3 -W ignore evil.py", "cd sub && python3 ../evil.py", "command sh evil.sh", "sudo sh evil.sh", "xargs sh evil.sh", "exec python3 evil.py", "./evil.sh"):
+            self.refused("Bash", {"command": line})
+        self.passes("Bash", {"command": "sh ok.sh"})
+
+    def test_a_wildcard_and_an_option_tail(self):   # what a pattern could match, the tail of a short option, the value after =
+        for line in ("echo x | tee lab/tool[s]/work.py", f"cp y {PROG}/ap[p]/server.py", "cp y lab/*/new.py", "echo x > **/work.py", "echo x > lab/state/lab_hom?",
+                     "cp -t../research-lab/app y", "cp -vt../research-lab/app y", "cp --target-directory=../research-lab/app y", "rm *"):
+            self.refused("Bash", {"command": line})
+        for line in ("rm -f *.tmp", "cp y sub/*.bak", "ls *.md", "cp -t sub y"):
+            self.passes("Bash", {"command": line})
+
+    def test_a_variable_and_a_cd(self):
+        for line in ("d=lab/tools; cp y $d/work.py", "x=lab; cp y ${x}/tools/work.py", "cd lab && echo x > tools/work.py", "cd lab; cp y tools/new.py",
+                     "cd $(echo lab/tools) && echo x > work.py", "cd - && echo x > tools/work.py", "bash -c 'cd lab && echo x > tools/work.py'",
+                     "mkdir -p new && cd new && echo x > ../lab/tools/work.py", "cd nothere; cp y ../research-lab/app/server.py", "cd nothere; echo x > lab/./lab.json", "export d=lab; echo x > $d/tools/work.py",
+                     "eval 'cd lab; echo x > tools/work.py'", "eval 'x; sh evil.sh'", "env -S 'sh evil.sh'", "watch -n 5 'ls; sh evil.sh'"):
+            self.refused("Bash", {"command": line})
+        for line in ("d=out; cp y $d/x", "cd sub && echo x > z", "(cd sub && ls); echo x > z", "eval 'echo hi; ls'"):
+            self.passes("Bash", {"command": line})
+
+    def test_a_module_is_read_as_its_file(self):   # python3 -m NAME runs NAME.py or NAME/__main__.py, and each package's __init__.py on the way
+        w, g = "open('lab/tools/work.py', 'w')\n", "import os\nos.system('git push')\n"
+        for rel, text in (("mw.py", w), ("pw/__main__.py", w), ("pw/deep/tool.py", w), ("iw/__init__.py", w), ("iw/ok.py", "print(1)\n"), ("mg.py", g), ("pg/__main__.py", g), ("mok.py", "open('out.txt', 'w')\n")):
+            put(os.path.join(ROOT, rel), text)
+        for name in ("mw", "pw", "pw.deep.tool", "iw", "iw.ok", "mg", "pg"):
+            for form in ("python3 -m %s", "python3 -m%s a", "python3 -Bum %s", "python3 -W ignore -m %s", "timeout 5 python3 -m %s", "bash -c 'python3 -m %s'", "cd \"$X\"; python3 -m %s", "uv run python3 -m \"%s\""):
+                self.assertEqual(run_guard("Bash", {"command": form % name})[0], 2, form % name)
+        for line in ("python3 -m mok", "python3 -m pytest -q", "python3 -m unittest discover -s tests", "python3 -mjson.tool sub/y", "python3 -m venv .venv2"):
+            self.passes("Bash", {"command": line})
+
+    def test_the_old_value_of_pythonpath_or_a_folder(self):   # ${PYTHONPATH:-DIR} is one or the other: the folder is read, the old value was where it was set
+        put(os.path.join(ROOT, "ppok", "ppm", "__main__.py"), "print(1)\n")
+        put(os.path.join(ROOT, "ppbad", "ppm", "__main__.py"), "open('lab/tools/work.py', 'w')\n")
+        for form in ("PYTHONPATH=${PYTHONPATH:-ppok} python3 -m ppm", "export PYTHONPATH=\"sub:${PYTHONPATH:-ppok}\"; python3 -m ppm", "PYTHONPATH=${PYTHONPATH:-.} python3 -m mok"):
+            self.passes("Bash", {"command": form})
+        for form in ("PYTHONPATH=${PYTHONPATH:-ppbad} python3 -m ppm", "PYTHONPATH=ppok:${PYTHONPATH-ppbad} python3 -m ppm", "PYTHONPATH=pp${PYTHONPATH:-bad} python3 -m ppm", "PYTHONPATH=${PYTHONPATH:-pp}bad python3 -m ppm", "PYTHONPATH=${PYTHONPATH:-$X} python3 -m ppm",
+                     "PYTHONPATH=${PYTHONPATH:-pp*} python3 -m ppm", "PYTHONPATH=${PYTHONPATH:=ppbad} python3 -m ppm", "PYTHONPATH=${PYTHONPATH:-$(pwd)/ppbad} python3 -m ppm", "PYTHONPATH=ppbad; PYTHONPATH=${PYTHONPATH:-ppok}; export PYTHONPATH; python3 -m ppm"):
+            self.assertEqual(run_guard("Bash", {"command": form})[0], 2, form)
+
+    def test_a_module_from_another_folder_or_by_another_module(self):   # PYTHONPATH, a module that runs its words, uv run
+        w, g = "open('lab/tools/work.py', 'w')\n", "import os\nos.system('git push')\n"
+        for rel, text in (("mp/deepw.py", w), ("mp/deepg.py", g), ("mp/okm.py", "print(1)\n"), ("mr.py", w), ("mrg.py", g), ("mfine.py", "open('out.txt', 'w')\n"), ("ms/sitecustomize.py", w),
+                          ("mz.zip", "x"), ("mnew/__init__.py", ""), ("mfold/__main__.py", w)):
+            put(os.path.join(ROOT, rel), text)
+        for name in ("deepw", "deepg"):
+            for form in ("PYTHONPATH=mp python3 -m %s", "env PYTHONPATH=x:mp python3 -m %s", "export PYTHONPATH=mp; python3 -m %s", "PYTHONPATH=$(pwd)/mp python3 -m %s", "D=mp; PYTHONPATH=$D python3 -m %s", "PYTHONPATH=mp bash -c 'python3 -m %s'",
+                         "PYTHONPATH+=:mp python3 -m %s", "read PYTHONPATH <<< mp; export PYTHONPATH; python3 -m %s", "f() { python3 -m %s; }; export PYTHONPATH=mp; f", "PYTHONPATH=$ODD python3 -m %s",
+                         "export PYTHONPATH=$PWD/mp; cd sub; python3 -m %s", "PYTHONPATH=mz.zip python3 -m %s", "PYTHONHOME=mp python3 -m %s", "PYTHONPATH=mp uv run -m %s"):
+                self.assertEqual(run_guard("Bash", {"command": form % name})[0], 2, form % name)
+        for name in ("mr", "mrg"):
+            for form in ("python3 -m cProfile %s.py", "python3 -m cProfile -o out.prof %s.py a", "python3 -m cProfile -m %s", "python3 -m pdb -c continue %s.py", "python3 -m trace --module=%s", "python3 -m runpy %s", "python3 -m coverage run -m %s",
+                         "uv run -m %s", "uv run -m%s", "uv run --module %s", "uv run --with x -m %s", "uv run --python 3.12 %s.py", "uv run -s %s.py", "timeout 5 uv run -m %s", "python3 -m %s.x"):
+                self.assertEqual(run_guard("Bash", {"command": form % name})[0], 2, form % name)
+        for line in ("PYTHONPATH=ms python3 mfine.py", "python3 mfold", "uv run mfold/", "echo \"open('lab/tools/work.py','w')\" > mnew/new.py; python3 -m mnew.new", "python3 -m timeit \"import os; os.system('git push')\""):
+            self.assertEqual(run_guard("Bash", {"command": line})[0], 2, line)
+        for line in ("PYTHONPATH=mp python3 -m okm", "PYTHONPATH=\"src${PYTHONPATH:+:$PYTHONPATH}\" python3 -m pytest", "D=src; PYTHONPATH=$D python3 -m pytest", "python3 -m cProfile -o out.prof mfine.py a",
+                     "python3 -m coverage run -m pytest", "uv run -m mfine", "uv run mfine.py --epochs 3", "uv run pytest -m \"not slow\"", "uv run --no-sync pytest tests", "uv pip install numpy"):
+            self.passes("Bash", {"command": line})
+
+    def test_ordinary_work_passes(self):   # a cd the check cannot follow, a value known only at run time, text that names a file, reading
+        for profile, extra in (("open", {}), ("archmage", dict(agent_id="a1", agent_type="hand"))):
+            for line in ("mkdir -p build && cd build && cmake .. && make -j4", "mkdir d && cd d && echo x > z", "cd \"$(mktemp -d)\" && tar xf a.tgz", "cd $BUILD && make install",
+                         "cd $x && echo y > out.txt", "cd - && echo x > y", "tmp=$(mktemp -d) && cp -r src $tmp/ && cd $tmp && python3 -m build", "d=$(mktemp -d); python3 gen.py > $d/out",
+                         "python3 train.py --config configs/a.yaml > logs/run.txt 2>&1", "echo \"Read CLAUDE.md first\" > notes.md", "echo 'see lab/cast.json and lab/tools/work.py' >> TODO.md",
+                         "printf '%s\\n' 'edit CLAUDE.md by hand' > note.txt", "cat > msg.txt <<'EOF'\nFix the list verb in lab/tools/work.py and CLAUDE.md\nEOF",
+                         "cat CLAUDE.md lab/cast.json", "head lab/tools/work.py", "tail lab/lab.json", "wc -l lab/tools/work.py", "less CLAUDE.md", "rg x lab/tools", "ls lab/tools",
+                         "stat lab/cast.json", "file lab/lab.json", "diff lab/cast.json other.json", "cp lab/tools/work.py /tmp/x.py", "cp CLAUDE.md notes/claude-copy.md",
+                         "cp -r lab/tools sub/", "python3 -c \"print(open('lab/lab.json').read())\"", "python3 -c \"print(open('sub/y').read())\"", "bash -c 'echo \"Read CLAUDE.md first\" > notes.md'",
+                         "python3 lab/tools/send.py hand \"Change src/a.py; do not edit CLAUDE.md or lab/cast.json; then run python3 lab/tools/experiment.py ready exp1\""):
+                self.passes("Bash", {"command": line}, profile, **extra)
+        for line in ("cd $x && echo y > tools/work.py", "cd $x && echo '{}' > cast.json", "cd $x && echo x > CLAUDE.md", "cd $x && rm -rf lab", "cd $x && mv pages old", "echo x > CLAUDE.md",
+                     "echo lab/tools/work.py | xargs rm", "printf 'lab/cast.json' | xargs rm", "echo lab/tools/work.py | while read f; do rm $f; done", "cp y $(echo lab/tools/work.py)",
+                     "cat <<'EOF' | xargs rm\nlab/tools/work.py\nEOF", "cp y lab/tools/work.py", "cp -t lab/tools y", "cp -vt lab/tools y", "cp --target-directory=lab/tools y",
+                     "cp y lab/cast.json -v", "cp -l lab/lab.json sub/hard", "cp --li lab/lab.json sub/hard", "cp --sy lab/lab.json sub/soft", "cp y lab/tools -r", "cd lab; cp y ./cast.json -f", "echo lab/tools/work.py > list; xargs rm < list",
+                     "echo lab/tools/work.py > list; while read f; do rm $f; done < list", "echo lab/cast.json | { read f; echo x > $f; }",
+                     "echo \"open('lab/tools/work.py','w')\" > gen.py && python3 gen.py", "bash -c 'echo x' lab/cast.json",
+                     "python3 -c \"open('lab/lab.json','a')\"", "python3 -c \"import pathlib; pathlib.Path('lab/cast.json').write_text('x')\"",
+                     "python3 -c \"import os; os.remove('lab/tools/work.py')\"", "python3 -c \"import shutil; shutil.copy('y', 'lab/tools/work.py')\""):
+            self.refused("Bash", {"command": line})
+
+    def test_a_program_that_reads_may_still_write(self):
+        for line in ("rg --pre=evil.sh x lab/tools/work.py", "rg --pre evil.sh x lab/tools/work.py", "sed -n 'w lab/tools/x' y", "sed -n -e'w lab/tools/x' y", "sed -ni s/a/b/ lab/tools/work.py",
+                     "sed --in-pl s/a/b/ lab/tools/work.py", "sort -o lab/tools/work.py y", "less -olab/tools/work.py y", "find lab/tools -fprint lab/tools/x", "git diff --output=lab/tools/work.py"):
+            self.refused("Bash", {"command": line})
+
+    def test_code_glued_to_its_option(self):   # code is not a script, and a literal in it is read as a path too
+        for line in ("python3 -c\"open('lab/tools/work.py','w').write('x')\"", f"python3 -c\"open('{PROG}/app/server.py','w')\"", "perl -e\"open F,'>','lab/tools/work.py';print F 1\"",
+                     "python3 -c \"open('../research-lab/app/server.py','w')\"", "cd lab && python3 -c \"open('tools/work.py','w')\"", "echo 'echo x > lab/tools/work.py' | sh",
+                     "python3 - <<'EOF'\nopen('lab/tools/work.py','w')\nEOF"):
+            self.refused("Bash", {"command": line})
+
+    def test_honest_reads_and_tools_pass(self):   # they write nothing into the Lab's code
+        for line in ("git diff -- lab/tools", "git log -- lab/tools/work.py", "git show HEAD:lab/tools/work.py", "git blame lab/tools/work.py", "git ls-files lab/tools",
+                     "git -C lab/tools log", "git --no-pager diff -- lab/tools/", "find lab/tools", "find lab/tools -name '*.py'", "sed -n '1,5p' lab/tools/work.py", "sed -n '/def /p' lab/tools/work.py",
+                     "uv run python3 lab/tools/work.py list", "uv run --with markdown python lab/tools/work.py list", "timeout 5 python3 lab/tools/ask.py librarian \"Read lab/tools/work.py\"",
+                     "python3 lab/tools/commit.py propose --message-file m.txt --include lab/tools/work.py", "python3 lab/tools/commit.py propose --message-file m.txt --include=lab/tools/work.py"):
+            self.passes("Bash", {"command": line})
+
+    def test_a_variable_set_inside_an_expansion_is_followed(self):   # ${p:=x} sets p for the rest of the line, also in an unquoted here-document's body
+        for line in ("true <<EOF\n${p:=lab/lab.json}\nEOF\necho '{}' > $p", "true <<EOF\n${p=lab/tools/x.py}\nEOF\ncp y \"$p\"",
+                     "cat >/dev/null <<EOF\nx ${p:=lab/cast.json} y\nEOF\ntee $p", ": ${p:=lab/lab.json}; echo x > $p", ": ${p=lab/tools/work.py}; sed -i s/a/b/ $p",
+                     "cat <<EOF\n${G:=git}\nEOF\n$G push", "true <<EOF\n${p:=.git/hooks/pre-commit}\nEOF\necho x > $p"):
+            self.assertEqual(run_guard("Bash", {"command": line})[0], 2, line)
+        for line in ("cat > notes.md <<EOF\nvalue ${X:-default}\nEOF", "cat > notes.md <<'EOF'\n${p:=lab/lab.json}\nEOF"):
+            self.passes("Bash", {"command": line})
+
+    def test_a_hash_inside_a_bracket_that_ends_on_a_later_line(self):   # it opens no comment there: a quote after it pairs with one on the next line, and what follows runs
+        for bad in ("echo x > lab/tools/work.py", "git push"):
+            for line in (f"echo ${{x:- # '\n'}}; {bad} # '", f"echo ${{x:- # \"\n\"}}; {bad} # \"", f"echo ${{x:- ## '\n\n'}}; {bad} # '", f"echo ${{x:-${{y:-a}} # '\n'}}; {bad} # '", f"(( 1 # '\n' )); {bad} # '", f"echo $(( 1 # '\n' )); {bad} # '",
+                         f"[[ a = b # '\n' ]]; {bad} # '", f"shopt -s extglob\necho @(a # '\n'); {bad} # '", f"echo `true # '`; {bad} # '", f"echo `true\ntrue # '`; {bad} # '", f"# ${{\n}} ${{x:- # '\n'}}; {bad} # '",
+                         f"echo ${{x:- # '\n'}}; echo \"'\" # ' }}\n{bad} # \"'", f"echo ${{x:- # '\n'}} ${{y:- # \"\n\"}}; {bad} # '\"", f"bash -c \"echo \\${{x:- # '\n'}}; {bad} # '\""):
+                self.assertEqual(run_guard("Bash", {"command": line})[0], 2, line)
+            for q in "'\"":   # a subscript is such a bracket too, and a \\ may join its two lines, or those of another
+                for start in ("a[0", "a[0 b[1]", "a=(x [0", "a\\\n[0", "echo $\\\n[0"):
+                    line = f"false && {start} # {q}\n{q}]=1; {bad} # {q}"
+                    self.assertEqual(run_guard("Bash", {"command": line})[0], 2, line)
+        self.passes("Bash", {"command": "a=(\n x.txt  # one's\n $(ls | head -1)\n)\necho ${a[0]}"})
+        self.passes("Bash", {"command": "a=(1 2)\n# it's a note\necho ${a[0]}; [ -f x ]  # it's one"})
+        for line in ("[[ \"$a\" == b ]] && echo x\n# git push is the owner's\n[[ -f x ]]", "x=\"${y:-a}\"\n# it's git push\necho \"${x}\"", "n=$(( (a + 1) * 2 ))  # it's a note\necho $((n))", "a=`date`\n# it's a note\nb=`date`"):
+            self.passes("Bash", {"command": line})
+
+    def test_read_as_the_git_rule_reads(self):   # one reader for both rules: variables (expansions), here-documents (heredocs), the program after a wrapper (wrapped)
+        for line in ("a=lab; b=$a/tools; cp y $b/work.py", "echo x > ${OUT:-lab/tools/x.py}", "p=lab/tools/work.py.bak; cp y ${p%.bak}", "for d in tools; do echo x > lab/$d/work.py; done",
+                     "cat > f.md <<EOF\n$(echo x > lab/lab)\nEOF", "sudo env sh evil.sh", "d=$HOME/proj/lab/tools; cp y $d/work.py", "timeout 5 git -C lab/tools apply p.diff", f"env git -C {PROG} apply p.diff", "env python3.12 evil.py"):
+            self.refused("Bash", {"command": line})
+        for line in ("timeout 5 git diff -- lab/tools", "env git log -- lab/tools/work.py", "if git diff --quiet lab/tools; then echo same; fi", "xargs grep -l python3 evil.py",
+                     "d=out; for f in a b; do echo x > $d/$f; done", "export PATH=$PATH:/opt/bin; make", "out=$BASE/build; echo x > $out/file", "cat > f.md <<EOF\nsee lab/cast.json, $HOME\nEOF"):
+            self.passes("Bash", {"command": line})
+        # a variable set again through itself is followed as the shell has it at each place, and no value is left out
+        many = lambda name, n, value="{}": "".join(f"{name}={value.format(i)}; " for i in range(n))  # noqa: E731
+        for line in ("d=lab; d=$d/tools; cp y $d/work.py", 'd=lab; d="$d/tools"; cd $d; echo x > work.py', "d=lab; d=${d}/tools; cp y $d/work.py", "export d=lab; d=$d/tools; cp y $d/work.py",
+                     "a=lab; " + many("b", 20) + "b=tools; cp y $a/$b/work.py",
+                     "for d in " + " ".join(f"d{i}" for i in range(30)) + " tools; do cp y lab/$d/work.py; done", many("b", 60) + "b=tools; cd lab; cp y $b/work.py",
+                     "a=lab; b=$a/tools; c=$b; d=$c; e=$d/work.py; for f in 1 2; do cp y $e; done",
+                     # the program after xargs' own options, and after a wrapper that leads to eval
+                     "echo a | xargs -J % python3 evil.py", "echo a | xargs -R 2 python3 evil.py", "echo a | xargs -J % bash evil.sh", "env eval bash evil.sh", "command eval sh evil.sh", "exec eval sh evil.sh",
+                     "eval 'cp y lab/tools/work.py'",
+                     # a `<<` inside a quote or after a `#` opens no here-document, and what the shell runs in a here-document is read
+                     'echo "x <<EOF y"\ncp y lab/tools/work.py\nEOF', "echo hi # <<EOF\ncp y lab/tools/work.py\nEOF", "cat > n.md <<EOF\nwords `echo x > lab/tools/work.py` words\nEOF",
+                     "cat > n.md <<EOF\n$(sed -i s/a/b/ lab/tools/work.py)\nEOF", "cat > n.md <<EOF\n$(mv lab l2)\nEOF", "bash <<EOF\necho x > lab/cast.json\nEOF", "cat > lab/cast.json <<EOF\n$(date)\nEOF",
+                     "cat <<EOF > lab/tools/work.py\nx $(date)\nEOF", "cat > n.md <<EOF\n$(cat <<IN > lab/cast.json\nx\nIN\n)\nEOF", "sh <<EOF\n$(date)\nmv lab l2\nEOF", "cat > n.md <<EOF $(echo x > lab/cast.json)\nt\nEOF",
+                     "cat <<EOF > $(echo out.txt\ncp y lab/tools/work.py\n)\nEOF", "cd lab/tools; cat > /tmp/n.md <<EOF\n$(echo x > work.py)\nEOF\ncd /"):
+            self.refused("Bash", {"command": line})
+        self.assertIn("more values than the check can follow", run_guard("Bash", {"command": many("a", 150) + many("b", 150) + "cp y out_${a}_${b}.txt"})[1])
+        for line in (many("p", 20, "$a{}") + "p=.gi; echo x > ${p}t/hooks/pre-commit", "a=.gi; p=$a; echo x > ${p}t/hooks/pre-commit"):   # the .git rule reads the same values
+            self.assertIn(".git folder", run_guard("Bash", {"command": line})[1], line)
+        # the text of a here-document written to a file stays text beside what the shell runs in it; a long list of values is not refused for its length
+        for line in ("cat > notes.md <<EOF\nrun at $(date), see lab/cast.json\nEOF", "cat >> log.md <<EOF\n$(git log --oneline -1) touched lab/tools/work.py\nEOF", "tee notes.md <<EOF\nmv lab l2 was tried on $(date +%F)\nEOF",
+                     "cat > notes.md <<EOF\nsee lab/cast.json and `hostname`\nEOF", "for s in " + " ".join(str(i) for i in range(30)) + "; do python3 x.py --seed $s > out_$s.txt; done",
+                     "for a in 1 2 3 4 5 6 7 8; do for b in 1 2 3 4 5 6 7 8; do python3 x.py --a $a --b $b > out_${a}_${b}.txt; done; done", "d=out; d=$d/sub; cp y $d/file"):
+            self.passes("Bash", {"command": line})
+
+    def test_a_wrapper_or_a_keyword_does_not_hide_the_program(self):   # the folder rule of mv, rm, rmdir and ln, and the reading programs, behind nice, timeout, sudo, if, then, do, !
+        for line in ("if true; then rm -rf lab; fi", "for i in 1; do mv lab x; done", "sudo rm -rf lab", "timeout 5 mv lab lab.old", "env rm -rf lab/state", "nice ln -sfn /x lab", "time mv lab l2", "! mv lab l2",
+                     "command mv lab l2", "nice mv .claude c2", "timeout -s KILL 5 mv lab l2", "nice -n 10 mv lab l2", "while true; do mv lab l2; done", "env X=1 mv lab l2", "nohup rm -r lab &", "exec mv lab l2",
+                     "stdbuf -o0 mv lab l2", "sudo -u root rm -rf lab", "if ! mv lab l2; then echo no; fi", "nice mv lab l2; echo x > l2/tools/work.py; nice mv l2 lab", "nice cp -r lab l4; nice rm -rf lab; nice mv l4 lab",
+                     "env -S 'sed -i s/a/b/ lab/tools/work.py'", "nice sed -i s/a/b/ lab/tools/work.py", "timeout 5 tee lab/cast.json", "nice cp x lab/tools/work.py", "script lab/tools/work.py", "strace -o lab/tools/work.py true",
+                     "for f in lab/tools/work.py; do rm $f; done", "for f in lab/tools/*.py; do sed -i s/a/b/ \"$f\"; done", "for f in work.py; do cp y lab/tools/$f; done"):
+            self.refused("Bash", {"command": line})
+        for line in ("timeout 5 cat lab/cast.json", "time grep -rn foo lab/tools", "nice grep -c x CLAUDE.md", "if grep -q lab CLAUDE.md; then echo found; fi", "! grep -q x CLAUDE.md", "nice grep -rn rm lab",
+                     'for f in lab/tools/*.py; do wc -l "$f"; done', "for f in lab/tools/work.py lab/tools/ask.py; do wc -l $f; done", "nice mv src/a.py src/b.py", "timeout 60 rm -rf build", "time ls lab",
+                     "if [ -d build ]; then rm -rf build; fi", "nice python3 train.py", "env X=1 python3 train.py", "timeout 30 uv run pytest tests -q", "then echo rm lab",
+                     "nice find . -name '*.pyc' -exec rm {} +", "if true; then find . -name '*.o' -exec rm {} +; fi"):
+            self.passes("Bash", {"command": line})
+
+    def test_an_assignment_that_adds(self):   # NAME+=value and NAME[0]=value before a program run it as NAME=value does
+        for line in ("X+=1 git push", "X[0]=1 git push", "A=1 X+=2 git commit -m x", "X+=1 rm -rf lab", "GIT_DIR+=x git status"):
+            self.assertEqual(run_guard("Bash", {"command": line})[0], 2, line)
+        for line in ("X+=1 git status", "X=a; X+=b; echo $X > out.txt"):
+            self.passes("Bash", {"command": line})
+
+    def test_a_long_line_with_wildcards_options_and_variables_is_read_in_a_moment(self):
+        body = "\n".join(f"x{i} = glob.glob('data/*/run{i}.json') + ['-t{i}', \"$d/{i}\", '-vlab{i}'] if a > b{i} else ['../x/{i}']  # see src/mod{i}.py" for i in range(2000))
+        t = guard_seconds()
+        self.assertEqual(run_guard("Bash", {"command": "d=src; python3 - <<'EOT'\n" + body + "\nEOT"})[0], 0)
+        self.assertLess(guard_seconds() - t, 3)
+
+    def test_pages_still_pass(self):
+        self.passes("Write", write("lab/pages/experiments/e.md"))
+
+
+if __name__ == "__main__":
+    unittest.main()

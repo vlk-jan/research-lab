@@ -1007,6 +1007,7 @@ class Config(unittest.TestCase):
         self.assertEqual((value["private_images"], len(problems)), (False, 1))
         template = json.load(open(os.path.join(APP, "template", "lab.json"), encoding="utf-8"))
         self.assertEqual(project.check_config(template)[1], [])
+        self.assertEqual(project.check_config(dict(lab_is_project=True))[1], [])   # the guard reads it (app/guard.py); the README tells the owner to set it
 
 
 class Images(Base):

@@ -37,7 +37,7 @@ os.makedirs(HOME)
 def run_guard(tool, inp, profile="open", **extra):
     payload = dict({"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": inp, "cwd": ROOT}, **extra)
     env = {k: v for k, v in os.environ.items() if k != "XDG_CONFIG_HOME"}
-    proc = subprocess.run([sys.executable, GUARD, ROOT, "lab", os.path.join(TMP.name, "notes.jsonl"), profile],
+    proc = subprocess.run([sys.executable, GUARD, ROOT, "lab", os.path.join(TMP.name, "notes", "notes.jsonl"), profile],
                           input=json.dumps(payload), text=True, capture_output=True, env=dict(env, HOME=HOME))
     return proc.returncode, proc.stderr
 
@@ -85,6 +85,10 @@ class Standing(unittest.TestCase):
         for path in (".claude/agents/hand.md", ".claude/agents/new.md", ".Claude/skills/x/SKILL.md", ".claude/hooks/x.sh", ".mcp.json", ".MCP.json", " .mcp.json", ".codex/config.toml", "lab/../.codex/x"):
             self.refused("Write", write(path))
             self.refused("Edit", write(path), "archmage", agent_id="a1", agent_type="hand")
+        for line in ("echo x > .claude/agents/hand.md", "cp a .mcp.json", "sed -i s/a/b/ .codex/config.toml", "cd \"$X\"; tee settings.json", "cd \"$X\"; echo x > .claude/agents/hand.md"):
+            self.refused("Bash", {"command": line})
+        for line in ("cat .claude/agents/hand.md", "grep -rn x .codex", "cd \"$X\"; echo x > notes.md", "cd \"$X\"; mkdir -p agents && rm out/*.log"):   # a folder the cd may have led to is no reason to refuse any new name
+            self.assertEqual(run_guard("Bash", {"command": line})[0], 0, line)
 
     def test_files_that_do_not_exist_yet(self):
         for path in ("lab/CLAUDE.block.md", ".claude/rules/x.md", ".claude/CLAUDE.md", "CLAUDE.local.md", "AGENTS.md"):
