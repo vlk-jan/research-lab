@@ -404,6 +404,7 @@ body.side-strip .side.peek .side-full, body.side-strip .side:hover .side-full { 
   html[data-side="closed"] .side:not(.peek) .strip-i { display: flex; flex-direction: column; align-items: center; gap: calc(.35 * var(--r)); padding: calc(.8 * var(--r)) 0; }
   html[data-side="closed"] .side.peek { width: var(--side); box-shadow: 8px 0 24px var(--shadow); }
   html[data-side="closed"] .side.peek .side-full { display: flex; } html[data-side="closed"] .side.peek .strip-i { display: none; }
+  .side { overflow: hidden; } .side-full { min-width: calc(var(--side) - 1px); } .strip-i { width: calc(var(--strip) - 1px); }
 }
 /* with a narrow drawer open, the list "On this page" comes back beside the text where text, list and drawer all fit */
 @media (min-width: 1820px) { body.drawer-open.dw-narrow:not(.chat-page) .frame { grid-template-columns: minmax(0, 1fr) 13rem; } body.drawer-open.dw-narrow:not(.chat-page) .toc { display: flex; } body.drawer-open.dw-narrow:not(.chat-page) .main.wide { grid-column: 1 / 3; } }
