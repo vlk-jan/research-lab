@@ -727,8 +727,8 @@ if ($("cm-form") || $("cm-push")) {
     try { const d = await (await fetch("/api/commit", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({files, message: $("cm-msg").value, staged, token: $("cm-form").dataset.token, once: $("cm-form").dataset.once, proposal: $("cm-form").dataset.proposal})})).json();
       if (d.once) $("cm-form").dataset.once = d.once;   // a press that committed nothing gets a new one-time token
       if (d.error) { say(b, d.error, true); b.disabled = false; return; }
-      $("cm-done").innerHTML = `<div class="cm-ok"><p><span class="pill good">committed</span> <code>${esc(d.short)}</code> ${esc(d.summary)}</p><pre class="mono small">${esc(d.stat || "")}</pre>${d.message ? `<pre class="mono small">${esc(d.message)}</pre>` : ""}<p class="small">${d.files.length} file${d.files.length > 1 ? "s" : ""} in the commit.${d.message ? " A hook or git's own cleanup changed the message; the commit holds it as below." : ""} The page reloads in a moment to show what is left and the Push step.</p></div>`;
-      say(b, ""); setTimeout(() => location.reload(), d.message ? 10000 : 2500);
+      $("cm-done").innerHTML = `<div class="cm-ok"><p><span class="pill good">committed</span> <code>${esc(d.short)}</code> ${esc(d.summary)}</p><pre class="mono small">${esc(d.stat || "")}</pre>${d.message ? `<pre class="mono small">${esc(d.message)}</pre>` : ""}<p class="small">${d.files.length} file${d.files.length > 1 ? "s" : ""} in the commit.${d.message ? " A hook or git's own cleanup changed the message; the commit holds it as below." : ""} The page reloads in a moment to show what is left and the Push step.</p>${d.note ? `<p class="small cm-warn-t">${esc(d.note)}</p>` : ""}</div>`;
+      say(b, ""); setTimeout(() => location.reload(), d.message || d.note ? 10000 : 2500);
     } catch (err) { say(b, "The Lab's server did not answer.", true); b.disabled = false; }
   });
   if ($("cm-push-b")) $("cm-push-b").addEventListener("click", async e => {

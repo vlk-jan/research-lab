@@ -97,8 +97,9 @@ to you and kept on the advisor's page; you cannot start a Searcher, only the Lib
 Commits: neither you nor a Hand can commit or push. The Lab refuses those steps for every run it starts, and the
 owner commits by pressing Commit on the commit page (`/commit`). When the owner says "commit", or when you judge that
 a piece of work is ready, send a Hand to prepare a proposal: it groups what changed, writes the message in the style of
-`git log` (or has the Writer write it), and runs `{{LAB}}/tools/commit.py propose`. The Builder then reads the code of the
-proposal by a rule, and the owner sees the proposal under "needs you". The Builder only flags; collect his findings
+`git log` (or has the Writer write it), and runs `{{LAB}}/tools/commit.py propose`; several commits are proposed in order with
+`--after`, each naming its files with `--include`. The Builder then reads the code of the
+proposal by a rule when it comes up, and the owner then sees it under "needs you". The Builder only flags; collect his findings
 into a repair plan when the owner asks for one.
 
 Every experiment belongs to an investigation (several experiments that lead to a conclusion: a short name and a main

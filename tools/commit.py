@@ -4,9 +4,9 @@ No agent commits. A Hand prepares a proposal; the owner looks at it on the page,
 and presses Commit; the server itself then commits exactly the ticked files, with the content the page showed, and the
 message in the box. Pushing is a second button. Used from the project root:
 
-    python3 <Lab folder>/tools/commit.py propose --message-file <file> [--group "<how the files were grouped>"] [--include <path> ...] [--by worker]
+    python3 <Lab folder>/tools/commit.py propose --message-file <file> [--group "<how the files were grouped>"] [--include <path> ...] [--by worker] [--after]
     python3 <Lab folder>/tools/commit.py status       what is changed, in the groups of the commit page
-    python3 <Lab folder>/tools/commit.py clear        withdraw the proposal
+    python3 <Lab folder>/tools/commit.py clear        withdraw the proposal and those that wait behind it
     python3 <Lab folder>/tools/commit.py finding "<title>" --where <file:line> --size hour|halfday|large --results yes|no --what "<what is there and why it matters>" [--fix "<suggested change>"] [--copies]
                                                   the Builder records one finding of his run, so that the page can list it
     python3 <Lab folder>/tools/commit.py findings     the findings of the Builder's latest run
@@ -15,10 +15,13 @@ message in the box. Pushing is a second button. Used from the project root:
 It also queues the Builder (cast id `maintainability`) by the rule "a commit is prepared", on the code files of the
 proposal only. His findings stand beside the list of files; they do not hold the commit. `--include` names the files
 or folders the proposal is about: only those are ticked when the page opens, also in a new folder; large, data or
-forced files stay unticked.
+forced files stay unticked. `--after` puts the proposal behind the one that waits (tools/commit_queue.py): after each
+commit on the page the next comes up, so a series of commits needs no agent turn between them; the Builder is
+queued and the owner's item raised for each when it comes up.
 
 The repository is the git top-level that contains the Lab folder. The state is <Lab folder>/state/commit.json (the
-proposal, the last commit made from the page) and <Lab folder>/state/builder.json (the Builder's findings by rule
+proposal, those that wait behind it under next, the last commit made from the page) and
+<Lab folder>/state/builder.json (the Builder's findings by rule
 run). The library part is used by the server (app/server.py) for the page and the two buttons.
 """
 import argparse
@@ -34,6 +37,7 @@ import tempfile
 import time
 
 import cast
+import commit_queue
 import rules
 from project import LABREL, ROOT, STATE, config
 
@@ -314,12 +318,12 @@ def big_conversion(big):
 def apply_include(ch, include):
     """Tick what the proposal names: a file under --include is ticked even in a new folder (the folder's amber stays as
     information); a file outside it is unticked; the other amber marks (large, data, forced) still keep a file unticked."""
-    if not isinstance(include, list) or not include:
+    if not isinstance(include, list):   # an empty list is one whose names could not be read (commit_queue.fit): it ticks nothing
         return
     include = [x for x in include if isinstance(x, str)]   # commit.json is written by agents; a list with no usable entry ticks nothing
-    n = 0
+    n, fold = 0, commit_queue.folds(ROOT)
     for f in ch["files"]:
-        named = any(f["path"] == x or f["path"].startswith(x.rstrip("/") + "/") for x in include)
+        named = any(commit_queue.under(f["path"], x, fold) for x in include)
         n += named
         f["tick"] = named and not f["marks"] and not f["path"].endswith("/")   # a repository nested in a new folder is no file
     return n
@@ -407,7 +411,8 @@ def builder_files(ch, include=None):
     """The code files of a proposal: the changed code files, or those under --include when it was given. Deleted files are left out."""
     fs = [f for f in ch["files"] if f["kind"] == "code" and f["status"] != "deleted"]
     if include:
-        fs = [f for f in fs if any(f["path"] == p or f["path"].startswith(p.rstrip("/") + "/") for p in include)]
+        fold = commit_queue.folds(ROOT)
+        fs = [f for f in fs if any(commit_queue.under(f["path"], p, fold) for p in include)]
     return [f["path"] for f in fs]
 
 
@@ -421,11 +426,22 @@ def builder_request(because, files):
             "Your findings do not hold the commit: you only flag.")
 
 
-def queue_builder(because, files):
-    """Queue a run of the Builder on these files; the entry of the queue, or None when one waits already."""
+def queue_builder(because, files, old=None):
+    """Queue a run of the Builder on these files; the entry of the queue. A run that waits under the same rule is given
+    these files instead: it has not started, and the files it named are no longer the ones the owner looks at. For a commit,
+    only the same request or old, the run of the proposal this one replaces."""
     if not files or "maintainability" not in cast.registry():
         return None
-    return rules.put("maintainability", because, None, builder_request(because, files), limit_s=20 * 60)
+    request = builder_request(because, files)
+
+    def take(items):
+        # each proposal of a series is read on its own files: only the same request, or the replaced one's run, is taken for a commit
+        i = next((i for i in items if (i.get("who"), i.get("because"), i.get("page"), i.get("file"), i.get("status")) == ("maintainability", because, None, None, "waiting")
+                  and (because != RULE_COMMIT or i.get("request") == request or (old and i.get("id") == old))), None)
+        if i:
+            i["request"] = request
+        return i
+    return rules.change(take) or rules.put("maintainability", because, None, request, limit_s=20 * 60, each=because == RULE_COMMIT)
 
 
 TRAILER = re.compile(r"^\s*(?:co-authored-by|signed-off-by|claude-session|generated-by|reviewed-by|change-id)\s*:|^\s*\W*\s*generated with \[?claude", re.I)
@@ -440,29 +456,63 @@ def without_trailers(message):
     return "\n".join(keep).rstrip() + "\n", [d.strip() for d in dropped]
 
 
-def propose(message, group=None, by=None, include=None):
-    """Store a proposal, raise the item for the owner, and queue the Builder. Returns (proposal, words)."""
+def item_wait(message, by):
+    subject = commit_queue.subject(message)[:120]
+    subprocess.run([sys.executable, WORK, "wait", ITEM, "--who", by if isinstance(by, str) and by in cast.registry() else "worker", "--no-log", "--link", "/commit",
+                    "--note", f"A commit is ready to look at: “{subject}”. Open the commit page, check the files and the message, and press Commit."],
+                   capture_output=True, env=dict(os.environ, LAB_DIR=os.path.join(ROOT, LABREL)))
+
+
+def withdraw_runs(runs, note):
+    """The Builder's runs of withdrawn proposals, those that still wait: their files are no longer the ones the owner looks at. One that has started is left to end."""
+    now = time.time()
+    rules.change(lambda items: [i.update(status="stopped", ended=now, seconds=0, note="withdrawn: " + note, stop="withdraw") for i in items
+                                if i.get("status") == "waiting" and i.get("id") in runs and (i.get("who"), i.get("because")) == ("maintainability", RULE_COMMIT)])
+
+
+def came_up(p, old=None):
+    """p became the proposal the owner sees: the Builder reads its code files now, and the owner's item is raised.
+    old is the Builder run of the proposal p replaced, which p takes over while it waits."""
+    run = queue_builder(RULE_COMMIT, p["builder_files"], old)
+    if old and (run or {}).get("id") != old:   # not taken over (p has no code file): it would wait for good
+        withdraw_runs({old}, "replaced by a proposal that did not take it over")
+    if run:
+        p["builder_run"] = run["id"]
+        change(lambda d: isinstance(d.get("proposal"), dict) and d["proposal"].get("t") == p["t"] and d["proposal"].update(builder_run=run["id"]))
+    item_wait(p["message"], p.get("by"))
+
+
+def propose(message, group=None, by=None, include=None, after=False):
+    """Store a proposal; when the owner sees it now, queue the Builder and raise the item for the owner; with after,
+    behind the proposals that wait, and those two come when it comes up. Returns (proposal, changes), or (None, the refusal in words)."""
     ch = changes()
     known = {f["path"] for f in ch["files"]}
     include = [x for i in include or [] for x in ([i] if any(k == i or k.startswith(i.rstrip("/") + "/") for k in known) or os.path.lexists(os.path.join(ROOT, i)) else i.splitlines()) if x.strip()]   # a name (or folder) git knows or that exists is one path, newline or not (a deleted file too); else one quoted "$(cat list)" is many paths
+    bad = next((x for x in include if not commit_queue.norm(x)), None)
+    if bad is not None:
+        return None, f"the Lab does not take {bad!r} as a name: name a file or folder from the top of the repository, as git status shows it (like src/model.py or src/), with no leading / and no .. that leaves it; nothing was proposed"
+    include = [commit_queue.norm(x) for x in include]   # one spelling for each file, so that a series can tell two names of one file
+    why = after and commit_queue.put(load(), dict(include=include or None), True)   # refused before anything is stored
+    if why:
+        return None, why
     files = builder_files(ch, include)
     now = time.time()
-    run = queue_builder(RULE_COMMIT, files)
-    if run is None and files:   # a run waits already under the same rule: it serves this proposal too
-        run = next((i for i in rules.load() if i.get("who") == "maintainability" and i.get("because") == RULE_COMMIT and i.get("status") == "waiting"), None)
-    p = dict(t=now, message=message, group=group or None, by=by or "worker", include=include or None, head=ch["head"], builder_files=files, builder_run=(run or {}).get("id"),
-             sent_by=os.environ.get("LAB_SENT_BY") or None, turn=os.environ.get("LAB_TURN") or None)
+    p = commit_queue.fit(dict(t=now, message=message, group=group or None, by=by or "worker", include=include or None, head=ch["head"], builder_files=files, builder_run=None,
+             sent_by=os.environ.get("LAB_SENT_BY") or None, turn=os.environ.get("LAB_TURN") or None))   # as the page reads it: what is stored, shown and committed is one text
+    if not p["message"].strip():
+        return None, "the message is empty once its control characters are taken out; nothing was proposed"
 
     def put(d):
-        if d.get("proposal"):
-            d.setdefault("withdrawn", []).append(dict(d["proposal"], replaced=now)); d["withdrawn"] = d["withdrawn"][-20:]
-        d["proposal"] = p
-        d.setdefault("proposed_days", []).append(time.strftime("%Y-%m-%d", time.localtime(now))); d["proposed_days"] = sorted(set(d["proposed_days"]))[-30:]
-    change(put)
-    subject = message.strip().splitlines()[0][:120] if message.strip() else ""
-    subprocess.run([sys.executable, WORK, "wait", ITEM, "--who", by if by in cast.registry() else "worker", "--no-log", "--link", "/commit",
-                    "--note", f"A commit is ready to look at: “{subject}”. Open the commit page, check the files and the message, and press Commit."],
-                   capture_output=True, env=dict(os.environ, LAB_DIR=os.path.join(ROOT, LABREL)))
+        old = None if after else (commit_queue.read(d)["proposal"] or {}).get("builder_run")   # a plain proposal replaces this one, and takes over its run
+        why = commit_queue.put(d, p, after)
+        if not why:
+            d["proposed_days"] = sorted(set(commit_queue.read(d)["proposed_days"] + [time.strftime("%Y-%m-%d", time.localtime(now))]))[-30:]
+        return why, d.get("proposal") is p, old
+    why, first, old = change(put)
+    if why:
+        return None, why
+    if first:   # one that waits behind another is reviewed and raised when it comes up
+        came_up(p, old)
     return p, ch
 
 
@@ -470,10 +520,12 @@ def clear(note="The proposal was withdrawn."):
 
     def drop(d):
         had = d.pop("proposal", None)
-        if had:
-            d.setdefault("withdrawn", []).append(dict(had, withdrawn=time.time(), note=note)); d["withdrawn"] = d["withdrawn"][-20:]
-        return had
-    had = change(drop)
+        gone = [had] + (d.pop("next", None) if isinstance(d.get("next"), list) else [])
+        d["withdrawn"] = (commit_queue.read(d)["withdrawn"] + [dict(e, withdrawn=time.time(), note=note) for e in gone if isinstance(e, dict)])[-20:]
+        return had, {e.get("builder_run") for e in gone if isinstance(e, dict) and isinstance(e.get("builder_run"), str)}
+    had, runs = change(drop)
+    if runs:   # no proposal is left to take them over
+        withdraw_runs(runs, note)
     item_close(note)
     return had
 
@@ -717,12 +769,17 @@ def do_commit(paths, message, staged_choice=None, token=None, proposal_t=None):
         became += f" The branch {b} also has commits above it that the Lab did not make, left as they are: {listed(top)}."
 
     def record(d):   # a proposal made while the commit ran was not reviewed: it stays
-        had = d.pop("proposal", None) if str((d.get("proposal") or {}).get("t")) == str(proposal_t) else None
+        cur = commit_queue.read(d)["proposal"]
+        had = d.pop("proposal", None) if cur and str(cur["t"]) == str(proposal_t) else None
         d["last_commit"] = dict(hash=new, t=time.time(), summary=summary, files=len(in_commit), branch=ch["branch"], proposal_t=(had or {}).get("t"))
-        d.setdefault("commits", []).append(d["last_commit"]); d["commits"] = d["commits"][-50:]
-        return had
-    if change(record):
-        item_close(f"The owner committed it on the commit page as {new[:7]}.")
+        d["commits"] = (commit_queue.read(d)["commits"] + [d["last_commit"]])[-50:]
+        return had, had and commit_queue.advance(d, new)
+    kept = ""
+    try:
+        commit_queue.after(new, *change(record))   # the item follows the state once it is written, not under its lock
+    except Exception as e:  # noqa: BLE001   the commit stands: it is said beside it, never instead of it
+        kept = f" The commit stands, but the Lab could not note it in its state ({e!r}), so the next proposal may not have come up."
+        became += kept
     if switched:
         return dict(error=f"The commit {new[:7]} was made on {b}." + switched + " Your index was not changed; look at it with git status." + became)
     if left and newer:   # a reset would throw away what was staged meanwhile
@@ -735,7 +792,7 @@ def do_commit(paths, message, staged_choice=None, token=None, proposal_t=None):
                     + f"git reset -q {new[:7]} -- " + " ".join(shlex.quote(p) for p in left) + became)
     if top or below:
         return dict(error=f"The commit {new[:7]} was made on {b}." + became)
-    return dict(ok=True, hash=new, short=new[:7], summary=summary, stat=stat, files=in_commit, message=final)
+    return dict(ok=True, hash=new, short=new[:7], summary=summary, stat=stat, files=in_commit, message=final, note=kept.strip() or None)
 
 
 def push_state():
@@ -796,10 +853,10 @@ def daily_tick():
     now = time.localtime()
     h, m = evening()
     today = time.strftime("%Y-%m-%d", now)
-    d = load()
-    if (now.tm_hour, now.tm_min) < (h, m) or (d.get("daily") or {}).get("day") == today:
+    d = commit_queue.read(load())
+    if (now.tm_hour, now.tm_min) < (h, m) or d["daily"].get("day") == today:
         return None
-    if today in (d.get("proposed_days") or []):
+    if today in d["proposed_days"]:
         why, run = "a commit was proposed today, so the Builder ran then", None
     else:
         files = changed_today()
@@ -845,6 +902,7 @@ def main():
     ap.add_argument("--message-file", help="propose: a file with the proposed commit message (a short subject line, an empty line, then what and why)")
     ap.add_argument("--group", help="propose: how the files were grouped, in a sentence or two, for the owner")
     ap.add_argument("--include", nargs="+", metavar="PATH", help="propose: the files or folders this commit is about; only these are ticked when the page opens")
+    ap.add_argument("--after", action="store_true", help="propose: wait behind the proposal that waits, as the next commit of a series; every proposal of it names its files with --include")
     ap.add_argument("--by", default="worker", help="propose: who prepared it (a cast id; the Hand is worker)")
     ap.add_argument("--where", help="finding: file and line")
     ap.add_argument("--size", choices=list(SIZES), help="finding: hour (under an hour), halfday (half a day) or large")
@@ -863,26 +921,38 @@ def main():
         msg, dropped = without_trailers(msg)
         if not msg.strip():
             sys.exit("The message file is empty; nothing was proposed.")
-        p, ch = propose(msg, a.group, a.by, a.include)
-        print(f"Proposal stored: “{msg.strip().splitlines()[0]}”. The owner sees “{ITEM}” under “needs you” and commits on the page /commit; "
-              "nothing was committed. Do not wait for it.")
+        p, ch = propose(msg, a.group, a.by, a.include, a.after)
+        if p is None:
+            sys.exit(f"Refused: {ch}.")
+        now = (commit_queue.read(load())["proposal"] or {}).get("t") == p["t"]
+        print(f"Proposal stored: “{commit_queue.subject(p['message'])}”. " + (f"The owner sees “{ITEM}” under “needs you” and commits on the page /commit; " if now else
+              "It waits behind the proposals before it: the owner is shown it on the page /commit when its turn comes, after the commit before it; ")
+              + "nothing was committed. Do not wait for it.")
         if dropped:
             print("Left out of the message, because a commit here carries no co-author line or other trailer: " + "; ".join(dropped))
-        print(f"The Builder was queued on {len(p['builder_files'])} code file(s); his findings will stand beside the list." if p["builder_run"] else
-              "No code file is in the proposal, so the Builder was not called." if not p["builder_files"] else "The Builder could not be queued.")
+        print("No code file is in the proposal, so the Builder will not be called." if not p["builder_files"] else
+              f"The Builder reads its {len(p['builder_files'])} code file(s) when its turn comes; his findings will stand beside the list." if not now else
+              f"The Builder was queued on {len(p['builder_files'])} code file(s); his findings will stand beside the list." if p["builder_run"] else "The Builder could not be queued.")
         if not rules.server_alive():
             print(f"Note: the Lab's server does not seem to be running; the Builder starts when it is ({LABREL}/lab serve).")
         print()
         print_status(ch, p["include"])
         return
     if a.verb == "status":
-        p = load().get("proposal")
+        r = commit_queue.read(load())
+        p = r["proposal"]
         print_status(changes(), (p or {}).get("include"))
-        print("\nA proposal waits: “" + p["message"].strip().splitlines()[0] + "”" if p else "\nNo proposal waits.")
+        print("\nA proposal waits: “" + commit_queue.subject(p["message"]) + "”" if p else "\nNo proposal waits.")
+        for i, e in enumerate(r["next"] if p else [], 2):
+            print(f"  {i}. after it: “{commit_queue.subject(e['message'])}”")
+        if r["unread"]:
+            print(f"{r['unread']} entr{'ies' if r['unread'] != 1 else 'y'} of the waiting list cannot be read, so the page leaves {'them' if r['unread'] != 1 else 'it'} out.")
+        if r["over"]:
+            print(commit_queue.over_text(r["over"]))
         return
     if a.verb == "clear":
         had = clear()
-        print("The proposal was withdrawn." if had else "No proposal was waiting.")
+        print("The proposal was withdrawn, with any that waited behind it." if had else "No proposal was waiting.")
         return
     if a.verb == "finding":
         miss = [o for o, v in (("title", a.title), ("--where", a.where), ("--size", a.size), ("--results", a.results), ("--what", a.what)) if not v]
@@ -893,8 +963,8 @@ def main():
         print(f"Finding {n} recorded for the run {rid}.")
         return
     if a.verb == "findings":
-        p = load().get("proposal") or {}
-        rid = p.get("builder_run") or (load().get("daily") or {}).get("run")
+        r = commit_queue.read(load())
+        rid = (r["proposal"] or {}).get("builder_run") or r["daily"].get("run")
         fs = findings_of(rid) if rid else []
         if not fs:
             print("No findings recorded for the latest run of the Builder.")

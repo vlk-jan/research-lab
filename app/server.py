@@ -7134,9 +7134,10 @@ def commit_row(f, child=False):
 
 
 def commit_page():
+    import commit_queue
     ch = commitlib.changes()
-    d = commitlib.load()
-    p = d.get("proposal")
+    d = commit_queue.read(commitlib.load())   # commit.json is written by agents: each value checked once, for the page and the queue
+    p = d["proposal"]
     include = (p or {}).get("include")
     named = commitlib.apply_include(ch, include)   # the proposal names what it is about: only that is ticked, also in a new folder
     fold = {fo["path"]: fo for fo in ch["folders"]}
@@ -7193,7 +7194,20 @@ def commit_page():
             f'<p class="muted small">A short subject line, an empty line, then what and why. No line is added to it; a hook or git\'s own whitespace cleanup may still change it, and then the page shows it as committed.</p>'
             f'<div class="cform-f"><button type="button" id="cm-commit"{" disabled" if ch["busy"] or not ch["files"] else ""}>Commit the ticked files</button><span class="muted small" id="cm-count"></span>'
             '<span class="form-msg muted small"></span></div><div id="cm-done"></div></div>') if ch["files"] else ""
-    body = (f'<h1>Commit</h1>{head}{warn}{prop}{builder_html(p)}{legend}{nothing}{"".join(groups)}{form}{push}'
+    good, bad, over = d["next"], d["unread"], d["over"]
+    nxt = ""
+    for e in good:   # each later proposal as it will come up: its message and the files it will tick, never a tick box here
+        c = dict(ch, files=[dict(f) for f in ch["files"]])
+        commitlib.apply_include(c, e["include"])
+        rows = "".join(f'<li class="cm-f"><span class="mono cm-p">{E(f["path"])}</span>' + (f'<details class="cm-diff" data-path="{E(f["path"])}"><summary>diff</summary><pre class="mono">loading…</pre></details>' if f["text"] else "")
+                       + "</li>" for f in c["files"] if f["tick"])
+        nxt += (f'<details><summary><b>{E(commit_queue.subject(e["message"]))}</b></summary><pre class="mono small">{E(e["message"])}</pre>'
+                f'<ul class="cm-list">{rows or "<li class=muted>No changed file is under its names.</li>"}</ul></details>')
+    if good or bad:
+        nxt = (f'<section class="cm-next"><h3>Next in line ({len(good)})</h3><p class="muted small">Each comes up here after the commit before it.</p>{nxt}'
+               + (f'<p class="small cm-warn-t">{bad} entr{"ies" if bad != 1 else "y"} of the waiting list cannot be read, so {"they are" if bad != 1 else "it is"} left out.</p>' if bad else "")
+               + (f'<p class="small cm-warn-t">{E(commit_queue.over_text(over))}</p>' if over else "") + "</section>")
+    body = (f'<h1>Commit</h1>{head}{warn}{prop}{builder_html(p)}{legend}{nothing}{"".join(groups)}{form}{nxt}{push}'
             f'<p class="muted small">Only you commit and push, with these buttons. Agents prepare a proposal with <code>python3 {E(LABREL)}/tools/commit.py propose</code>; the Lab refuses '
             '<code>git commit</code>, <code>git push</code> and <code>git add</code> in every run it starts.</p>')
     return shell("Commit", "/commit", f'<article class="commit">{body}</article>')
@@ -9349,7 +9363,7 @@ class H(BaseHTTPRequestHandler):
                 text, more = commitlib.diff_of(rel, staged)
                 return self.send(json.dumps(dict(text=text, more=more)), "application/json")
             if path == "/api/commit/builder":
-                return self.send(json.dumps(dict(html=builder_html(commitlib.load().get("proposal")))), "application/json")
+                return self.send(json.dumps(dict(html=builder_html(commitlib.commit_queue.read(commitlib.load())["proposal"]))), "application/json")
             lr = re.fullmatch(r"/launch/([A-Za-z0-9][A-Za-z0-9_-]*)(/diff)?", path.rstrip("/"))
             if lr:
                 if lr.group(2):

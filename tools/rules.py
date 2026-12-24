@@ -72,8 +72,9 @@ def change(fn):
     return out
 
 
-def put(who, because, page, request, delay=0, limit_s=None, file=None, model=None, profile=None):
-    """Queue one run. Nothing is added when the same reviewer already waits for the same page (and file) under the same rule.
+def put(who, because, page, request, delay=0, limit_s=None, file=None, model=None, profile=None, each=False):
+    """Queue one run. Nothing is added when the same reviewer already waits for the same page (and file) under the same rule;
+    with each, only when he waits with the same request.
     model: the model for this run instead of the one on the character's page; profile: the guard's profile instead of "open"."""
     now = time.time()
     item = dict(id=cast.new_run(), who=who, because=because, page=page, request=request, queued=now, not_before=now + max(0, delay),
@@ -81,7 +82,8 @@ def put(who, because, page, request, delay=0, limit_s=None, file=None, model=Non
                 **(dict(model=model) if model else {}), **(dict(profile=profile) if profile else {}))
 
     def add(items):
-        if any(i.get("status") == "waiting" and (i.get("who"), i.get("because"), i.get("page"), i.get("file")) == (who, because, page, file) for i in items):
+        if any(i.get("status") == "waiting" and (i.get("who"), i.get("because"), i.get("page"), i.get("file")) == (who, because, page, file)
+               and (not each or i.get("request") == request) for i in items):
             return None
         items.append(item)
         return item
