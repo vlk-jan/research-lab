@@ -273,6 +273,7 @@ def work_file():
         items = json.load(open(os.path.join(STATE, "work.json"), encoding="utf-8"))
     except (OSError, ValueError):
         return []
+    items = [w for w in items if isinstance(w, dict)] if isinstance(items, list) else []   # written by agents: skip what is not an entry
     out, today = [], time.strftime("%Y-%m-%d")
     past, logs = {}, {}
 
@@ -1910,7 +1911,7 @@ def claude_follow(cmd, env, run, trace, notes, unarmed):
         if not shutil.which("claude"):
             raise FileNotFoundError("claude")
         proc = subprocess.Popen(cmd, cwd=ROOT, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
-        run.update(proc=proc)
+        run.update(proc=proc, turn=trace.turn)
         if run.get("stopped"):   # Stop came before there was a process to signal
             threading.Thread(target=stop_group, args=(proc.pid,), daemon=True).start()
         for ln in proc.stdout:
@@ -1985,6 +1986,7 @@ def claude_follow(cmd, env, run, trace, notes, unarmed):
             threading.Thread(target=stop_group, args=(run["proc"].pid,), daemon=True).start()
     if dump:
         dump.close()
+    run["turn"] = None
     return dict(answer=answer, err=err, model=model, tin=tin, tout=tout, cost=cost)
 
 
@@ -8845,8 +8847,9 @@ class H(BaseHTTPRequestHandler):
             if path == "/api/status":
                 if "refresh" in qs:
                     poll_once()
+                import runlist
                 with LOCK:
-                    return self.send(json.dumps(dict(STATUS, machines=machines_client(), agents=[dict(w, link=on_site(w.get("link"))) for w in work_file()], news=news_today(), digest=herald_view(), needs=needs_view(), handed=needs_handed(), arch=dict(busy=ARCH_RUN["busy"], activity=ARCH_RUN["activity"], since=ARCH_RUN["since"], refused=arch_refused()), experiments=exp_running(), rules=rules_view(), cast_now=cast_now(), advisors=advisors_now(), now=time.time())), "application/json")
+                    return self.send(json.dumps(dict(STATUS, machines=machines_client(), agents=[dict(w, link=on_site(w.get("link"))) for w in work_file()], news=news_today(), digest=herald_view(), needs=needs_view(), handed=needs_handed(), arch=dict(busy=ARCH_RUN["busy"], activity=ARCH_RUN["activity"], since=ARCH_RUN["since"], refused=arch_refused()), experiments=exp_running(), rules=rules_view(), cast_now=cast_now(), advisors=advisors_now(), running=runlist.running(), now=time.time())), "application/json")
             if path == "/api/archmage":
                 return self.send(json.dumps(arch_view()), "application/json")
             v = re.fullmatch(r"/api/advisor/([a-z]+)(?:/thread/([a-z0-9]+))?", path)

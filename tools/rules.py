@@ -35,7 +35,7 @@ KEEP = 120
 def load():
     try:
         d = json.load(open(FILE, encoding="utf-8"))
-        return d if isinstance(d, list) else []
+        return [i for i in d if isinstance(i, dict)] if isinstance(d, list) else []   # written by agents: skip what is not an entry
     except (OSError, ValueError):
         return []
 

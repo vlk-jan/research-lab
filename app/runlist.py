@@ -1,0 +1,79 @@
+"""Everything that runs or waits at this moment, as one flat list ("running" in /api/status).
+
+    running()    one row per run: kind (chat, advisor, rule, job, experiment, voice, work), id, who, name (the task
+                 in words), model, since, state (running, waiting, stopping), step, task, sent_by, because, page
+
+Read from what the server holds in memory and from its state files. A live entry of work.json is folded into the row
+of its job, of its rule run, of the chat turn of the same character, or of its experiment ("Approval: <name>"); any
+other entry is a row of its own. A message of the owner that waits for the turn to end is a chat row that waits. The
+values are plain data: the page escapes them where it draws them.
+"""
+
+
+def row(kind, id, who, name, since, **more):
+    return dict(dict(kind=kind, id=id, who=who, name=name, model=None, since=since, state="running", step=None, task=None, sent_by=None, because=None, page=None), **more)
+
+
+def model(S, c, item=None):
+    try:
+        return (item or {}).get("model") or (S.agent_model(c) if c else None)
+    except ValueError:   # an agent file that is a link out of its folder
+        return None
+
+
+def running():
+    out = []
+    try:
+        fill(out)
+    except Exception:  # noqa: BLE001  the page asks every few seconds: a broken state file gives a shorter list, never a failed status
+        pass
+    return out
+
+
+def fill(out):
+    import server as S
+    reg = S.castlib.registry()
+    A = S.ARCH_RUN
+    if A["busy"]:
+        st = (reg.get("main") or {}).get("settings") or {}
+        out.append(row("chat", A.get("turn"), "main", "answering in the chat", A["since"], state="stopping" if A.get("stopped") else "running",
+                       step=A.get("activity") or None, model=A.get("model") or st.get("model") or None))
+    try:
+        waits = S.arch_state().get("waiting") or []
+    except ValueError:   # a broken chat file: the chat page says so
+        waits = []
+    out += [row("chat", w.get("id"), "main", w["text"], w.get("t"), state="waiting") for w in waits]   # the owner's messages that wait for the turn to end
+    for tid, r in list(S.ADV_RUNS.items()):
+        if r.get("busy"):
+            c = reg.get(r.get("who")) or {}
+            t = S.adv_thread(S.adv_state(r["who"]), tid) or {}
+            out.append(row("advisor", r.get("turn"), r["who"], t.get("title"), r.get("since"), state="stopping" if r.get("stopped") else "running",
+                           step=r.get("activity") or None, model=r.get("model") or (((c.get("settings") or {}).get("model") or "opus") if r["who"] == S.WRITER else model(S, c))))
+    for i in S.rules.load():
+        if isinstance(i, dict) and i.get("status") in ("waiting", "running"):
+            job = i.get("kind") == "job"
+            stop = job and (i.get("stop") or S.JOB_STOP.get(i.get("id")))
+            out.append(row("job" if job else "rule", i.get("id"), i.get("who"), i.get("name") or i.get("because"), i.get("started") or i.get("queued"),
+                           state="stopping" if stop else i["status"], step=(S.JOB_LIVE.get(i.get("id")) or {}).get("step") if job else None, task=i.get("task"),
+                           model=model(S, reg.get(i.get("who")), i), sent_by=i.get("sent_by") or (None if job else "rule"), because=i.get("because"), page=i.get("page")))
+    for e in S.exp_running():
+        out.append(row("experiment", e["name"], None, e["name"], e.get("started"), page=e.get("page")))
+    recs = S.experiment.load()
+    for e in S.exp_index().values():
+        if e["state"] in ("approval", "ready"):   # waits for the owner's approval, or for the Judge
+            out.append(row("experiment", e["name"], None, e["name"], recs[e["name"]]["ready"].get("t"), state="waiting", step=e["sline"] or S.STATE_WORDS[e["state"]], page="/" + e["page"]))
+    if S.HERALD_RUN["busy"]:
+        n = S.HERALD_RUN["n"]
+        out.append(row("voice", None, "herald", f"judging {n} message{'s' if n != 1 else ''}", S.HERALD_RUN["since"]))
+    out += [row("voice", None, "owl", "answering a question", t) for t in list(S.OWL_RUN)]
+    for w in S.work_file():
+        if w.get("ended") is not None or (w.get("who") == "main" and w.get("name") == "Archmage"):   # the chat's row stands for his own entry
+            continue
+        hit = next((r for k, key in (("job", "job"), ("rule", "rule_run")) if w.get(key) for r in out if r["kind"] == k and r["id"] == w[key]), None) \
+            or next((r for r in out if w.get("turn") and r["kind"] in ("chat", "advisor") and r["id"] == w["turn"] and r["who"] == w.get("who")), None) \
+            or next((r for r in out if r["kind"] == "experiment" and str(w.get("name") or "").endswith(": " + r["id"])), None)   # "Approval: <name>" and the like
+        if hit:
+            hit.update(name=w.get("name") or hit["name"], step=hit["step"] or w.get("note"), task=w.get("task") or hit["task"])
+        else:
+            out.append(row("work", w.get("run"), w.get("who"), w.get("name"), w.get("started"), state="waiting" if w.get("status") == "waiting" else "running",
+                           step=w.get("note"), task=w.get("task"), sent_by=w.get("sent_by"), because=w.get("because"), page=w.get("page")))

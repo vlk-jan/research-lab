@@ -107,6 +107,20 @@ class Runs(unittest.TestCase):
         self.assertLess(time.time() - t0, 15)
         self.assertEqual(got["err"], "UNARMED")
 
+    def test_the_run_holds_its_turn_while_it_goes(self):
+        os.environ.update(FAKE_ARM="0", FAKE_SLEEP="1")
+        run, seen = dict(partial=""), []
+        th = threading.Thread(target=server.claude_follow, args=(["claude", "-p", "hi"], dict(os.environ), run, server.Trace("t9", time.time()), None, "UNARMED"), daemon=True)
+        th.start()
+        for _ in range(100):
+            if run.get("proc"):
+                seen.append(run.get("turn"))
+                break
+            time.sleep(0.05)
+        th.join(20)
+        self.assertEqual(seen, ["t9"])
+        self.assertIsNone(run.get("turn"))
+
 
 class Stop(unittest.TestCase):
     setUp = Runs.setUp
