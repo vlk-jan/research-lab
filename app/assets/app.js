@@ -495,7 +495,7 @@ function openDrawer(what) {
 let KEPT = null, KEPT_SCROLL = null;   // the drawer last hidden, kept as it was (a half-typed message, the place in the thread)
 const sideClosed = () => document.documentElement.getAttribute("data-side") === "closed";
 const wideScreen = () => !matchMedia("(max-width: 760px)").matches;
-function togAnim() { const d = document.documentElement; d.classList.add("tog-anim"); clearTimeout(togAnim.t); togAnim.t = setTimeout(() => d.classList.remove("tog-anim"), 260); }
+function togAnim(chat) { const d = document.documentElement; d.classList.add("tog-anim"); if (chat) d.classList.add("tog-chat"); clearTimeout(togAnim.t); togAnim.t = setTimeout(() => d.classList.remove("tog-anim", "tog-chat"), 260); }
 function sideMarks() { const c = sideClosed(); all("[data-side-tog]").forEach(b => { b.title = c ? "Show the panel ([)" : "Hide the panel ([)"; b.setAttribute("aria-label", c ? "Show the panel" : "Hide the panel"); b.setAttribute("aria-expanded", c ? "false" : "true"); }); }
 function setSide(open) {
   const side = $("side"); if (!side || PAGE_CHAT || open === !sideClosed()) return;
@@ -510,7 +510,7 @@ function toggleSide() { if (wideScreen()) setSide(sideClosed()); }
 const drawerOk = k => !!k && (k.startsWith("adv:") ? isTalker(k.slice(4)) : k.startsWith("m:") ? !!mOf(k) : ["work", "owl", "archmage", "news", "needs"].includes(k));
 function showChat(on) {
   if (PAGE_CHAT || on === !!OPEN) return;
-  togAnim();
+  togAnim(true);
   if (!on) return openDrawer(null);
   const last = KEPT || objGet("nb-chat").last; openDrawer(drawerOk(last) ? last : "archmage");
 }
