@@ -392,6 +392,7 @@ def _lab():
         subprocess.run(["git", "init", "-q", os.path.join(tmp, "proj")], check=True)
         subprocess.run([sys.executable, os.path.join(os.path.dirname(APP), "lab.py"), "init", os.path.join(tmp, "proj"), "--name", "Test"], check=True, capture_output=True)
         os.environ["LAB_DIR"] = os.path.join(tmp, "proj", "lab")
+        os.environ["XDG_STATE_HOME"] = os.path.join(tmp, "state")   # the guard's folder of the owner: never the real home
     import server
     return server
 

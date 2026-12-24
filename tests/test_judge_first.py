@@ -33,6 +33,7 @@ else:
     subprocess.run([sys.executable, os.path.join(APP, "lab.py"), "init", PROJECT, "--name", "Test"], check=True, capture_output=True)
     LAB = os.path.join(PROJECT, "lab")
     os.environ["LAB_DIR"] = LAB
+    os.environ["XDG_STATE_HOME"] = os.path.join(TMP, "state")   # the guard's folder of the owner: never the real home
 for k in ("LAB_SENT_BY", "LAB_RULE_RUN", "LAB_TURN", "LAB_JOB", "LAB_BECAUSE", "LAB_SUMMON"):
     os.environ.pop(k, None)
 sys.path.insert(0, os.path.join(APP, "tools"))

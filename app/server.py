@@ -2083,13 +2083,46 @@ def stable_python():
     return sys.executable
 
 
+def guard_home(*sub):
+    """A folder of the owner's own, outside every project and lasting (XDG_STATE_HOME, else ~/.local/state, then
+    research-lab): only this account can open it, and a run's hook still finds what it names after a restart."""
+    import hashlib
+    top = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "research-lab")
+    os.makedirs(top, mode=0o700, exist_ok=True)
+    st = os.lstat(top)
+    if stat.S_ISLNK(st.st_mode) or st.st_uid != os.getuid():
+        sys.exit(f"{top} is a link or belongs to another account, so the Lab keeps no check of its runs there. Remove it and start the Lab again.")
+    os.chmod(top, 0o700)
+    # the notes of one project's runs: two projects of this account may have a run of the same id
+    d = os.path.join(top, *sub) if sub else os.path.join(top, "notes", hashlib.sha256(os.path.realpath(ROOT).encode()).hexdigest()[:16])
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    return d
+
+
 def guard_install():
-    """Copy guard.py into the state folder, whole and at once: a hook then never reads a half-edited guard.py while the
-    app is being changed. In --dev mode the hook runs app/guard.py itself."""
+    """Copy guard.py, whole and at once, into a folder of its own outside the project that only this account can open: a
+    hook then never reads a half-edited guard.py while the app is being changed, and the project's agents do not find the
+    check of their own runs among the files they work in. The folder is named by the content of guard.py: a restart of
+    the same version hands out the same path, and a run keeps the copy it was started under. In --dev mode the hook
+    runs app/guard.py itself."""
+    import hashlib
+    try:   # where an earlier version kept the copy, inside the project: never run again
+        os.remove(os.path.join(STATE, "guard_run.py"))
+    except OSError:
+        pass
     if dev_mode():
         GUARD_HOOK["path"] = GUARD; return
-    dst = os.path.join(STATE, "guard_run.py")
-    castlib.write_atomic(dst, open(GUARD, encoding="utf-8").read())
+    # ponytail: copies of older versions are never removed (a few kilobytes each); remove them when no run names them
+    text = open(GUARD, encoding="utf-8").read()
+    dst = os.path.join(guard_home("guard", hashlib.sha256(text.encode()).hexdigest()), "guard_run.py")
+    if not os.path.isfile(dst) or open(dst, encoding="utf-8").read() != text:
+        import tempfile
+        # not by castlib.write_atomic, which writes only inside the project and the Lab folder: no path from a state
+        # file may reach this folder, so the one file the Lab keeps there is written here
+        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(dst))
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(tmp, dst)
     GUARD_HOOK["path"] = dst
 
 
@@ -2101,12 +2134,13 @@ def arch_guard(sid, profile="archmage"):
     each call it refused."""
     if not rules.ID.fullmatch(str(sid)):   # it names a file that is removed: a session id comes from a state file
         raise ValueError("not a session id of the Lab")
-    notes = os.path.join(STATE, f"guard_{sid}.jsonl")
-    os.makedirs(STATE, exist_ok=True)
+    notes = os.path.join(guard_home(), f"guard_{sid}.jsonl")   # not in the project: an agent could write "armed" there itself
     if os.path.exists(notes):
         os.remove(notes)
     # a check that fails blocks: Claude Code lets a call through when a hook ends with any code other than 2, unless the
     # hook says onFailure "block" (checked with Claude Code 2.1.332); the "|| exit 2" holds the same if that field is ever dropped
+    if not os.path.isfile(GUARD_HOOK["path"]):   # the owner removed it while the server ran
+        guard_install()
     hook = dict(type="command", command=" ".join(shlex.quote(x) for x in (stable_python(), GUARD_HOOK["path"], ROOT, LABREL, notes, profile)) + " || exit 2", timeout=30)
     return ["--settings", json.dumps(dict(hooks=dict(PreToolUse=[dict(matcher="*", hooks=[dict(hook, onFailure="block")])], SessionStart=[dict(hooks=[hook])]))), "--strict-mcp-config"], notes   # a guarded run loads no MCP server
 
@@ -2114,7 +2148,10 @@ def arch_guard(sid, profile="archmage"):
 def guard_notes(notes):
     """(armed, the refused calls in order) from the notes file of the guard."""
     armed, blocked = False, []
-    for ln in read_text(notes).splitlines() if notes else []:
+    # not by read_text, which reads the project's files: the notes are read only in the owner's folder (guard_home),
+    # as a regular file and through no link
+    raw = read_inside(notes, guard_home()) if notes else None
+    for ln in (raw or b"").decode("utf-8", "replace").splitlines():
         try:
             d = json.loads(ln)
         except ValueError:
@@ -3713,7 +3750,7 @@ def rule_cmd(item, c):
 def rule_notes(item, c):
     """The notes file of the guard for a rule run (None for a stand-in command in tests, which runs without it)."""
     import engines
-    return os.path.join(STATE, f"guard_rule_{item['id']}.jsonl") if not os.environ.get("LAB_RULE_STUB") and not engines.off_claude(item, c) else None
+    return os.path.join(guard_home(), f"guard_rule_{item['id']}.jsonl") if not os.environ.get("LAB_RULE_STUB") and not engines.off_claude(item, c) else None
 
 
 # ------------------------------------------------------------------ jobs: work the Archmage hands to the Lab (tools/send.py)

@@ -33,6 +33,7 @@ if "project" not in sys.modules:   # the tools read LAB_DIR once: with the other
     subprocess.run(["git", "init", "-q", os.path.join(TMP, "proj")], check=True)
     subprocess.run([sys.executable, os.path.join(APP, "lab.py"), "init", os.path.join(TMP, "proj"), "--name", "Test"], check=True, capture_output=True)
     os.environ["LAB_DIR"] = os.path.join(TMP, "proj", "lab")
+    os.environ["XDG_STATE_HOME"] = os.path.join(TMP, "state")   # the guard's folder of the owner: never the real home
 
 import server  # noqa: E402
 

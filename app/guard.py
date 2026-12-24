@@ -1076,8 +1076,8 @@ def git_refuse(d, notes, labrel, why):
 
 
 def note(path, **kw):
-    try:
-        with open(path, "a", encoding="utf-8") as f:
+    try:   # never through a link: a link put at its name would have this append to a file elsewhere
+        with os.fdopen(os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600), "a", encoding="utf-8") as f:
             f.write(json.dumps(dict(kw, t=time.time())) + "\n")
     except OSError:
         pass

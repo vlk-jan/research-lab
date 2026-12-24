@@ -27,6 +27,7 @@ if "project" not in sys.modules:   # the tools read LAB_DIR once: with the other
     subprocess.run(["git", "init", "-q", os.path.join(TMP, "proj")], check=True)
     subprocess.run([sys.executable, os.path.join(APP, "lab.py"), "init", os.path.join(TMP, "proj"), "--name", "Test"], check=True, capture_output=True)
     os.environ["LAB_DIR"] = os.path.join(TMP, "proj", "lab")
+    os.environ["XDG_STATE_HOME"] = os.path.join(TMP, "state")   # the guard's folder of the owner: never the real home
 
 import cast  # noqa: E402
 import project  # noqa: E402
@@ -40,10 +41,10 @@ REFUSED = "Refused: the file of this check lies outside the project."
 
 class PathsInside(unittest.TestCase):
     def setUp(self):
-        p = mock.patch.dict(os.environ, {"PATH": "/usr/bin:/bin"}); p.start(); self.addCleanup(p.stop)   # no real claude
-        p = mock.patch.object(server, "tell", lambda *a, **k: None); p.start(); self.addCleanup(p.stop)
         self.out = tempfile.mkdtemp(prefix="outside-", dir=os.path.dirname(project.ROOT))   # beside the project
         self.addCleanup(shutil.rmtree, self.out, True)
+        p = mock.patch.dict(os.environ, {"PATH": "/usr/bin:/bin", "XDG_STATE_HOME": os.path.join(self.out, "state")}); p.start(); self.addCleanup(p.stop)   # no real claude, nothing in the real home
+        p = mock.patch.object(server, "tell", lambda *a, **k: None); p.start(); self.addCleanup(p.stop)
         self.secret = os.path.join(self.out, "secret.txt")
         with open(self.secret, "w", encoding="utf-8") as f:
             f.write(SECRET)
@@ -294,7 +295,7 @@ class PathsInside(unittest.TestCase):
         with self.assertRaises(ValueError):
             server.arch_guard("a/" + os.path.relpath(os.path.join(self.out, "x"), hop))
         self.assertTrue(os.path.exists(x))
-        self.assertTrue(server.arch_guard(str(uuid.uuid4()))[1].startswith(server.STATE))
+        self.assertTrue(server.arch_guard(str(uuid.uuid4()))[1].startswith(server.guard_home()))
 
     def test_the_profile_comes_from_the_character(self):
         got = []
