@@ -1,4 +1,5 @@
-"""Tests of the Papers tab of the left panel: it shows when pages/papers has pages, and not otherwise.
+"""Tests of the Papers tab of the left panel: it shows when pages/papers has pages, and not otherwise; and of the page
+of a paper folder (papers/<name>/main.tex at the top of the project): its stale mark, and the names it refuses.
 
     python3 -m unittest discover -s tests        (from the top of the app; no model is called)
 """
@@ -17,6 +18,7 @@ from http.server import ThreadingHTTPServer
 from unittest import mock
 
 warnings.simplefilter("ignore", ResourceWarning)
+NODE = shutil.which("node")   # found before a test narrows PATH
 APP = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(APP, "tools")); sys.path.insert(0, os.path.join(APP, "app"))
 if "project" not in sys.modules:   # the tools read LAB_DIR once: with the other tests in one process, their Lab is used
@@ -28,6 +30,7 @@ if "project" not in sys.modules:   # the tools read LAB_DIR once: with the other
     os.environ["LAB_DIR"] = os.path.join(TMP, "proj", "lab")
 
 import server  # noqa: E402
+import papers_web  # noqa: E402
 
 
 class Papers(unittest.TestCase):
@@ -75,6 +78,180 @@ class Papers(unittest.TestCase):
         body = self.get("/")
         self.assertNotIn('data-sec="papers"', body)
         self.assertNotIn('data-tab="papers"', body)
+
+
+class PaperPage(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.base = os.path.join(server.ROOT, "papers")
+        cls.httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.H)
+        threading.Thread(target=cls.httpd.serve_forever, daemon=True).start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.httpd.shutdown(); cls.httpd.server_close()
+
+    def setUp(self):
+        path = mock.patch.dict(os.environ, {"PATH": "/usr/bin:/bin"}); path.start(); self.addCleanup(path.stop)   # no real claude
+        self.addCleanup(shutil.rmtree, self.base, True)
+        self.addCleanup(shutil.rmtree, os.path.join(server.PAGES, "papers"), True)
+        self.a = os.path.join(self.base, "a")
+        os.makedirs(os.path.join(self.a, "figs"))
+        for n in ("main.tex", "body.tex", "main.log"):
+            self.put(n, "x")
+        self.put("main.pdf", "%PDF")
+        self.out = tempfile.mkdtemp(prefix="lab-test-outside-"); self.addCleanup(shutil.rmtree, self.out, True)
+        with open(os.path.join(self.out, "main.tex"), "w") as f:
+            f.write("x")
+
+    def put(self, rel, text, t=1000000):
+        with open(os.path.join(self.a, rel), "w") as f:
+            f.write(text)
+        os.utime(os.path.join(self.a, rel), (t, t))
+
+    def get(self, path):
+        try:
+            with urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{self.httpd.server_address[1]}{path}")) as r:
+                return r.status, r.read().decode("utf-8", "replace")
+        except urllib.error.HTTPError as e:
+            return e.code, ""
+
+    def test_listed_and_stale(self):
+        self.assertEqual([p[0] for p in papers_web.papers()], ["a"])
+        self.assertIsNone(papers_web.stale(self.a))
+        self.put("body.tex", "y", 2000000)
+        self.assertEqual(papers_web.stale(self.a)[0], "body.tex")
+
+    def test_figure_pdf_is_a_source(self):
+        self.put("main.pdf", "%PDF", 3000000)
+        self.assertIsNone(papers_web.stale(self.a))   # main.pdf itself is not a source
+        self.put(os.path.join("figs", "f.pdf"), "%PDF", 4000000)
+        self.assertEqual(papers_web.stale(self.a)[0], os.path.join("figs", "f.pdf"))
+
+    def test_page(self):
+        self.put("body.tex", "y", 2000000)
+        self.put(os.path.join("figs", "<b>.png"), "p", 1000000)
+        code, body = self.get("/paper/a")
+        self.assertEqual(code, 200)
+        self.assertIn("older than body.tex", body)
+        self.assertIn("&lt;b&gt;.png", body)
+        self.assertNotIn("<b>.png", body)
+        self.assertEqual(self.get("/paper/nope")[0], 404)
+        self.assertIn('href="/paper/a"', self.get("/")[1])
+
+    def test_status_page_redirects(self):
+        os.makedirs(os.path.join(server.PAGES, "papers"))
+        with open(os.path.join(server.PAGES, "papers", "a.md"), "w") as f:
+            f.write("# Paper A\n\nDraft <script>x</script> 2.\n")
+        with open(os.path.join(server.PAGES, "papers", "x.md"), "w") as f:
+            f.write("# X\n")
+        opener = urllib.request.build_opener(type("NoRedirect", (urllib.request.HTTPRedirectHandler,), {"redirect_request": lambda *a: None}))
+        def head(p):
+            try:
+                return opener.open(f"http://127.0.0.1:{self.httpd.server_address[1]}{p}").status, None
+            except urllib.error.HTTPError as e:
+                return e.code, e.headers.get("Location")
+        for p in ("/papers/a.md", "/papers/a", "/papers/a/"):
+            self.assertEqual(head(p), (302, "/paper/a"), p)
+        self.assertEqual(self.get("/papers/x.md")[0], 200)
+        body = self.get("/paper/a")[1]
+        self.assertIn("Draft", body)
+        self.assertNotIn("<script>x", body)
+        self.assertLess(body.index("main.pdf of"), body.index("Draft"))   # the Lab's facts above, outside the agent's box
+        os.remove(os.path.join(server.PAGES, "papers", "a.md"))
+        os.makedirs(os.path.join(server.PAGES, "papers", "a"))
+        with open(os.path.join(server.PAGES, "papers", "a", "index.md"), "w") as f:
+            f.write("# Paper A\n")
+        self.assertEqual(head("/papers/a/index.md"), (302, "/paper/a"))
+
+    def test_refused_names(self):
+        os.symlink(self.out, os.path.join(self.base, "out"))
+        os.symlink(os.path.join(self.out, "main.tex"), os.path.join(self.a, "leak.tex"))
+        os.symlink(".", os.path.join(self.a, "self"))
+        os.symlink("loop", os.path.join(self.a, "loop"))
+        for n in (".hid", "a" * 65):
+            os.makedirs(os.path.join(self.base, n))
+            with open(os.path.join(self.base, n, "main.tex"), "w") as f:
+                f.write("x")
+        seen = []
+        real_stat, real_scandir = os.stat, os.scandir
+        def stat(p, *a, **k):
+            seen.append(os.fspath(p)); return real_stat(p, *a, **k)
+        def scandir(p=".", *a, **k):
+            seen.append(os.fspath(p)); return real_scandir(p, *a, **k)
+        with mock.patch("os.stat", stat), mock.patch("os.scandir", scandir):
+            for p in ("/paper/..", "/paper/a%2F..%2F..", "/paper/a%2Fmain.tex", "/paper/.hid", "/paper/out", "/paper/" + "a" * 65, "/paper/a/"):
+                self.assertEqual(self.get(p)[0], 404, p)
+            code, body = self.get("/paper/a")
+            self.assertEqual(code, 200)
+            self.assertNotIn("leak.tex", body)
+        out = os.path.realpath(self.out)
+        self.assertFalse([p for p in seen if os.path.realpath(p).startswith(out)])
+        self.assertEqual([p[0] for p in papers_web.papers()], ["a"])
+
+    def test_link_bounce(self):
+        """A linked folder outside whose main.tex links back to a real paper is not a paper; a linked folder inside a
+        real paper that leads out is not listed."""
+        with open(os.path.join(self.out, "secret.txt"), "w") as f:
+            f.write("x")
+        os.remove(os.path.join(self.out, "main.tex"))
+        os.symlink(os.path.join(self.a, "main.tex"), os.path.join(self.out, "main.tex"))
+        os.symlink(self.out, os.path.join(self.base, "escape"))
+        os.symlink(self.out, os.path.join(self.a, "figs", "ext"))
+        self.assertEqual([p[0] for p in papers_web.papers()], ["a"])
+        self.assertEqual(self.get("/paper/escape")[0], 404)
+        self.assertNotIn("secret.txt", self.get("/paper/a")[1])
+        self.assertFalse([r for r, _ in papers_web.files(self.a)[0] if "ext" in r])
+        self.assertNotIn("secret.txt", dict(papers_web.files(os.path.join(self.base, "escape"))[0]))
+
+    def test_cut_listing(self):
+        self.put("main.pdf", "%PDF", 3000000)
+        with mock.patch.object(papers_web, "LIMIT", 2):
+            fs, cut = papers_web.files(self.a)
+            self.assertTrue(cut)
+            self.assertIn("main.pdf", dict(fs))   # read by its name, whatever order the folder lists
+            body = self.get("/paper/a")[1]
+        self.assertIn("only the first 2 entries", body)
+        self.assertIn("main.pdf of", body)
+
+    def test_status_page_links_and_owl(self):
+        os.makedirs(os.path.join(server.PAGES, "papers", "a"))
+        with open(os.path.join(server.PAGES, "papers", "a", "index.md"), "w") as f:
+            f.write("# Paper A\n\n[Appendix](appendix.md) ![Plot](fig.png) [Up](../../api/x)\n")
+        body = self.get("/paper/a")[1]
+        self.assertIn('href="/papers/a/appendix.md"', body)
+        self.assertIn('src="/papers/a/fig.png"', body)
+        self.assertNotIn("/api/x", body)   # the same link rule after the address is made whole
+        self.assertIn('window.NB_MD = "papers/a/index.md";', body)
+        if not NODE:
+            self.skipTest("node is not installed: what app.js does with the page was not run")   # said, not passed over
+        import json
+        import re
+        with open(os.path.join(APP, "app", "assets", "app.js"), encoding="utf-8") as f:
+            fn = re.search(r"const owlPage = .*?\n(?=function owlLog)", f.read(), re.S).group(0)
+        def ask(path, md):
+            code = f"const window = {{}}; {'window.NB_MD = ' + json.dumps(md) + ';' if md else ''} const location = {{pathname: {json.dumps(path)}}};\n{fn}\nconsole.log(JSON.stringify(owlPage()));"
+            return json.loads(subprocess.run([NODE, "-e", code], capture_output=True, text=True, check=True).stdout)
+        self.assertEqual(ask("/paper/a", "papers/a/index.md"), "papers/a/index.md")
+        self.assertEqual(ask("/paper/a", None), "")
+        self.assertEqual(ask("/findings/x.md", None), "findings/x.md")
+
+    def test_check_still_finds_a_missing_picture(self):
+        import contextlib
+        import io
+        os.makedirs(os.path.join(server.PAGES, "papers", "a"))
+        with open(os.path.join(server.PAGES, "papers", "a", "index.md"), "w") as f:
+            f.write("# Paper A\n\n![Plot](fig.png) ![Here](here.png) ![Face](../../assets/cast/no-such-face.jpg) ![Owl](../../assets/cast/owl.jpg)\n\n[look](../../assets/no-such.css) [real](../../assets/app.css)\n")
+        with open(os.path.join(server.PAGES, "papers", "a", "here.png"), "w") as f:
+            f.write("x")
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            server.check()
+        self.assertIn("MISSING PICTURE in papers/a/index.md: /papers/a/fig.png", out.getvalue())   # its address is whole now, the file is still looked for
+        self.assertNotIn("here.png", out.getvalue())
+        # a picture or a file that comes with the app is at /assets, which the pages folder need not hold: still looked for
+        self.assertIn("MISSING PICTURE in papers/a/index.md: /assets/cast/no-such-face.jpg", out.getvalue())
+        self.assertIn("BROKEN LINK in papers/a/index.md: /assets/no-such.css", out.getvalue())
+        self.assertNotIn("owl", out.getvalue()); self.assertNotIn("app.css", out.getvalue())
 
 
 if __name__ == "__main__":

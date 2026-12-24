@@ -716,13 +716,18 @@ def research_tabs(X, L, hue, cur, cur_name):
     rows = [f'<a class="r lf{" on" if cur == "/library/index.md" else ""}" href="/library/index.md" title="The front page of the Library" data-t="library front page">{mark("book")}<span class="t">Library front page</span><span class="x"></span></a>']
     rows += [f'<a class="r{" on" if u == cur else ""}" href="{E(u)}" title="{E(t)}" data-t="{E(t.lower())}">{mark("doc")}<span class="t">{E(t)}</span><span class="x"></span></a>' for u, t in notes]
     out.append(f'<section class="ng" id="nav-lib" data-sec="library"><div class="gh">{mark("book")}<span>Library</span><i>{len(notes)}</i></div>{"".join(rows)}</section>')
-    # Papers: the pages under pages/papers, when there are any
-    pp = section_pages("papers")
+    # Papers: the paper folders of the project, with a mark when the PDF is older than its sources, and the other pages under pages/papers
+    import papers_web
+    pw = papers_web.papers()
+    pp = [(u, t) for u, t in section_pages("papers") if u[1:] not in {r for _, _, r in pw}]
     front = os.path.exists(os.path.join(PAGES, "papers", "index.md"))
-    if pp or front:
+    if pp or pw or front:
         rows = [f'<a class="r lf{" on" if cur == "/papers/index.md" else ""}" href="/papers/index.md" title="The front page of the papers" data-t="papers front page">{mark("doc")}<span class="t">Papers front page</span><span class="x"></span></a>'] if front else []
+        for n, folder, r in pw:
+            t, st = title_of(os.path.join(PAGES, r)) if r else n, papers_web.stale(folder)
+            rows.append(f'<a class="r{" on" if cur == "/paper/" + n else ""}" href="/paper/{E(n)}" title="{E(t)}" data-t="{E(t.lower())}">{mark("doc")}<span class="t">{E(t)}</span><span class="x">{pill_raw("warn", "PDF older") if st else ""}</span></a>')
         rows += [f'<a class="r{" on" if u == cur else ""}" href="{E(urllib.parse.quote(u))}" title="{E(t)}" data-t="{E(t.lower())}">{mark("doc")}<span class="t">{E(t)}</span><span class="x"></span></a>' for u, t in pp]
-        out.append(f'<section class="ng" id="nav-papers" data-sec="papers"><div class="gh">{mark("doc")}<span>Papers</span><i>{len(pp)}</i></div>{"".join(rows)}</section>')
+        out.append(f'<section class="ng" id="nav-papers" data-sec="papers"><div class="gh">{mark("doc")}<span>Papers</span><i>{len(pp) + len(pw)}</i></div>{"".join(rows)}</section>')
     return out
 
 
@@ -792,7 +797,7 @@ def nav_html(cur):
     tabs = ([("now", "now", "Now", len(live), "nav-now")] if live else []) + [
         ("questions", "inv", f"Investigations ({len(props)} to confirm)" if props else "Investigations", len(props), "nav-lines"),
         ("experiments", "flask", "Experiments, by day", 0, "nav-exps"), ("findings", "bulb", "Findings", 0, "nav-finds"), ("library", "book", "Library", 0, "nav-lib")] + (
-        [("papers", "doc", "Papers", 0, "nav-papers")] if section_pages("papers") or os.path.exists(os.path.join(PAGES, "papers", "index.md")) else [])
+        [("papers", "doc", "Papers", 0, "nav-papers")] if any('id="nav-papers"' in h for h in o) else [])
     # the folded panel (a wide drawer, a narrow screen): the search, the tabs and the settings as icons
     tog = lambda: f'<button type="button" class="side-tog" data-side-tog title="Hide the panel ([)" aria-label="Hide the panel" aria-expanded="true" aria-controls="side">{mark("pane-l")}</button>'  # noqa: E731
     strip = tog() + "".join(f'<button type="button" data-strip="{sid}" title="{tt}" aria-label="{tt}">{mark(icon)}</button>' for k, icon, tt, n, sid in [("q", "srch", "Search pages", 0, "nav-q")] + tabs)
@@ -803,7 +808,7 @@ def nav_html(cur):
         cur_sec = "findings"
     elif cur.startswith("/library/"):
         cur_sec = "library"
-    elif cur.startswith("/papers/"):
+    elif cur.startswith(("/papers/", "/paper/")):
         cur_sec = "papers"
     elif re.fullmatch(r"/log/\d{4}-\d\d-\d\d\.md", cur):
         cur_sec = "experiments"
@@ -8940,6 +8945,15 @@ class H(BaseHTTPRequestHandler):
             fdr = re.fullmatch(r"/findings/([a-z0-9-]+)\.md", path)
             if fdr and findings_web.read(fdr.group(1)):   # the address of a finding's file leads to its page
                 self.send_response(302); self.send_header("Location", f"/finding/{fdr.group(1)}"); self.send_header("Content-Length", "0"); self.end_headers(); return
+            if path.startswith("/paper/"):   # the page of one paper folder (app/papers_web.py)
+                import papers_web
+                page = papers_web.page(path[7:])
+                return self.send(page) if page else self.send(shell("Not found", "", "<h1>Not found</h1><p>No such paper.</p>"), code=404)
+            pm = re.fullmatch(r"/papers/([A-Za-z0-9][A-Za-z0-9_.-]*?)(?:\.md|/(?:index\.md)?)?", path)
+            if pm:   # the addresses of a paper's status page lead to its page
+                import papers_web
+                if any(p[0] == pm.group(1) for p in papers_web.papers()):
+                    self.send_response(302); self.send_header("Location", f"/paper/{pm.group(1)}"); self.send_header("Content-Length", "0"); self.end_headers(); return
             if path in ("/findings", "/findings/", "/findings/index.md"):   # the list of findings, once there are finding pages
                 page = findings_web.list_page()
                 if page:
@@ -9093,13 +9107,16 @@ def check():
         except Exception as e:  # noqa: BLE001
             print(f"FAIL {rel}: {e!r}"); bad += 1; continue
         for href in re.findall(r'href="([^"#]+)(?:#[^"]*)?"', body):
-            top = href.split("/")[1] if href.startswith("/") else None   # render_md made a relative link absolute: a file of pages is still checked
-            if re.match(r"[a-z]+:", href) or top is not None and not os.path.exists(os.path.join(PAGES, top)):
+            top = href.split("/")[1] if href.startswith("/") else None   # render_md made a relative link absolute: a file of pages is still checked, and one of /assets, which comes with the app (link_ok)
+            if re.match(r"[a-z]+:", href) or top is not None and top != "assets" and not os.path.exists(os.path.join(PAGES, top)):
                 continue
             if not link_ok("" if top is not None else rel, href.lstrip("/")):
                 print(f"BROKEN LINK in {rel}: {href}"); bad += 1
         for src in re.findall(r'<img\b[^>]*?\bsrc="([^"#?]+)"', body):
-            if not re.match(r"[a-z]+:", src) and not src.startswith("/") and not link_ok(rel, src):
+            top = src.split("/")[1] if src.startswith("/") else None   # as a link: render_md made a relative picture absolute too
+            if re.match(r"[a-z]+:", src) or top is not None and top != "assets" and not os.path.exists(os.path.join(PAGES, top)):
+                continue
+            if not link_ok("" if top is not None else rel, src.lstrip("/")):
                 print(f"MISSING PICTURE in {rel}: {src}"); bad += 1
     try:   # the pages of the lines of inquiry must render too; a Line: row that names no line is noticed, not counted
         for x in lines.load()["lines"]:

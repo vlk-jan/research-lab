@@ -272,10 +272,10 @@ class _Writer(HTMLParser):
                 ref = v[1:] if v and tag == "use" else ref
             elif k not in allowed or res and (RES_REF.fullmatch(k) or k in RES_PAINT and RES_INHERIT.search(v)):
                 continue
-            elif k == "href" and self.base and v.strip() and not re.match(r"[a-zA-Z][a-zA-Z0-9+.-]*:|[/\\#]", v.strip()):
+            elif k in ("href", "src") and self.base and v.strip() and not re.match(r"[a-zA-Z][a-zA-Z0-9+.-]*:|[/\\#]", v.strip()):
                 # a relative link of a page shown at another address: made absolute the way a browser resolves it, then
                 # checked ("?x/../../api/" is resolved first)
-                v = _url(urllib.parse.urljoin("/" + self.base.replace(os.sep, "/"), v), "href")
+                v = _url(urllib.parse.urljoin("/" + self.base.replace(os.sep, "/"), v), k)
             elif k in ("href", "src"):
                 v = _url(v, k)
             elif k == "id":

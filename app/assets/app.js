@@ -171,7 +171,8 @@ function workDetail() {
 let OWL = [], OWL_QUOTE = "", OWL_BUSY = false;
 try { OWL = JSON.parse(sessionStorage.getItem("nb-owl") || "[]"); } catch (e) {}
 const owlKeep = () => { try { sessionStorage.setItem("nb-owl", JSON.stringify(OWL.slice(-30))); } catch (e) {} };
-const owlPage = () => { const p = decodeURIComponent(location.pathname).replace(/^\//, ""); return p.endsWith(".md") ? p : (p === "" ? "index.md" : ""); };
+const owlPage = () => { if (typeof window.NB_MD === "string") return window.NB_MD;   // a page shown at another address (/paper/<name>) names its Markdown
+  const p = decodeURIComponent(location.pathname).replace(/^\//, ""); return p.endsWith(".md") ? p : (p === "" ? "index.md" : ""); };
 function owlLog() {
   const l = $("owl-log"); if (!l) return;
   l.innerHTML = (OWL.length ? "" : `<p class="muted small">Ask about the page you are reading, or select a passage on it and press "Ask the owl". She reads the files of the project and cannot change anything. This conversation is not saved: it is gone when you close the tab or press Forget.</p>`)

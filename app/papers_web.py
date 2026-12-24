@@ -1,0 +1,115 @@
+"""The papers of a project in the Lab: one folder per paper under papers/ at the top of the project, each with its
+main.tex, and a page for each (/paper/<name>) that shows what the Lab knows about the folder, with a mark when
+main.pdf is older than its sources.
+
+    papers()        (name, folder, status page or None) of each paper folder
+    files(folder)   (path in the folder, mtime) of its files, and whether the listing was cut at LIMIT entries
+    stale(folder)   (name, mtime) of the newest source when main.pdf is older than it, else None
+    page(name)      the page of one paper, or None when there is no such paper
+
+Only the names and times of files are read here, never what is in them. A name from an address is only compared
+with the names listed; a folder or file that leads out of the papers folder is left out. The status page an
+agent writes (pages/papers/<name>.md or pages/papers/<name>/index.md) is rendered like any page, below the Lab's own
+facts. The functions of the server are reached through the module `server`, which imports this one.
+"""
+import html
+import json
+import os
+import re
+from itertools import islice
+
+from dates import eu_when
+
+E = html.escape
+DIR = "papers"   # the folder at the top of the project with one subfolder per paper
+NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
+LIMIT = 1000   # entries looked at in one folder: a huge or deep folder cannot stall the page
+SOURCES = (".tex", ".bib", ".sty", ".cls", ".bst", ".pdf", ".png", ".jpg", ".jpeg", ".svg", ".eps")
+
+
+def S():
+    import server
+    return server
+
+
+def base():
+    return os.path.join(S().ROOT, DIR)
+
+
+def papers():
+    sv, b = S(), base()
+    if not sv.inside(b, sv.ROOT) or not os.path.isdir(b):
+        return []
+    out = []
+    try:
+        with os.scandir(b) as it:
+            names = sorted(e.name for e in islice(it, LIMIT))
+    except OSError:
+        return []
+    for n in names:
+        tex = os.path.join(b, n, "main.tex")   # realpath of the file also follows a folder that is a link
+        # the folder too: a link to a folder outside whose main.tex links back in is not a paper
+        if not NAME.fullmatch(n) or not sv.inside(os.path.join(b, n), b) or not sv.inside(tex, b) or not os.path.isfile(tex):
+            continue
+        rel = next((r for r in (f"{DIR}/{n}.md", f"{DIR}/{n}/index.md") if sv.inside(os.path.join(sv.PAGES, r), sv.PAGES) and os.path.isfile(os.path.join(sv.PAGES, r))), None)
+        out.append((n, os.path.join(b, n), rel))
+    return out
+
+
+def files(folder):
+    sv, b = S(), base()
+    out, todo, n = [], [""], 0
+    pdf = os.path.join(folder, "main.pdf")
+    try:   # read by its name, so that a cut listing still has it
+        if sv.inside(pdf, b) and os.path.isfile(pdf):
+            out.append(("main.pdf", os.stat(pdf).st_mtime))
+    except OSError:
+        pass
+    while todo and n < LIMIT:
+        sub = todo.pop()
+        try:   # a folder that cannot be read, or a file that vanishes during a build, is left out, not a failed page
+            with os.scandir(os.path.join(folder, sub)) as it:
+                for e in islice(it, LIMIT - n):
+                    n += 1
+                    rel, full = os.path.join(sub, e.name), os.path.join(folder, sub, e.name)
+                    if rel == "main.pdf" or not sv.inside(full, b):   # every entry: a link anywhere on the way may lead out
+                        continue
+                    if e.is_dir(follow_symlinks=False):   # a linked folder is not walked: no loops
+                        todo.append(rel)
+                    else:
+                        try:   # a link in a loop, or a file gone since the listing
+                            if e.is_file():
+                                out.append((rel, os.stat(full).st_mtime))
+                        except OSError:
+                            pass
+        except OSError:
+            continue
+    return out, n >= LIMIT
+
+
+def stale(folder, fs=None):
+    fs = dict(files(folder)[0]) if fs is None else fs
+    # ponytail: sources by extension; the exact input list of a build (main.fls) comes later
+    src = [(t, r) for r, t in fs.items() if r != "main.pdf" and r.lower().endswith(SOURCES)]
+    if "main.pdf" not in fs or not src or max(src)[0] <= fs["main.pdf"]:
+        return None
+    t, r = max(src)
+    return r, t
+
+
+def page(name):
+    sv = S()
+    p = next((p for p in papers() if p[0] == name), None) if NAME.fullmatch(name) else None
+    if not p:
+        return None
+    _, folder, rel = p
+    fs, cut = files(folder)
+    fs = dict(fs)
+    st = stale(folder, fs)
+    head = (f"main.pdf of {E(eu_when(fs['main.pdf']))}" + (" " + sv.pill_raw("warn", f"older than {st[0]}, changed {eu_when(st[1])}") if st else "") + "."
+            if "main.pdf" in fs else f"No main.pdf in {DIR}/{E(name)} yet.")
+    li = "".join(f"<li>{E(r)} <span class=\"muted\">{E(eu_when(t))}</span></li>" for r, t in sorted(fs.items()))
+    body, toc = sv.render_md(rel)[:2] if rel else (f'<p class="muted">No status page yet: pages/{DIR}/{E(name)}.md.</p>', ())
+    title = sv.title_of(os.path.join(sv.PAGES, rel)) if rel else name
+    md = "<script>window.NB_MD = " + json.dumps(rel).replace("<", "\\u003c") + ";</script>" if rel else ""   # the status page's own path, for the owl and the advisors (app.js owlPage)
+    return sv.shell(title, f"/paper/{name}", f'<article class="prose"><p>{head}</p><details><summary>{len(fs)} files in {DIR}/{E(name)}{f" (only the first {LIMIT} entries were looked at)" if cut else ""}</summary><ul>{li}</ul></details>{body}</article>', toc, md)
