@@ -22,7 +22,7 @@ CODES = {}      # one-time code: time made
 SESSIONS = []   # the secrets of the browsers that logged in, oldest first
 LOCK = threading.Lock()   # requests run in threads of their own
 # What the agents' tool (tools/ask.py) and the owl call: open to anything that may reach the Lab's address.
-OPEN = re.compile(r"/api/ask|/api/advisor/[a-z]+/ask")
+OPEN = re.compile(r"/api/ask|/api/advisor/[a-z]+/ask|/api/experiment/[A-Za-z0-9][A-Za-z0-9_-]*/hand")   # the last: the Lab checks it against its own memory
 
 
 def login_url(port):

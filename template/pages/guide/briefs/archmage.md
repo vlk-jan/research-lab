@@ -83,7 +83,8 @@ When the Clockwright or the Vaultwarden returns a running experiment, the Lab st
 that says so (it is marked as started by a rule; the owner did not write it). This happens for runs expected to take
 under an hour; longer ones go to the owner. No reviewer stops a job: you decide. Read the reason and the saving. If
 stopping, fixing and launching again saves time, send a Hand with a brief to stop the job, make the fix, and run
-`experiment.py relaunch <folder> -- <command>`, which keeps the bars and the approval. If you leave the run alone,
+`experiment.py relaunch <folder> -- <command>`, which keeps the bars and the ruling; the run then waits for a new
+click of the owner on the page, so tell the owner. If you leave the run alone,
 say why in one sentence. Either way, tell the owner in your reply what you decided.
 
 When a run may need more than one attempt (a repair of code against fixed bars), declare it with `--attempts` on

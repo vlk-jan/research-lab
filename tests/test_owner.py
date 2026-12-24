@@ -126,6 +126,42 @@ class OwnerSession(unittest.TestCase):
         self.assertFalse(self.acts["adv_post"].called)
         self.assertEqual(self.open("/api/advisor/citations/ask", dict(question="q"), site=None, origin=f"http://localhost:{self.port}")[0], 200)
 
+    def test_advisor_ask_not_from_another_site(self):
+        for site, code in (("cross-site", 403), ("same-site", 403), ("same-origin", 200), ("none", 200)):
+            with self.subTest(site):
+                self.assertEqual(self.open("/api/advisor/citations/ask", dict(question="q"), site=site)[0], code)
+        self.assertEqual(self.acts["adv_post"].call_count, 2)
+        s = self.session()   # the owner's own page asks the owl; the same request from another site is refused by its site alone
+        with mock.patch.object(server, "ask_owl", return_value=("an answer", None)) as owl:
+            self.assertEqual(self.open("/api/ask", dict(question="q"), owner=s)[0], 200)
+            code, _, body = self.open("/api/ask", dict(question="q"), owner=s, site="cross-site")
+            self.assertEqual(code, 403)
+            self.assertIn("a page of another site cannot ask the Lab", body)
+            self.assertEqual(owl.call_count, 1)
+
+    def test_ask_tool_still_asks(self):   # tools/ask.py sends neither Sec-Fetch-Site nor Origin
+        import ask
+        with mock.patch.object(ask, "port", return_value=self.port):
+            self.assertEqual(ask.call("/api/advisor/citations/ask", dict(question="q")), {})
+        self.assertEqual(self.acts["adv_post"].call_args[0][:2], ("citations", "ask"))
+
+    def test_body_length_checked_before_reading(self):
+        import http.client
+        for path in ("/api/experiment/e1/hand", "/api/advisor/citations/ask"):
+            for n, code in (("-1", 400), ("abc", 400), (None, 400), ("4097" if path.endswith("hand") else str((8 << 20) + 1), 413),
+                            ("9" * 5000, 413)):   # more digits than Python turns into a number: refused by its length, not by a failed conversion
+                with self.subTest(path=path, n=n):
+                    c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+                    c.putrequest("POST", path)
+                    c.putheader("Content-Type", "application/json")
+                    if n is not None:
+                        c.putheader("Content-Length", n)
+                    c.endheaders()   # no body is sent: a server that read it would wait, and the test would time out
+                    self.assertEqual(c.getresponse().status, code)
+                    c.close()
+        self.assertFalse(self.acts["lab_launch"].called)
+        self.assertFalse(self.acts["adv_post"].called)
+
     def test_code_works_once_and_expires(self):
         import owner
         path = owner.login_url(self.port).split(str(self.port), 1)[1]
@@ -241,13 +277,15 @@ class OwnerSession(unittest.TestCase):
     def test_forged_time_launches_nothing(self):
         name = "2026-12-20-noclick"
         self.forced(name)
+        rd = server.experiment.load()[name]["ready"]
         server.experiment.change(lambda d: d[name]["ready"].update(force=dict(reason="x", t="no click")))
         po = self.popen()
         self.assertFalse(server.lab_launch(name))
         server.exp_tick()
         code, _, body = self.open(f"/api/experiment/{name}/force", dict(token="t", cmd=""), owner=self.session())
         self.assertIn("No forced launch", body)
-        server.experiment.change(lambda d: d[name]["ready"].update(force=dict(reason="x")))   # no time at all, with the cmd the Approve click passes
+        self.assertIsNone(server.experiment.load()[name].get("ready"))   # a ready record that held a value of the wrong type is none
+        server.experiment.change(lambda d: d[name].update(ready=dict(rd, force=dict(reason="x"))))   # no time at all, with the cmd the Approve click passes
         self.assertFalse(server.lab_launch(name, (server.experiment.cost_mark(["echo", "run"]), None)))
         self.assertFalse(po.called)
 
@@ -348,7 +386,8 @@ class OwnerSession(unittest.TestCase):
         X = server.experiment
         cmd = X.cost_mark(X.status(name)["ready"]["argv"])
         self.acts["approve"].side_effect = lambda *a: X.change(lambda d: d[name]["ready"].update(argv=["echo", "other"]))   # an agent, between the approval and the start
-        code, _, body = self.open(f"/api/experiment/{name}/approve", dict(token=self.once(f"{name}:{cmd}"), cmd=cmd), owner=self.session())
+        shown = server.shown_mark(X.status(name))
+        code, _, body = self.open(f"/api/experiment/{name}/approve", dict(token=self.once(f"{name}:{cmd}|{shown}"), cmd=cmd, shown=shown), owner=self.session())
         self.assertIn("changed since the page was shown", body)
         self.assertNotIn("ok", json.loads(body))
         self.assertEqual(self.acts["approve"].call_args[0][1]["cmd"], cmd)   # the approval keeps the mark of the command shown
@@ -406,7 +445,8 @@ class OwnerSession(unittest.TestCase):
         self.addCleanup(server.experiment.change, lambda d: d.pop(name, None))
         server.experiment.make_ready(name, None)
         po = self.popen()
-        code, _, body = self.open(f"/api/experiment/{name}/approve", dict(token=self.once(name), cmd=""), owner=self.session())
+        shown = server.shown_mark(server.experiment.status(name))
+        code, _, body = self.open(f"/api/experiment/{name}/approve", dict(token=self.once(f"{name}|{shown}"), cmd="", shown=shown), owner=self.session())
         self.assertEqual(json.loads(body), dict(ok=True))
         self.assertEqual(self.starts(po), [])
 

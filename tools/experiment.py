@@ -41,12 +41,16 @@ stored command by itself, from the top of the project, as soon as all of this ho
    (a key `machine request`, `machine`, `memory`, `gpus`, `graphics cards`, `cores` or `time limit`) ask for, read
    from their first sentence without remarks in parentheses: the machine named first, the partition, nodes, cores,
    graphics cards, memory and time limit (request_of). The first length of an `expected length` line counts only
-   when no minutes were given to `ready`. A cost that only gets cheaper keeps the approval: the same machine and
-   partition, and every quantity (nodes, cores, graphics cards, memory, time limit, the expected minutes) the same or
-   lower, each read as one number on both sides; `status` then says what went down. Any quantity higher or not read
-   on either side, another machine or partition, or any change of a bar cancels it. Any other edit of the Setup or of
-   the page needs a new ruling, not a new approval. The approval is offered to the owner only once the Judge has ruled "may launch" on
-   the current text;
+   when no minutes were given to `ready`. A cost that only gets cheaper does not cancel the approval of the bars and
+   the cost: the same machine and partition, and every quantity (nodes, cores, graphics cards, memory, time limit, the
+   expected minutes) the same or lower, each read as one number on both sides; `status` then says what went down. Any
+   quantity higher or not read on either side, another machine or partition, or any change of a bar cancels it. Any
+   other edit of the Setup or of the page needs a new ruling. The approval is offered to the owner only once the Judge
+   has ruled "may launch" on the current text. What may launch is narrower than what was approved (app/seal.py): the
+   owner's click, kept in the memory of the running Lab, starts one launch of the ready record, the Setup and the
+   ruling it was given on (only the expected minutes of that record may be lower: more than 0 and at most the minutes approved). The next launch needs a new click
+   after a repeat, a relaunch, a page corrected and ruled on again, a `ready` given again (also a cheaper one), a
+   restart of the Lab, or a reading check that finished after the click;
 3. no open flag that applies to the script and would save 10 minutes or more on this run is left: each is marked
    fixed, or put off for this page with a reason (`flag <id> notnow "<reason>"`).
 
@@ -78,14 +82,20 @@ longer count, so it waits for a new ruling and a new approval. `launch` and `rel
 (`launch --force` still records the owner's override); a Hand started by the rule "the Judge ruled not yet" cannot
 declare it ready again.
 
-`launch` records a launch under the same three conditions for a run that is started by hand right after it, and
-refuses with exit code 2 when one is missing. `--force "<reason>"` records the launch anyway; the page then shows
+`launch` records a launch for a run that is started by hand right after it. Without --force it asks the running Lab,
+which alone knows the owner's click: the Lab records the launch, and uses the click up, only when the click covers it
+(the ready record, Setup and ruling it was given on, the same machine and command, more than 0 and at most the minutes approved). It refuses with
+exit code 2 when one of the three conditions is missing, and refuses too when no Lab of this project answers or it
+finds no such click. `--force "<reason>"` records the launch anyway; the page then shows
 "launched without approval" with the reason. When `ready` stored a start command and no command is given after `--`,
 a forced launch has the server start that stored command once the owner clicks on the page (or at its ordinary launch, if the ruling and the approval come first), exactly as at its own launch (environment, run.log, the
 end recorded at exit under --until-exit). Only the owner's click on the page approves; the override is the only
 other route. When a run ends (`end`, or the exit of the stored command under --until-exit), the rule "a run has
-ended" queues a Hand that scores the page (pages/guide/briefs/scoring.md). `relaunch` records a new run of the same page under the same approval
-and ruling when its Bars and Setup are unchanged (another start command waits for the owner's approval of it); a run that is still recorded as running is recorded as stopped.
+ended" queues a Hand that scores the page (pages/guide/briefs/scoring.md). `relaunch` declares a new run of the same page under the same ruling
+when its Bars and Setup are unchanged, as `ready` does: with a command after `--` it stores that command, which the Lab starts
+after the owner's new click; without one it stores a launch by hand, which a second `relaunch` records through the running
+Lab once the owner has clicked (refused, it changes nothing). A run still recorded as running goes on, and is recorded as
+stopped only when the new one is launched.
 A repair that may need several attempts is declared with `--attempts` (or `attempts <page folder>` before its run
 ends): the end of an attempt then queues no scoring but an item for the Archmage, and the page is scored once, after
 `complete` names the last attempt, against the bars approved before the first. `score` refuses while further attempts
@@ -388,7 +398,7 @@ def approval_cost(ap):
     """(the cost an approval was given on, whether it is read back from an approval older than this rule)."""
     if isinstance(ap.get("cost"), dict):
         return ap["cost"], False
-    return cost_of(ap.get("setup") or ""), True
+    return cost_of(ap["setup"] if isinstance(ap.get("setup"), str) else ""), True
 
 
 def approval_holds(ap, bars_hash, cost, argv=None):
@@ -463,9 +473,67 @@ def differences(old_bars, old_setup, new_bars, new_setup):
 def load():
     try:
         d = json.load(open(FILE, encoding="utf-8"))
-        return d if isinstance(d, dict) else {}
     except (OSError, ValueError):
         return {}
+    # written by agents: every record is fitted to SHAPE here, once for every reader (pages, `status`, the server's looks)
+    d = {k: r for k, r in d.items() if isinstance(r, dict)} if isinstance(d, dict) else {}   # a record that is not a dict is no record
+    for k, raw in d.items():
+        d[k] = r = fit(raw, SHAPE)
+        for x in ("ready", "approval"):   # what may start a run: one that held anything of the wrong type is none (fail closed)
+            if r.get(x) is not None and r[x] != raw[x]:
+                r[x] = None
+    return d
+
+
+# The shape of a record of state/experiments.json, in one place. A value is a type, NUMBER (a finite number below 1e11
+# in size, the range a time can be printed in, else None), TIME (the same, else 0), ATOM (a word or such a number), [shape] (a list; an entry
+# that does not fit is dropped) or {key: shape} ("*": any other key, dropped when it does not fit; "_need": the keys it is none without;
+# "_make": the lists and mappings it writes into, made empty when they do not fit).
+NUMBER, TIME, ATOM = "num", "time", "atom"
+COST = {"where": str, "minutes": NUMBER, "request": {"*": [ATOM]}, "expected": NUMBER}
+NOTE = {"text": str, "t": NUMBER, "run": str, "_need": ("text",)}
+READY = {"t": NUMBER, "argv": [str], "where": str, "minutes": NUMBER, "until_exit": bool, "script": str, "family": str, "flags": [{"id": str, "how": str, "why": str, "_need": ("id",)}],
+         "reading": str, "request": [str], "relaunch": bool, "done": bool, "bars_hash": str, "setup_hash": str,
+         "force": {"reason": str, "t": NUMBER, "where": str, "job": str, "minutes": NUMBER}, "_need": ("t",)}
+APPROVAL = {"bars_hash": str, "setup_hash": str, "cost_hash": str, "t": NUMBER, "bars": str, "setup": str, "cost": COST, "cmd": str, "argv_mark": str,
+            "judge_run": str, "seal": str, "cancelled_for": str, "cancelled_t": NUMBER}
+RECORD = {"t": NUMBER, "command": str, "cwd": str, "machine": str, "host": str, "by": str, "commit": str, "branch": str, "changed": [str], "diff_sha": str,
+          "diff_cut": bool, "diff_file": str, "script": str, "python": str, "packages": {"*": str}, "python_path": str, "packages_note": str,
+          "setup": str, "setup_from": str, "error": str}
+LAUNCH = {"bars_hash": str, "setup_hash": str, "cost_hash": str, "bars": str, "setup": str, "t": TIME, "where": str, "job": str, "minutes": NUMBER, "forced": str,
+          "missing": [str], "judge": bool, "seen": {"t": NUMBER, "of": str, "own": bool, "lowered": [str], "_need": ("t", "of")}, "note": str, "by": str, "pid": int, "command": str,
+          "record": RECORD, "judge_notes": [NOTE], "cost": COST, "exit": int, "exit_t": NUMBER, "scoring_queued": NUMBER, "force_asked": str,
+          "until_exit": bool}
+RUN = {"launch": LAUNCH, "ended": NUMBER, "scored": NUMBER, "estimate": {"t": TIME, "ends": NUMBER, "by": str, "_need": ("ends",)}, "returns": [{"run": str, "who": str, "t": NUMBER, "action": str}], "stopped": str}
+WITHDRAWAL = {"t": NUMBER, "reason": str, "by": str, "ready": READY, "approval": APPROVAL, "until": NUMBER, "how": str}
+SHAPE = dict(RUN, history=[RUN], ready=READY, approval=APPROVAL, withdrawn=WITHDRAWAL, withdrawals=[WITHDRAWAL], family=str, approval_cut=NUMBER, offered=str,
+             judge_asked=str, judge_notes=[NOTE], surprises=[{"text": str, "t": NUMBER, "_need": ("text",)}], attempts={"open": bool, "t": NUMBER, "closed": NUMBER, "_need": ("t",)},
+             fixer={"rounds": [{"day": str, "t": NUMBER, "n": NUMBER, "ruling": str, "bars_hash": str, "cost_hash": str, "cost": COST, "run": str, "checked": NUMBER, "lowered": [str]}],
+                    "stuck": {"t": NUMBER, "text": str, "by": str, "_need": ("text",)}, "was_stuck": [dict], "_make": ("rounds", "was_stuck")},
+             _make=("history", "withdrawals", "returns", "fixer"))
+
+
+def fit(v, shape):
+    """A copy of v made to fit the shape (see SHAPE), or None when v cannot."""
+    if shape in (NUMBER, TIME):
+        return v if isinstance(v, (int, float)) and not isinstance(v, bool) and abs(v) < 1e11 else 0 if shape == TIME else None   # as the server's readers: time.localtime(1e20) raises
+    if shape == ATOM:
+        return v if isinstance(v, str) else fit(v, NUMBER)
+    if isinstance(shape, list):
+        return [x for x in (fit(e, shape[0]) for e in v) if x is not None] if isinstance(v, list) else None
+    if isinstance(shape, dict):
+        if not isinstance(v, dict):
+            return None
+        out = {}
+        for k, x in v.items():
+            s = shape.get(k, shape.get("*")) if k not in ("_need", "_make") else None
+            out[k] = x if s is None or x is None else fit(x, s)
+            if "*" in shape and k not in shape and out[k] is None:   # an entry of a mapping that does not fit is dropped
+                del out[k]
+        out.update({k: 0 for k, s in shape.items() if s == TIME and out.get(k) is None})
+        out.update({k: type(shape[k])() for k in shape.get("_make", ()) if k in out and out[k] is None})   # written into through setdefault
+        return None if any(out.get(k) is None for k in shape.get("_need", ())) else out
+    return v if isinstance(v, shape) and not (shape is int and isinstance(v, bool)) else None
 
 
 def save(d):
@@ -499,9 +567,9 @@ def last_seen(name, d):
     been = set()
     while name and name not in been:
         been.add(name)
-        ap = (d.get(name) or {}).get("approval")
+        ap = (d.get(name) or {}).get("approval") if isinstance(d.get(name), dict) else None
         if ap:
-            return ap, name
+            return (ap if isinstance(ap, dict) else None), name   # one of another shape is none
         name = repeats_of(page_text(f"experiments/{name}/index.md"))
     return None, None
 
@@ -538,11 +606,12 @@ def flags_for(name, rd):
     """The flags found for this page when it was declared ready, as they stand now: each flag of the card with how it
     was found, what it would save on this run, and whether it still holds the launch."""
     out = []
-    for e in (rd or {}).get("flags") or []:
-        f = cards.flag(e.get("id"))
+    fl = (rd or {}).get("flags")
+    for e in fl if isinstance(fl, list) else []:
+        f = cards.flag(e.get("id")) if isinstance(e, dict) else None
         if not f:
             continue
-        s, po = cards.saving(f, rd.get("minutes")), cards.put_off_for(f, name)
+        s, po = cards.saving(f, num(rd.get("minutes")) or None), cards.put_off_for(f, name)
         held = e.get("how") in ("code", "reading")   # "imports" and "unknown" are listed and hold nothing
         out.append(dict(f, how=e.get("how"), why=e.get("why"), saving=s, put_off_here=po, blocks=held and f.get("state") != "fixed" and not po and s >= cards.BLOCKS_MIN))
     return out
@@ -582,13 +651,22 @@ def judge_notes_since(revs, t0):
     return out
 
 
-def status(name):
-    """Everything known about one experiment, for the command line and for the header of its page."""
+sealed = None   # in the running Lab only: seal.approved, which tells the approval of the owner's last click it keeps in memory (app/seal.py)
+
+
+def num(v):
+    """A number of the record as a number: anything else written there (text, a list, null, true, one beyond a float) counts as 0."""
+    return fit(v, TIME)
+
+
+def status(name, d=None):
+    """Everything known about one experiment, for the command line and for the header of its page. d: the state
+    already loaded (under the lock of a change), so that what is checked is what is then written."""
     page = f"experiments/{name}/index.md"
-    text, d = page_text(page), load()
-    rec, revs, now = d.get(name) or {}, reviews(page), marks_of(page)
+    text, d = page_text(page), load() if d is None else d
+    rec, revs, now = d.get(name) if isinstance(d.get(name), dict) else {}, reviews(page), marks_of(page)
     bars, setup = section(text, "Bars"), section(text, "Setup")
-    rd = rec.get("ready")
+    rd = rec.get("ready") if isinstance(rec.get("ready"), dict) else None
     cost = cost_of(setup, rd)
     now["cost_hash"] = cost_mark(cost)
     ruled = [r for r in revs if r.get("ended") and r.get("ruling")]
@@ -598,14 +676,17 @@ def status(name):
     judge_ok = bool(judge and judge["ruling"] == "may launch" and same(judge, now))
     judge_here = bool(judge and same(judge, now))   # the latest ruling was given on the text as it is now
     ap, ap_page = last_seen(name, d)
-    if ap and cut_t and (ap.get("t") or 0) <= cut_t:
+    if ap and cut_t and num(ap.get("t")) <= cut_t:
+        ap, ap_page = None, None
+    if ap and (sealed and rd and not rd.get("done") and not sealed(ap_page, ap) or num(ap.get("t")) <= num(rec.get("approval_cut"))):   # not recorded by the running Lab
         ap, ap_page = None, None
     pending = bool(rd and not rd.get("done"))   # declared ready, and no launch since
     holds, changed = approval_holds(ap, now["bars_hash"], cost, rd.get("argv") if pending else None)   # the command the Lab would start next
     seen = dict(t=ap["t"], of=ap_page, own=ap_page == name, lowered=changed) if holds else None   # lowered: what went down since the approval
     repeats = repeats_of(text)
-    launch, scored = rec.get("launch"), rec.get("scored")
-    cmd = command_words((rd or {}).get("argv"))
+    launch, scored = rec.get("launch") if isinstance(rec.get("launch"), dict) else None, rec.get("scored")
+    cmd = command_words(rd.get("argv") if rd and isinstance(rd.get("argv"), list) and all(isinstance(x, str) for x in rd["argv"]) else None)
+    hist = rec.get("history") if isinstance(rec.get("history"), list) else []
     if seen or not bars:
         differs = []
     elif ap:
@@ -617,7 +698,7 @@ def status(name):
                            + ((" (now through bash -c)" if len(rd["argv"]) == 1 else " (now without a shell)") if "argv_mark" in ap and ap.get("cmd") == cmd else ""))   # the same words, run another way
     else:
         differs = None   # nothing was ever seen
-    audit = next((r for r in reversed(ruled) if r["who"] == "audit" and r["ruling"] not in BEFORE and scored and r["ended"] >= scored), None)
+    audit = next((r for r in reversed(ruled) if r["who"] == "audit" and r["ruling"] not in BEFORE and scored and r["ended"] >= num(scored)), None)
     on_page = bool(section(text, "Scored"))   # a page written before this record existed says so itself
     # A page that was scored before the Lab kept runs (a Scored section with text, and no launch and no `ready` in the
     # record) is finished: it never asks for approval and raises no item, whatever reviews were logged on it since.
@@ -626,19 +707,19 @@ def status(name):
     returned = []
     if launch:
         for who in ("speed", "resources"):
-            r = next((r for r in reversed(ruled) if r["who"] == who and r["ended"] >= launch["t"]), None)
+            r = next((r for r in reversed(ruled) if r["who"] == who and r["ended"] >= num(launch.get("t"))), None)
             if r and r["ruling"] == "return":
                 returned.append(r)
     flags = flags_for(name, rd)
     reading = (rd or {}).get("reading")
-    if pending and reading == "pending" and time.time() - (rd.get("t") or 0) > 300:
+    if pending and reading == "pending" and time.time() - num(rd.get("t")) > 300:   # in the running Lab, lab_launch times it from what the server saw
         reading = "left out: the reading check did not finish"
     needs_approval = bool(now["bars_hash"]) and not seen and not older and (not launch or pending) and not wd
     jq, fx, outside = live_rules(page)
-    fixer = rec.get("fixer") or {}
-    rounds_today = [r for r in fixer.get("rounds") or [] if r.get("day") == today()]
+    fixer = rec.get("fixer") if isinstance(rec.get("fixer"), dict) else {}
+    rounds_today = [r for r in fixer.get("rounds") or [] if isinstance(r, dict) and r.get("day") == today()]
     stuck = fixer.get("stuck") if pending else None
-    t0 = max((launch or {}).get("t", 0), cut_t)   # the notes of the rulings of this preparation: since the last launch
+    t0 = max(num((launch or {}).get("t")), cut_t)   # the notes of the rulings of this preparation: since the last launch
     return dict(name=name, page=page, exists=text is not None, bars=bool(now["bars_hash"]), setup=bool(now["setup_hash"]), marks=now, bars_text=bars, setup_text=setup,
                 setup_lacks=setup_lacks(setup) if setup else [], judge=judge, judge_ok=judge_ok, judge_here=judge_here, stale=bool(judge and judge["ruling"] == "may launch" and not judge_ok),
                 repeats=repeats, seen=seen, last_seen=dict(t=ap["t"], of=ap_page) if ap else None, differs=differs, cost=cost,
@@ -647,8 +728,8 @@ def status(name):
                 ready=rd, pending=pending, command=cmd, cmd_changed=not seen and "command" in changed, flags=flags, reading=reading, request=(rd or {}).get("request") or [],
                 family=rec.get("family") or (rd or {}).get("family"), estimate=rec.get("estimate"), returned=returned, stopped=rec.get("stopped"),
                 bars_changed=bool(launch and launch.get("bars_hash") and now["bars_hash"] != launch["bars_hash"]), approved=ap, approved_on=ap_page,
-                attempts=rec.get("attempts"), attempt=len([h for h in rec.get("history") or [] if isinstance(h, dict) and h.get("launch")]) + 1 if launch else 0,
-                earlier=[h for h in rec.get("history") or [] if isinstance(h, dict) and h.get("launch")],
+                attempts=rec.get("attempts"), attempt=len([h for h in hist if isinstance(h, dict) and h.get("launch")]) + 1 if launch else 0,
+                earlier=[h for h in hist if isinstance(h, dict) and h.get("launch")],
                 judge_queued=jq, fixer_live=fx, outside=outside, rounds_today=len(rounds_today), stuck=stuck,
                 judge_notes=(launch or {}).get("judge_notes") if launch and not pending else judge_notes_since(revs, t0),
                 blocking=(judge or {}).get("blocking") or [] if judge_here and (judge or {}).get("ruling") == "not yet" else [],
@@ -659,7 +740,7 @@ def withdrawn_since(rec):
     """The time of the last withdrawal of a page (0 if it was never withdrawn): what was ruled or approved before it
     no longer counts."""
     ws = [w for w in [(rec or {}).get("withdrawn")] + list((rec or {}).get("withdrawals") or []) if isinstance(w, dict)]
-    return max([w.get("t") or 0 for w in ws] or [0])
+    return max([num(w.get("t")) for w in ws] or [0])
 
 
 def unwithdraw(rec, now, how):
@@ -721,7 +802,7 @@ def to_fix(st):
     family's card and those found in its script. None once the page has been launched (and is not waiting again)."""
     if st.get("launch") and not st.get("pending"):
         return []
-    fam = st.get("family")
+    fam = st.get("family") if isinstance(st.get("family"), str) else None
     out = {f["id"]: f for f in (cards.load(fam)["flags"] if fam else []) if f.get("state") == "to fix"}
     out.update({f["id"]: f for f in st.get("flags") or [] if f.get("state") == "to fix"})
     return list(out.values())
@@ -884,30 +965,59 @@ def item_needed(kind, name):
     return True
 
 
-def approve(name, marks=None):
+def shown_mark(st):
+    """What the page with the approve button showed that the approval covers besides the bars, the cost and the
+    command: the Setup, the Judge's ruling and the ready record. A page older than any of them approves nothing."""
+    return cost_mark([st["marks"].get("setup_hash"), (st["judge"] or {}).get("run"), st["ready"]])
+
+
+SHOWN_CHANGED = "The Setup, the Judge's ruling or the ready record of this page changed since the page was shown. Load the page again, read it and press the button."
+
+
+def approve(name, marks=None, seal=None):
     """Record that the owner has approved the bars and the cost of this page as they are now and lets it start.
     `marks` are those that were shown (bars_hash, cost_hash, and cmd: the mark of the start command shown, "" for
     none); an error in words is returned when the bars or the cost
     changed since, or when the Judge has not ruled "may launch" on the page as it is now. The Setup text and the start
-    command shown with them are kept with the approval, for the record."""
-    st = status(name)
-    if not st["exists"] or not st["bars"]:
-        return "This page has no bars to approve."
-    if not st["judge_ok"]:
-        return "The Judge has not ruled \"may launch\" on this page as it is now; the approval is asked for after his ruling. Load the page again."
-    if marks is not None and (marks.get("bars_hash") != st["marks"]["bars_hash"] or (marks.get("cost_hash") and marks["cost_hash"] != st["marks"]["cost_hash"])):
-        return "The bars or the cost changed after the page was shown to you. Load it again and look at them as they are now."
-
-    argv = (st["ready"] or {}).get("argv") if st["pending"] else None
-    shown = (marks.get("cmd") or None) if marks is not None and "cmd" in marks else cost_mark(argv) if argv else None   # the approval covers this command and no other
-
-    def put(d):
+    command shown with them are kept with the approval, for the record. marks["shown"], when given, is the page's
+    shown_mark: the approval is refused unless the Setup, the ruling and the ready record are still those."""
+    def put(d):   # read, checked and signed under the lock of the file, so that nothing is replaced between the check and the approval
+        st = status(name, d)   # the dict this change writes back, not a second read of the file
+        if not st["exists"] or not st["bars"]:
+            return "This page has no bars to approve."
+        if not st["judge_ok"]:
+            return "The Judge has not ruled \"may launch\" on this page as it is now; the approval is asked for after his ruling. Load the page again."
+        if marks is not None and (marks.get("bars_hash") != st["marks"]["bars_hash"] or (marks.get("cost_hash") and marks["cost_hash"] != st["marks"]["cost_hash"])):
+            return "The bars or the cost changed after the page was shown to you. Load it again and look at them as they are now."
+        if marks is not None and "shown" in marks and marks["shown"] != shown_mark(st):
+            return SHOWN_CHANGED
+        argv = (st["ready"] or {}).get("argv") if st["pending"] else None
+        shown = (marks.get("cmd") or None) if marks is not None and "cmd" in marks else cost_mark(argv) if argv else None   # the approval covers this command and no other
         d.setdefault(name, {})["approval"] = dict(st["marks"], t=time.time(), bars=st["bars_text"], setup=st["setup_text"], cost=st["cost"],
                                                   cmd=st["command"] if st["pending"] and st["command"] else None, argv_mark=shown, judge_run=(st["judge"] or {}).get("run"))
-    change(put)
+        if seal:   # the running Lab's mark, from these values in memory, in the same write
+            d[name]["approval"]["seal"] = seal(name, d[name]["approval"], st["ready"])
+            d[name].pop("approval_cut", None)   # the owner's click: a cut taken from a future-dated forgery does not outlive it
+    err = change(put)
+    if err:
+        return err
     item_clear(name, "approved by the owner")
     item_close(item_name(name, "Approval cancelled"), "approved again by the owner")
     return None
+
+
+def approval_cut(name, t):
+    """The running Lab found that the approval stored for this page was not recorded by it (written into this file, or
+    given before the Lab restarted), or that it starts nothing more (its click used, or the ready record changed since
+    the click): no approval given until now counts (status), and the run log says so, once."""
+    def put(d):
+        d.setdefault(name, {})["approval_cut"] = max(time.time(), t)
+        d[name].pop("offered", None)   # settle offers the approval to the owner again
+    change(put)
+    os.makedirs(state_dir(name), exist_ok=True)
+    with open(run_log(name), "a", encoding="utf-8") as f:
+        f.write(f"# {time.strftime('%Y-%m-%d %H:%M:%S')} the Lab did not start it: the approval stored for it was not recorded by the running Lab for this start "
+                "(written into the state file, given before the Lab restarted, already used, or given on a ready record that changed since). It waits for the owner's click on the page.\n")
 
 
 # ------------------------------------------------------------------ settling with the Judge without the owner
@@ -923,8 +1033,8 @@ def fix_ask(name, st, n):
             "1. Fix each blocking point truthfully against the records (the files, logs, job records and git). Write nothing the records do not show; where the records "
             "cannot settle a point, say so on the page in plain words instead of guessing.\n"
             "2. Change no bar, no threshold and no expectation. Of the cost (the Setup lines `machine request`, `memory`, `time limit`, `expected length` and the like), "
-            "you may only lower what the Judge asks you to lower: the nodes, cores, graphics cards, memory or time limit asked for. A request that only gets cheaper keeps "
-            "the owner's approval. When you lower one, write on the page, under the Setup, a line saying what you changed and why (old value, new value, the Judge's point). "
+            "you may only lower what the Judge asks you to lower: the nodes, cores, graphics cards, memory or time limit asked for. A request that only gets cheaper does not cancel "
+            "the owner's approval of the bars and the cost, though its launch waits for a new click of the owner. When you lower one, write on the page, under the Setup, a line saying what you changed and why (old value, new value, the Judge's point). "
             "Raise nothing, change no machine and no partition, and keep the expected minutes; lower a quantity only as one plain number replaced by a lower one on the same "
             "line, in the same unit. If a blocking point can only be met by raising a quantity, by another machine or partition, or by changing a bar, change nothing, "
             f"run  {tool} stuck {name} \"<one or two plain sentences for the owner: what is stuck and why>\"  and finish.\n"
@@ -1057,7 +1167,7 @@ def settle(name):
                 change(keep_id)
             did.append(f"round {n} queued")
     # a round that ended with the bars changed, or the cost changed in any way but down: the Hand went beyond what it may do
-    rounds = (load().get(name) or {}).get("fixer", {}).get("rounds") or []
+    rounds = ((load().get(name) or {}).get("fixer") or {}).get("rounds") or []
     if rounds and not st["fixer_live"] and not st["stuck"] and not rounds[-1].get("checked"):
         last = rounds[-1]
         if last.get("run") and not any(i.get("id") == last["run"] and i.get("status") in ("waiting", "running") for i in rules.load()):
@@ -1390,7 +1500,7 @@ def record_words(r):
 
 def launch_record(name, st, where=None, job=None, minutes=None, force=None, miss=(), by="hand", pid=None, command=None):
     """Record a launch and queue the two reviewers that look at every run. Returns the note of the launch, or False
-    when by the Lab and the ready record is no longer the one in st."""
+    when the ready record is no longer the one in st (nothing is then recorded)."""
     now, s, rd = time.time(), st["seen"], st["ready"] or {}
     try:
         prov = provenance(name, st, st["command"] if by == "lab" else (command or None), where or rd.get("where"), by)
@@ -1403,9 +1513,10 @@ def launch_record(name, st, where=None, job=None, minutes=None, force=None, miss
 
     def put(d):
         rec = d.setdefault(name, {})
-        now_rd = rec.get("ready") or {}
-        if by == "lab" and (now_rd.get("done") or now_rd.get("t") != rd.get("t") or now_rd.get("argv") != rd.get("argv")):
-            return False   # another command was stored since the Lab decided: it is not consumed, and the Lab starts nothing
+        if (rec.get("ready") or {}) != rd:
+            return False   # another ready record was stored since the launch was decided (by the Lab or by hand): it is not consumed, and nothing is recorded
+        if rec.get("launch") and not rec.get("ended") and rd.get("relaunch"):   # the run it replaces ends now, not when the relaunch was declared
+            rec.update(ended=now, stopped="stopped to be launched again")
         if rec.get("launch"):
             rec.setdefault("history", []).append({k: rec.get(k) for k in RUN_KEYS})
         for k in RUN_KEYS:
@@ -1413,7 +1524,7 @@ def launch_record(name, st, where=None, job=None, minutes=None, force=None, miss
         unwithdraw(rec, now, "launched")
         rec.update(launch=dict(st["marks"], bars=st["bars_text"], setup=st["setup_text"], t=now, where=where, job=job, minutes=minutes, forced=force if force and miss else None, missing=list(miss) if force else [],
                                judge=bool(st["judge_ok"]), seen=s, note=note, by=by, pid=pid, command=st["command"] if by == "lab" else None, record=prov,
-                               judge_notes=st.get("judge_notes") or [], cost=st.get("cost")), ended=None, scored=None)
+                               judge_notes=st.get("judge_notes") or [], cost=st.get("cost"), until_exit=bool(rd.get("until_exit"))), ended=None, scored=None)   # until_exit: of this launch, not of a later `ready`
         if rec.get("ready"):
             rec["ready"]["done"] = True
             rec.setdefault("family", rec["ready"].get("family"))
@@ -1547,6 +1658,7 @@ def refusal(name, st, miss, need_owner, running, rec, verb="launch"):
             + ("For the ruling: the Lab has queued the Judge by a rule; he rules within a few minutes" + ("" if rules.server_alive() else " after the Lab's server is started") + ".\n" if not st["judge_ok"] else "")
             + (f"For the approval: the owner has been asked in the Lab and approves on the page /{st['page']}; say so in your report and stop.\n" if need_owner and not running and st["offer"]
                else "For the approval: the owner is asked once the Judge has ruled \"may launch\"; say so in your report and stop.\n" if need_owner and not running else "")
+            + (f"The approval stored for it does not count: the running Lab did not record it for this start, so it waits for the owner's click on the page /{st['page']}.\n" if need_owner and rec.get("approval_cut") else "")
             + (f"A run of it is also recorded as running since {when(rec['launch']['t'])}; record its end first with `end`.\n" if running else "")
             + "Then run this command again. If the owner said to start without these, give their reason:  --force \"<reason>\"  (it is recorded and shown on the page).")
 
@@ -1645,6 +1757,8 @@ def main():
         ap.add_argument("--" + o, type=float, default=None, help="flag add / flag edit / needs")
     a = ap.parse_intermixed_args(argv)
     tool = f"python3 {LABREL}/tools/experiment.py"
+    if a.verb in ("ready", "launch", "relaunch") and a.minutes is not None and not (0 < a.minutes and time.time() + a.minutes * 60 < 1e11):   # also nan and inf; checked before anything is written
+        sys.exit("--minutes needs a number of minutes above 0 (and an end that a clock can show). Nothing was recorded.")
     if a.verb == "flag":
         return flag_verb(a, ap, tool)
     if a.verb == "needs":
@@ -1789,9 +1903,10 @@ def main():
                   + ("  IT HOLDS THE LAUNCH." if f["blocks"] else "  It does not hold the launch."))
         if st["request"]:
             print("  The request is more than the card says is needed: " + "; ".join(st["request"]) + ". This does not hold the launch.")
-        print("Still missing:\n" + "".join(f"  - {m}\n" for m in miss) if miss else "Nothing is missing.", end="" if miss else "\n")
+        print("Still missing:\n" + "".join(f"  - {m}\n" for m in miss) if miss else f"Nothing else is missing, but the approval given before this `ready` starts nothing: it waits for the owner's new click on the page /{st['page']}."
+              if st["seen"] else "Nothing is missing.", end="" if miss else "\n")
         if st["command"]:
-            print("The Lab starts the command by itself when nothing is missing, and the Clockwright and the Vaultwarden then look at the run. Do not wait: report this and finish."
+            print("The Lab starts the command by itself when nothing is missing and the owner has clicked for this very `ready`, and the Clockwright and the Vaultwarden then look at the run. Do not wait: report this and finish."
                   + ("" if rules.server_alive() else f" Note: the Lab's server does not seem to be running; the Judge and the launch wait until it is started ({LABREL}/lab serve)."))
         return
     if a.verb in ("launch", "relaunch"):
@@ -1802,18 +1917,21 @@ def main():
             if not ln:
                 sys.exit(f"No launch of {name} is recorded, so there is nothing to launch again. Use `ready`.")
             if not same(ln, st["marks"]):
-                sys.exit(f"Not relaunched: the Bars or the Setup of {name} changed since its launch. A changed page needs a new ruling of the Judge (and a new approval only when a bar or the cost changed): use `ready {name} --again`.")
-            if running:
-                end_record(name, stopped="stopped to be launched again")
-            if a.attempts:
-                attempts_open(name)
-            st = make_ready(name, cmd, ln.get("where"), a.minutes if a.minutes is not None else ln.get("minutes"), a.until_exit, sync=not cmd, relaunch=True)
-            if cmd:
-                miss, _ = missing(st)
-                print(f"{name} is set to be launched again with the same bars and setup. Stored start command: {st['command']}\n"
-                      + ("Still missing:\n" + "".join(f"  - {m}\n" for m in miss) if miss else "Nothing is missing: the Lab starts it within a few seconds.\n"), end="")
-                return
-            running = False
+                sys.exit(f"Not relaunched: the Bars or the Setup of {name} changed since its launch. A changed page needs a new ruling of the Judge and a new click of the owner: use `ready {name} --again`.")
+            if cmd or not (st["pending"] and st["ready"].get("relaunch")):   # declares the new run; the current one is ended only when the Lab launches this one
+                if a.attempts:
+                    attempts_open(name)
+                st = make_ready(name, cmd, ln.get("where"), a.minutes if a.minutes is not None else ln.get("minutes"), a.until_exit, sync=not cmd, relaunch=True)
+                if cmd or not a.force:   # --force without a command records the owner's override below, on the run just declared
+                    miss, need_owner = missing(st)
+                    if need_owner:   # asked here, where the run is declared: a refused `relaunch` after it writes nothing
+                        item_raise(st)
+                    print(f"{name} is declared to be launched again with the same bars and setup" + (f". Stored start command: {st['command']}\n" if cmd else " (by hand).\n")
+                          + ("Still missing:\n" + "".join(f"  - {m}\n" for m in miss) if miss else f"It waits for the owner's click on the page /{st['page']}: one click starts one launch, so a relaunch needs a new one.\n")
+                          + ("" if not running else "The current run goes on and is recorded as stopped only when the new one is launched.\n")
+                          + ("" if cmd else f"After the owner's click, record the launch with  {tool} relaunch {name}  and start the job.\n"), end="")
+                    return
+            running = False   # a declared relaunch, asked of the Lab below: the Lab ends the current run when it records the new one
         elif not st["pending"] or not same(st["ready"], st["marks"]):   # a launch by hand of a page that was not declared ready: look for flags now
             if not missing(dict(st, judge=dict(ruling="may launch"), judge_ok=True, seen=True, pending=False))[0] and not a.force:
                 st = make_ready(name, None, a.where, a.minutes, sync=True)
@@ -1823,11 +1941,28 @@ def main():
         if a.force and not cmd and st["pending"] and st["command"]:   # the stored command: the Lab's server starts it, as its own launch does
             return force_stored(name, st, a, miss, tool)
         if miss and not a.force:
-            if need_owner and not running:
+            if need_owner and not running and a.verb == "launch":
                 item_raise(st)
             print(refusal(name, st, miss, need_owner, running, rec), file=sys.stderr)
             sys.exit(2)
-        note = launch_record(name, st, a.where, a.job, a.minutes, a.force.strip() if a.force else None, miss, command=command_words(cmd) if cmd else None)
+        if a.force:
+            note = launch_record(name, st, a.where, a.job, a.minutes, a.force.strip(), miss, command=command_words(cmd) if cmd else None)
+            if note is False:
+                sys.exit(f"Not launched: the ready record of {name} changed while the launch was being recorded, so nothing was recorded. Look at it with  {tool} status {name}  and run the command again.")
+        else:   # only the running Lab knows whether the owner's click covers this launch (app/seal.py): it decides, and records it
+            import urllib.request
+            try:   # the address the running Lab of this project wrote for the tools (server.json)
+                port = int(json.load(open(os.path.join(STATE, "server.json"), encoding="utf-8"))["port"])
+                req = urllib.request.Request(f"http://127.0.0.1:{port}/api/experiment/{name}/hand", data=json.dumps(dict(state=STATE, where=a.where, minutes=a.minutes, job=a.job, argv=cmd or None)).encode(),
+                                             headers={"Content-Type": "application/json"})
+                got = json.loads(urllib.request.urlopen(req, timeout=30).read())
+            except (OSError, ValueError, KeyError, TypeError) as e:
+                sys.exit(f"Not launched: only the running Lab of this project can tell whether the owner's click covers a launch by hand, and none answered ({e}). "
+                         f"Start it with `{LABREL}/lab serve`; the launch then waits for the owner's click on the page /{st['page']}.")
+            if not isinstance(got, dict) or got.get("error") or not got.get("ok"):
+                sys.exit(str(got.get("error") if isinstance(got, dict) else got)
+                         + (f" Nothing was changed. Once the owner has clicked, record it with  {tool} relaunch {name}  again." if a.verb == "relaunch" else ""))
+            note = got.get("note")
         print(f"Launch of {name} recorded at {when(now)}" + (f"; expected to end about {time.strftime('%H:%M', time.localtime(now + a.minutes * 60))}" if a.minutes else "")
               + (f" ({note})" if note else "") + (f". Recorded as launched without approval ({'; '.join(miss)}): {a.force.strip()}" if a.force and miss else ".") + " Now start the job.")
         return

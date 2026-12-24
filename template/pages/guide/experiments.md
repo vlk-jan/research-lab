@@ -41,11 +41,15 @@ The command returns at once, and nobody waits. From there the Lab does the rest 
    can only be met by changing a bar, raising the cost or changing the machine or partition, or when a round ends
    with a bar changed or the cost changed in any way but down; the owner gets one item in one or two plain sentences. One fixer at a
    time: no round starts while another Hand sent about the same experiment waits or runs.
-3. **The owner approves the bars and the cost, once**, only after "may launch" on the current text. The cost is the
-   machine and minutes given to `ready` and what the Setup's machine lines ask for (machine, partition, nodes, cores,
-   graphics cards, memory, time limit). A cost that only gets cheaper keeps the approval: the same machine and
-   partition, and every quantity, the expected minutes included, the same or lower. A change to a bar, any quantity
-   higher or unreadable, or another machine or partition cancels it; the page lists each change, old value then new. Other corrections of the Setup need a new ruling, not a new approval.
+3. **The owner approves the bars and the cost**, only after "may launch" on the current text, and each click starts
+   one launch. The cost is the machine and minutes given to `ready` and what the Setup's machine lines ask for
+   (machine, partition, nodes, cores, graphics cards, memory, time limit). A cost that only gets cheaper does not
+   cancel the approval: the same machine and partition, and every quantity, the expected minutes included, the same
+   or lower. A change to a bar, any quantity higher or unreadable, or another machine or partition cancels it; the
+   page lists each change, old value then new. Other corrections of the Setup need a new ruling. The launch itself
+   needs a new click after a repeat, a relaunch, a page corrected and ruled on again, a `ready` given again (also a
+   cheaper one), a restart of the Lab, or a reading check that finished after the click; only fewer expected minutes
+   in the same ready record (more than 0 and at most the minutes approved) still start. A launch by hand is recorded only when the running Lab finds the click for it.
 4. **Open flags are checked.** A flag is a known problem that a reviewer found in a similar script and wrote into
    the [card](../cards/index.md) of its family. The Lab looks for open flags in the new script in two ways: by use in
    the code (the script is the flagged file, or it runs the flagged function, directly or through what it calls; a

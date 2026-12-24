@@ -30,7 +30,10 @@ def _as_datetime(d):
     if isinstance(d, time.struct_time):
         return _dt.datetime(*d[:6])
     if isinstance(d, (int, float)):
-        return _dt.datetime.fromtimestamp(d)
+        try:
+            return _dt.datetime.fromtimestamp(d)
+        except (OverflowError, OSError, ValueError):   # a time of a state file that no clock shows (1e20, nan)
+            return None
     if isinstance(d, str):
         m = re.match(r"\s*(\d{4})-(\d\d)-(\d\d)(?:[ T](\d\d):(\d\d)(?::(\d\d))?)?", d)
         if m:
