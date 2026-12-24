@@ -98,6 +98,7 @@ LABREL = os.path.relpath(LAB, ROOT).replace(os.sep, "/")
 PAGES = os.path.join(LAB, "pages")
 STATE = os.path.join(LAB, "state")
 CONFIG = os.path.join(LAB, "lab.json")
+OWN = (ROOT, LAB, APP)   # where the Lab reads its own text: the project, its Lab folder where that is elsewhere, the app (templates, assets, the tools copy)
 _CACHE = dict(mtime=None, value=None)
 
 

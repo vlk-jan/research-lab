@@ -45,7 +45,7 @@ import time
 import cast
 import experiment
 from dates import eu_date, eu_when
-from project import LAB, LABREL, PAGES, ROOT, STATE
+from project import LAB, LABREL, OWN, PAGES, ROOT, STATE, inside
 
 PAGE = os.path.join(PAGES, "open-items.md")
 FILE = os.path.join(STATE, "chatelaine.json")
@@ -61,9 +61,9 @@ WORK = os.path.join(os.path.dirname(os.path.abspath(__file__)), "work.py")
 
 
 # ------------------------------------------------------------------ the page of open items
-def read_page():
+def read_page(path=PAGE):
     try:
-        return open(PAGE, encoding="utf-8").read()
+        return open(path, encoding="utf-8").read() if any(inside(path, d) for d in OWN) else ""   # a link put into pages/ shows nothing of a file elsewhere
     except OSError:
         return ""
 
@@ -506,11 +506,8 @@ def write_briefing(plain=False):
     why = "it was asked for as a plain list" if plain else cast.family_problem(her.get("family"))
     text, by = None, "plain"
     if not why:
-        brief = open(os.path.join(PAGES, "guide", "briefs", "herald.md"), encoding="utf-8").read() if os.path.exists(os.path.join(PAGES, "guide", "briefs", "herald.md")) else ""
-        try:
-            matters = open(os.path.join(PAGES, "guide", "what-matters.md"), encoding="utf-8").read()
-        except OSError:
-            matters = "(no page)"
+        brief = read_page(os.path.join(PAGES, "guide", "briefs", "herald.md"))
+        matters = read_page(os.path.join(PAGES, "guide", "what-matters.md")) or "(no page)"
         prompt = brief + "\n\n" + cast.lessons_text("herald") + "\n\nTheir own statement of what matters, which you follow:\n\n" + matters + "\n\n" + BRIEFING_TASK + "\n\nThe facts (JSON):\n" + json.dumps(f, indent=1, ensure_ascii=False)
         fd, out = tempfile.mkstemp(suffix=".md"); os.close(fd)
         t0, r, a = time.time(), None, None

@@ -44,7 +44,7 @@ import sys
 import time
 
 import cast
-from project import LAB, LABREL, PAGES, ROOT, STATE, inside, writable
+from project import LAB, LABREL, OWN, PAGES, ROOT, STATE, inside, writable
 
 REL = "guide/notation.md"
 NOTATION = os.path.join(PAGES, REL)
@@ -71,7 +71,7 @@ def sha(text):
 
 def read(path):
     try:
-        return open(path, encoding="utf-8").read()
+        return open(path, encoding="utf-8").read() if any(inside(path, d) for d in OWN) else None   # a link put into pages/ reads nothing elsewhere
     except OSError:
         return None
 
@@ -533,6 +533,9 @@ def apply(cid, seen=None, now=None):
             rec.update(state="outdated", decided=dict(t=now or time.time(), how="outdated", why="it names files outside the pages of the Lab: " + ", ".join(out)))
             save(rec)
             return dict(error="Nothing was applied: the change set names files outside the pages of the Lab (" + ", ".join(out) + ").", outdated=True)
+        out = [os.path.relpath(full, ROOT) for full in [NOTATION] + [os.path.join(PAGES, pg["rel"]) for pg in rec.get("pages") or []] if not writable(full)]
+        if out:   # a page or its folder may be a link that leads out of the project; said before the pages are read, which read nothing through such a link
+            return dict(error="Nothing was applied: " + ", ".join(out) + " leads outside the project through a link.")
         live = read(NOTATION)
         stale = []
         if sha(live) != rec["base_hash"]:
@@ -545,9 +548,6 @@ def apply(cid, seen=None, now=None):
             save(rec)
             return dict(error="Nothing was applied: " + ", ".join(stale) + " changed since the change set was made. Ask her to make it again on the page as it is now.", outdated=True)
         writes = [(NOTATION, live, rec["proposed_text"])] + [(os.path.join(PAGES, pg["rel"]), read(os.path.join(PAGES, pg["rel"])), pg["new_text"]) for pg in rec.get("pages") or []]
-        out = [os.path.relpath(full, ROOT) for full, _, _ in writes if not writable(full)]
-        if out:   # a page or its folder may be a link that leads out of the project
-            return dict(error="Nothing was applied: " + ", ".join(out) + " leads outside the project through a link.")
         import tempfile
         done, tmps = [], []
         try:

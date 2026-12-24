@@ -135,7 +135,7 @@ import cards
 import cast
 import rules
 from dates import eu_date, eu_when
-from project import LABREL, PAGES, ROOT, STATE
+from project import LABREL, PAGES, ROOT, STATE, inside
 
 FILE = os.path.join(STATE, "experiments.json")
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")   # the folder name of an experiment, as the Lab's addresses take it: never a path
@@ -183,6 +183,9 @@ def name_of(page):
 
 
 def page_text(page):
+    name = name_of(page)   # an experiment's page is read by its folder name, which may be a key of a state file
+    if (name is not None and not NAME.fullmatch(name)) or not inside(os.path.join(PAGES, page), PAGES):   # a name from a state file or a log may lead out
+        return None
     try:
         return open(os.path.join(PAGES, page), encoding="utf-8").read()
     except OSError:
@@ -1400,7 +1403,7 @@ def script_modules(script):
     import ast
     script = cards.script_of(script)   # only a file inside the project is read
     path = os.path.join(ROOT, script or "")
-    if not script or not script.endswith(".py") or not os.path.isfile(path):
+    if not script or not script.endswith(".py") or not os.path.isfile(path) or not inside(path, ROOT):   # script may come from a state file
         return []
     try:
         tree = ast.parse(open(path, encoding="utf-8", errors="replace").read())

@@ -311,6 +311,7 @@ To take one listed file as the template has it, run `research-lab/lab update <pr
 - At each launch, `experiment.py` runs read-only Git commands and one Python call to read package versions. It stores the diff under `lab/state`.
 - The pages load fonts from Google Fonts and the formula renderer KaTeX from cdn.jsdelivr.net, so the browser contacts these two sites.
 - A path or an id that the Lab reads from its own state files or `cast.json` is used only when it lies inside the project, and an entry that does not is refused and shown as such: a check whose file lies outside (or, for a change prepared for the owner, in the Lab folder outside `lab/pages/` or in a `.git`) changes nothing: its findings are refused, and a later step fails with that note; a picture of a file outside the project or of an address that is not a page of the Lab is not taken, and a queued run whose id is not one the Lab gives is not started.
+- A page reads a file named in a state file, a log or `cast.json` (a reviewer's report, a findings page, a picture of a check) only when it lies inside `lab/pages/` (a picture, in its check's folder); a file outside is left out of the page, which is still shown. A Python script named in Setup is read for its imports, and a check's file for the Scribe's tool, only inside the project.
 
 ## Checking that it works
 

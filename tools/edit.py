@@ -42,7 +42,7 @@ import sys
 import time
 
 import checks
-from project import ROOT
+from project import ROOT, inside
 
 
 def fail(msg):
@@ -64,6 +64,8 @@ def open_check(cid, who):
 
 
 def file_text(c):
+    if not inside(os.path.join(ROOT, c["target"]), ROOT):   # the target comes from the check's state file
+        fail(f"the file {c['target']} lies outside the project.")
     try:
         return open(os.path.join(ROOT, c["target"]), encoding="utf-8").read()
     except OSError:

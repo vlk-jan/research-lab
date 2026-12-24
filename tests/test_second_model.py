@@ -136,6 +136,16 @@ class Base(unittest.TestCase):
         project._CACHE["mtime"] = None
         cast._CODEX.update(t=0, problem=None)
 
+    def linked_out(self, full):
+        """full put in as a link to a file beside the project; the file it was is back afterwards."""
+        out = tempfile.mkdtemp(prefix="outside-", dir=os.path.dirname(project.ROOT)); self.addCleanup(shutil.rmtree, out, True)
+        with open(os.path.join(out, "secret.md"), "w", encoding="utf-8") as f:
+            f.write("OUTSIDE-SECRET-WORDS\n")
+        if os.path.exists(full):
+            os.replace(full, full + ".kept"); self.addCleanup(os.replace, full + ".kept", full)
+        os.makedirs(os.path.dirname(full), exist_ok=True)
+        os.symlink(os.path.join(out, "secret.md"), full); self.addCleanup(os.remove, full)
+
     def without(self, name):
         os.remove(os.path.join(BIN, name))
         p = mock.patch.object(cast.shutil, "which", lambda n, *a, **k: None if n == name else os.path.join(BIN, n))
@@ -179,6 +189,25 @@ class Herald(Base):
         rec = cast.log_read("herald")[0]
         self.assertEqual((rec["model"], rec["tokens_in"], rec["tokens_out"], rec["status"]), ("claude-test", 16, 7, "done"))
         self.assertFalse(any(x["name"] == "codex" for x in calls()))
+
+    def test_a_page_of_what_matters_linked_out_is_not_sent(self):
+        self.linked_out(os.path.join(project.PAGES, "guide", "what-matters.md"))
+        herald("claude")
+        answer(dict(items=[self.item(k) for k in range(3)]))
+        server.herald_once()
+        self.assertIn("message one", calls()[0]["prompt"])
+        self.assertNotIn("OUTSIDE-SECRET", calls()[0]["prompt"])
+
+    def test_the_briefing_sends_no_page_linked_out(self):
+        for rel in ("what-matters.md", os.path.join("briefs", "herald.md")):
+            self.linked_out(os.path.join(project.PAGES, "guide", rel))
+        herald("claude")
+        answer(result="## Today\n\nNothing waits.")
+        with mock.patch.object(chatelaine, "briefing_facts", lambda: {}), mock.patch.object(chatelaine, "change", lambda fn: None):
+            path, by = chatelaine.write_briefing()
+        os.remove(path)
+        self.assertEqual(by, "herald")
+        self.assertNotIn("OUTSIDE-SECRET", calls()[0]["prompt"])
 
     def test_default_model(self):
         herald("claude", model="")
@@ -580,6 +609,14 @@ class Derivation(Base):
         self.assertNotIn("ChatGPT", json.dumps(rec)); self.assertIn("claude-some-model", rec["model"])
         page = server.proof_page(c["id"])
         self.assertIn("Claude (claude-some-model)", page); self.assertIn("weaker check", page); self.assertNotIn("ChatGPT", page)
+
+    def test_a_notation_page_linked_out_is_not_sent(self):
+        self.linked_out(server.NOTATION)
+        second(dict(family="claude", model="claude-some-model"))
+        answer(dict(derived="\\[b = 2\\]", agrees=True, reason="a + a"))
+        self.assertEqual(self.run_it()["second"][0]["derived"], "b = 2")
+        self.assertIn("b = a + a", calls()[0]["prompt"])
+        self.assertNotIn("OUTSIDE-SECRET", calls()[0]["prompt"])
 
     def test_a_failure_is_said_in_words(self):
         second(dict(family="claude"))

@@ -74,6 +74,12 @@ PORTRAIT = re.compile(r"([A-Za-z0-9_]+)-(\d+)\.webp")
 _PORTRAITS = dict(t=0, sizes={}, files={})
 
 
+def cast_base(path):
+    """The folder a portrait must lie in once links are followed: the pages folder for a project's own (its cast folder
+    is the project's to write, so it may itself be a link), the app's folder for the app's."""
+    return PAGES if (path + os.sep).startswith(CAST_OWN + os.sep) else CAST_APP
+
+
 def portraits():
     """({name: sizes in pixels, ascending}, {(name, size): file}); the folders are listed again at most every five seconds."""
     if time.time() - _PORTRAITS["t"] > 5:
@@ -82,7 +88,7 @@ def portraits():
             found = {}
             for f in os.listdir(d) if os.path.isdir(d) else []:
                 m = PORTRAIT.fullmatch(f)
-                if m and inside(os.path.join(d, f), d):   # a link that leads out of the folder is no portrait
+                if m and inside(os.path.join(d, f), cast_base(d)):   # a link that leads out is no portrait, the folder itself as a link too
                     found.setdefault(m.group(1), {})[int(m.group(2))] = os.path.join(d, f)
             for name, by_size in found.items():
                 sizes[name] = sorted(by_size)
@@ -403,10 +409,10 @@ def poller():
 # ------------------------------------------------------------------ pages
 def title_of(path):
     try:
-        for ln in open(path, encoding="utf-8") if inside(path, PAGES) else ():   # a link out of the pages shows no title
+        for ln in read_plain(path, PAGES).splitlines():   # a link out of the pages, a pipe or no UTF-8 text shows no title
             if ln.startswith("# "):
                 return ln[2:].strip()
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         pass
     return os.path.basename(os.path.dirname(path)) if path.endswith("index.md") else os.path.basename(path)[:-3]
 
@@ -1016,7 +1022,7 @@ def title_split(box):
 
 def render_md(rel):
     import scrub   # the page's raw HTML (figures, SVG) stays; script, style and what reaches the Lab's own elements go
-    src = open(in_pages(rel), encoding="utf-8").read()
+    src = read_plain(in_pages(rel), PAGES)
     src = SNIP.sub(lambda m: open(in_pages(m.group(1)), encoding="utf-8").read().strip(), src)
     md = markdown.Markdown(extensions=["tables", "admonition", "md_in_html", "attr_list", "footnotes", "fenced_code", "toc"], extension_configs={"toc": {"permalink": False}})
     body = portraits_in(scrub.scrub(with_math(src, md.convert), base=rel))
@@ -1146,7 +1152,7 @@ def search(q):
     terms = [t for t in re.findall(r"\w+", q.lower()) if len(t) > 1]
     res = []
     for rel in all_pages():
-        txt = plain(open(os.path.join(PAGES, rel), encoding="utf-8").read()); low = txt.lower()
+        txt = plain(read_text(os.path.join(PAGES, rel))); low = txt.lower()
         if not terms or not all(t in low for t in terms):
             continue
         score = sum(low.count(t) for t in terms) + 20 * sum(t in title_of(os.path.join(PAGES, rel)).lower() for t in terms)
@@ -1232,7 +1238,7 @@ OWL_RUN = []   # start times of the questions being answered at this moment
 def brief(cid):
     """The instruction of a character, read from its file at every call: an edit takes effect on the next call."""
     try:
-        return open(cast_path(castlib.registry()[cid], castlib.registry()[cid]["instruction"]), encoding="utf-8").read().strip()
+        return read_text(cast_path(castlib.registry()[cid], castlib.registry()[cid]["instruction"])).strip()
     except (OSError, KeyError, ValueError):
         return ""
 
@@ -1355,10 +1361,7 @@ def herald_once():
     names["herald"] = "the machines"
     items = [dict(key=item_key(w), source=names.get(w.get("who"), w.get("name", "")), what=w.get("name", ""), status=w.get("status", ""), where=w.get("where", ""),
                   message=w.get("say") or w.get("note") or "", report_file=(LABREL + "/pages" + w["link"]) if str(w.get("link", "")).startswith("/") and str(w.get("link")).endswith(".md") else "") for w in pend]
-    try:
-        matters = open(os.path.join(PAGES, "guide", "what-matters.md"), encoding="utf-8").read()
-    except OSError:
-        matters = "(no page)"
+    matters = read_text(os.path.join(PAGES, "guide", "what-matters.md")) or "(no page)"
     if castlib.family_problem(family):   # she cannot judge without her command line: every message is passed on as it is, at once
         new = {item_key(w): dict(key=item_key(w), importance="now" if w.get("urgent") and may_interrupt(w.get("who")) else "later", headline=w.get("name", ""), text=w.get("say") or w.get("note") or "",
                                  needs_you=bool(w.get("urgent")) or (w.get("who") == castlib.ADVISORS["arithmancer"] and w.get("ruling") == "return") or scribe_return_on_file(w), unjudged=True,
@@ -2500,9 +2503,9 @@ def proposals(text):
     return out
 
 
-def notation_rows():
-    """(lines of the page, {latex: (index of its line, meaning)}) for the rows of the table of the notation page."""
-    lines, rows = read_text(NOTATION).splitlines(), {}
+def notation_rows(text):
+    """(lines of text, {latex: (index of its line, meaning)}) for the rows of the table of the notation page."""
+    lines, rows = text.splitlines(), {}
     for i, ln in enumerate(lines):
         cells = [c.strip() for c in ln.strip().strip("|").split(" | ")] if ln.startswith("|") else []
         m = re.fullmatch(r"`(.+)`", cells[2]) if len(cells) == 4 else None
@@ -2514,7 +2517,12 @@ def notation_rows():
 def notation_adopt(p, where):
     """Add the proposed line to the notation page, or replace the line of the same symbol. The rows that the template
     ships as examples go when the first line is adopted. Gives back {"error": ...} when the page may not be written."""
-    lines, rows = notation_rows()
+    try:
+        lines, rows = notation_rows(read_kept(NOTATION))
+    except PermissionError:   # its folder is a link out of the pages folder
+        return dict(error="The notation page lies outside the pages folder, so nothing was changed.")
+    except OSError as e:
+        return dict(error=f"{e}, so nothing was changed.")
     row = f"| \\({p['latex']}\\) | {p['meaning']} | `{p['latex']}` | {where} |"
     if p["latex"] in rows:
         lines[rows[p["latex"]][0]] = row
@@ -2535,7 +2543,7 @@ def proposal_html(p, i, k):
     """A proposed line as a card with its Adopt button; what the notation page says now is shown beside it."""
     if not p["ok"]:
         return '<div class="prop bad"><p class="why">A proposal for the notation page that cannot be read: it needs a line <code>latex:</code> and a line <code>meaning:</code>.</p></div>'
-    _, rows = notation_rows()
+    _, rows = notation_rows(read_text(NOTATION))
     now = rows.get(p["latex"])
     if now and now[1] == p["meaning"]:
         foot = '<span class="pill good">on the notation page</span>'
@@ -2856,7 +2864,9 @@ def rw_act(tid, i, k, act):
                 put(dict(status="refused", why=why, t=time.time()))
                 return dict(error="Nothing was placed: " + why + ".", why=why)
             pre, post = text[max(0, at - 50):at], text[at + len(found):at + len(found) + 50]
-            full = os.path.join(PAGES, rw_rel(p["page"]))
+            full = os.path.realpath(os.path.join(PAGES, rw_rel(p["page"])))   # the file rw_refusal checked, not a link put in since
+            if not inside(full, PAGES):
+                return dict(error="Nothing was placed: only pages under lab/pages/ can be changed here.")
             castlib.write_atomic(full, text[:at] + p["new"] + text[at + len(found):])
             rel = rw_rel(p["page"])
             warn = [w for w in short_warnings(rel) if " words, more than " in w] if rel.endswith("/" + SHORT_FILE) else []
@@ -3014,11 +3024,39 @@ def split_front(text):
     return (m.group(0), text[m.end():].lstrip("\n")) if m else ("", text)
 
 
+OWN = project.OWN + ("/proc/net",)   # and peer_pid's table of connections
+
+
+def read_plain(path, base):
+    """The text of a regular file inside base, read by read_inside: a link there before is followed while it stays
+    inside base, one put in since is not, and a pipe, a folder or a device is never waited on (a page made as a pipe
+    would otherwise hold its reader for good). OSError when there is no such file, UnicodeDecodeError when it is no
+    UTF-8 text."""
+    raw = read_inside(os.path.realpath(path), base)
+    if raw is None:
+        raise OSError("not a regular file")
+    return raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")   # the newlines open() gives
+
+
 def read_text(path):
+    """The text of a file, or "" when there is none, it is no regular UTF-8 file or it lies outside OWN once links are
+    followed: a link put into pages/ or state/ shows nothing of a file elsewhere."""
     try:
-        return open(path, encoding="utf-8").read()
-    except OSError:
+        return next(read_plain(path, d) for d in OWN if inside(path, d))
+    except (OSError, UnicodeDecodeError, StopIteration):
         return ""
+
+
+def read_kept(path):
+    """The text of a file that is changed and written back: "" only when there is none. One that is there but that
+    read_text shows as empty raises OSError, with the words for the owner: written back, it would lose what it holds.
+    PermissionError when it lies outside OWN, as write_atomic says it."""
+    if not os.path.lexists(path):
+        return ""
+    try:
+        return next(read_plain(path, d) for d in OWN if inside(path, d))
+    except (OSError, UnicodeDecodeError, StopIteration) as e:
+        raise (PermissionError if isinstance(e, StopIteration) else OSError)(f"{os.path.basename(path)} cannot be read (a link, a file with a second name or no UTF-8 text)") from None
 
 
 def agent_model(c):
@@ -3447,11 +3485,18 @@ def cast_post(cid, act, q):
             return dict(error="The text is too long.")
         _, rel, body_only = files[k]
         full = cast_path(c, rel)
-        castlib.write_atomic(full, (split_front(read_text(full))[0] + "\n" + text) if body_only else text)
+        try:
+            was = read_kept(full)
+        except OSError as e:
+            return dict(error=f"{e}, so nothing was saved.")
+        castlib.write_atomic(full, (split_front(was)[0] + "\n" + text) if body_only else text)
         return dict(ok=True, file=rel)
     if act == "lesson":
         full = cast_path(c, c["lessons"])
-        text = read_text(full) or f"# Lessons for {c['name'][0].lower() + c['name'][1:]}\n\n"
+        try:
+            text = read_kept(full) or f"# Lessons for {c['name'][0].lower() + c['name'][1:]}\n\n"
+        except OSError as e:
+            return dict(error=f"{e}, so nothing was saved.")
         if q.get("add"):
             line = " ".join(str(q["add"]).split())[:1000]
             if not line:
@@ -4572,7 +4617,7 @@ def bars_count(text):
 
 def first_sentence_md(path):
     """The first sentence of a Markdown report: past its title, with the marks of emphasis and links taken out."""
-    text = read_text(path) or ""
+    text = read_text(path) if inside(path, PAGES) else ""   # a link from a log or a link in pages/ may lead out
     for para in re.split(r"\n\s*\n", text):
         p = para.strip()
         if not p or p.startswith(("#", "|", "```", "<")):
@@ -5466,7 +5511,7 @@ COUNT_WORDS = r"\b(?:\d+|no|none|one|two|three|four|five|six|seven|eight|nine|te
 
 def short_warnings(srel):
     """What a short page lacks of its fixed shape, as sentences; noticed by the page check, never counted as problems."""
-    text = read_text(os.path.join(PAGES, srel))
+    text = read_text(os.path.join(PAGES, srel)) if inside(os.path.join(PAGES, srel), PAGES) else ""
     out, heads = [], [h.strip().lower() for h in re.findall(r"^## +(.+?)\s*$", text, re.M)]
     kind = next((k for k, v in SHORT_SHAPES.items() if any(h.startswith(v["mark"]) for h in heads)), None)
     if not kind:
@@ -5797,7 +5842,7 @@ def lib_questions(notes):
         for p in [X[k]["page"] for k in names] + ([x["findings"]] if x.get("findings") else []):
             page_q.setdefault(p, []).append(x["id"])
     for p, qs in page_q.items():
-        text = read_text(os.path.join(PAGES, p))
+        text = read_text(os.path.join(PAGES, p)) if inside(os.path.join(PAGES, p), PAGES) else ""   # p comes from lines.json
         for n in notes:
             if re.search(rf"library/{re.escape(n['key'])}(?:\.md)?\b", text):
                 out[n["key"]] += [q for q in qs if q not in out[n["key"]]]
@@ -5909,7 +5954,7 @@ def duelist_reports(names):
         if not link or link in seen or not link.endswith(".md"):
             continue
         seen.add(link)
-        text = read_text(os.path.join(PAGES, link.lstrip("/")))
+        text = read_text(os.path.join(PAGES, link.lstrip("/"))) if inside(os.path.join(PAGES, link.lstrip("/")), PAGES) else ""
         if any(re.search(rf"experiments/{re.escape(n)}\b", text or "") or r.get("page") in (f"experiments/{n}/index.md", f"experiments/{n}") for n in names):
             out.append((link, title_of(os.path.join(PAGES, link.lstrip("/"))), r.get("result") or r.get("reason") or "", r.get("ended")))
     return out
@@ -8275,7 +8320,7 @@ def moments_tick():
             continue
         page = f"experiments/{name}/index.md"
         target = f"{LABREL}/pages/{page}"
-        text = read_text(os.path.join(PAGES, page))
+        text = read_text(os.path.join(PAGES, page)) if inside(os.path.join(PAGES, page), PAGES) else ""   # name is a key of a state file
         span = checklib.section_span(text, "Reading")
         if span and text[span[0]:span[1]].strip():
             text_start(target, experiment.RULE_AFTER, page=page, scope="Reading")
@@ -8476,11 +8521,7 @@ def proof_page(cid):
 def png_size(path):
     """(width, height) of a PNG file from its header, or None."""
     import struct
-    try:
-        with open(path or "", "rb") as fh:
-            hd = fh.read(24)
-    except OSError:
-        return None
+    hd = read_inside(path, STATE) or b""   # the picture's name comes from a check file: no link, no pipe, nothing outside the state folder (the checks folder may itself be a link)
     return struct.unpack(">II", hd[16:24]) if hd[:8] == b"\x89PNG\r\n\x1a\n" else None
 
 
@@ -8516,7 +8557,7 @@ def look_page(cid):
     for f in c.get("findings") or []:   # a finding may name a picture that the list does not hold (an older check)
         if plain(f.get("picture")) and f["picture"] not in pics:
             pics[f["picture"]] = dict(name=f["picture"], path=os.path.join(checklib.DIR, cid, f["picture"]), what="")
-    sizes = {n: png_size(p.get("path") or os.path.join(checklib.DIR, cid, n)) for n, p in pics.items()}
+    sizes = {n: png_size(os.path.join(checklib.DIR, cid, n)) for n in pics}   # never the path the check file names
     title = {"tour": "Look review: the Lab's screens", "pdf": "Look review: the report's PDF"}.get(c.get("look"), "Look review")
     src = lambda n: f"/checks/{E(cid)}/{E(urllib.parse.quote(n, safe=''))}"  # noqa: E731
     reg = castlib.registry()
@@ -9154,7 +9195,8 @@ class H(BaseHTTPRequestHandler):
             cp = re.fullmatch(r"/checks/([a-z0-9]+)/([a-z0-9-]+\.png)", path)
             if cp:   # a picture the Painter looked at, kept with its check in the state folder
                 full = os.path.join(checklib.DIR, cp.group(1), cp.group(2))
-                return self.send(open(full, "rb").read(), "image/png") if os.path.isfile(full) and inside(full, checklib.DIR) else self.send("not found", code=404)
+                b = read_inside(full, STATE)   # not the folder of the checks, which may itself be put in as a link
+                return self.send(b, "image/png") if b is not None else self.send("not found", code=404)
             if path.rstrip("/") == "/proposals":
                 return self.send(proposals_page())
             if path.rstrip("/") == "/settings":
@@ -9222,9 +9264,10 @@ class H(BaseHTTPRequestHandler):
                 if lr.group(2):
                     fn = os.path.basename(qs.get("file", [""])[0])
                     full = os.path.join(experiment.state_dir(lr.group(1)), fn)
-                    if not re.fullmatch(r"launch-[0-9-]+\.diff", fn) or not os.path.isfile(full) or not inside(full, experiment.state_dir(lr.group(1))):
+                    b = read_inside(full, STATE) if re.fullmatch(r"launch-[0-9-]+\.diff", fn) else None   # not the experiment's folder, which may itself be put in as a link
+                    if b is None:
                         return self.send("not found", code=404)
-                    return self.send(open(full, "rb").read(), "text/plain; charset=utf-8")
+                    return self.send(b, "text/plain; charset=utf-8")
                 body, code = launch_page(lr.group(1))
                 return self.send(body, code=code)
             if path == "/api/cast":
@@ -9245,8 +9288,9 @@ class H(BaseHTTPRequestHandler):
             if m and m.group(1) in portraits()[0]:   # a portrait: the size asked for, or a middle size for a page that names only the picture
                 z, files = portraits()
                 size = int(m.group(2)) if m.group(2) else next((v for v in z[m.group(1)] if v >= 256), z[m.group(1)][-1])
-                if (m.group(1), size) in files:
-                    return self.send(open(files[(m.group(1), size)], "rb").read(), "image/webp", keep=600)
+                if (m.group(1), size) in files:   # read again against its folder: the list is up to five seconds old
+                    b = read_inside(files[(m.group(1), size)], cast_base(files[(m.group(1), size)]))
+                    return self.send(b, "image/webp", keep=600) if b is not None else self.send("not found", code=404)
             rel = os.path.normpath(path.lstrip("/"))
             full = os.path.join(PAGES, rel)
             if rel.startswith("..") or not inside(full, PAGES):
@@ -9268,12 +9312,16 @@ class H(BaseHTTPRequestHandler):
                 rel = os.path.join(rel, "index.md"); full = os.path.join(PAGES, rel)
                 if not inside(full, PAGES):   # the folder was checked, not its index.md, which may be a link out
                     return self.send("not found", code=404)
-            srel = short_of(rel) if rel.lower().endswith(".md") and os.path.exists(full) else None
+            srel = short_of(rel) if rel.lower().endswith(".md") and os.path.isfile(full) else None   # a file: a pipe or a folder named like a page is no page
             got = exp_combined(rel, srel) if srel else None
             if got:
                 return self.send(shell(got[0], "/" + rel, f'<article class="prose xs">{got[1]}</article>', got[2]))
-            if rel.lower().endswith(".md") and os.path.exists(full):
-                body, toc, title = render_md(rel)
+            if rel.lower().endswith(".md") and os.path.isfile(full):
+                try:
+                    body, toc, title = render_md(rel)
+                except (OSError, UnicodeDecodeError):   # swapped for a link out since, or no UTF-8 text: no page
+                    if read_text(full): raise   # the page reads: an included file failed, which stays an error as before
+                    return self.send(shell("Not found", "", "<h1>Not found</h1><p>No such page.</p>"), code=404)
                 body, toc = library_extras(rel, body, toc)
                 out = {}
                 body = page_extras(rel, body, out)

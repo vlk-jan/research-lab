@@ -181,6 +181,32 @@ class PathsClick(unittest.TestCase):
             self.unchanged()
         self.assertFalse(os.path.exists(os.path.join(project.STATE, "l.md")))
 
+    def test_what_cannot_be_read_is_not_written_over(self):
+        """A file with a second name (a copy of the project made of hard links) reads as empty: a click that adds to it would lose the rest."""
+        reg = server.castlib.registry()
+        who = next(cid for cid, x in reg.items() if x.get("agent") and x["agent"] == x.get("instruction"))   # his instruction is the text below a header
+        lessons, agent = (os.path.join(project.ROOT, p) for p in (reg["viewer"]["lessons"], reg[who]["agent"]))
+        texts = {lessons: "# Lessons\n\n- a pear\n", agent: "---\nname: hand\n---\n\nThe text.\n", notation.NOTATION: "# Notation\n\nThe text.\n"}
+        for i, (f, text) in enumerate(texts.items()):
+            kept = notation.read(f)
+            self.addCleanup(lambda f=f, kept=kept: server.castlib.write_atomic(f, kept) if kept is not None else os.path.exists(f) and os.remove(f))
+            server.castlib.write_atomic(f, text)
+            os.link(f, os.path.join(self.out, f"twin{i}"))
+        clicks = (lambda: server.cast_post("viewer", "lesson", dict(add="A plum.")), lambda: server.cast_post(who, "instruction", dict(which=0, text="Other.")),
+                  lambda: server.notation_adopt(dict(latex="x", meaning="m"), "a test"))
+        for click in clicks:
+            self.assertIn("cannot be read", click().get("error") or "")
+        for f, text in texts.items():
+            with open(f, encoding="utf-8") as fh:
+                self.assertEqual(fh.read(), text)
+        for n in ("twin0", "twin1", "twin2"):
+            os.remove(os.path.join(self.out, n))
+        for click in clicks:
+            self.assertIsNone((click() or {}).get("error"))
+        for f, text in texts.items():
+            with open(f, encoding="utf-8") as fh:
+                self.assertIn(text.split("\n")[1] if f == agent else text.rstrip("\n"), fh.read())
+
     def test_an_honest_lesson_is_written(self):
         rel = f"{project.LABREL}/pages/guide/lessons/click-viewer.md"
         full = os.path.join(project.ROOT, rel)
@@ -233,6 +259,17 @@ class PathsClick(unittest.TestCase):
         for url in ("/paper/clickp/main.pdf", "/click-raw.txt"):   # a link that is there before the check
             self.assertEqual(self.get(url)[0], 404)
 
+    def test_a_page_that_is_a_pipe_is_no_page(self):
+        d = os.path.join(project.PAGES, "click-pipe"); os.makedirs(d); self.addCleanup(shutil.rmtree, d, True)
+        os.mkfifo(os.path.join(d, "hang.md")); os.mkfifo(os.path.join(d, "index.md"))
+        for url in ("/click-pipe/hang.md", "/click-pipe/", "/search?q=hang"):
+            with self.subTest(url=url):
+                try:   # a server that waited on the pipe would not answer
+                    status = urllib.request.urlopen(f"http://127.0.0.1:{self.httpd.server_address[1]}{url}", timeout=30).status
+                except urllib.error.HTTPError as e:
+                    status = e.code
+                self.assertEqual(status, 200 if "search" in url else 404)
+
     def test_honest_raw_file_and_pdf_are_served(self):
         self.paper()
         self.assertEqual(self.get("/paper/clickp/main.pdf"), (200, b"%PDF honest"))
@@ -241,6 +278,69 @@ class PathsClick(unittest.TestCase):
             f.write("honest")
         self.addCleanup(os.remove, page)
         self.assertEqual(self.get("/click-honest.txt"), (200, b"honest"))
+
+    def test_a_portrait_a_check_picture_and_a_launch_diff_send_nothing_outside(self):
+        cast = server.CAST_OWN
+        if not os.path.isdir(cast):
+            os.makedirs(cast); self.addCleanup(shutil.rmtree, cast, True)
+        png = os.path.join(C.DIR, "clickpng"); os.makedirs(png); self.addCleanup(shutil.rmtree, png, True)
+        exp = server.experiment.state_dir("clickexp"); os.makedirs(exp); self.addCleanup(shutil.rmtree, exp, True)
+        cases = (("/assets/cast/clickface-128.webp", os.path.join(cast, "clickface-128.webp")), ("/checks/clickpng/a.png", os.path.join(png, "a.png")),
+                 ("/launch/clickexp/diff?file=launch-1.diff", os.path.join(exp, "launch-1.diff")))
+        for url, f in cases:
+            with open(f, "w") as fh:
+                fh.write("honest")
+            self.addCleanup(lambda f=f: os.path.lexists(f) and os.remove(f))
+        server._PORTRAITS["t"] = 0; server.portraits()   # the portrait is listed while it is an honest file
+        for url, f in cases:
+            with self.subTest(url=url):
+                self.assertEqual(self.get(url), (200, b"honest"))
+                with self.swap(f, self.secret):   # a link put in just after the check
+                    status, body = self.get(url)
+                self.assertEqual(status, 404)
+                self.assertNotIn(b"secret words", body)
+                os.remove(f); os.symlink(self.secret, f)   # the portrait swapped after the listing, or a link in place
+                status, body = self.get(url)
+                self.assertEqual(status, 404)
+                self.assertNotIn(b"secret words", body)
+        server._PORTRAITS["t"] = 0
+        head = b"\x89PNG\r\n\x1a\n" + b"\0" * 8 + b"\0\0\0\x07\0\0\0\x05"   # a look page sizes the pictures a check file names
+        for d in (png, self.out):
+            with open(os.path.join(d, "b.png"), "wb") as fh:
+                fh.write(head)
+        self.assertEqual(server.png_size(os.path.join(png, "b.png")), (7, 5))
+        self.assertIsNone(server.png_size(os.path.join(png, os.path.relpath(os.path.join(self.out, "b.png"), png))))
+        os.mkfifo(os.path.join(png, "c.png"))
+        self.assertIsNone(server.png_size(os.path.join(png, "c.png")))   # a pipe is not waited on
+
+    def test_a_folder_of_portraits_check_pictures_or_launch_diffs_linked_out_sends_nothing(self):
+        for name in ("clickface-128.webp", "a.png", "launch-1.diff"):   # outside, under the names the three routes ask for
+            os.makedirs(os.path.join(self.out, "clickpng"), exist_ok=True)
+            for d in (self.out, os.path.join(self.out, "clickpng")):
+                with open(os.path.join(d, name), "w") as f:
+                    f.write(SECRET)
+
+        def linked(folder, to):   # the folder itself becomes a link; what was there comes back afterwards
+            os.makedirs(os.path.dirname(folder), exist_ok=True)
+            if os.path.lexists(folder):
+                os.rename(folder, folder + ".kept"); self.addCleanup(os.rename, folder + ".kept", folder)
+            os.symlink(to, folder); self.addCleanup(lambda: os.path.islink(folder) and os.remove(folder))
+        linked(server.CAST_OWN, self.out)
+        linked(server.experiment.state_dir("clickexp"), self.out)
+        linked(os.path.join(C.DIR, "clickpng"), self.out)
+        server._PORTRAITS["t"] = 0; self.addCleanup(server._PORTRAITS.update, t=0)
+        for url in ("/assets/cast/clickface-128.webp", "/launch/clickexp/diff?file=launch-1.diff", "/checks/clickpng/a.png"):
+            with self.subTest(url=url):
+                status, body = self.get(url)
+                self.assertEqual(status, 404)
+                self.assertNotIn(b"secret words", body)
+        os.remove(os.path.join(C.DIR, "clickpng"))
+        linked(C.DIR, self.out)   # the folder of all checks
+        status, body = self.get("/checks/clickpng/a.png")
+        self.assertEqual(status, 404)
+        self.assertNotIn(b"secret words", body)
+        self.assertIsNone(server.png_size(os.path.join(C.DIR, "clickpng", "a.png")))
+
 
 
 if __name__ == "__main__":
