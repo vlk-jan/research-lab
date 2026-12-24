@@ -805,6 +805,25 @@ class Voices(Base):
                            env=dict(os.environ, LAB_DIR=project.LAB))
         self.assertEqual((r.returncode, calls()[-1]["name"], calls()[-1]["key"]), (0, "codex", False), r.stderr)
 
+    def test_a_run_on_the_default_model_of_codex_is_named_by_its_family(self):
+        """Codex does not say which model it chose: a run whose settings name none is recorded under the family it went
+        to, as the Writer's is, and a history prints that; a model that is named stays the name."""
+        os.environ["METACENTRUM_API_KEY"] = "k"
+        for family in ("chatgpt", "metacentrum"):
+            for cid in ("herald", "owl"):
+                herald(family, cid=cid, model="")
+            write("One line.")
+            self.assertEqual(server.ask_owl("", "", "What is this?", []), ("One line.", None))
+            with mock.patch.object(chatelaine, "briefing_facts", lambda: {}), mock.patch.object(chatelaine, "change", lambda fn: None):
+                os.remove(chatelaine.write_briefing()[0])
+            with mock.patch.object(server, "news_today", lambda: []), mock.patch.object(server, "work_file", lambda: [dict(name=family, who="worker", started=1, ended=1, status="done", say="m")]):
+                server.herald_once()
+            self.assertEqual([(r["name"], r["model"]) for r in cast.log_read("owl")[-1:] + cast.log_read("herald")[-2:]], [("Question", family), ("Morning briefing", family), ("Judging", family)])
+            self.assertIn(" · " + family, server.run_html(cast.registry()["owl"], cast.log_read("owl")[-1]))
+        herald("chatgpt", cid="owl", model="gpt-x")
+        server.ask_owl("", "", "What is this?", [])
+        self.assertEqual(cast.log_read("owl")[-1]["model"], "gpt-x")
+
     def test_the_writer_asked_for_chatgpt_leaves_metacentrum(self):
         os.environ["METACENTRUM_API_KEY"] = "k"
         herald("metacentrum", cid="writer", model="meta-x")

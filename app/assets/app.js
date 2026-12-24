@@ -288,18 +288,20 @@ function jobsHtml() {
 function sinceTick(root) { (root || document).querySelectorAll("[data-since]").forEach(x => { x.textContent = mins(+x.dataset.since); }); }
 // Your message, written by the app when you clicked "Have it finished" on the list of what needs you.
 const finishQ = m => `<div class="owl-q by-button"><div class="why"><span class="corner btn" title="Written by the app from the item you clicked">✓</span> Sent by your click on <b>Have it finished</b></div>${esc(m.headline || "")}<details class="rule-text"><summary>The message</summary>${esc(m.text)}</details></div>`;
+// Under an answer, outside what the agent wrote: the model that wrote it (or is writing it) and how long it took.
+const modelLine = (m, s) => m ? `<div class="small muted">${esc(m)}${s != null ? " · " + secs(s) : ""}</div>` : "";
 function archLog() {
   const l = $("arch-log"); if (!l || !ARCH) return;
   const jb = $("arch-jobs"); if (jb) { const js = JSON.stringify((ARCH.jobs || []).map(j => [j.id, j.status, j.step, j.step_t, j.stopping, j.task, JOB_SURE.has(j.id)])); if (jb.dataset.n !== js) { jb.dataset.n = js; jb.innerHTML = jobsHtml(); jb.hidden = !(ARCH.jobs || []).length; } }
-  const atEnd = l.scrollHeight - l.scrollTop - l.clientHeight < 60, n = l.dataset.n, sig = ARCH.chat.length + "|" + ARCH.busy + "|" + ARCH.activity + "|" + ARCH.activity_t + "|" + (ARCH.partial || "").length + "|" + JSON.stringify(ARCH.trace || []) + "|" + JSON.stringify(ARCH.waiting || []);
+  const atEnd = l.scrollHeight - l.scrollTop - l.clientHeight < 60, n = l.dataset.n, sig = ARCH.chat.length + "|" + ARCH.busy + "|" + ARCH.activity + "|" + ARCH.activity_t + "|" + (ARCH.partial || "").length + "|" + JSON.stringify(ARCH.trace || []) + "|" + JSON.stringify(ARCH.waiting || []) + "|" + ARCH.run_model;
   sinceTick(jb);
   if (n === sig) { sinceTick(l); return; }
   l.dataset.n = sig;
   const last = ARCH.chat.length - 1, tk = (m, i) => m.turn || "m" + i;
   if (TRACE_ASK && !ARCH.busy && last >= 0 && !l.dataset.asked) { l.dataset.asked = 1; TRACE_OPEN.add(tk(ARCH.chat[last], last)); }
   l.innerHTML = (ARCH.chat.length ? "" : `<p class="muted small">The Archmage is the main agent. He can read and change the project, run commands, use the machines and start the reviewers. Nobody approves his steps here; he works in the permission mode set on <a href="/cast/main#settings">his page</a>. This conversation is kept and continues until you press New conversation. He does not know what was said in the terminal.</p>`)
-    + ARCH.chat.map((m, i) => m.role === "you" ? (m.rule ? `<div class="owl-q by-rule"><div class="why"><span class="corner rule">§</span> Started by a rule, not written by you: <b>${esc(m.rule)}</b></div>${m.headline ? `${esc(m.headline)}<details class="rule-text"><summary>What the Lab told him</summary>${esc(m.text)}</details>` : esc(m.text)}</div>` : m.via === "finish" ? finishQ(m) : `<div class="owl-q">${esc(m.text)}</div>`) : `<div class="owl-a${m.error ? " err" : ""}">${pic(CAST.main ? CAST.main.img : "archmage", 30)}<div><div class="prose">${m.html || esc(m.text)}</div>${traceHtml(m.trace, tk(m, i), TRACE_OPEN.has(tk(m, i)))}</div></div>`).join("")
-    + (ARCH.busy ? `<div class="owl-a">${pic(CAST.main ? CAST.main.img : "archmage", 30)}<div>${ARCH.partial ? `<div class="prose muted">${ARCH.partial}</div>` : ""}${traceLive()}</div></div>` : "")
+    + ARCH.chat.map((m, i) => m.role === "you" ? (m.rule ? `<div class="owl-q by-rule"><div class="why"><span class="corner rule">§</span> Started by a rule, not written by you: <b>${esc(m.rule)}</b></div>${m.headline ? `${esc(m.headline)}<details class="rule-text"><summary>What the Lab told him</summary>${esc(m.text)}</details>` : esc(m.text)}</div>` : m.via === "finish" ? finishQ(m) : `<div class="owl-q">${esc(m.text)}</div>`) : `<div class="owl-a${m.error ? " err" : ""}">${pic(CAST.main ? CAST.main.img : "archmage", 30)}<div><div class="prose">${m.html || esc(m.text)}</div>${modelLine(m.model, m.seconds)}${traceHtml(m.trace, tk(m, i), TRACE_OPEN.has(tk(m, i)))}</div></div>`).join("")
+    + (ARCH.busy ? `<div class="owl-a">${pic(CAST.main ? CAST.main.img : "archmage", 30)}<div>${ARCH.partial ? `<div class="prose muted">${ARCH.partial}</div>` : ""}${modelLine(ARCH.run_model)}${traceLive()}</div></div>` : "")
     + (ARCH.waiting || []).map(w => `<div class="owl-q waiting"><div class="why"><span class="pill warn">waiting</span> delivered when he ends ${ARCH.busy ? "this turn" : "what he is doing"} <button type="button" class="quiet" data-unwait="${esc(w.id || "")}" title="Take this message back; it has not been delivered">Remove</button></div>${w.via === "finish" ? `${esc(w.headline || "")}<details class="rule-text"><summary>The message</summary>${esc(w.text)}</details>` : esc(w.text)}</div>`).join("");
   if (atEnd || ARCH.busy) l.scrollTop = l.scrollHeight;
   if (typeof window.renderMathInElement === "function") renderMathInElement(l, MATH_D);
@@ -352,7 +354,7 @@ function advListHtml(id) {
 }
 function advLog(id) {
   const a = advSt(id), T = a.thread, l = $("adv-log"), c = CAST[id]; if (!l || !T) return;
-  const sig = T.chat.length + "|" + T.busy + "|" + T.activity + "|" + (T.partial || "").length + "|" + JSON.stringify(T.trace || []) + "|" + l.querySelectorAll(".prop .pill.good").length + "|" + T.title + "|" + T.chat.map(m => (m.html || "").length).join(",");
+  const sig = T.chat.length + "|" + T.busy + "|" + T.activity + "|" + (T.partial || "").length + "|" + JSON.stringify(T.trace || []) + "|" + l.querySelectorAll(".prop .pill.good").length + "|" + T.title + "|" + T.chat.map(m => (m.html || "").length).join(",") + "|" + T.run_model;
   if (l.dataset.n === sig) { const w = $("arch-since"); if (w && T.busy) w.textContent = mins(T.since); return; }
   const atEnd = l.scrollHeight - l.scrollTop - l.clientHeight < 60; l.dataset.n = sig;
   const face = pic(c.img, 30), tk = (m, i) => T.id + ":" + (m.turn || i);
@@ -364,8 +366,8 @@ function advLog(id) {
       : "The Librarian answers what is known, checks what a cited work says, and tests whether an idea is new. He marks every claim as read or from memory, says how deep he looked, and keeps a note in the <a href=\"/library/index.md\">Library</a> for each work he reads. His web searches are read by the Lab before they leave."} This thread is kept and continues.</p>`)
     + (T.kind === "consult" ? `<p class="why">A consultation: asked by ${esc(T.by || "someone")} with ask.py.</p>` : "")
     + T.chat.map((m, i) => m.role === "you" ? `<div class="owl-q">${m.quote ? `<blockquote>${esc(m.quote)}</blockquote>` : ""}${m.page ? `<span class="why">on ${esc(m.page)}</span>` : ""}${esc(m.text)}</div>`
-      : `<div class="owl-a${m.error ? " err" : ""}">${face}<div><div class="prose">${m.html || esc(m.text)}</div>${traceHtml(m.trace, tk(m, i), TRACE_ASK || TRACE_OPEN.has(tk(m, i)), id)}</div></div>`).join("")
-    + (T.busy ? `<div class="owl-a">${face}<div>${T.partial ? `<div class="prose muted">${T.partial}</div>` : ""}${live()}</div></div>` : "");
+      : `<div class="owl-a${m.error ? " err" : ""}">${face}<div><div class="prose">${m.html || esc(m.text)}</div>${modelLine(m.model, m.seconds)}${traceHtml(m.trace, tk(m, i), TRACE_ASK || TRACE_OPEN.has(tk(m, i)), id)}</div></div>`).join("")
+    + (T.busy ? `<div class="owl-a">${face}<div>${T.partial ? `<div class="prose muted">${T.partial}</div>` : ""}${modelLine(T.run_model)}${live()}</div></div>` : "");
   if (atEnd || T.busy) l.scrollTop = l.scrollHeight;
   if (typeof window.renderMathInElement === "function") renderMathInElement(l, MATH_D);
   const q = $("adv-quote"); if (q) { q.hidden = !T.pending; q.innerHTML = T.pending ? `<span>${T.pending.quote ? esc(T.pending.quote.slice(0, 220)) + (T.pending.quote.length > 220 ? "…" : "") : ""}${T.pending.page ? `<i class="why">on ${esc(T.pending.page)}</i>` : ""}</span>` : ""; }
@@ -890,7 +892,7 @@ document.addEventListener("click", async e => {
     const face = pic(c.img, 30, 'class="cface" alt=""');
     log.innerHTML = d.chat.map(m => m.role === "you"
       ? `<div class="pd-m you"><div class="pd-h"><b>You</b>${m.depth === "search" ? " · looked up again" : ""}<span>${when(m.t)}</span></div><div class="pd-b">${esc(m.text)}</div></div>`
-      : `<div class="pd-m adv${m.error ? " err" : ""}">${face}<div><div class="pd-h"><b>${esc(c.name)}</b><span>${m.t ? when(m.t) : ""}</span></div><div class="pd-b prose">${m.html || esc(m.text)}</div></div></div>`).join("")
+      : `<div class="pd-m adv${m.error ? " err" : ""}">${face}<div><div class="pd-h"><b>${esc(c.name)}</b><span>${m.t ? when(m.t) : ""}${m.model ? " · " + esc(m.model) : ""}</span></div><div class="pd-b prose">${m.html || esc(m.text)}</div></div></div>`).join("")
       + (d.busy ? `<div class="pd-m adv busy">${face}<div class="pd-h"><i class="ring on"></i><b>${esc(c.name)} is reading…</b></div></div>` : "");
     if (typeof window.renderMathInElement === "function") renderMathInElement(log, MATH_D);
     send.disabled = !!d.busy; box.dataset.busy = d.busy ? 1 : 0;

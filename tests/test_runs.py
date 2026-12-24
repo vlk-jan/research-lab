@@ -46,6 +46,7 @@ args = sys.argv[1:]
 if os.environ.get("FAKE_ARM") == "1" and "--settings" in args:
     cmd = json.loads(args[args.index("--settings") + 1])["hooks"]["SessionStart"][0]["hooks"][0]["command"]
     subprocess.run(cmd, shell=True, input=json.dumps(dict(hook_event_name="SessionStart")), text=True)   # it ends with "|| exit 2": a shell
+print(json.dumps(dict(type="system", subtype="init", model="claude-fake-1")), flush=True)
 if os.environ.get("FAKE_CHILD") == "1":   # a step that started a program of its own: it holds the pipe too
     open(os.environ["FAKE_CHILD_PID"], "w").write(str(subprocess.Popen(["sleep", "60"]).pid))
     print(json.dumps(dict(type="system", subtype="init")), flush=True)
@@ -120,6 +121,21 @@ class Runs(unittest.TestCase):
         th.join(20)
         self.assertEqual(seen, ["t9"])
         self.assertIsNone(run.get("turn"))
+
+    def test_the_run_holds_its_model_while_it_goes(self):
+        os.environ.update(FAKE_ARM="0", FAKE_SLEEP="1")
+        run, got, seen = dict(partial=""), {}, []
+        th = threading.Thread(target=lambda: got.update(server.claude_follow(["claude", "-p", "hi"], dict(os.environ), run, server.Trace("t", time.time()), None, "UNARMED")), daemon=True)
+        th.start()
+        for _ in range(100):
+            if run.get("model"):
+                seen.append(run["model"])
+                break
+            time.sleep(0.05)
+        th.join(20)
+        self.assertEqual(seen, ["claude-fake-1"])
+        self.assertEqual(got["model"], "claude-fake-1")
+        self.assertIsNone(run.get("model"))   # the next turn in the same dict does not show this one's model
 
 
 class Stop(unittest.TestCase):
@@ -248,6 +264,49 @@ class Archmage(unittest.TestCase):
     def test_a_saved_chat_reads_back(self):
         server.arch_save(dict(session="s", started=True, chat=[dict(role="owner", text="hi")]))
         self.assertEqual(server.arch_state()["chat"], [dict(role="owner", text="hi")])
+
+
+class ChatModel(unittest.TestCase):
+    """A saved answer names the model that wrote it. The real arch_run and adv_run, with the turn itself stood in for."""
+    def setUp(self):
+        Runs.setUp(self)
+        files = (server.ARCH_FILE, work.PATH, cast.log_path("main"), server.adv_file(server.WRITER), cast.log_path(server.WRITER))
+        kept, run = {p: open(p, encoding="utf-8").read() if os.path.exists(p) else None for p in files}, dict(server.ARCH_RUN)
+
+        def put_back():
+            server.ARCH_RUN.clear(); server.ARCH_RUN.update(run)
+            for p, text in kept.items():
+                if text is not None:
+                    cast.write_atomic(p, text)
+                elif os.path.exists(p):
+                    os.remove(p)
+        self.addCleanup(put_back)
+        got = dict(answer="hello", err=None, model="claude-fake-1", tin=None, tout=None, cost=None)
+        for p in (mock.patch.object(server, "claude_follow", return_value=got), mock.patch.object(server, "arch_inbox", lambda: None)):
+            p.start(); self.addCleanup(p.stop)
+
+    def test_a_saved_answer_holds_its_model(self):
+        server.ARCH_RUN.update(busy=True)
+        server.arch_run("hi")
+        self.assertEqual(server.arch_state()["chat"][-1].get("model"), "claude-fake-1")
+        t = server.adv_new(server.WRITER, "a test")
+        server.ADV_RUNS[t["id"]] = dict(busy=True, who=server.WRITER, activity="", partial="", proc=None, since=0, stopped=False, trace=[], refused=0)
+        self.addCleanup(server.ADV_RUNS.pop, t["id"], None)
+        server.adv_run(server.WRITER, t["id"], "hi", "you")
+        self.assertEqual(server.adv_thread(server.adv_state(server.WRITER), t["id"])["chat"][-1].get("model"), "claude-fake-1")
+
+    def test_a_history_names_the_model(self):
+        reg = cast.registry()
+        self.assertIn("claude-fake-1", server.run_html(reg["main"], dict(run="r1", name="Chat", status="done", started=time.time(), seconds=3, model="claude-fake-1")))
+        self.assertIn("&lt;i&gt;", server.run_html(reg["main"], dict(run="r1", name="Chat", status="done", started=time.time(), model="<i>")))   # a name from a stream is text
+        self.assertIn("claude-fake-1", server.msg_html(dict(run="r1", importance="now", t=time.time(), headline="x"), {"r1": dict(seconds=3, model="claude-fake-1")}, reg))
+        self.assertIn("claude-fake-1", server.paper_msgs(dict(chat=[dict(role="advisor", text="hi", t=time.time(), model="claude-fake-1")]), False))
+
+    def test_a_model_that_is_not_text_does_not_break_a_page(self):
+        # the log is written by the agents too
+        self.assertIn("12345", server.run_html(cast.registry()["main"], dict(run="bad1", who="main", name="Chat", status="done", started=time.time(), model=12345)))
+        self.assertIn("12345", server.msg_html(dict(run="r1", importance="now", t=time.time(), headline="x"), {"r1": dict(model=12345)}, cast.registry()))
+        self.assertIn("12345", server.paper_msgs(dict(chat=[dict(role="advisor", text="hi", t=time.time(), model=12345)]), False))
 
 
 if __name__ == "__main__":

@@ -1230,7 +1230,7 @@ def ask_owl(page, selection, question, history):
         try:   # the log holds the time and the tokens only: her chats are not saved, so never the question or the answer
             tin, tout = castlib.codex_usage(r.stdout if r else "")
             castlib.log_put(castlib.record(run=castlib.new_run(), who="owl", name="Question", started=t0, ended=time.time(), status=status,
-                                           model=castlib.codex_model("owl", s), tokens_in=tin, tokens_out=tout))
+                                           model=castlib.codex_model("owl", s) or family, tokens_in=tin, tokens_out=tout))   # Codex does not say which model it chose: a run with none named is called by its family
         except Exception:  # noqa: BLE001
             pass
 
@@ -1353,7 +1353,7 @@ def herald_once():
         n = {i: sum(d.get("importance") == i for d in got.values()) for i in ("now", "later", "skip")}
         castlib.log_put(castlib.record(run=run, who="herald", name="Judging", asked=f"{len(pend)} message{'s' if len(pend) != 1 else ''}", started=t0, ended=time.time(),
                                        status="done" if got else "failed", result=f"{n['now']} now, {n['later']} later, {n['skip']} left out" if got else "no answer" + (": " + a["error"] if a and a["error"] else ""),
-                                       model=a["model"] if a else castlib.codex_model("herald", s), tokens_in=tin, tokens_out=tout, keys=[item_key(w) for w in pend if item_key(w) in got]))
+                                       model=a["model"] if a else castlib.codex_model("herald", s) or family, tokens_in=tin, tokens_out=tout, keys=[item_key(w) for w in pend if item_key(w) in got]))
     except Exception:  # noqa: BLE001
         pass
     new = {}
@@ -1959,6 +1959,7 @@ def claude_follow(cmd, env, run, trace, notes, unarmed):
                 run.update(activity="thinking", activity_t=time.time())   # his step came back: he is no longer on it
             elif ev.get("type") == "system" and ev.get("subtype") == "init":
                 model = ev.get("model") or model
+                run["model"] = model   # the chat and the list of running work name it while the turn goes
             elif ev.get("type") == "system" and ev.get("subtype") == "task_started":
                 tasks[ev.get("task_id")] = (ev.get("subagent_type"), time.time())
             elif ev.get("type") == "system" and ev.get("subtype") == "task_notification" and ev.get("task_id") in tasks:
@@ -1987,6 +1988,7 @@ def claude_follow(cmd, env, run, trace, notes, unarmed):
     if dump:
         dump.close()
     run["turn"] = None
+    run["model"] = None   # a dict that serves the next turn too must not show this one's model
     return dict(answer=answer, err=err, model=model, tin=tin, tout=tout, cost=cost)
 
 
@@ -2121,7 +2123,7 @@ def arch_run(text, summon=None, rule=None, shown=None, headline=None):
         trace.close(refusals)
     except Exception:  # noqa: BLE001
         pass
-    kept = dict(trace=trace.rows(), refused=trace.refused(), turn=turn, seconds=round(time.time() - t0, 1))   # stored with the reply
+    kept = dict(trace=trace.rows(), refused=trace.refused(), turn=turn, seconds=round(time.time() - t0, 1), **(dict(model=model) if model else {}))   # stored with the reply
     # Claude Code counts tokens and cost over the whole session; for a resumed one this turn's share is the growth since the last turn
     use = dict(tin=tin, tout=tout, cost=cost)
     with ARCH_LOCK:
@@ -2181,7 +2183,8 @@ def arch_view():
         who = "a Hand" if r.get("who") == "worker" else ((castlib.registry().get(r.get("who")) or {}).get("name") or "a helper")
         activity, act_t = f"waiting for {who}" + (f": {r['desc']}" if r.get("desc") else "") + (f" ({r['doing']})" if r.get("doing") else ""), r.get("t") or act_t
     return dict(chat=chat, busy=busy, activity=activity, activity_t=act_t, since=ARCH_RUN["since"], trace=trace,
-                partial=md_chat(ARCH_RUN["partial"]) if busy and ARCH_RUN["partial"] else "", waiting=d.get("waiting") or [], jobs=jobs_view(), now=time.time())
+                partial=md_chat(ARCH_RUN["partial"]) if busy and ARCH_RUN["partial"] else "", waiting=d.get("waiting") or [], jobs=jobs_view(), now=time.time(),
+                run_model=ARCH_RUN.get("model") if busy else None)
 
 
 def arch_refused():
@@ -2391,7 +2394,7 @@ def adv_run(cid, tid, text, by, depth=None):
         trace.close(refusals)
     except Exception:  # noqa: BLE001
         pass
-    kept = dict(trace=trace.rows(), refused=trace.refused(), turn=turn, seconds=round(time.time() - t0, 1), role="advisor", t=time.time())
+    kept = dict(trace=trace.rows(), refused=trace.refused(), turn=turn, seconds=round(time.time() - t0, 1), role="advisor", t=time.time(), **(dict(model=got["model"]) if got["model"] else {}))
     if stopped:
         kept.update(text="Stopped." + (" Before stopping I had written:\n\n" + run["partial"] if run["partial"] else ""))
     elif err:
@@ -2513,7 +2516,7 @@ def adv_thread_view(cid, tid):
     return dict(id=tid, advisor=cid, name=c["name"], title=t["title"], kind=t["kind"], by=who_words(t.get("by")) if t["kind"] == "consult" else None, archived=bool(t.get("archived")), chat=chat,
                 pending=None if t.get("started") or t["chat"] and t["chat"][0]["role"] == "you" else {k: t[k] for k in ("quote", "page") if t.get(k)} or None,
                 busy=busy, activity=run.get("activity") or "" if busy else "", since=run.get("since") or 0, trace=run.get("trace") or [] if busy else [],
-                partial=md_chat(run["partial"]) if busy and run.get("partial") else "")
+                partial=md_chat(run["partial"]) if busy and run.get("partial") else "", run_model=run.get("model") if busy else None)
 
 
 def advisors_now():
@@ -3087,7 +3090,7 @@ def run_html(c, r):
     tried = f'<p class="run-r small">{pill_raw("warn", ("tried to do the work himself: " if c["id"] == "main" else "steps off the list: ") + str(nb) + (" time" if nb == 1 else " times"))} The Lab refused each of these steps.</p>' if nb else ""
     lesson = f"About the run of {f_when(r.get('started'))}" + (f' ("{" ".join(str(asked).split())[:70]}")' if asked and c["id"] != "owl" else "") + ": "
     return (f'<li class="run" id="run-{E(r.get("run") or "")}" data-run="{E(r.get("run") or "")}"><div class="run-h"><span class="num muted">{f_when(r.get("started"))}</span><b>{E(r.get("name") or "")}</b>{pill(r.get("status"))}'
-            f'<span class="muted small num run-n">{f_dur(r.get("seconds"))} · {tokens_of(r)}</span></div>{ask_h}{f"<p class=\'run-r small\'>{res}</p>" if res else ""}{tried}'
+            f'<span class="muted small num run-n">{f_dur(r.get("seconds"))} · {tokens_of(r)}{" · " + E(str(r["model"])) if r.get("model") else ""}</span></div>{ask_h}{f"<p class=\'run-r small\'>{res}</p>" if res else ""}{tried}'
             + verdict_html(r.get("verdict"), r.get("verdict_note"), lesson) + "</li>")
 
 
@@ -3099,7 +3102,7 @@ def msg_html(d, calls, reg):
     src = reg.get(d.get("source")) or reg["herald"]
     cls, word = IMPORTANCE.get(d.get("importance"), ("warn", str(d.get("importance"))))
     call = calls.get(d.get("run"))
-    cost = f"{f_dur(call.get('seconds'))} · {tokens_of(call)}" + (f", with {len(call['keys']) - 1} more" if len(call.get("keys") or []) > 1 else "") if call else "time and tokens –"
+    cost = f"{f_dur(call.get('seconds'))} · {tokens_of(call)}" + (f" · {E(str(call['model']))}" if call.get("model") else "") + (f", with {len(call['keys']) - 1} more" if len(call.get("keys") or []) > 1 else "") if call else "time and tokens –"
     marks = pill_raw(cls, word) + (pill_raw("warn", "needs you") if d.get("needs_you") else "") + (pill_raw("warn", "held back: may not interrupt") if d.get("held") else "") \
         + (pill_raw("bad", "not judged: passed on as it was") if d.get("unjudged") else "")
     who = "the machines" if d.get("source") == "herald" else src["name"]
@@ -5663,7 +5666,7 @@ def paper_msgs(t, busy):
         if m["role"] == "you":
             o.append(f'<div class="pd-m you"><div class="pd-h"><b>You</b>{" · looked up again" if m.get("depth") == "search" else ""}<span>{E(when)}</span></div><div class="pd-b">{E(m["text"])}</div></div>')
         else:
-            o.append(f'<div class="pd-m adv{" err" if m.get("error") else ""}">{pic(c.get("portrait", "librarian"), 30, FACE18)}<div><div class="pd-h"><b>{E(c.get("name", "The Librarian"))}</b><span>{E(when)}</span></div>'
+            o.append(f'<div class="pd-m adv{" err" if m.get("error") else ""}">{pic(c.get("portrait", "librarian"), 30, FACE18)}<div><div class="pd-h"><b>{E(c.get("name", "The Librarian"))}</b><span>{E(when)}{" · " + E(str(m["model"])) if m.get("model") else ""}</span></div>'
                      f'<div class="pd-b prose">{adv_html(m["text"], i)}</div></div></div>')
     if busy:
         o.append(f'<div class="pd-m adv busy">{pic(c.get("portrait", "librarian"), 30, FACE18)}<div class="pd-h"><i class="ring on"></i><b>{E(c.get("name", "The Librarian"))} is reading…</b></div></div>')

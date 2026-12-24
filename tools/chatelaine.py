@@ -528,7 +528,7 @@ def write_briefing(plain=False):
             try:
                 tin, tout = (a["tokens_in"], a["tokens_out"]) if a else cast.codex_usage(r.stdout if r else "")
                 cast.log_put(cast.record(run=cast.new_run(), who="herald", name="Morning briefing", asked=f"the briefing of {eu_date(day)}", started=t0, ended=time.time(),
-                                         status="done" if text else "failed", result="written" if text else (why or "no text"), model=a["model"] if a else cast.codex_model("herald", s), tokens_in=tin, tokens_out=tout))
+                                         status="done" if text else "failed", result="written" if text else (why or "no text"), model=a["model"] if a else cast.codex_model("herald", s) or her["family"], tokens_in=tin, tokens_out=tout))
             except Exception:  # noqa: BLE001
                 pass
         by = "herald" if text else "plain"
