@@ -43,6 +43,8 @@ known, or the check itself fails, the call is refused.
 In every profile, and for the calls of every helper (a Hand, a reviewer, a Searcher), the steps of git that commit,
 push, stage files, rewrite commits or throw work away are refused first (see "nobody but the owner commits" below):
 the owner commits by pressing the button on the commit page, and an agent prepares a proposal with tools/commit.py.
+Then the editing tools may not change a standing instruction: a brief, a lesson, cast.json, lab.json, the project's
+CLAUDE.md and the files like it, or this guard (standing_refusal). The owner changes them.
 
 What may leave the machine: in an advisor's run every WebSearch and WebFetch call, his own or a Searcher's, is read
 first. It is refused when its query, address or question contains an entry of the list "private_words" of lab.json
@@ -1075,6 +1077,28 @@ def git_refuse(d, notes, labrel, why):
     return 2
 
 
+# ------------------------------------------------------------------ the standing instructions are the owner's
+STANDING = ("pages/guide/lessons", "pages/guide/briefs", "pages/reviews/briefs", "cast.json", "pages/guide/writer.md", "lab.json", "CLAUDE.block.md")
+STANDING_ROOT = ("CLAUDE.md", "CLAUDE.local.md", ".claude/CLAUDE.md", ".claude/rules", ".claude/settings.json", ".claude/settings.local.json", "AGENTS.md",
+                 ".claude", ".mcp.json", ".codex")   # what Claude Code and Codex load as the project's own: agents, commands and hooks too, and the servers they start
+
+
+def standing_refusal(d, root, labrel):
+    """Why a call of an editing tool is refused because it changes a standing instruction, or None. For every profile and
+    helper: the lessons, the briefs, cast.json, lab.json, the Writer's file, the project's block and the files above, and
+    this guard; in any letter case, through a link, and before the file exists (may_be). Not covered: a write through
+    the shell (sed -i, a redirection, a script), which needs confinement by the operating system;
+    pages/guide/what-matters.md and writing.md, which agents keep current; the app/guard.py this copy
+    is made from, and the rest of the Lab's code."""
+    if d.get("tool_name") not in WRITE:
+        return None
+    guarded = [os.path.join(root, labrel, p) for p in STANDING] + [os.path.join(root, p) for p in STANDING_ROOT] + [os.path.abspath(__file__)]
+    for path, full in targets(d, root):
+        if any(may_be(full, g) for g in guarded):
+            return f"{path} is a standing instruction of the Lab"
+    return None
+
+
 def note(path, **kw):
     try:   # never through a link: a link put at its name would have this append to a file elsewhere
         with os.fdopen(os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600), "a", encoding="utf-8") as f:
@@ -1116,6 +1140,17 @@ def main():
         gwhy = f"the Lab's check of git steps failed ({e!r})"
     if gwhy:
         return git_refuse(d, notes, labrel, gwhy)
+    try:   # then, for every profile and every helper: the briefs, lessons and settings are changed by the owner only
+        swhy = standing_refusal(d, root, labrel)
+    except Exception as e:  # noqa: BLE001
+        swhy = f"the Lab's check of the standing instructions failed ({e!r})"
+    if swhy:
+        inp = d.get("tool_input") if isinstance(d.get("tool_input"), dict) else {}
+        note(notes, blocked=str(d.get("tool_name")), what=str(inp.get("file_path") or inp.get("notebook_path") or "")[:300], why=swhy[:300],
+             **(dict(agent=str(d.get("agent_type") or "helper")) if d.get("agent_id") else {}))
+        print(f"Refused by the Lab: {swhy}. The owner changes it on the character's page /cast/<id> or by hand. Do not try another way; "
+              "say in your report what ought to change and why.", file=sys.stderr)
+        return 2
     if profile == "open":   # a run that may do anything else: a reviewer started by a rule, the Archmage with "May do the work himself" on
         return 0
     inp = d.get("tool_input") if isinstance(d.get("tool_input"), dict) else {}
