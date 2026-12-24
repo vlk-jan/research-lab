@@ -46,6 +46,9 @@ Ending with code 2 refuses the call, and what was written to standard error is s
 also written to the notes file, which the server counts after the run. At the start of the session the same file gets
 a line "armed": the server stops the run if that line is missing, since then Claude Code did not load the check.
 """
+import fnmatch
+import functools
+import itertools
 import json
 import os
 import re
@@ -101,8 +104,51 @@ def words(cmd):
     return out, glob
 
 
+def same(a, b):
+    """Whether two paths name one file: equal after links are followed, or so says the file system. For an allowance:
+    it never matches too much, so on a volume that ignores letter case another spelling passes only when the file exists."""
+    a, b = os.path.realpath(a), os.path.realpath(b)
+    try:
+        return a == b or os.path.samefile(a, b)
+    except OSError:
+        return False
+
+
 def inside(path, folder):
-    return os.path.realpath(path).startswith(os.path.realpath(folder) + os.sep)
+    path, folder = os.path.realpath(path), os.path.realpath(folder)
+    if path.startswith(folder + os.sep):
+        return True
+    up = os.path.dirname(path)
+    while up != path:   # a folder above it that the file system calls the same as `folder`
+        if same(up, folder):
+            return True
+        path, up = up, os.path.dirname(up)
+    return False
+
+
+def may_be(path, folder):
+    """Whether path may be `folder` or lie inside it, on any volume: for a refusal, which may match too much. Letter case
+    and Unicode forms are ignored on every platform, since a volume that ignores them (the Mac's) gives no other sign."""
+    fold = lambda p: unicodedata.normalize("NFC", os.path.realpath(p)).casefold()  # noqa: E731
+    if fold(path) == fold(folder) or fold(path).startswith(fold(folder) + os.sep) or same(path, folder) or inside(path, folder):
+        return True
+    # also by the names it is written with: .venv/bin/python is a link to an interpreter outside, and a write there replaces it
+    gs = {fold(folder)} | {unicodedata.normalize("NFC", g).casefold() for g in named_as(folder) + [os.path.normpath(folder)]}
+    return any(n == g or n.startswith(g + os.sep) for n in (unicodedata.normalize("NFC", x).casefold() for x in named_as(path) + [os.path.normpath(path)]) for g in gs) \
+        or any(same(os.path.dirname(x), folder) or inside(os.path.dirname(x), folder) for x in named_as(path))
+
+
+def named_as(path):
+    """The path as named, its folder's links followed and its own not, and so each link it leads through in turn: a write
+    replaces the link at a name or goes through it."""
+    out = []
+    for _ in range(40):   # as many links as the system follows
+        out.append(os.path.normpath(os.path.join(os.path.realpath(os.path.dirname(path)), os.path.basename(path))))
+        try:   # a relative target is read from the link's real folder, and its own .. after a link in it as the system does: by the next round's realpath
+            path = os.path.join(os.path.dirname(out[-1]), os.readlink(path))
+        except OSError:
+            break
+    return out
 
 
 def bash(cmd, cwd, root, labrel):
@@ -279,12 +325,11 @@ def judge_advisor(d, root, labrel, profile):
             return web(inp, root, labrel)   # what a helper is told becomes what it searches for: it is read like a search
         return "refuse", ("the only helpers are a Searcher (subagent type \"searcher\"), which reads and searches the web, and \"web-fetch\", which opens one web page" if p["helpers"] else "no helpers are on the list") + f"; not {t!r}", ""
     if name in WRITE:
-        path = str(inp.get("file_path") or inp.get("notebook_path") or "")
-        full = os.path.join(str(d.get("cwd") or root), path)
+        paths = [os.path.join(str(d.get("cwd") or root), str(x)) for x in (inp.get("file_path"), inp.get("notebook_path")) if x]   # each field on its own: a decoy in one may not carry the other
         folders = [os.path.join(root, labrel, "pages", f) for f in p["write"] + (("reviews",) if check else ())]
         if p.get("drafts"):   # the Arithmancer's drafts of the notation page, which tools/notation.py turns into a change set for the owner
             folders.append(os.path.join(root, labrel, p["drafts"]))
-        if path and full.endswith(".md") and "." not in os.path.basename(full)[:-3] and any(inside(full, f) for f in folders):
+        if paths and all(full.endswith(".md") and "." not in os.path.basename(full)[:-3] and any(inside(full, f) for f in folders) for full in paths):
             return "allow", "", ""
         where = " or ".join([f"{labrel}/pages/{f}/" for f in p["write"] + (("reviews",) if check else ())] + ([f"{labrel}/{p['drafts']}/"] if p.get("drafts") else []))
         return "refuse", (f"only Markdown files inside {where} may be written, with no decimal point in the name" if where else "no file may be changed"), ""
@@ -309,9 +354,9 @@ def steward_write(d, root, labrel):
     name, inp = d.get("tool_name"), d.get("tool_input") if isinstance(d.get("tool_input"), dict) else {}
     path = os.path.realpath(os.path.join(str(d.get("cwd") or root), str(inp.get("file_path") or inp.get("notebook_path") or "")))
     items, home = os.path.realpath(os.path.join(root, labrel, "pages", "open-items.md")), os.path.realpath(os.path.join(root, labrel, "pages", "index.md"))
-    if path == items and name in ("Write", "Edit", "MultiEdit"):
+    if same(path, items) and name in ("Write", "Edit", "MultiEdit"):
         return None
-    if path != home or name not in ("Write", "Edit", "MultiEdit"):
+    if not same(path, home) or name not in ("Write", "Edit", "MultiEdit"):
         return f"she may change only {labrel}/pages/open-items.md and the section \"{ATTENTION}\" of {labrel}/pages/index.md"
     try:
         cur = open(home, encoding="utf-8").read()
@@ -379,39 +424,45 @@ def judge_steward(d, root, labrel):
 #     string or the rest of the line;
 #   - with options before the verb (git -C <dir>, git -c k=v, --git-dir, --work-tree), and an alias defined on the
 #     command line (git -c alias.x=...) is refused as such; a verb git does not know is refused, since it may be an
-#     alias from a config file;
+#     alias from a config file; so is a key set there that makes git run a program (core.hooksPath, core.pager, ...);
 #   - in a command substitution ($(...), backticks), a heredoc, a pipe or a list of commands;
 #   - in code given to an interpreter on the command line (python -c, perl -e, node -e, ...) and in a script file
 #     that the command runs, when that file exists at the moment of the check;
 #   - a program given by a variable ($G commit) when the line names a refused verb;
-#   - writing into a .git folder (refs, index, HEAD, hooks, config) with the file tools or the shell;
+#   - writing into a .git folder (refs, index, HEAD, hooks, config) with the file tools or the shell, also by a word after
+#     '=' (of=PATH), a glued option (-tPATH), a link that is there, or a variable the line sets plainly (p=.gi; ${p}t);
+#   - the steps of git that make an object, move a branch or a tag, or write .git/config or .git/hooks: GIT_SAFE holds the
+#     verbs that read, and git_verb lets each through only in its reading forms (below, verb by verb);
+#   - writing the owner's git configuration (~/.gitconfig, ~/.config/git/config) with the file tools; the shell can still reach it;
 #   - gh steps that publish (pr create/merge, repo sync, release create, api with a writing method).
-# What it cannot see: a script that is written and run in the same command, code that builds the words at run time
+# What it cannot see: a path the line computes while it runs, a script that is written and run in the same command, code that builds the words at run time
 # (a string joined from pieces, base64), a program or library that runs git inside (a Makefile, a Python module that
 # is imported, GitPython called from a file the check did not read), and a hook or alias that git itself reads from
 # a config file written earlier by other means. Those are left to the instruction.
 GIT_SAFE = {"status", "log", "diff", "show", "blame", "annotate", "shortlog", "describe", "rev-parse", "rev-list", "ls-files", "ls-tree", "ls-remote", "cat-file",
             "grep", "show-ref", "for-each-ref", "name-rev", "merge-base", "diff-tree", "diff-files", "diff-index", "whatchanged", "version", "help", "fetch", "remote",
             "check-ignore", "check-attr", "check-ref-format", "count-objects", "fsck", "archive", "format-patch", "bisect", "init", "clone", "submodule", "lfs",
-            "range-diff", "var", "verify-commit", "verify-tag", "cherry", "show-branch", "get-tar-commit-id", "hash-object", "mktree", "write-tree", "bundle",
-            "mv", "rm", "stash", "branch", "tag", "checkout", "switch", "restore", "config", "reflog", "worktree", "notes", "sparse-checkout", "maintenance"}
+            "range-diff", "var", "verify-commit", "verify-tag", "cherry", "show-branch", "get-tar-commit-id", "hash-object", "bundle",
+            "mv", "rm", "stash", "branch", "tag", "checkout", "switch", "restore", "config", "reflog", "worktree", "notes", "sparse-checkout"}
 GIT_NEVER = {"commit": "it makes a commit", "push": "it publishes commits", "add": "it stages files, which is the commit page's job", "stage": "it stages files, which is the commit page's job",
              "rebase": "it rewrites commits", "reset": "it moves the branch or the index", "clean": "it deletes files that are not tracked", "merge": "it makes a commit",
              "pull": "it makes a commit", "cherry-pick": "it makes a commit", "revert": "it makes a commit", "am": "it makes commits", "commit-tree": "it makes a commit",
              "update-ref": "it moves a branch", "update-index": "it changes the index", "read-tree": "it changes the index", "checkout-index": "it overwrites files",
              "filter-branch": "it rewrites commits", "filter-repo": "it rewrites commits", "replace": "it changes what commits are seen", "symbolic-ref": "it moves HEAD",
-             "gc": "it removes objects", "prune": "it removes objects", "repack": "it removes objects", "mergetool": "it stages files", "apply": None}
+             "gc": "it removes objects", "prune": "it removes objects", "repack": "it removes objects", "mergetool": "it stages files", "mktree": "it writes an object into the repository",
+             "write-tree": "it writes an object into the repository", "maintenance": "it repacks the repository and can schedule git to run on its own", "apply": None}
 SHELLS = {"bash", "sh", "zsh", "dash", "ksh", "fish", "busybox"}
-INTERP = {"python", "python3", "python2", "perl", "ruby", "node", "php", "lua", "Rscript", "deno", "bun", "pypy3", "ipython", "jshell"}
+INTERP = {"python", "python3", "python2", "perl", "ruby", "node", "php", "lua", "rscript", "deno", "bun", "pypy3", "ipython", "jshell"}
 WRAPPERS = {"env", "sudo", "doas", "command", "exec", "builtin", "nohup", "time", "nice", "ionice", "timeout", "stdbuf", "xargs", "setsid", "taskset", "flock",
             "watch", "strace", "ltrace", "chronic", "unbuffer", "script", "parallel", "uv", "uvx", "poetry", "pipenv", "conda", "mamba", "pixi", "npx", "pnpm",
             "srun", "ssh", "chroot", "systemd-run", "firejail", "nsenter", "unshare", "caffeinate", "then", "do", "else", "if", "while", "until", "!"}
 GIT_WORDS = "|".join(re.escape(w) for w in sorted(set(GIT_NEVER) - {"apply"}, key=len, reverse=True))
-GIT_IN_TEXT = re.compile(r"(?<![\w.-])git(?![\w-])[\"',\s\]\[]*(?:(?:-C|-c|--git-dir|--work-tree)[=\"',\s]+[^\s\"',]+[\"',\s]*)*\b(" + GIT_WORDS + r"|stash[\"',\s]+(?:drop|clear)|branch[\"',\s]+-D|tag[\"',\s]+(?:-d|--delete)|checkout[\"',\s]+--|restore)\b")
+GIT_IN_TEXT = re.compile(r"(?<![\w.-])(?i:git)(?![\w-])[\"',\s\]\[]*(?:(?:-C|-c|--git-dir|--work-tree|--namespace|--exec-path|--super-prefix|--config-env)[=\"',\s]+[^\s\"',]+[\"',\s]*|-[\w-]+(?:=[^\s\"',]*)?[\"',\s]*)*\b(" + GIT_WORDS + r"|stash[\"',\s]+(?:drop|clear)|branch[\"',\s]+-D|tag[\"',\s]+(?:-d|--delete)|checkout[\"',\s]+--|restore"
+                         r"|config(?![\"',\s]+(?:--get|--list|-l\b|get\b|list\b))|remote[\"',\s]+(?!-v\b|--verbose\b|show\b|get-url\b)[\w-]+)(?![\w-])")
 GIT_LIB = re.compile(r"(?:import\s+git\b|from\s+git\b|pygit2|dulwich|nodegit|simple-git|isomorphic-git)")
 GIT_LIB_CALL = re.compile(r"\.(?:commit|push|create_commit|index\.add|add_all)\s*\(")
-DOT_GIT = re.compile(r"(?:^|[\s/'\"=:])\.git/(?:refs|HEAD|index|objects|hooks|config|packed-refs|ORIG_HEAD|FETCH_HEAD|MERGE_HEAD|logs|info|modules)\b")
-READ_PROGS = {"cat", "head", "tail", "ls", "grep", "rg", "wc", "stat", "file", "less", "more", "git", "du", "realpath", "readlink", "test", "["}
+DOT_GIT = re.compile(r"(?:^|[\s/'\"=:<>])\.git(?:/|$|[\s'\";&|()<>`])", re.I)   # .git as any component of a path, also the last
+READ_PROGS = {"cat", "head", "tail", "ls", "grep", "rg", "wc", "stat", "file", "less", "more", "git", "du", "realpath", "readlink", "test", "[", "cd", "pushd", "popd", "echo", "printf", "find", "tree"}
 SPLIT = {";", "&", "&&", "|", "||", "|&", "(", ")", "\n", ";;", "{", "}"}
 REDIR = re.compile(r"^\d*(?:>>?|<<?<?|&>>?|>&|<&|>\|)\d*-?$")
 GH_WRITE = {("pr", "create"), ("pr", "merge"), ("repo", "sync"), ("repo", "delete"), ("repo", "create"), ("repo", "fork"), ("release", "create"), ("release", "delete"),
@@ -458,11 +509,23 @@ def code_refusal(text):
     m = GIT_IN_TEXT.search(text or "")
     if m:
         return f"the code runs git {m.group(1).split()[0].strip(chr(34) + chr(39) + ',')}"
+    if any(not GIT_KEYS_OK.fullmatch(k) for k in re.findall(r"(?<![\w.-])(?i:git)(?![\w-])[\"',\s\]\[]*(?:-c|--config-env)[=\"',\s]*([^\s\"',=]+)", text or "")):
+        return "the code sets a key of git configuration that is not on the short list of keys that run nothing"
+    if re.search(r"(?<![\w-])(?i:git)(?![\w-])", text or "") and (re.search(r"(?<![\w.])(?:GIT_\w*|HOME|XDG_CONFIG_HOME|PAGER|EDITOR|VISUAL)=", text or "")
+                                                                 # also as a key: env={"HOME": ...}, os.environ["GIT_DIR"] = ..., process.env.PAGER = ..., os.putenv("HOME", ...)
+                                                                 or re.search(r"(?<!\w)[\"']?(?:GIT_\w*|HOME|XDG_CONFIG_HOME|PAGER|EDITOR|VISUAL)[\"']?\s*(?:[\]}]\s*)?(?:=(?!=)|:(?!:))|(?:putenv|setdefault|__setitem__)\s*\(\s*[\"'](?:GIT_|HOME|XDG_CONFIG_HOME|PAGER|EDITOR|VISUAL)", text or "")):
+        return "the code sets git configuration through the environment"
+    for m in re.finditer(r"(?<![\w.-])(?i:git)(?![\w-])([^\n;|&)]*)", text or ""):   # each git call of the text under the rules of a git line (an unknown verb may be prose)
+        why = git_verb(re.findall(r"[^\s\"',\[\]]+", m.group(1)), ".")
+        if why and not why.startswith("git does not know"):
+            return f"the code runs git, and {why}"
     if GIT_LIB.search(text or "") and GIT_LIB_CALL.search(text or ""):
         return "the code commits or pushes through a git library"
     return None
 
 
+# the only keys of git configuration that `git -c` may set: none of them runs a program or loads a file (section and key ignore case)
+GIT_KEYS_OK = re.compile(r"color\..+|core\.(?:quotepath|abbrev)|log\.date|diff\.(?:renames|noprefix)|user\.(?:name|email)|advice\..+|i18n\..+", re.I)
 GIT_VERB_WORD = re.compile(r"\b(?:" + GIT_WORDS + r")\b")
 
 
@@ -476,19 +539,16 @@ def git_verb(args, cwd):
     i, where = 0, cwd
     while i < len(args) and args[i].startswith("-"):
         a = args[i]
+        cfg = args[i + 1] if a in ("-c", "--config-env") and i + 1 < len(args) else a[2:] if a.startswith("-c") and len(a) > 2 else a.split("=", 1)[1] if a.startswith("--config-env=") else None
+        if cfg is not None and not GIT_KEYS_OK.fullmatch(cfg.split("=", 1)[0]):
+            return "it sets on the command line a key of git configuration that is not on the short list of keys that run nothing (such as color.ui)"
         if a in ("-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--super-prefix", "--exec-path", "--list-cmds") and i + 1 < len(args):
             v = args[i + 1]
             if a == "-C":
                 where = os.path.join(where, v)
-            if a in ("-c", "--config-env") and v.lower().startswith("alias."):
-                return "it defines an alias on the command line"
             if a == "--exec-path":
                 return "it runs git programs from another folder"
             i += 2; continue
-        if a.startswith("-c") and len(a) > 2 and a[2:].lower().startswith("alias."):
-            return "it defines an alias on the command line"
-        if a.startswith(("--config-env=",)) and a.split("=", 1)[1].lower().startswith("alias."):
-            return "it defines an alias on the command line"
         if a.startswith("--exec-path="):
             return "it runs git programs from another folder"
         i += 1
@@ -497,24 +557,64 @@ def git_verb(args, cwd):
     verb, rest = args[i], args[i + 1:]
     opts = [r for r in rest if r.startswith("-")]
     plain = [r for r in rest if not r.startswith("-")]
-    has = lambda *o: any(r == x or r.startswith(x + "=") for r in rest for x in o)  # noqa: E731
+    has = lambda *o: any(r.split("=", 1)[0] in [x[:n] for n in range(min(3, len(x)), len(x) + 1)] for r in rest for x in o)  # noqa: E731  (git takes any unique start of a long option)
     short = lambda ch: any(re.fullmatch(r"-[A-Za-z]*" + ch + r"[A-Za-z]*", r) for r in opts)  # noqa: E731
+    if has("--upload-pack", "--receive-pack", "--exec") or (verb in ("clone", "ls-remote") and any(r.startswith("-u") for r in opts)):
+        return "it runs a program of its own choice on the other end"
     if verb in GIT_NEVER and verb != "apply":
         return GIT_NEVER[verb]
     if verb == "apply":
         return "it applies a patch to the index" if has("--index", "--cached", "-3", "--3way") else None
     if verb not in GIT_SAFE:
         return f"git does not know the verb {verb!r} as its own, so it may be an alias"
+    # the files a reading verb writes when asked (log/diff --output, format-patch -o, archive -o, bundle create, clone and init into a folder): not into .git
+    outs = [rest[k + 1] for k, r in enumerate(rest[:-1]) if r in ("-o", "--output", "--output-directory")] + [r.split("=", 1)[1] for r in rest if r.startswith(("--output=", "--output-directory="))]
+    outs += [r[2:] for r in opts if r.startswith("-o") and len(r) > 2] + (plain[1:2] if verb == "bundle" and plain[:1] == ["create"] else []) + (plain[1:][-1:] if verb == "clone" else plain[-1:] if verb == "init" else [])
+    if any(dot_git(o, where) for o in outs):
+        return "it writes a file into the .git folder"
+    if verb == "hash-object":
+        return "it writes an object into the repository (only git hash-object without -w is allowed)" if short("w") else None
+    if verb == "fetch":   # into remote-tracking branches and FETCH_HEAD only; a refspec of our own or a force can move a branch or a tag
+        if short("f") or short("u") or short("P") or has("--force", "--update-head-ok", "--refmap", "--prune-tags", "--set-upstream") or any(":" in r or r == "tag" for r in plain[1:]):
+            return "it can move a branch or a tag (only git fetch [<remote>] [<branch>] is allowed, without -f, -u, --refmap or a refspec holding ':')"
+        return None
+    if verb == "init":   # a new repository only: in one that is there, --template copies hooks into .git
+        branch = ("-b", "--initial-branch", "--object-format", "--ref-format")
+        dirs = [os.path.join(where, r) for k, r in enumerate(rest) if not r.startswith("-") and not (k and rest[k - 1] in branch)] or [where]
+        if has("--template", "--separate-git-dir") or any(a.startswith(("--git-dir", "--work-tree", "--bare")) for a in args[:i]) \
+                or any(os.path.exists(os.path.join(d, ".git")) or os.path.exists(os.path.join(d, "HEAD")) for d in dirs):
+            return "it re-initialises a repository that is there, or copies hooks into it (only git init of a new folder, without --template or --separate-git-dir, is allowed)"
+        return None
+    if verb == "clone":
+        return "it takes hooks or configuration of its choice (--template, --separate-git-dir, -c)" if has("--template", "--separate-git-dir", "--config") or short("c") else None
+    if verb == "remote":
+        reading = plain[:1] in ([], ["show"], ["get-url"]) and all(o in ("-v", "--verbose", "-n", "--push", "--all") for o in opts)
+        return None if reading else "it changes the remotes in .git/config (only git remote, -v, show and get-url are allowed)"
+    if verb == "grep":
+        return "it opens the files in a program of its choice" if has("--open-files-in-pager") or any(re.match(r"-[A-Za-z]*O", r) for r in opts if not r.startswith("--")) else None
+    if verb == "fsck":
+        return "it writes into .git/lost-found" if has("--lost-found") else None
+    if verb == "bisect":
+        return None if plain[:1] == ["log"] else "it moves HEAD and writes refs/bisect (only git bisect log is allowed)"
+    if verb == "bundle":
+        return None if plain[:1] in (["create"], ["verify"], ["list-heads"]) else "it writes objects into the repository"
+    if verb == "lfs":
+        return None if plain[:1] in (["ls-files"], ["status"], ["env"], ["version"]) else "it installs hooks, rewrites history or changes files (only git lfs ls-files, status, env and version are allowed)"
+    if verb == "sparse-checkout":
+        return None if plain[:1] == ["list"] else "it writes .git/info/sparse-checkout (only git sparse-checkout list is allowed)"
     if verb == "rm":
         return None if has("--cached") else "it deletes files and stages that (only git rm --cached is allowed)"
     if verb == "stash":
-        return "it throws stashed work away" if plain[:1] in (["drop"], ["clear"]) else None
-    if verb == "branch":
-        if short("D") or short("M") or short("C") or short("f") or has("--force") or (has("--delete") and has("--force")):
-            return "it deletes or overwrites a branch by force"
+        return None if plain[:1] in (["list"], ["show"]) else "it makes a stash commit or throws stashed work away (only git stash list and show are allowed)"
+    if verb in ("branch", "tag"):   # listing only: a name without --list (or tag --verify) makes one
+        listing = ("--contains", "--no-contains", "--merged", "--no-merged", "--points-at", "--sort", "--format")
+        names = [r for k, r in enumerate(rest) if not r.startswith("-") and not (k and rest[k - 1] in listing)]
+        writes = "dDmMcCfut" if verb == "branch" else "asumFfde"
+        if any(short(c) for c in writes) or has("--delete", "--move", "--copy", "--force", "--set-upstream-to", "--unset-upstream", "--edit-description", "--track", "--no-track",
+                                                "--create-reflog", "--set-upstream", "--annotate", "--sign", "--local-user", "--message", "--file", "--edit") \
+                or (names and not (short("l") or has("--list") or (verb == "tag" and (short("v") or has("--verify"))))):
+            return f"it makes, moves or deletes a {verb} (only listing them is allowed)"
         return None
-    if verb == "tag":
-        return "it deletes or moves a tag" if short("d") or short("f") or has("--delete", "--force") else None
     if verb == "checkout":
         if "--" in rest or short("f") or short("p") or short("B") or short("m") or has("--force", "--patch", "--ours", "--theirs", "--merge", "--pathspec-from-file", "--overlay", "--no-overlay"):
             return "it overwrites files of the working tree (git checkout -- <path>)"
@@ -531,14 +631,14 @@ def git_verb(args, cwd):
         reading = has("--get", "--get-all", "--get-regexp", "--get-urlmatch", "--list", "--get-color", "--get-colorbool") or short("l") or plain[:1] in (["get"], ["list"])
         return None if reading else "it changes the configuration of git (an alias or a hook could be set this way)"
     if verb == "reflog":
-        return "it removes entries of the reflog" if plain[:1] in (["expire"], ["delete"], ["drop"]) else None
+        return "it changes the reflog" if plain[:1] in (["expire"], ["delete"], ["drop"], ["write"]) else None
     if verb == "worktree":
-        return "it removes a worktree" if plain[:1] in (["remove"], ["prune"]) else None
+        return None if plain[:1] == ["list"] else "it adds, moves or removes a worktree (only git worktree list is allowed)"
     if verb == "notes":
-        return None if not plain or plain[0] in ("list", "show") else "it changes notes of commits"
+        return None if (not plain or plain[0] in ("list", "show")) and not has("--ref") else "it changes notes of commits"
     if verb == "submodule":
-        return "it changes submodules" if plain[:1] in (["update"], ["deinit"], ["foreach"], ["add"], ["sync"], ["absorbgitdirs"]) else None
-    return None
+        return None if plain[:1] in ([], ["status"], ["summary"]) else "it changes submodules or .git/config (only git submodule status and summary are allowed)"
+    return None   # the other verbs of GIT_SAFE read, apart from the output files above; mv, rm --cached, checkout, switch and restore --staged are as decided above
 
 
 def gh_verb(args):
@@ -562,7 +662,7 @@ def segments(toks):
             if cur:
                 out.append(cur)
             cur = []
-        elif REDIR.match(t) or set(t) <= set("<>&"):
+        elif REDIR.match(t) or t and set(t) <= set("<>&"):   # an empty word (echo "") is a word
             skip = True
         else:
             cur.append(t)
@@ -571,20 +671,197 @@ def segments(toks):
     return out
 
 
-def shell_refusal(cmd, cwd, depth=0):
+def begins(word, cwd):
+    """Could this word, read as a path from cwd, lead through a file that is there? Its first part must exist. One look
+    for each word of a long line, where following every word through its links would take seconds."""
+    p = os.path.expanduser(word)
+    if not p or "\0" in p:
+        return False
+    parts = p.split(os.sep)
+    return os.path.lexists(os.path.join(cwd, os.sep.join(parts[:2]) if p.startswith(os.sep) else parts[0]))
+
+
+def dot_git(word, cwd):
+    """Whether a word of a line names .git: a quote or a pattern can hide it from the text ('.g'it, .[g]it), and so can a
+    link that is already there (g/hooks, where g -> .git). The part after '=' (of=PATH) and the tail of a glued short
+    option (-tPATH) are read too."""
+    for w in {word, word.split("=", 1)[-1]} | ({word[k:] for k in range(2, len(word))} if word[:1] == "-" and word[1:2] != "-" else set()):
+        if any(c.startswith(".") and fnmatch.fnmatch(".git", c.lower()) for c in w.split("/")):
+            return True
+        full = os.path.join(cwd, os.path.expanduser(w))   # where it leads, and each name a link on the way stands at (x -> .git/hooks/pre-commit -> elsewhere)
+        if w and not w.startswith("-") and begins(w, cwd) and any(".git" in p.casefold().split(os.sep) for p in [os.path.realpath(full)] + named_as(full)):
+            return True
+    return False
+
+
+def expansions(raw):
+    """The line with the variables it sets plainly put in, as far as a text can follow them (p=.gi; ${p}t, ${p:-.gi}t,
+    ${p%x}t, a=(.gi), ${!r}, for p in a b). A value set at run time (p=$(...), read p) is not seen. Two lists come back:
+    the whole line, in at most 20 values of a name and 50 combinations; and, where that left a value out, each word that
+    holds a variable, on its own, in every combination of its values. Past 20000 of those the second is None: the line
+    cannot be read."""
+    sets = {}
+    for name, val in re.findall(r"(?<![\w$])([A-Za-z_]\w*)\+?=((?:'[^']*'|\"[^\"]*\"|[^\s;&|()<>'\"])*)", raw):
+        if "$" not in val and "`" not in val:
+            sets.setdefault(name, []).append(val.replace("'", "").replace('"', ""))
+    for name, vals in re.findall(r"(?<![\w$])([A-Za-z_]\w*)\+?=\(([^)]*)\)", raw) + re.findall(r"\bfor\s+([A-Za-z_]\w*)\s+in\s+([^;\n]*)", raw):
+        if "$" not in vals and "`" not in vals:
+            sets.setdefault(name, []).extend(v.strip("'\"") for v in vals.split())
+    sets = {name: list(dict.fromkeys(vals)) for name, vals in sets.items()}
+    def result(v, o):   # what ${p%x}, ${p#x}, ${p/a/b} give; for any other form (${p:0}, ${a[0]}) the plain value
+        if o.startswith("/"):
+            a, _, b = o.lstrip("/").partition("/")
+            return v.replace(a, b) if a else v
+        m = re.fullmatch(r"(%%?|##?)(.*)", o)
+        if not m:
+            return v
+        cuts = range(len(v), -1, -1) if m.group(1) in ("%", "##") else range(len(v) + 1)
+        for i in cuts:
+            if fnmatch.fnmatchcase(v[i:] if m.group(1)[0] == "%" else v[:i], m.group(2)):
+                return v[:i] if m.group(1)[0] == "%" else v[i:]
+        return v
+    def fill(text, most, each=None):   # the text in the combinations of the values of the names it holds, and whether some were left out
+        held = set(re.findall(r"\$\{?!?([A-Za-z_]\w*)", text))
+        held |= {v for n in held for v in sets.get(n, ())}   # ${!r} names the variable whose name r holds
+        out, cut = [text], False
+        for form, put in ((r"\$\{!%s\b", lambda v, m: "${" + v), (r"\$(?:%s\b|\{%s\b([^}]*)\})", lambda v, m: result(v, m.group(1) or ""))):
+            for name in [n for n in sets if n in held]:
+                new = list(dict.fromkeys(re.sub(form.replace("%s", name), lambda m: put(v, m), t) for t in out for v in sets[name][:each]))
+                cut, out = cut or len(new) > most or len(sets[name]) > len(sets[name][:each]), new[:most]
+        return out, cut
+    # ${p:-word} gives the word where p is not set, and the value where it is
+    starts = list(dict.fromkeys((re.sub(r"\$\{[A-Za-z_]\w*:?[-=+]([^}]*)\}", r"\1", raw), raw)))
+    texts, words, cut = [], [], False
+    for start in starts:
+        out, left = fill(start, 50, 20)
+        texts, cut = texts + out, cut or left
+    for word in dict.fromkeys(w for start in starts for w in re.findall(r"[^ \t\n]*\$[^ \t\n]*", start)) if cut else ():
+        words += fill(word, 20001)[0]
+        if len(words) > 20000:
+            return [t for t in dict.fromkeys(texts) if t != raw], None
+    return [t for t in dict.fromkeys(texts) if t != raw], list(dict.fromkeys(words))
+
+
+QUOTED = re.compile(r"""\\[^\n](?:(?:\\\n)*#)*|(?<=[^ \t\n;&|(])(?:\\\n)+#|\\.|'[^']*'|"(?:\\.|[^"\\])*"|(?<![^ \t\n;&|(])#[^\n]*(\Z)?""", re.S)   # what a `<<` may stand in without opening a here-document; group 1: a comment up to the end (bash splits words at space, tab and new line only); a # behind an escaped character goes on with its word, also over a line that ends in \; a # after a ) is hashes()'
+
+
+HASHED = re.compile(r"\)(?:\\\n)*#")   # also over lines that end in \
+# a bracket and its end with nothing between that opens another, begins a comment or leaves a quote open: it ends there whatever quote or comment it stands in itself
+INNER = r"""(?:[^{}()\[\]'"\\`#]|(?<![$\[])\[(?!\[)|\](?!\])|(?<![ \t\n;&|(`])#|\\[^'"`#$ \t\n])"""
+INNER = f"(?:{INNER}|'{INNER}*'|\"{INNER}*\")*"
+FLAT = r"""(?:[^{}()\[\]'"\\`#]|(?<![ \t\n;&|(`])#|\\[^'"`#$ \t\n]|'[^{}()\[\]'"\\`#]*'|"[^{}()\[\]'"\\`#]*")*"""   # the shell counts each [ inside a subscript, so only one that holds none ends for sure
+CLOSED = re.compile(r"\$\{%s\}|(?<!\\)\(%s\)|\$\[%s\]|(?<!\\)\[\[(?=[ \t\n])%s(?<=[ \t\n])\]\](?![^ \t\n;&|()<>])|(?<!\\)`%s`|(?<![\\$\[])\[(?!\[)%s\]" % (INNER, INNER, INNER, INNER, INNER.replace("`#]", "`#\\n]"), FLAT))
+# what a # behind a blank may stand in without opening a comment, and what ends it; `...` ends a comment too
+OPENS = {"${": "}", "`": "`", "[[": "]", "$[": "]", "((": ")", "@(": ")", "?(": ")", "*(": ")", "+(": ")", "!(": ")", "[": "]"}
+
+
+def opened(start, text):
+    """Where start first opens a bracket of OPENS, or None: its two characters may stand on two lines that a \\ joins, and a [ is a
+    subscript's only behind a name (a[0]=) or, in an array's list, anywhere (a=([0]=x))."""
+    if start != "[":
+        return re.search(r"(?:\\\n)*".join(map(re.escape, start)) + r"(?![^ \t\n;&|()<>\\])" * (start == "[["), text)
+    listed = re.search(r"=(?:\\\n)*\(", text)
+    return min((m for m in (re.search(r"\w(?:\\\n)*\[", text), listed and re.compile(r"\[").search(text, listed.end())) if m), key=lambda m: m.start(), default=None)
+
+
+def hashes(raw):
+    """The readings of a line whose # may open a comment or not: after the ) of a $(...) it goes on with the word, after
+    the ) of a subshell it opens one (given here a space before it); behind a blank it opens none inside a bracket of
+    OPENS that may end after it, on whatever line, and one inside `...` ends with it. Which one it is takes a whole shell to tell, and what
+    follows is hidden, or by a quote on the wrong side of it, so the line is read in every combination: such a # as the comment it
+    may be, as a new line, and up to the next `. None for more than three )#, or more than 32 readings."""
+    text, last = raw, None   # without each bracket that ends where it seems to, and each comment before the first that does not: an opening one in it opens nothing
+    while "#" in text and text != last:
+        last, text = text, CLOSED.sub(lambda m: re.sub(r"[^\n]", "_", m.group(0)), text)
+        opens = [(m.start(), start, raw.rfind(end) if end in raw else len(raw)) for start, end in OPENS.items() for m in [opened(start, text)] if m]
+        sure = min([len(raw)] + [k for k, _, _ in opens] + [m.start() for m in [re.search(r"\)(?:\\\n)*#|<<|\$'", raw)] if m])   # up to here every quote is read as the shell reads it
+        text = QUOTED.sub(lambda m: "#" + "_" * (len(m.group(0)) - 1) if m.group(0)[0] == "#" and m.start() < sure else m.group(0), text)
+    odd = [m.span() for m in re.finditer(r"(?<=[ \t\n;&|(`])#+", raw) if any(k < m.start() <= end for k, _, end in opens)]
+    ways = [("", 0)]   # what is read so far, and up to where
+    for p, q in odd:
+        end = len(raw) if raw.find("\n", p) < 0 else raw.find("\n", p)
+        tick = raw.find("`", p, end) if any(k < p for k, start, _ in opens if start == "`") else -1
+        loud = re.search(r"['\"\\<]", raw[p:end])   # else the comment hides nothing but itself: it is read as a line
+        ways = [w for t, at in ways for w in ([(t, at)] if at > p else [(t + raw[at:p] + "\n", q)] + [(t + raw[at:end], end)] * bool(loud) + [(t + raw[at:p], tick)] * (tick >= 0))]
+        if len(ways) > 32:
+            return None
+    ways = list(dict.fromkeys([raw] + [t + raw[at:] for t, at in ways]))
+    out = []
+    for t in ways:
+        cuts = [m.span() for m in HASHED.finditer(t)]
+        if len(cuts) > 3 or len(out) > 64:
+            return None
+        ps = [t[a:b] for a, b in zip([0] + [b for _, b in cuts], [a for a, _ in cuts] + [len(t)])]
+        out += ["".join(a + b for a, b in zip(ps, ends + ("",))) for ends in itertools.product((")#", ") #"), repeat=len(cuts))]
+    return list(dict.fromkeys(out))
+
+
+HASHES = "it holds )# more than three times, or too many # inside an open ${...}, `...`, [[ ]] or (( )), where the check cannot tell a comment from a word: write a space before each # that opens a comment, and long text to a file first"
+
+
+def heredocs(raw, ran=True):
+    """The line without the body of each here-document: a body is text for the program that reads it, not words of the
+    line. What the shell runs inside a body ($(...), `...`) stays, each as a line of its own (with ran). A `<<` inside
+    a quote or after a `#` opens nothing, and a substitution on the line of a `<<` may go on over the next lines, which
+    the shell then runs: from there on the line is left as it stands."""
+    seen = [0, False]   # where the last here-document ended; whether a `<<` stood in a quote or a comment, or beside a substitution
+
+    def cut(m):
+        head = QUOTED.sub(lambda q: "\0" if q.group(1) is not None else "", raw[seen[0]:m.start()])
+        rest = QUOTED.sub("", m.group(3))
+        if seen[1] or head.endswith("\0") or set("'\"") & set(head + rest) or re.search(r"\$\(|`|[<>]\(", m.group(3)):
+            seen[1] = True
+            return m.group(0)
+        seen[0] = m.end()
+        runs = ["$(" + s + ")" for s in substitutions(m.group(4))] + re.findall(r"`[^`]*`", m.group(4)) if ran else []
+        return "<<" + m.group(2) + m.group(3) + "".join("\n: " + s for s in runs)
+    return re.sub(r"(?<!<)<<-?[ \t]*(['\"]?)(\w+)\1(?![^\s;&|<>()])([^\n]*)\n(.*?)\n[ \t]*\2[ \t]*(?=\n|$)", cut, raw, flags=re.S)
+
+
+def shell_refusal(cmd, cwd, depth=0, read=False):
     """Why a shell line is refused under the rule that nobody but the owner commits, or None."""
     if depth > 6:
         return "it nests commands too deeply to be read"
     raw = str(cmd or "")
-    if DOT_GIT.search(raw):
+    ways = [raw] if read else hashes(raw)
+    if ways != [raw]:
+        return HASHES if ways is None else next((why for t in ways for why in [shell_refusal(t, cwd, depth, True)] if why), None)
+    # a here-document that only cat or tee writes to a file is text, not code: its body is left out, but for what the shell runs in it ($(...), `...`)
+    bare = heredocs(raw, False)
+    try:
+        if bare != raw and {os.path.basename(s[0]).lower() for s in segments(tokens(bare)) if s} <= {"cat", "tee", "echo", "printf"}:
+            raw = heredocs(raw)
+    except ValueError:
+        pass
+    # what stays open: this reads the text of a line and is not a wall; a run in profile open that is set on it can still reach git or .git by a program of its own (only OS-level separation stops that)
+    try:
+        toks = tokens(raw)
+        segs = segments(toks)
+        named = any(dot_git(t, cwd) for t in toks)
+    except (ValueError, OSError):
+        toks, segs, named = None, [], False
+    scan = raw
+    if len(segs) == 1 and len(segs[0]) > 1 and os.path.basename(segs[0][0]) in ("python", "python3") and os.path.basename(segs[0][1]) in ("work.py", "send.py", "ask.py") \
+            and os.path.basename(os.path.dirname(segs[0][1])) == "tools":   # a note or a brief to one of the Lab's own tools is text, not a path
+        scan = " ".join(w for w in segs[0] if not any(ch.isspace() for ch in w))
+    filled, parts = expansions(raw)   # a variable the line sets itself, put in: p=.gi; echo x > ${p}t/hooks/pre-commit
+    for t in filled + (parts or []):
         try:
-            progs = {os.path.basename(s[0]) for s in segments(tokens(raw)) if s}
-        except ValueError:
-            progs = {"?"}
-        if not progs <= READ_PROGS or re.search(r"(?<![<>])>|\btee\b|-i\b|--in-place", raw):
-            return "it writes into the .git folder"
+            named = named or bool(DOT_GIT.search(t)) or any(dot_git(w, cwd) for w in tokens(t))
+        except (ValueError, OSError):
+            named = named or bool(DOT_GIT.search(t))
+    progs = {os.path.basename(s[0]).lower() for s in segs if s} if toks is not None else {"?"}
+    writes = not progs <= READ_PROGS or re.search(r"(?<![<>])>|\btee\b|-i\b|--in-place|-delete\b|-exec|-ok|-fprint", raw)
+    if (named or DOT_GIT.search(scan) or ".git" in os.path.normpath(cwd).casefold().split(os.sep)) and writes:   # a word names .git, or the shell already stands in it
+        return "it writes into the .git folder"
+    if parts is None and writes:
+        return "it sets variables to more values than the check can follow (20000 fillings of its words), on a line that may write"
     for sub in substitutions(raw):
         why = shell_refusal(sub, cwd, depth + 1)
+        if why:
+            return why
+    if "$(" in raw or "`" in raw or "<(" in raw or ">(" in raw:   # the scan above does not follow quotes: read the whole line as code too
+        why = code_refusal(raw)
         if why:
             return why
     if "<<" in raw:   # a heredoc: its text goes to a program; read it as code
@@ -602,37 +879,71 @@ def shell_refusal(cmd, cwd, depth=0):
     return None
 
 
+GIT_ENV = ("GIT_", "HOME=", "XDG_CONFIG_HOME=", "PAGER=", "EDITOR=", "VISUAL=")   # variables through which git is told to run a program or load a file; all but GIT_* only on a line that names git
+SETS_ENV = WRAPPERS | {"export", "declare", "typeset", "readonly", "local"}   # programs that take NAME=value among their words
+
+
+@functools.lru_cache(maxsize=4)
+def unquoted(raw):   # the line as the shell reads its words, beside its text: g''it is git, comm''it is commit
+    try:
+        return raw + "\n" + " ".join(tokens(raw))
+    except ValueError:
+        return raw
+
+
+@functools.lru_cache(maxsize=4)
+def names_git(raw):   # asked once for a line, not once for each of its commands: a long here-document has thousands
+    return bool(re.search(r"(?<![\w.-])git(?![\w-])", unquoted(raw), re.I))
+
+
 def words_refusal(words, cwd, raw, depth):
+    env = GIT_ENV if names_git(raw) else GIT_ENV[:1]
     while words and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", words[0]):   # NAME=value before the program
+        if words[0].upper().startswith(env):
+            return "it sets git configuration through the environment"
         words = words[1:]
     if not words:
         return None
-    prog = os.path.basename(words[0].lstrip("\\"))
+    prog = os.path.basename(words[0].lstrip("\\")).lower()   # a volume that ignores letter case finds GIT as git
     rest = words[1:]
+    if prog in SETS_ENV and any(re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", a) and a.upper().startswith(env) for a in rest):   # env NAME=value git, export NAME=value
+        return "it sets git configuration through the environment"
     if "$" in words[0] or "`" in words[0]:
-        return "the program is given by a variable, and the line names a step of git that is refused" if GIT_VERB_WORD.search(raw) else None
+        return "the program is given by a variable, and the line names a step of git that is refused" if GIT_VERB_WORD.search(unquoted(raw)) else None
     if prog == "git":
         return git_verb(rest, cwd)
     if prog == "gh":
         return gh_verb(rest)
+    if prog in ("find", "-exec", "-execdir", "-ok", "-okdir"):   # find runs the words after -exec; a `\;` splits the line, so a later -exec starts a segment
+        for k, a in enumerate(words):
+            if a in ("-exec", "-execdir", "-ok", "-okdir") and k + 1 < len(words):
+                why = words_refusal(words[k + 1:], cwd, raw, depth + 1)
+                if why:
+                    return why
+        return None
     if prog == "eval":
         return shell_refusal(" ".join(rest), cwd, depth + 1)
-    if prog in SHELLS:
-        for k, a in enumerate(rest):
-            if re.fullmatch(r"-[a-zA-Z]*c[a-zA-Z]*", a):
-                return shell_refusal(rest[k + 1], cwd, depth + 1) if k + 1 < len(rest) else None
-            if not a.startswith("-"):
+    if prog in SHELLS or prog in INTERP or re.fullmatch(r"python3(\.\d+)?", prog):
+        shell = prog in SHELLS
+        code = (lambda a: re.fullmatch(r"-[a-zA-Z]*c[a-zA-Z]*", a)) if shell else (lambda a: a in ("-c", "-e", "-E", "--eval", "-p", "--print"))
+        for k, a in enumerate(rest[:-1]):   # every -c over all words: an option's value taken for a script must not hide one
+            if code(a):
+                why = shell_refusal(rest[k + 1], cwd, depth + 1) if shell else code_refusal(rest[k + 1])
+                if why:
+                    return why
+        takes = ("-o", "-O", "+o", "+O", "--rcfile", "--init-file") if shell else ("-W", "-X") if prog.startswith(("python", "pypy")) else ()
+        k = 0
+        while k < len(rest):
+            a = rest[k]
+            if code(a) and (shell or k + 1 < len(rest)):
+                return None
+            if a in takes:   # an option with its value (bash -o errexit, python3 -W ignore)
+                k += 2; continue
+            if not a.startswith(("-", "+") if shell else "-"):
                 text = read_script(a, cwd)
-                return shell_refusal(text, cwd, depth + 1) if text is not None else written_here(raw)
-        return None
-    if prog in INTERP or re.fullmatch(r"python3(\.\d+)?", prog):
-        for k, a in enumerate(rest):
-            if a in ("-c", "-e", "-E", "--eval", "-p", "--print") and k + 1 < len(rest):
-                return code_refusal(rest[k + 1])
-            if not a.startswith("-") and a != "-":
-                text = read_script(a, cwd)
-                return code_refusal(text) if text is not None else written_here(raw)
-        return None
+                return (shell_refusal(text, cwd, depth + 1) if shell else code_refusal(text)) if text is not None else written_here(raw)
+            k += 1
+        return code_refusal(unquoted(raw))   # the text comes from a pipe or a here-document: read the whole line as code
     if prog in WRAPPERS:
         if prog == "env":
             for k, a in enumerate(rest):
@@ -643,15 +954,34 @@ def words_refusal(words, cwd, raw, depth):
             if why:
                 return why
         for k, a in enumerate(rest):   # the first word after the wrapper's own options that is a program the check reads
-            b = os.path.basename(a.lstrip("\\"))
+            b = os.path.basename(a.lstrip("\\")).lower()
             if b in ("git", "gh", "eval") or b in SHELLS or b in INTERP or b in WRAPPERS - {"time", "then", "do", "else", "if", "while", "until", "!"} or "$" in a:
+                j = k   # git may come after more wrappers: xargs env git, xargs timeout 5 git
+                while j < len(rest) and os.path.basename(rest[j].lstrip("\\")).lower() != "git" and (os.path.basename(rest[j]).lower() in WRAPPERS or re.fullmatch(r"-.*|[\d.]+[smhd]?|[A-Za-z_]\w*=.*", rest[j])):
+                    j += 1
+                g = prog in ("xargs", "parallel") and j < len(rest) and os.path.basename(rest[j].lstrip("\\")).lower() == "git"
+                if g and GIT_VERB_WORD.search(unquoted(raw)):   # xargs adds words from its input that the check cannot see
+                    return "xargs hands git words the check cannot see, and the line names a refused step of git"
+                if g and git_verb(rest[j + 1:] + ["commit"], cwd) == GIT_NEVER["commit"]:   # a word put in place of the verb becomes it
+                    return "xargs hands git its verb from the input, which the check cannot see"
                 return words_refusal(rest[k:], cwd, raw, depth + 1)
+            if prog in ("xargs", "parallel") and not a.startswith("-") and not (k and (rest[k - 1] in ("-I", "-n", "-P", "-L", "-s", "-d", "-E", "-a", "-j", "-S", "-N", "-J", "-R", "-C", "--jobs") or rest[k - 1].startswith("--") and "=" not in rest[k - 1]
+                    and rest[k - 1] not in ("--null", "--verbose", "--no-run-if-empty", "--interactive", "--open-tty", "--exit"))):   # --max-args 1: the 1 is its value
+                return None   # the program is the first word after the options; a later word is its argument (xargs grep -l git)
         return None
     if words[0].endswith((".sh", ".bash")) or words[0].startswith(("./", "/", "~/")):   # a script run by its path
         text = read_script(words[0], cwd)
         if text:
             return shell_refusal(text, cwd, depth + 1) if not text.startswith("#!") or "sh" in text.split("\n", 1)[0] else code_refusal(text)
     return None
+
+
+def targets(d, root):
+    """The files an editing tool would write, as (the path given, the full path): each field on its own, without the
+    spaces around it and with ~ as the home, as the tool may read it."""
+    inp = d.get("tool_input") if isinstance(d.get("tool_input"), dict) else {}
+    paths = [str(p) for p in (inp.get("file_path"), inp.get("notebook_path")) if p]
+    return [(p, os.path.normpath(os.path.join(str(d.get("cwd") or root), os.path.expanduser(p.strip().strip("\ufeff").strip())))) for p in paths]
 
 
 def git_refusal(d, root):
@@ -661,9 +991,13 @@ def git_refusal(d, root):
     if name == "Bash":
         return shell_refusal(str(inp.get("command") or ""), str(d.get("cwd") or root))
     if name in WRITE:
-        path = str(inp.get("file_path") or inp.get("notebook_path") or "")
-        if ".git" in os.path.normpath(os.path.join(str(d.get("cwd") or root), path)).split(os.sep):
-            return "it writes into the .git folder"
+        for _, full in targets(d, root):
+            # as written and after links, in any case (a Mac volume ignores it); a link to the project's .git is caught by the file system
+            if ".git" in [p.casefold() for p in full.split(os.sep) + os.path.realpath(full).split(os.sep)] or may_be(full, os.path.join(root, ".git")):
+                return "it writes into the .git folder"
+            # the owner's own git configuration: a hook path or an alias set there runs at his next commit
+            if any(may_be(full, c) for c in (os.path.expanduser("~/.gitconfig"), os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "git", "config"))):
+                return "it writes the owner's git configuration"
     return None
 
 

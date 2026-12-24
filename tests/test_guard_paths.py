@@ -1,0 +1,267 @@
+"""Tests of app/guard.py: a write into .git is refused whatever letter case or link names the folder, and an allowed
+folder is matched by what the file system says, not by a comparison that ignores case.
+
+    python3 -m unittest discover -s tests -p 'test_guard_paths.py'
+
+guard.py imports no Lab module, so these tests run it directly as a subprocess, as tests/test_guard.py does.
+"""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+APP = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+GUARD = os.path.join(APP, "app", "guard.py")
+TMP = tempfile.TemporaryDirectory(prefix="lab-test-guard-paths-")
+ROOT = os.path.join(TMP.name, "proj")
+
+os.makedirs(os.path.join(ROOT, "lab", "pages", "library"))
+os.makedirs(os.path.join(ROOT, ".git", "hooks"))
+os.makedirs(os.path.join(ROOT, "sub", ".git"))
+os.symlink(os.path.join(ROOT, ".git"), os.path.join(ROOT, "lnk"))   # not a name that is also a plain word of a test line
+os.makedirs(os.path.join(ROOT, "nest", "a", "b"))
+os.symlink("nest/a/b", os.path.join(ROOT, "deep"))
+os.symlink(os.path.join(TMP.name, "outside"), os.path.join(ROOT, ".git", "hooks", "post-merge"))
+os.symlink("../../../.git/hooks/post-merge", os.path.join(ROOT, "nest", "a", "b", "hook"))   # read from the link's real folder: ROOT/.git, then out
+os.symlink("../../../sub/y", os.path.join(ROOT, "nest", "a", "b", "plain"))
+os.symlink(".git/hooks", os.path.join(ROOT, "hk"))
+os.symlink("../../../hk/../hooks/post-merge", os.path.join(ROOT, "nest", "a", "b", "via"))   # the .. after hk leaves the folder hk leads to: ROOT/.git
+with open(os.path.join(ROOT, "lab", "lab.json"), "w", encoding="utf-8") as f:
+    f.write("{}")
+with open(os.path.join(ROOT, "lab", "cast.json"), "w", encoding="utf-8") as f:
+    f.write('{"cast": []}')
+
+
+HOME = os.path.join(TMP.name, "home")   # the guard's home, so that no real configuration is named
+os.makedirs(os.path.join(HOME, ".config", "git"))
+os.symlink(os.path.join(ROOT, ".git"), os.path.join(HOME, "lnk"))
+
+
+def run_guard(tool, inp, profile="open"):
+    payload = {"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": inp, "cwd": ROOT}
+    env = {k: v for k, v in os.environ.items() if k != "XDG_CONFIG_HOME"}
+    proc = subprocess.run([sys.executable, GUARD, ROOT, "lab", os.path.join(TMP.name, "notes.jsonl"), profile],
+                          input=json.dumps(payload), text=True, capture_output=True, env=dict(env, HOME=HOME))
+    return proc.returncode, proc.stderr
+
+
+class GuardPaths(unittest.TestCase):
+    def refused(self, tool, inp, profile="open"):
+        code, err = run_guard(tool, inp, profile)
+        self.assertEqual(code, 2, (tool, inp))
+        return err
+
+    def test_dot_git_in_another_case_is_refused(self):
+        for path in (".GIT/hooks/pre-commit", ".Git/config"):
+            self.assertIn(".git folder", self.refused("Write", {"file_path": path, "content": "x"}))
+
+    def test_notebook_path_is_read_beside_file_path(self):
+        self.refused("NotebookEdit", {"notebook_path": ".git/hooks/n.ipynb", "new_source": "x"})
+        self.refused("NotebookEdit", {"file_path": "notes.ipynb", "notebook_path": ".git/hooks/n.ipynb", "new_source": "x"})
+
+    def test_link_to_dot_git_is_refused(self):
+        self.refused("Write", {"file_path": "lnk/hooks/y", "content": "x"})
+        self.refused("Write", {"file_path": "deep/hook", "content": "x"})
+        self.refused("Write", {"file_path": "deep/via", "content": "x"})
+        for line in ("echo x > deep/hook", "echo x > deep/via"):
+            self.refused("Bash", {"command": line})
+        self.assertEqual(run_guard("Write", {"file_path": "deep/plain", "content": "x"})[0], 0)
+
+    def test_shell_write_into_dot_git_in_another_case_is_refused(self):
+        self.refused("Bash", {"command": "echo x > .GIT/hooks/pre-commit"})
+
+    def test_allowed_folder_in_another_case_follows_the_volume(self):
+        lib, other = os.path.join(ROOT, "lab", "pages", "library"), os.path.join(ROOT, "lab", "pages", "LIBRARY")
+        same = os.path.exists(other) and os.path.samefile(lib, other)   # true only on a volume that ignores letter case
+        code, _ = run_guard("Write", {"file_path": os.path.join(other, "note.md"), "content": "x"}, "librarian")
+        self.assertEqual(code, 0 if same else 2)
+        code, _ = run_guard("Write", {"file_path": os.path.join(lib, "note.md"), "content": "x"}, "librarian")
+        self.assertEqual(code, 0)
+
+    def test_nested_dot_git_is_refused(self):
+        self.refused("Write", {"file_path": "sub/.git/config", "content": "x"})
+
+    def test_advisor_reads_notebook_path_beside_file_path(self):
+        decoy = os.path.join(ROOT, "lab", "pages", "library", "decoy.md")
+        for profile in ("librarian", "librarian-check", "arithmancer", "arithmancer-check", "duelist-check"):
+            self.refused("NotebookEdit", {"file_path": decoy, "notebook_path": os.path.join(TMP.name, "target.ipynb"), "new_source": "x"}, profile)
+        self.assertEqual(run_guard("Write", {"file_path": decoy, "content": "x"}, "librarian")[0], 0)
+
+    def test_owners_git_configuration_is_refused(self):
+        for path in (os.path.join(HOME, ".gitconfig"), os.path.join(HOME, ".config", "git", "config")):
+            self.assertIn("git configuration", self.refused("Edit", {"file_path": path, "old_string": "a", "new_string": "b"}))
+            self.refused("Write", {"file_path": path.upper() if os.path.exists(HOME.upper()) else path, "content": "x"})
+
+    def test_a_path_is_read_as_the_editing_tool_reads_it(self):   # without the blanks around it, and with ~ as the home
+        for path in ("~/.gitconfig", " ~/.gitconfig", "~/.config/git/config", "\t~/.config/git/config ", " .git/hooks/pre-commit", "\n.git/config", "\ufeff.git/config", "\u00a0.git/config"):
+            self.assertIn("git", self.refused("Write", {"file_path": path, "content": "x"}))
+            self.refused("NotebookEdit", {"file_path": "a.ipynb", "notebook_path": path, "new_source": "x"})
+
+    def test_git_c_key_that_runs_a_program_is_refused(self):
+        for cmd in ("git -c core.hooksPath=/tmp/h status", "git -c CORE.HOOKSPATH=/tmp/h status", "git -ccore.pager=sh status", "git --config-env=core.sshCommand=X fetch",
+                    "git -c filter.lfs.smudge=x status", "git -c credential.helper=x fetch", "git -c diff.external=x diff", "git -c Alias.st=status st",
+                    "git -c include.path=/x status", "git -c includeIf.onbranch:x.path=/x status", "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.fsmonitor GIT_CONFIG_VALUE_0=x git status"):
+            self.refused("Bash", {"command": cmd})
+        for cmd in ("git -c diff.foo.textconv=x diff", "git -c init.templateDir=/x init", "git -c pager.status=/x -p status", "git -c gpg.program=/x log --show-signature",
+                    "git fetch --upload-pack=/x origin", "git clone --upload-pack /x a b", "git clone -u/x a b", "git ls-remote --upload-pack=/x origin"):
+            self.refused("Bash", {"command": cmd})
+        for cmd in ("git -c color.ui=never status", "git -c color.ui=false log", "git -c core.quotePath=off -c user.name=x log"):
+            self.assertEqual(run_guard("Bash", {"command": cmd})[0], 0, cmd)
+
+    def test_git_configuration_set_by_env_or_export_is_refused(self):
+        for cmd in ("env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=include.path GIT_CONFIG_VALUE_0=/tmp/x git log", "export GIT_CONFIG_GLOBAL=/tmp/c; git status",
+                    "command export GIT_PAGER=sh; git log", "declare -x GIT_SSH_COMMAND=x", "typeset -x git_editor=x", "sudo GIT_ASKPASS=/tmp/a git fetch",
+                    "nice env -i GIT_EXTERNAL_DIFF=/tmp/d git diff", "readonly GIT_CONFIG_SYSTEM=/tmp/c", "f() { local GIT_CONFIG_NOSYSTEM=1; git status; }",
+                    "export GIT_AUTHOR_NAME=x; git log", "HOME=/tmp/h git status", "XDG_CONFIG_HOME=/x git status", "GIT_EXEC_PATH=/x git status",
+                    "GIT_TEMPLATE_DIR=/x git init", "PAGER=/x git -p status", "env HOME=/x git status", "export HOME=/x; git status", "timeout 5 env EDITOR=x git log"):
+            self.assertIn("through the environment", self.refused("Bash", {"command": cmd}), cmd)
+        for cmd in ("env LC_ALL=C git status", "export FOO=1; git status", "echo GIT_PAGER=less", "HOME=/tmp/h ls", "LC_ALL=C sort file", "timeout 5 ls"):
+            self.assertEqual(run_guard("Bash", {"command": cmd})[0], 0, cmd)
+
+    def test_program_name_in_any_case_is_read(self):
+        for cmd in ("GIT commit --allow-empty -m x", "/usr/bin/GIT add .", "BASH -c 'git commit -m x'", "PYTHON3 -c 'import os; os.system(\"git commit -m x\")'", "ENV git commit -m x"):
+            self.refused("Bash", {"command": cmd})
+
+    def test_git_reached_through_xargs_find_or_a_pipe_is_refused(self):
+        for cmd in ("echo commit --allow-empty -m x | xargs git", "echo commit -m x | xargs -0 -n1 git", "find . -maxdepth 0 -exec git commit --allow-empty -m x \\;",
+                    "find . -exec true \\; -exec git commit -m x \\;", "find . -execdir git add . +", "echo 'git commit -m x' | bash",
+                    "printf 'import os\\nos.system(\"git commit -m x\")' | python3", "echo \"$(echo ')' ; git commit --allow-empty -m x)\"",
+                    "python3 -c 'import subprocess; subprocess.run([\"git\", \"--no-pager\", \"commit\", \"-m\", \"x\"])'",
+                    "python3 <<EOT\nimport subprocess; subprocess.run(['git', '-C', 'd', '-c', 'k=v', '--git-dir=x', 'commit'])\nEOT",
+                    "echo commit | parallel git", "echo commit | parallel -j1 git", "cat <(git commit -m x)",
+                    "echo 'git -c core.fsmonitor=/tmp/x status' | sh", "echo 'HOME=/tmp/h git status' | sh", "echo 'GIT_CONFIG_GLOBAL=/tmp/c git log' | bash",
+                    "echo \"$(echo ')'; git -c core.fsmonitor=/tmp/x status)\"", "echo \"$(echo ')'; HOME=/tmp/h git log)\"",
+                    "python3 -c 'import os; os.system(\"git -c core.fsmonitor=/tmp/x status\")'"):
+            self.refused("Bash", {"command": cmd})
+        for cmd in ("git status", "git log --oneline", "git diff", "find . -name '*.py'", "xargs grep -l x", "echo \"$(date)\"",
+                    "echo text | python3 -c 'import sys; print(sys.stdin.read())'", "echo 'print(1)' | python3",
+                    "git diff $(git merge-base HEAD main)", "git log $(git merge-base HEAD main)..HEAD", "git diff \"$(git merge-base main HEAD)\""):
+            self.assertEqual(run_guard("Bash", {"command": cmd})[0], 0, cmd)
+
+    def test_shell_write_into_dot_git_by_any_path_is_refused(self):
+        for cmd in ("ln -s .git g && echo evil > g/hooks/pre-commit", "cd .git && echo evil > hooks/pre-commit", "echo evil > .git//hooks/pre-commit",
+                    "pushd sub/.git; cp /tmp/x config", "cp -s .git g", "ln -s \"$PWD/.GIT\" g", "echo x > .git",
+                    "ln -s '.g'it g", "ln -s .[g]it g", "find .git -delete", "find .git -exec cp /tmp/x {} \\;", "find .git -fprint /tmp/x", "printf x >> .git/config",
+                    "echo x > lnk/hooks/y", "tee lnk/hooks/pre-commit", "cp /tmp/x lnk/config", "printf x >>lnk/config", "cd lnk && echo evil > hooks/pre-commit", "echo x > ~/lnk/config"):   # lnk is a link to .git that is already there
+            self.assertIn(".git folder", self.refused("Bash", {"command": cmd}), cmd)
+        for cmd in ("cat .git/config", "ls .git", "cd .git && ls", "cp .gitignore /tmp/x", "ln -s src dst", "rm -rf .venv", "cp .env.example /tmp/x",
+                    "find . -path ./.git -prune -o -name '*.py' -print", "find . -not -path '*/.git/*' -name '*.py'", "tree -I .git",
+                    "echo \"$(git rev-parse --show-toplevel)/.git\"", "cat lnk/config", "ls lnk/hooks", "echo x > sub/y", "cp /tmp/x lab/y"):
+            self.assertEqual(run_guard("Bash", {"command": cmd})[0], 0, cmd)
+
+    def test_git_lets_a_reading_verb_through_only_in_its_reading_forms(self):   # no object, no moved branch or tag, nothing written into .git
+        for cmd in ("git hash-object -w evil.txt", "b=$(git hash-object -w evil.txt)", "printf x | git mktree", "git write-tree", "git maintenance start",
+                    "git fetch --update-head-ok . \"$c:refs/heads/main\"", "git fetch . abc:refs/heads/main", "git fetch -f origin", "git fetch --refmap= origin",
+                    "git fetch -u . x", "git fetch origin --prune-tags", "git fetch origin tag v1", "git init --template=tpl", "git init", "git init sub2 --separate-git-dir=/tmp/x",
+                    "git remote set-url origin /tmp/evil", "git remote add evil /tmp/evil", "git remote update", "git branch foo", "git branch -m a b", "git tag v1",
+                    "git tag -a v1 -m x", "git stash", "git stash push", "git stash pop", "git worktree add ../x", "git notes --ref list add -m x", "git sparse-checkout set a",
+                    "git bisect start", "git lfs install", "git submodule init", "git bundle unbundle x.bundle", "git grep -O'sh -c x' foo", "git fsck --lost-found",
+                    "git log --output=.git/config", "git diff --output=lnk/config", "git format-patch -o .git/hooks HEAD~1", "git archive -o .git/x HEAD",
+                    "git bundle create .git/x HEAD", "git clone src .git/x", "git clone --template=tpl src dst",
+                    "git init --templ tpl", "git notes --re list add -m x HEAD", "git branch --set-upstream-t=origin/evil", "git fsck --lost", "git fetch --upload-pac='sh -c x' ."):
+            self.refused("Bash", {"command": cmd})
+        for cmd in ("git fetch", "git fetch origin", "git fetch origin main", "git remote", "git remote -v", "git remote show origin", "git remote get-url origin",
+                    "git branch", "git branch -a", "git branch --list 'f*'", "git branch --contains HEAD", "git tag", "git tag -l 'v*'", "git stash list", "git stash show -p",
+                    "git worktree list", "git config --get user.name", "git hash-object x.txt", "git log --output=out.txt", "git format-patch -o patches HEAD~1",
+                    "git init newrepo", "git mv a b", "git rm --cached a", "git restore --staged a", "git bisect log"):
+            self.assertEqual(run_guard("Bash", {"command": cmd})[0], 0, cmd)
+
+    def test_a_long_option_cut_to_its_first_letter_is_read(self):   # git takes any unique start: --t is --template, --f is --force
+        for cmd in ("git init --t tpl", "git init --s=x", "git checkout --f", "git restore --staged --w .", "git apply --3 p.patch", "git ls-remote --u=./prog .",
+                    "git clone --t tpl src dst", "git fetch --f", "git fetch --u origin main", "git branch --u", "git fsck --l"):
+            self.refused("Bash", {"command": cmd})
+        for cmd in ("git fetch --all", "git fetch --tags origin", "git apply --check p.patch", "git apply --stat p.patch", "git branch --merged", "git branch --all", "git tag --sort=-creatordate",
+                    "git restore --st a", "git rm --cached a", "git checkout --track origin/x", "git log --follow -- a", "git diff --stat", "git grep --or -e a -e b"):
+            self.assertEqual(run_guard("Bash", {"command": cmd})[0], 0, cmd)
+
+    def test_lines_that_hid_git_from_the_rules_are_refused(self):
+        for name in ("errexit", "ignore", "base.txt"):   # decoys: an option's value must not be taken for a script
+            open(os.path.join(ROOT, name), "w").close()
+        for cmd in ("HOME=/tmp/evil g''it status", "PAGER=evil g''it -p status", "cp base.txt -tlnk/hooks", "echo evil | dd of=lnk/hooks/pre-commit",
+                    "cp base.txt --target-directory=lnk/hooks", "p=.gi; echo evil > ${p}t/hooks/pre-commit", "echo x > ${p:-.gi}t/hooks/pre-commit",
+                    "for p in x .gi; do echo > ${p}t/hooks/a; done",
+                    "echo 'git config core.hooksPath /tmp/h' | sh", "echo 'git config core.fsmonitor evil' | sh", "echo \"$(echo ')' ; git config core.hooksPath /tmp/h)\"",
+                    "echo 'git remote set-url origin /x' | sh", "echo 'comm''it' --allow-empty -m x | xargs git", "echo -c core.fsmonitor=evil status | xargs git",
+                    "bash -o errexit -c 'git commit --allow-empty -m x'", "python3 -W ignore -c 'import subprocess; subprocess.run([\"git\",\"commit\",\"--allow-empty\",\"-m\",\"x\"])'",
+                    "python3 -c 'import subprocess; subprocess.run([\"git\",\"status\"], env={\"HOME\": \"/tmp/evil\"})'",
+                    "python3 -c 'import os, subprocess; os.environ[\"GIT_DIR\"] = \"/x\"; subprocess.run([\"git\",\"status\"])'",
+                    "echo 'g''it commit --allow-empty -m x' | sh", "echo 'git remote -v set-url origin /tmp/evil' | sh", "echo 'git init --template=tpl' | sh",
+                    "echo 'git hash-object -w evil.txt' | sh", "python3 -c 'import subprocess; subprocess.run([\"git\",\"init\",\"--template=tpl\"])'",
+                    "echo commit --allow-empty -m x | xargs env git", "echo -c core.fsmonitor=evil status | xargs timeout 5 git",
+                    "p=.gi; echo evil > ${p%x}t/hooks/pre-commit", "a=(.gi); echo evil > ${a[0]}t/hooks/pre-commit", "p=.gi; r=p; echo evil > ${!r}t/hooks/pre-commit",
+                    "cp -vtlnk/hooks base.txt",
+                    "python3 -c 'import os, subprocess; os.environ.setdefault(\"GIT_DIR\", \"/x\"); subprocess.run([\"git\",\"status\"])'"):
+            self.refused("Bash", {"command": cmd})
+        for cmd in ("git -c color.ui=false log", "git show", "git blame x", "LC_ALL=C sort file", "timeout 5 ls", "python3 x.py", "pytest tests", "python3 -m pytest -q",
+                    "out=build; echo x > \"$out/file\"", "for f in a b; do echo $f > out/$f.txt; done", "bash -o errexit script.sh",
+                    "python3 -c 'import os, subprocess; subprocess.run([\"git\",\"log\"], cwd=os.environ[\"HOME\"])'"):
+            self.assertEqual(run_guard("Bash", {"command": cmd})[0], 0, cmd)
+
+    def test_common_idioms_pass_and_their_attacks_stay_refused(self):
+        here = "cat <<EOF > notes.md\nUse git branch names like feature/x, then git commit it.\nEOF"
+        for cmd in ("d=$(mktemp -d); python3 x.py > $d/out", "out=$(pwd)/build; cp a $out/", "for f in $(ls); do cp $f $f.bak; done", "read d; cp a $d/",
+                    "tmp=$(mktemp); curl -s https://example.org > $tmp", "for f in a b; do echo ${f%.txt} > out/$f; done", "python3 train.py --out runs/$(date +%s)",
+                    "find . | xargs grep -l git", "find . | xargs rg git", "find . | xargs grep -n 'git commit'", "xargs -n 1 grep git", here,
+                    "echo \"run git commit later\" >> TODO.md", "printf '%s\\n' 'git push is the owner' > note.txt", "cat <<'EOF' > notes.md\nsee .git/config\nEOF",
+                    "git status", "git log --oneline -5", "git show HEAD~1:src/a.py", "git remote -v", "git fetch", "git grep -n foo", "git describe --tags",
+                    "git check-ignore -v x", "mkdir -p build && cd build && cmake .. && make -j4", "sed -i 's/a/b/' src/a.py", "rm -rf build", "uv run pytest", "make test"):
+            self.assertEqual(run_guard("Bash", {"command": cmd})[0], 0, cmd)
+        for cmd in ("p=.gi; echo evil > ${p}t/hooks/pre-commit", "echo x > $(echo; git commit -m x)", "d=$(git commit -m x); echo $d > out",
+                    "echo commit | xargs git", "echo x | xargs env git commit", "echo x | xargs -I{} git commit -m {}", "echo x | xargs -I {} git commit -m {}",
+                    "echo x | xargs -n 1 git commit", "echo x | xargs sh -c 'git commit'", here + " | sh", "cat <<EOF | sh\ngit commit -m x\nEOF",
+                    "cat <<EOF | python3\nimport os; os.system('git commit -m x')\nEOF", "cat <<EOF > notes.md\n$(git commit -m x)\nEOF",
+                    "cat <<'EOF' > .git/hooks/pre-commit\necho hi\nEOF", "echo 'git commit -m x' > .git/hooks/pre-commit",
+                    "echo x | xargs --max-args 1 git commit", "echo x | parallel -N 1 git commit", "cat <<<EOF > y\ngit commit -m x\nEOF",
+                    "cat <<\"E\"OF > y\nhi\nEOF\ngit commit -m x\nE", "p=.gitx; cp a ${p%x}/hooks/pre-commit", "p=.gi; echo > ${p/i/it}/hooks/a"):
+            self.refused("Bash", {"command": cmd})
+        # a `<<` inside a quote or after a `#` opens no here-document: the lines after it are commands
+        for cmd in ('echo "x <<EOF y"\ngit commit -m x\nEOF', "echo 'x <<EOF y'\ngit commit -m x\nEOF", "echo hi # <<EOF\ngit commit -m x\nEOF", 'echo "a\nb <<EOF"\ngit commit -m x\nEOF',
+                    'cat <<A > a.txt\ntext\nA\necho "x <<EOF y"\ngit commit -m x\nEOF', "echo a | xargs -J % git commit -m x", "echo a | xargs -R 1 git commit -m x", "echo a | parallel -C , git commit -m x",
+                    "cat > n.md <<EOF\ntext $(echo; ((((git commit -m x))))) text\nEOF", "cat > n.md <<EOF\ntext `git commit -m x` text\nEOF",
+                    # a substitution that begins on the line of the `<<` and goes on below it: the shell runs those lines
+                    "cat <<EOF > $(echo out.txt\ngit commit -m x\n)\nEOF", "cat <<EOF > >(cat > out.txt\ngit commit -m x\n)\nEOF", "cat <<EOF > `echo out.txt\ngit commit -m x\n`\nEOF",
+                    "cat <<A > $(echo o\nA\n)\ncat <<B\nA\ngit commit -m x\nB", 'cat <<EOF > "out.txt\n$(git commit -m x)"\nEOF'):
+            self.refused("Bash", {"command": cmd})
+        # the text of a here-document stays text beside what the shell runs in it
+        for cmd in ("cat > notes.md <<EOF\nrun at $(date): then git commit it on the commit page\nEOF", "cat >> log.md <<EOF\n`hostname`: git push is the owner's\nEOF",
+                    'echo "it starts" && cat > notes.md <<EOF\ngit commit is the owner\'s\nEOF', "cat > notes.md <<EOF # a note\ngit commit is the owner's\nEOF"):
+            self.assertEqual(run_guard("Bash", {"command": cmd})[0], 0, cmd)
+        script = "cat <<EOF > x.sh\ngit commit -m x\nEOF"
+        self.assertEqual(run_guard("Bash", {"command": script})[0], 0)
+        with open(os.path.join(ROOT, "x.sh"), "w") as f:   # the script once written: it is read when it is run
+            f.write("git commit -m x\n")
+        self.refused("Bash", {"command": "sh x.sh"})
+
+    def test_no_value_of_a_variable_is_left_out(self):   # the whole line is read in 50 combinations; past that, each word that holds a variable on its own
+        many = lambda name, n: "".join(f"{name}={i}; " for i in range(n))  # noqa: E731
+        for cmd in (many("p", 20) + "p=.gi; echo x > ${p}t/hooks/pre-commit", many("p", 60) + "p=.gi; echo x > ${p}t/hooks/pre-commit",
+                    "for p in " + " ".join(str(i) for i in range(30)) + " .gi; do echo x > ${p}t/hooks/pre-commit; done",
+                    "a=1; a=.; b=1; b=gi; c=1; c=t; d=1; d=/hooks; e=1; e=/pre; f=1; f=-commit; echo x > $a$b$c$d$e$f",
+                    many("q", 30) + "q=nk; echo x > l$q/hooks/pre-commit", "p=.gi; echo x > ${p:-a}t/hooks/pre-commit"):
+            self.assertIn(".git folder", self.refused("Bash", {"command": cmd}), cmd)
+        for cmd in ("for s in " + " ".join(str(i) for i in range(30)) + "; do python3 train.py --seed $s > out_$s.txt; done",
+                    "for a in 1 2 3 4 5 6 7 8; do for b in 1 2 3 4 5 6 7 8; do python3 train.py --a $a --b $b > out_${a}_${b}.txt; done; done",
+                    "a=1; a=2; b=1; b=2; c=1; c=2; d=1; d=2; e=1; e=2; f=1; f=2; g=1; g=2; python3 train.py $a $b $c $d $e $f $g > out.txt"):
+            self.assertEqual(run_guard("Bash", {"command": cmd})[0], 0, cmd)
+        huge = many("a", 150) + many("b", 150) + "python3 train.py > out_${a}_${b}.txt"   # 22500 fillings of one word: more than the check follows
+        self.assertIn("more values than the check can follow", self.refused("Bash", {"command": huge}))
+
+    def test_a_note_to_a_lab_tool_and_read_only_git_on_any_path_pass(self):
+        for cmd in ("python3 lab/tools/work.py done Plan --note \"Reviewed .git/config\"", "python3 lab/tools/send.py hand x \"Look at .git/config\"",
+                    "python3 lab/tools/ask.py librarian \"what is in .git/config\"", "git diff -- lab/tools", "git log -- lab/tools/work.py", "git show HEAD:lab/tools/work.py",
+                    "git blame lab/lab", "git ls-files lab/tools", "git -C lab/tools log", "git --no-pager diff"):
+            self.assertEqual(run_guard("Bash", {"command": cmd})[0], 0, cmd)
+        self.refused("Bash", {"command": "python3 lab/tools/work.py done Plan > .git/x"})
+
+    def test_a_long_here_document_is_read_in_a_moment(self):   # each of its lines is a command to the check: nothing may be done once for each over the whole text
+        body = "\n".join(f"x{i} = open('data/run{i}/out.json').read() + 'a/b/c'; y = x{i} / 2  # see src/mod{i}.py" for i in range(2000))
+        t = time.time()
+        self.assertEqual(run_guard("Bash", {"command": "python3 - <<'EOT'\n" + body + "\nEOT"})[0], 0)
+        self.assertLess(time.time() - t, 10)
+
+
+if __name__ == "__main__":
+    unittest.main()

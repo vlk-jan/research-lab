@@ -86,6 +86,12 @@ class Guard(unittest.TestCase):
                     self.assertEqual(len(notes), 1)
                     self.assertIs(notes[0].get("git"), True)
 
+    def test_an_empty_word_is_a_word(self):   # it takes nothing after it, so the command that follows is read as one
+        for line in ('echo ""; git push', "true ''\ngit push", 'test -n "" || git push', 'echo "" | git push', 'echo ""; sh -c "git push"'):
+            self.assertEqual(run_guard({"tool_name": "Bash", "tool_input": {"command": line}}, "open")[0], 2, line)
+        for line in ('echo ""; ls', 'echo "" > z.txt', 'grep "" z.txt | head'):
+            self.assertEqual(run_guard({"tool_name": "Bash", "tool_input": {"command": line}}, "open")[0], 0, line)
+
     def test_force_forms_of_git_are_refused(self):
         cmds = (
             "git push --force",
