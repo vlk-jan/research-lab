@@ -16,10 +16,11 @@ An experiment gets a page under `{{LAB}}/pages/experiments/`; what we currently 
 under `{{LAB}}/pages/reviews/`. Run `{{LAB}}/lab check` before calling a page finished; it reports pages that do not
 render and broken links.
 
-**Who does what.** The main agent plans, decides and checks; it does not do the work itself. Work beyond a quick
-look goes to a Hand (subagent type `hand`), several at once when the pieces are independent. Prose that the owner or
-a reader of a paper will read is written by the Writer (`python {{LAB}}/tools/write.py`, following
-`{{LAB}}/pages/guide/writer.md`); the project's cast file states which model it uses. Whoever places the text checks
+**Who does what.** The agent the owner talks to (the Archmage in the Lab's chat, or a session the owner opened) plans,
+decides and checks; it does not do the work itself. Work beyond a quick look goes to a Hand (subagent type `hand`),
+several at once when the pieces are independent. An agent started as a Hand, a reviewer or an advisor does the work in
+its request itself. Prose that the owner or a reader of a paper or report will read is written by the Writer
+(`python {{LAB}}/tools/write.py`, following `{{LAB}}/pages/guide/writer.md`); the project's cast file states which model it uses. Whoever places the text checks
 every number against the source. The reviewers are
 the subagent types `review-*`. Two advisors can be asked by anyone at any time:
 `python {{LAB}}/tools/ask.py librarian "<question>"` (what is known, what a cited work says, whether an idea is new) and
