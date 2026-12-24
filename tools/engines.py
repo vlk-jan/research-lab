@@ -1,13 +1,17 @@
 """Engines: one read-only call of the second model (second_model in lab.json) that returns JSON, whatever its family.
 
-Used by the reading check for flags (cards.py) and by the second derivation of equations (app/server.py).
+Used by the reading check for flags (cards.py) and by the second derivation of equations (app/server.py), and by the
+rule runs of reviewers whose family is not Claude (app/server.py rule_cmd).
 
     run_json(prompt, schema, effort, second, timeout=900)   the dict of cast.claude_json (answer, error, model, tokens_in, tokens_out); never raises
+    off_claude(item, c)   does this rule run of the character c go to tools/engine_run.py instead of Claude Code?
+    rule_cmd(item, c)     the command of such a run
 """
 import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 
@@ -50,3 +54,18 @@ def run_json(prompt, schema, effort, second, timeout=900):
             return dict(out, tokens_in=tin, tokens_out=tout, error=(cast.codex_error(r.stdout, r.stderr) if r else repr(e))[:300])
         finally:
             shutil.rmtree(d, ignore_errors=True)
+
+
+CLAUDE_ONLY = ("editor", "steward", "viewer", "citations", "proof",   # reviewers that write project files or check as advisors: always under the guard
+               "speed", "resources")   # they record an end estimate, flags and resource cards with the Lab's tools, and replace time.md / resources.md
+
+
+def off_claude(item, c):
+    # by cast.json alone, so that the command and the guard's check of one run agree; a fallback to Claude is not taken here.
+    # Only a missing or empty family means Claude: any other value goes on, and the server refuses it by name
+    return item.get("kind") != "job" and c.get("kind") == "reviewer" and c.get("id") not in CLAUDE_ONLY and c.get("family") not in (None, "", "claude")
+
+
+def rule_cmd(item, c):
+    f = cast.family_now(c)[0]   # not a fallback to Claude: engine_run then says why the run's own family cannot run
+    return [sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "engine_run.py"), f if f != "claude" else c["family"], c["id"], item["id"]]

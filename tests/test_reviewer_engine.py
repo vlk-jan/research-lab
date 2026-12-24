@@ -1,6 +1,9 @@
-"""Tests of tools/engine_run.py: a reviewer's answer in the review schema is recorded as work.py and commit.py would.
+"""Tests of tools/engine_run.py: a reviewer's answer in the review schema is recorded as work.py and commit.py would,
+and a reviewer whose family is not Claude runs through it with Codex.
 
     python3 -m unittest discover -s tests        (from the top of the app; no model is called)
+
+Small scripts named `claude` and `codex` stand in for the two command lines, in a folder put first on PATH.
 """
 import json
 import atexit
@@ -9,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import warnings
 from unittest import mock
@@ -24,9 +28,12 @@ if "project" not in sys.modules:   # the tools read LAB_DIR once: with the other
     subprocess.run([sys.executable, os.path.join(APP, "lab.py"), "init", os.path.join(TMP, "proj"), "--name", "Test"], check=True, capture_output=True)
     os.environ["LAB_DIR"] = os.path.join(TMP, "proj", "lab")
 
+import cast  # noqa: E402
 import commit  # noqa: E402
 import engine_run  # noqa: E402
 import project  # noqa: E402
+import rules  # noqa: E402
+import server  # noqa: E402
 import work  # noqa: E402
 
 ITEM = dict(id="r1", who="referee", page="experiments/engine-test/index.md")
@@ -161,6 +168,145 @@ class RecordAnswer(unittest.TestCase):
         got = commit.findings_of("r1")
         self.assertEqual([(f["title"], f["results"], f["fix"], f["copies"]) for f in got],
                          [("-x looks like a flag", True, None, True), ("Second", False, "Vectorize it.", False)])
+
+
+BIN = os.path.join(project.STATE, "..", "test-engine-bin")
+CALLS, ANSWER = os.path.join(BIN, "calls.jsonl"), os.path.join(BIN, "answer.json")
+STUB = f"""#!{sys.executable}
+import json, os, sys
+name, args = os.path.basename(sys.argv[0]), sys.argv[1:]
+if args[:2] == ["login", "status"]:
+    sys.exit(0)
+with open({CALLS!r}, "a") as f:
+    f.write(json.dumps(dict(name=name, args=args, key=os.environ.get("METACENTRUM_API_KEY"), env=sorted(os.environ))) + "\\n")
+if name == "codex":
+    open(args[args.index("-o") + 1], "w").write(open({ANSWER!r}).read())
+    print(json.dumps(dict(type="turn.completed", usage=dict(input_tokens=10, output_tokens=5))))
+"""
+
+
+class OnCodex(unittest.TestCase):
+    state, restore = RecordAnswer.state, RecordAnswer.restore
+
+    def setUp(self):
+        self.kept = {p: open(p, "rb").read() for p in self.state() + [project.CONFIG, cast.REGISTRY]}
+        self.addCleanup(self.restore)
+        self.addCleanup(lambda: project._CACHE.update(mtime=None))
+        shutil.rmtree(BIN, ignore_errors=True); os.makedirs(BIN); self.addCleanup(shutil.rmtree, BIN, True)
+        for name in ("claude", "codex"):
+            with open(os.path.join(BIN, name), "w") as f:
+                f.write(STUB)
+            os.chmod(os.path.join(BIN, name), 0o755)
+        env = mock.patch.dict(os.environ, {"PATH": BIN + os.pathsep + "/usr/bin" + os.pathsep + "/bin", "LAB_DIR": project.LAB, "CLAUDE_CODE_X": "1"})
+        env.start(); self.addCleanup(env.stop)
+        for k in ("LAB_RULE_STUB", "METACENTRUM_API_KEY", "LAB_SENT_BY", "LAB_RULE_RUN"):
+            os.environ.pop(k, None)
+        cast._CODEX.update(t=0, problem=None); self.addCleanup(cast._CODEX.update, t=0, problem=None)
+
+    def family(self, cid, family):
+        data = json.load(open(cast.REGISTRY, encoding="utf-8"))
+        for c in data["cast"]:
+            if c["id"] == cid:
+                c["family"] = family
+        cast.write_atomic(cast.REGISTRY, json.dumps(data))
+
+    def run_rule(self, cid, a):
+        with open(ANSWER, "w") as f:
+            json.dump(a, f)
+        item = dict(id=cast.new_run(), who=cid, request="Check experiments/engine-test.", because="a test", page=ITEM["page"], limit_s=60, status="running", started=time.time())
+        rules.change(lambda items: items.append(dict(item)))
+        server.rule_follow(item)
+        calls = [json.loads(ln) for ln in open(CALLS)] if os.path.exists(CALLS) else []
+        return next(i for i in rules.load() if i["id"] == item["id"]), calls
+
+    def test_may_launch_on_chatgpt(self):
+        self.family("referee", "chatgpt"); os.environ["METACENTRUM_API_KEY"] = "k"
+        it, calls = self.run_rule("referee", answer(name="Codex review", ruling="may launch", blocking=[], report_file="", report=""))
+        self.assertEqual(it["status"], "done", it.get("note"))
+        self.assertEqual([c["name"] for c in calls], ["codex"])
+        args = calls[0]["args"]
+        self.assertEqual(args[args.index("-s") + 1], "read-only")
+        self.assertIn("mcp_servers={}", args); self.assertIn("project_doc_max_bytes=0", args)   # no MCP server outside the sandbox, no AGENTS.md
+        self.assertFalse([x for x in args if "danger" in x or "bypass" in x or x == "--full-auto"])
+        self.assertFalse([k for k in calls[0]["env"] if k.startswith("CLAUDE") or k == "METACENTRUM_API_KEY"])   # what the Lab gives a reviewer, no more: the key is for MetaCentrum only
+        self.assertNotIn('model_provider="metacentrum"', args)
+        self.assertIn("Check experiments/engine-test.", args[-1])
+        w = next(w for w in work.load() if w.get("rule_run") == it["id"])
+        self.assertEqual((w["name"], w["ruling"]), ("Codex review", "may launch"))
+        # Codex does not say which model it chose: the run is named by its family
+        self.assertEqual(next(r for r in cast.log_read("referee") if r.get("rule_run") == it["id"])["model"], "chatgpt")
+
+    def test_not_yet_without_blocking_fails_and_retries(self):
+        self.family("referee", "chatgpt")
+        it, calls = self.run_rule("referee", answer(blocking=[], report_file="", report=""))
+        self.assertEqual(it["status"], "failed")
+        self.assertEqual([c["name"] for c in calls], ["codex"])
+        self.assertEqual([i["retry_of"] for i in rules.load() if i.get("retry_of")], [it["id"]])
+
+    def test_private_project_never_runs_codex(self):
+        self.family("referee", "chatgpt")
+        raw = json.load(open(project.CONFIG, encoding="utf-8")); raw["private"] = True
+        cast.write_atomic(project.CONFIG, json.dumps(raw)); project._CACHE["mtime"] = None
+        it, calls = self.run_rule("referee", answer(ruling="may launch", blocking=[], report_file="", report=""))
+        self.assertEqual(it["status"], "failed")
+        self.assertIn("private", it["note"])
+        self.assertEqual(calls, [])
+
+    def test_private_images_start_nothing(self):
+        self.family("referee", "chatgpt")
+        raw = json.load(open(project.CONFIG, encoding="utf-8")); raw["private_images"] = True
+        cast.write_atomic(project.CONFIG, json.dumps(raw)); project._CACHE["mtime"] = None
+        it, calls = self.run_rule("referee", answer(ruling="may launch", blocking=[], report_file="", report=""))   # the server refuses before the command
+        self.assertEqual(it["status"], "failed"); self.assertIn("private images", it["note"])
+        r = subprocess.run([sys.executable, os.path.join(APP, "tools", "engine_run.py"), "chatgpt", "referee", it["id"]], capture_output=True, text=True)   # and the command itself
+        self.assertEqual(r.returncode, 1); self.assertIn(project.IMAGES, r.stdout)
+        self.assertFalse(os.path.exists(CALLS))
+
+    def test_the_family_the_server_chose_is_the_one_that_runs(self):
+        self.family("referee", "metacentrum"); os.environ["METACENTRUM_API_KEY"] = "k"
+        data = json.load(open(cast.REGISTRY, encoding="utf-8"))
+        next(c for c in data["cast"] if c["id"] == "referee")["settings"] = dict(model="meta-x")
+        cast.write_atomic(cast.REGISTRY, json.dumps(data))
+        with open(ANSWER, "w") as f:
+            json.dump(answer(ruling="may launch", blocking=[], report_file="", report=""), f)
+        item = dict(id=cast.new_run(), who="referee", request="Check.", page=ITEM["page"], status="running", started=time.time())
+        rules.change(lambda items: items.append(dict(item)))
+        for family, model in (("metacentrum", True), ("chatgpt", False)):   # as its own family, and as another one: no provider, model or key of the first
+            subprocess.run([sys.executable, os.path.join(APP, "tools", "engine_run.py"), family, "referee", item["id"]], capture_output=True, text=True,
+                           env=dict(os.environ, LAB_SENT_BY="rule", LAB_RULE_RUN=item["id"]))
+            c = [json.loads(ln) for ln in open(CALLS)][-1]
+            self.assertEqual(('model_provider="metacentrum"' in c["args"], "meta-x" in c["args"], c["key"]), (model, model, "k" if model else None))
+
+    def test_unknown_family_refused(self):
+        for fam in (False, 0, "gtp"):   # only a missing or empty family means Claude
+            with self.subTest(family=fam):
+                self.family("referee", fam)
+                it, calls = self.run_rule("referee", answer(ruling="may launch", blocking=[], report_file="", report=""))
+                self.assertEqual(it["status"], "failed")
+                self.assertIn("is not one the Lab knows", it["note"])
+                self.assertEqual(calls, [])
+
+    def test_metacentrum_gets_its_key(self):
+        self.family("referee", "metacentrum"); os.environ["METACENTRUM_API_KEY"] = "k"
+        it, calls = self.run_rule("referee", answer(ruling="may launch", blocking=[], report_file="", report=""))
+        self.assertEqual(it["status"], "done", it.get("note"))
+        self.assertEqual(calls[0]["key"], "k")
+        self.assertIn('model_provider="metacentrum"', calls[0]["args"])
+        self.assertEqual(next(r for r in cast.log_read("referee") if r.get("rule_run") == it["id"])["model"], "metacentrum")
+
+    def test_others_stay_on_claude(self):
+        self.family("editor", "chatgpt"); self.family("speed", "chatgpt"); self.family("resources", "metacentrum")
+        data = json.load(open(cast.REGISTRY, encoding="utf-8"))
+        for c in data["cast"]:
+            c.pop("family", None) if c["id"] == "referee" else None
+        cast.write_atomic(cast.REGISTRY, json.dumps(data))
+        reg = cast.registry()
+        for item, cid in ((dict(id="j1", who="referee", request="x"), "referee"), (dict(id="j2", who="speed", request="x", kind="job"), "speed"),
+                          (dict(id="j3", who="editor", request="x"), "editor"), (dict(id="j4", who="speed", request="x"), "speed"),
+                          (dict(id="j5", who="resources", request="x"), "resources")):   # the end estimate, flags and cards need the Lab's tools
+            with self.subTest(cid=cid, kind=item.get("kind")):
+                self.assertEqual(server.rule_cmd(item, reg[cid])[0], "claude")
+                self.assertTrue(server.rule_notes(item, reg[cid]))
 
 
 if __name__ == "__main__":

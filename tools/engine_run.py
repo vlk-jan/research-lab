@@ -3,21 +3,28 @@
     REVIEW_SCHEMA               the answer: every field required, none other (empty strings and lists for what is not given)
     record(cid, item, answer)   record the answer of the reviewer `cid` for the rule run `item`: the report, the findings
                                 (commit.py finding) and the end of the work (work.py done). Returns None, or the error in words.
+    main(argv)                  engine_run.py <family> <id> <rule run id>: the server's command for a reviewer off Claude.
+                                One `codex exec` in its read-only sandbox, then record(); it prints an init and a result
+                                line as Claude Code's stream-json does, so that the server closes the run as any other.
 
 The answer must fit the schema exactly. report_file names a new .md file directly in pages/reviews, or in the folder
 of the experiment when the item's page is one. Any other answer is refused whole, and nothing is recorded. The tools
 run as in a rule run the server starts (LAB_SENT_BY=rule, LAB_RULE_RUN=<the item's id>), so the entries land in it.
 """
+import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 
 import cast
 import commit
 import experiment
 import ownernote
-from project import PAGES
+import rules
+from project import PAGES, ROOT
 
 TOOLS = os.path.dirname(os.path.abspath(__file__))
 MAX_TEXT, MAX_REPORT, MAX_ITEMS = 2000, 200000, 20   # characters of a field, of the report; points or findings in a list
@@ -30,6 +37,9 @@ REVIEW_SCHEMA = dict(type="object", additionalProperties=False,
                      properties=dict(name=_S, ruling=dict(type="string", enum=list(experiment.RULINGS) + [""]), reason=_S, verdict=_S, effect=_S, todo=_S,
                                      level=dict(type="string", enum=list(ownernote.LEVELS) + [""]), blocking=dict(type="array", items=_S),
                                      to_fix=dict(type="array", items=_S), say=_S, report_file=_S, report=_S, findings=dict(type="array", items=FINDING)))
+
+NO_TOOLS = ("You run without the Lab's tools and change no file: do not call work.py, commit.py or any other command. "
+            "Read what you need, then give your whole answer once, in the JSON schema you are given; leave empty what does not apply.")
 
 
 def run(argv, env=None):
@@ -153,3 +163,45 @@ def record(cid, item, answer):
     if left:
         return f"{err}\n(and what was already written could not be taken back: {'; '.join(left)})"
     return f"{err}\nNothing was recorded."
+
+
+def main(argv):
+    family, cid, rid = argv
+    if family != "metacentrum":
+        os.environ.pop("METACENTRUM_API_KEY", None)   # the key reaches Codex for the MetaCentrum family only
+    c, item = cast.registry().get(cid) or {}, next((i for i in rules.load() if i.get("id") == rid), None)
+    s = (c.get("settings") or {}) if c.get("family") == family else {}   # the family the server chose, read once; a model named for another family is not one it knows
+    # Codex does not say which model it chose: a run with none named is called by the family it goes to, as the other runs through Codex are
+    print(json.dumps(dict(type="system", subtype="init", model=cast.codex_model(cid, s) or (family if family in cast.CODEX_FAMILIES else None))), flush=True)
+    agents = os.path.realpath(os.path.join(ROOT, ".claude", "agents"))
+    path = os.path.realpath(os.path.join(ROOT, str(c.get("agent") or "")))
+    # asked here, at the start: the project may have become private since the run was queued
+    why = cast.family_problem(family) or (None if family in cast.CODEX_FAMILIES else f"the family {family!r} cannot run a reviewer here")
+    if not why and not (item and path.endswith(".md") and path.startswith(agents + os.sep) and os.path.isfile(path)):
+        why = "the reviewer's agent file is not in .claude/agents, or the rule run is not in the queue"
+    tin = tout = None
+    if not why:
+        body = re.sub(r"\A---\n.*?\n---\n", "", open(path, encoding="utf-8").read(), flags=re.S).strip()
+        d = tempfile.mkdtemp(prefix="lab-review-")
+        sch, out = os.path.join(d, "schema.json"), os.path.join(d, "answer.json")
+        try:
+            with open(sch, "w") as f:
+                json.dump(REVIEW_SCHEMA, f)
+            r = subprocess.run(["codex", "exec", "-s", "read-only", "-c", "mcp_servers={}", "-c", "project_doc_max_bytes=0", "--ephemeral", "--color", "never", "--json", "-C", ROOT, *cast.codex_args(cid, s=s, family=family), "--output-schema", sch, "-o", out,
+                                "\n\n".join([body, item["request"], NO_TOOLS])], capture_output=True, text=True, stdin=subprocess.DEVNULL)
+            os.environ.pop("METACENTRUM_API_KEY", None)   # for Codex only, not for the Lab's tools below
+            tin, tout = cast.codex_usage(r.stdout)
+            try:
+                got = json.load(open(out, encoding="utf-8"))
+            except (OSError, ValueError):
+                why = cast.codex_error(r.stdout, r.stderr)
+            else:
+                why = record(cid, item, got)
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+    print(json.dumps(dict(type="result", is_error=bool(why), result=why or "recorded", usage=dict(input_tokens=tin or 0, output_tokens=tout or 0) if tin is not None else None)), flush=True)
+    sys.exit(1 if why else 0)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

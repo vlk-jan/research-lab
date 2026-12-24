@@ -3583,6 +3583,9 @@ def rule_cmd(item, c):
     stub = os.environ.get("LAB_RULE_STUB")   # for testing the queue: a command that stands in for Claude Code
     if stub:
         return shlex.split(stub) + [item["who"], str(item.get("page") or ""), item["request"]]
+    import engines   # a reviewer of another family answers once through Codex, read-only (tools/engine_run.py)
+    if engines.off_claude(item, c):   # with the Python that outlives this server: the run may end after a restart
+        return [stable_python()] + engines.rule_cmd(item, c)[1:]
     cmd = ["claude", "-p", item["request"], "--agent", c["subagent"], "--permission-mode", "auto", "--output-format", "stream-json", "--verbose"]
     m = os.environ.get("LAB_RULE_MODEL") or item.get("model") or agent_model(c)   # a rule may name the model (the scoring Hand: the strongest); else the setting on the reviewer's page; LAB_RULE_MODEL is for testing
     cmd += ["--model", m] if m != "inherit" else []
@@ -3598,7 +3601,8 @@ def rule_cmd(item, c):
 
 def rule_notes(item, c):
     """The notes file of the guard for a rule run (None for a stand-in command in tests, which runs without it)."""
-    return os.path.join(STATE, f"guard_rule_{item['id']}.jsonl") if not os.environ.get("LAB_RULE_STUB") else None
+    import engines
+    return os.path.join(STATE, f"guard_rule_{item['id']}.jsonl") if not os.environ.get("LAB_RULE_STUB") and not engines.off_claude(item, c) else None
 
 
 # ------------------------------------------------------------------ jobs: work the Archmage hands to the Lab (tools/send.py)
@@ -3769,6 +3773,7 @@ def arch_inbox():
 
 def rule_follow(item, adopt=False):
     """Start one rule run (or take up one that a server before this one started) and follow it to its end."""
+    import engines
     rid, c = item["id"], castlib.registry().get(item["who"]) or {}
     job = item.get("kind") == "job"
     out, proc, err, timeout, pid = os.path.join(joblib.DIR if job else RULE_DIR, rid + ".jsonl"), None, None, False, item.get("pid")
@@ -3777,7 +3782,9 @@ def rule_follow(item, adopt=False):
             if not c.get("subagent"):
                 err = "there is no such reviewer in cast.json"
             elif project.config()["private_images"]: err = project.IMAGES
-            elif not os.environ.get("LAB_RULE_STUB") and not shutil.which("claude"):
+            elif engines.off_claude(item, c) and c["family"] not in castlib.FAMILIES:   # false, 0 or a typo is not Claude
+                err = castlib.family_problem(c["family"])
+            elif not os.environ.get("LAB_RULE_STUB") and not engines.off_claude(item, c) and not shutil.which("claude"):
                 err = "Claude Code is not installed on this computer"
             elif job and JOB_STOP.get(rid):   # stopped after it was taken from the queue: it is not started at all
                 err = "stopped before it started"
@@ -3788,6 +3795,8 @@ def rule_follow(item, adopt=False):
                     env.update(LAB_SENT_BY=item.get("sent_by") or "archmage", LAB_TURN=str(item.get("turn") or ""), LAB_BECAUSE="sent as a job", LAB_JOB=rid)
                 else:
                     env.update(LAB_SENT_BY="rule", LAB_BECAUSE=str(item.get("because") or ""), LAB_RULE_RUN=rid, **(dict(LAB_ADVISOR=c["id"]) if c.get("id") in ADV_PROFILE else {}))
+                if engines.off_claude(item, c) and os.environ.get("METACENTRUM_API_KEY"):   # child_env strips it; Codex on MetaCentrum needs it
+                    env["METACENTRUM_API_KEY"] = os.environ["METACENTRUM_API_KEY"]
                 with open(out, "w") as fo, open(out + ".err", "w") as fe:
                     proc = subprocess.Popen(rule_cmd(item, c), cwd=ROOT, env=env, stdin=subprocess.DEVNULL, stdout=fo, stderr=fe, start_new_session=True)
                 pid = proc.pid
