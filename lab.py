@@ -360,8 +360,12 @@ def cmd_doctor(a):
     if lab and os.path.isfile(os.path.join(lab, "cast.json")):
         use_lab(lab)
         import cast
-        on = [c["name"] for c in cast.registry().values() if c.get("family") == "chatgpt"]
-        on += ["the reading check for flags", "the second derivation of equations"] if cast.second_model()["family"] == "chatgpt" else []
+        now = " (on its fallback, Claude, until Codex can be used)"   # such a one does not stop without Codex
+        on = [c["name"] + (now if cast.family_now(c)[0] == "claude" else "") for c in cast.registry().values() if c.get("family") in (None, "", "chatgpt")]   # a missing or empty family means chatgpt
+        on += [c["name"] + " (only as a fallback)" for c in cast.registry().values() if c.get("fallback") == "chatgpt" and c.get("family") not in (None, "", "chatgpt")]
+        sm = cast.project.config()["second_model"]
+        w = (now if cast.second_model()["family"] == "claude" else "") if sm["family"] == "chatgpt" else " (only as a fallback)" if sm.get("fallback") == "chatgpt" else None
+        on += [f"the reading check for flags{w}", f"the second derivation of equations{w}"] if w is not None else []
     has = bool(shutil.which("claude"))
     row(has, "claude (Claude Code)", (version(["claude", "--version"]) + "; whether it is signed in is not checked") if has else "without it: no Archmage chat, no Hands, no reviewers")
     if on is not None and cast.project.config()["private"]:   # nothing is asked of Codex, not even whether it is signed in

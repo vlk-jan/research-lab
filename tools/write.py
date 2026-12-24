@@ -33,7 +33,6 @@ with a message and writes nothing. The log record names the model that wrote.
 import argparse
 import os
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -121,7 +120,7 @@ if __name__ == "__main__":
                     "the default follows the family of the Writer in cast.json")
     a = ap.parse_args()
     me = cast.registry().get("writer") or {}
-    family = me.get("family") or "chatgpt"
+    family, me["settings"] = cast.family_now(me)   # on a fallback no model setting of his own family is used
     if me.get("family") not in (None, "", *cast.FAMILIES):
         sys.exit("The Writer cannot write: " + cast.family_problem(me.get("family")) + " Nothing was written.")
     a.by = a.by or ("opus" if family == "claude" else "chatgpt")
@@ -129,14 +128,9 @@ if __name__ == "__main__":
     own = (family == "claude") == (a.by == "opus")   # the model setting belongs to the path that writes
     if setting and not re.fullmatch(r"[A-Za-z0-9._\[\]-]{1,80}", setting):
         sys.exit(f"The Writer's model in cast.json is not the name of a model: {setting!r}. Nothing was written.")
-    if project.config()["private_images"]: sys.exit("The Writer cannot write: " + project.IMAGES + " Nothing was written.")
-    if a.by == "opus":
-        if not shutil.which("claude"):
-            sys.exit("The Writer cannot write with Claude: the `claude` command (Claude Code) is not installed on this computer. Nothing was written.")
-    else:
-        problem = cast.family_problem(family if own else "chatgpt")
-        if problem:
-            sys.exit("The Writer cannot write: " + problem + " Nothing was written.")
+    problem = cast.family_problem("claude" if a.by == "opus" else "chatgpt")   # an explicit --by too: private images or an unreadable cast.json stop both
+    if problem:
+        sys.exit("The Writer cannot write: " + problem + " Nothing was written.")
     instruction = me.get("instruction") or f"{LABREL}/pages/guide/writer.md"
     prompt = RULES.format(instruction=instruction, guide=f"{LABREL}/pages/guide/writing.md", sources=", ".join(a.src) or "(none named; find what the task needs)", task=a.task,
                           words=f"\n- At most {a.words} words." if a.words else "", lessons=("\n" + cast.lessons_text("writer") + "\n") if cast.lessons_text("writer") else "")
@@ -156,13 +150,13 @@ if __name__ == "__main__":
                 sys.exit("The Writer (Claude) returned nothing: " + (err or "no answer"))
             print(f"(written by {model})", file=sys.stderr)
         else:
-            args = cast.codex_args("writer", a.effort)
+            args = cast.codex_args("writer", a.effort, me["settings"])
             if not own and "-m" in args:   # a Claude model named for the Writer is not one Codex knows
                 i = args.index("-m"); del args[i:i + 2]
             r = subprocess.run(["codex", "exec", "-s", "read-only", "--ephemeral", "--color", "never", "--json", "-C", ROOT, *args, "-o", tmp, prompt],
                                capture_output=True, text=True, timeout=900, stdin=subprocess.DEVNULL)
             text = open(tmp, encoding="utf-8").read().strip()
-            model, (tin, tout) = (cast.codex_model("writer") if own else None) or "chatgpt", cast.codex_usage(r.stdout)   # Codex does not say which model it chose
+            model, (tin, tout) = (cast.codex_model("writer", me["settings"]) if own else None) or "chatgpt", cast.codex_usage(r.stdout)   # Codex does not say which model it chose
             ok = bool(text)
             if not ok:
                 sys.exit("The Writer returned nothing: " + cast.codex_error(r.stdout, r.stderr))

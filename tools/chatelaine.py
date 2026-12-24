@@ -499,7 +499,7 @@ def write_briefing(plain=False):
     day = today()
     cast.write_atomic(os.path.join(BRIEF_DIR, f"{day}-facts.json"), json.dumps(f, indent=1, ensure_ascii=False) + "\n")
     her = cast.registry().get("herald") or {}
-    s = her.get("settings") or {}
+    her["family"], s = cast.family_now(her)   # the checks and the call below go by the family she runs on now
     why = "it was asked for as a plain list" if plain else cast.family_problem(her.get("family"))
     text, by = None, "plain"
     if not why:
@@ -516,7 +516,7 @@ def write_briefing(plain=False):
                 a = cast.claude_json(prompt, None, s.get("model"), s.get("effort"), read=True, timeout=600)
                 text, why = a["answer"], ("she gave no answer: " + a["error"]) if a["error"] else None
             else:
-                r = subprocess.run(["codex", "exec", "-s", "read-only", "--ephemeral", "--color", "never", "--json", "-C", ROOT, *cast.codex_args("herald"), "-o", out, prompt],
+                r = subprocess.run(["codex", "exec", "-s", "read-only", "--ephemeral", "--color", "never", "--json", "-C", ROOT, *cast.codex_args("herald", s=s), "-o", out, prompt],
                                    capture_output=True, text=True, timeout=600, stdin=subprocess.DEVNULL)
                 text = open(out, encoding="utf-8").read().strip() or None
                 if not text:
@@ -528,7 +528,7 @@ def write_briefing(plain=False):
             try:
                 tin, tout = (a["tokens_in"], a["tokens_out"]) if a else cast.codex_usage(r.stdout if r else "")
                 cast.log_put(cast.record(run=cast.new_run(), who="herald", name="Morning briefing", asked=f"the briefing of {eu_date(day)}", started=t0, ended=time.time(),
-                                         status="done" if text else "failed", result="written" if text else (why or "no text"), model=a["model"] if a else cast.codex_model("herald"), tokens_in=tin, tokens_out=tout))
+                                         status="done" if text else "failed", result="written" if text else (why or "no text"), model=a["model"] if a else cast.codex_model("herald", s), tokens_in=tin, tokens_out=tout))
             except Exception:  # noqa: BLE001
                 pass
         by = "herald" if text else "plain"

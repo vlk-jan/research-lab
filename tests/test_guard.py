@@ -144,6 +144,26 @@ class Guard(unittest.TestCase):
         finally:
             setup_root()
 
+    def test_private_words_that_are_not_a_list_of_words_refuse_a_web_search(self):
+        """lab doctor says no web search of an advisor is let through until private_words is a list of words: the guard keeps that."""
+        p = os.path.join(ROOT, "lab", "lab.json")
+        search = {"hook_event_name": "PreToolUse", "tool_name": "WebSearch", "tool_input": {"query": "optimal transport survey"}, "cwd": ROOT}
+        try:
+            for words, code in (([], 0), (None, 0), (["Doe"], 0), (False, 2), (0, 2), ("null", 2), ("", 2), ({}, 2), ([""], 2), ([" "], 2), ([1], 2), ("Doe", 2)):
+                with open(p, "w", encoding="utf-8") as f:   # None: the key is missing, which alone means no words; "null": the key holds null
+                    f.write("{}" if words is None else '{"private_words": null}' if words == "null" else json.dumps({"private_words": words}))
+                with self.subTest(words=words):
+                    got, stderr, _ = run_guard(search, "librarian")
+                    self.assertEqual(got, code, stderr)
+                    if code:
+                        self.assertIn("private words", stderr)
+            with open(p, "w", encoding="utf-8") as f:   # a list of words still refuses only the search that holds one
+                json.dump({"private_words": ["Doe"]}, f)
+            got, stderr, _ = run_guard(dict(search, tool_input={"query": "the work of Doe"}), "librarian")
+            self.assertEqual(got, 2); self.assertIn("Doe", stderr)
+        finally:
+            setup_root()
+
     def test_invalid_json_on_stdin_is_refused(self):
         code, stderr, notes = run_guard("not json", "archmage")
         # The message pins the 2 to the unreadable input, not to a rule further down.

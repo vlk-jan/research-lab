@@ -1191,9 +1191,9 @@ def ask_owl(page, selection, question, history):
     if selection:
         parts.append("They selected this passage on the page:\n<<<\n" + selection[:4000] + "\n>>>")
     parts.append("Their question now:\n" + (question or "Explain this passage."))
-    family = (castlib.registry().get("owl") or {}).get("family")
+    family, s = castlib.family_now(castlib.registry().get("owl") or {})
     if family == "claude":
-        return ask_owl_claude("\n\n".join(parts))
+        return ask_owl_claude("\n\n".join(parts), s)
     problem = castlib.family_problem(family)
     if problem:   # said in her chat; no run is recorded, because nothing ran
         return None, problem
@@ -1201,7 +1201,7 @@ def ask_owl(page, selection, question, history):
     t0, r, status = time.time(), None, "failed"
     OWL_RUN.append(t0)
     try:
-        r = subprocess.run(["codex", "exec", "-s", "read-only", "--ephemeral", "--color", "never", "--json", "-C", ROOT, *castlib.codex_args("owl"), "-o", out, "\n\n".join(parts)],
+        r = subprocess.run(["codex", "exec", "-s", "read-only", "--ephemeral", "--color", "never", "--json", "-C", ROOT, *castlib.codex_args("owl", s=s), "-o", out, "\n\n".join(parts)],
                            capture_output=True, text=True, timeout=240, stdin=subprocess.DEVNULL)
         text = open(out, encoding="utf-8").read().strip() if os.path.exists(out) else ""
         if not text:
@@ -1219,14 +1219,14 @@ def ask_owl(page, selection, question, history):
         try:   # the log holds the time and the tokens only: her chats are not saved, so never the question or the answer
             tin, tout = castlib.codex_usage(r.stdout if r else "")
             castlib.log_put(castlib.record(run=castlib.new_run(), who="owl", name="Question", started=t0, ended=time.time(), status=status,
-                                           model=castlib.codex_model("owl"), tokens_in=tin, tokens_out=tout))
+                                           model=castlib.codex_model("owl", s), tokens_in=tin, tokens_out=tout))
         except Exception:  # noqa: BLE001
             pass
 
 
-def ask_owl_claude(prompt):
-    """The owl through `claude -p`: the tools that only read, no session kept, one JSON answer; (text, None) or (None, the problem in plain words)."""
-    s = (castlib.registry().get("owl") or {}).get("settings") or {}
+def ask_owl_claude(prompt, s):
+    """The owl through `claude -p`: the tools that only read, no session kept, one JSON answer; (text, None) or (None, the problem in plain words).
+    s: her settings as ask_owl read them with her family, so that the model goes with the command line chosen."""
     want = str(s.get("model") or "") or "opus"
     t0, status = time.time(), "failed"
     OWL_RUN.append(t0)
@@ -1283,7 +1283,7 @@ def herald_once():
     """Hand every message not yet judged to the Herald in one call, and keep what she wrote. The engine follows
     her family in cast.json: "claude" runs the claude command line, "chatgpt" runs Codex."""
     her = castlib.registry().get("herald") or {}
-    family, s = her.get("family"), her.get("settings") or {}
+    family, s = castlib.family_now(her)
     digests = herald_load()
     raw = news_today() + [a for a in work_file() if a.get("ended") and a.get("who") != "main" and (a.get("say") or a.get("link"))]
     pend = [w for w in raw if item_key(w) not in digests]
@@ -1315,7 +1315,7 @@ def herald_once():
             a = castlib.claude_json(prompt, HERALD_SCHEMA, s.get("model"), s.get("effort"), read=True, timeout=300)
             got = {d["key"]: d for d in (a["answer"] or {}).get("items", [])}
         else:
-            r = subprocess.run(["codex", "exec", "-s", "read-only", "--ephemeral", "--color", "never", "--json", "-C", ROOT, *castlib.codex_args("herald"), "--output-schema", sch, "-o", out, prompt],
+            r = subprocess.run(["codex", "exec", "-s", "read-only", "--ephemeral", "--color", "never", "--json", "-C", ROOT, *castlib.codex_args("herald", s=s), "--output-schema", sch, "-o", out, prompt],
                                capture_output=True, text=True, timeout=300, stdin=subprocess.DEVNULL)
             got = {d["key"]: d for d in json.load(open(out, encoding="utf-8")).get("items", [])}
     except Exception:  # noqa: BLE001
@@ -1342,7 +1342,7 @@ def herald_once():
         n = {i: sum(d.get("importance") == i for d in got.values()) for i in ("now", "later", "skip")}
         castlib.log_put(castlib.record(run=run, who="herald", name="Judging", asked=f"{len(pend)} message{'s' if len(pend) != 1 else ''}", started=t0, ended=time.time(),
                                        status="done" if got else "failed", result=f"{n['now']} now, {n['later']} later, {n['skip']} left out" if got else "no answer" + (": " + a["error"] if a and a["error"] else ""),
-                                       model=a["model"] if a else castlib.codex_model("herald"), tokens_in=tin, tokens_out=tout, keys=[item_key(w) for w in pend if item_key(w) in got]))
+                                       model=a["model"] if a else castlib.codex_model("herald", s), tokens_in=tin, tokens_out=tout, keys=[item_key(w) for w in pend if item_key(w) in got]))
     except Exception:  # noqa: BLE001
         pass
     new = {}
@@ -7619,7 +7619,7 @@ def second_derivation(cid):
     c = checklib.load(cid)
     text, notation = read_text(os.path.join(ROOT, c["target"])), read_text(NOTATION)
     second = castlib.second_model()   # read once: the whole batch is made and credited by this one
-    words = castlib.second_words(second)
+    words = castlib.second_words(second)   # the words and the calls from one reading: a fallback may come or go between two
     problem = castlib.family_problem(second["family"])
     checklib.change(cid, lambda d: d.update(second_by=words))
     if problem:
@@ -9026,6 +9026,8 @@ def check():
     for cid, c in castlib.registry().items():
         if c.get("family") not in (None, "", *castlib.FAMILIES):
             print(f"CAST {LABREL}/cast.json: {cid}: family {c['family']!r} is not \"claude\" or \"chatgpt\""); bad += 1
+        if c.get("fallback") is not None and (c["fallback"] not in castlib.FAMILIES or c["fallback"] == ("chatgpt" if c.get("family") in (None, "") else c["family"])):
+            print(f"CAST {LABREL}/cast.json: {cid}: fallback {c['fallback']!r} is not the other family, \"claude\" or \"chatgpt\" (a fallback to ChatGPT is never taken in a private project or while private_words is set)"); bad += 1
     for rel in sorted(all_pages()):
         try:
             body, _, _ = render_md(rel)

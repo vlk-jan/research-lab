@@ -11,6 +11,7 @@ read the same registry and write the same log. The paths in cast.json are writte
     codex_problem()       None when Codex can be used, else a sentence saying what is missing
     claude_json(prompt, schema, ...)  one read-only call of Claude that returns JSON for a schema, with its model and tokens
     family_problem(family)            the same as codex_problem() for the family "chatgpt" or "claude"; a sentence for any other family, or for any but "claude" in a private project
+    family_now(c)         (family, settings) a character runs on now: its own family, or its "fallback" with no settings when only the own family has a problem
     second_model()        the model of the reading check for flags and of the second derivation (second_model in lab.json)
 """
 import fcntl
@@ -199,8 +200,8 @@ def log_change(cid, run, fn, add=False):
 
 
 # ------------------------------------------------------------------ ChatGPT characters run through `codex exec`
-def codex_args(cid, effort=None):
-    s = (registry().get(cid) or {}).get("settings") or {}
+def codex_args(cid, effort=None, s=None):
+    s = family_now(registry().get(cid) or {})[1] if s is None else s   # a caller that chose the family passes its settings, so both come from one reading
     out, model, eff = [], str(s.get("model") or ""), effort or s.get("effort")
     if re.fullmatch(r"[A-Za-z0-9._-]+", model):
         out += ["-m", model]
@@ -229,9 +230,9 @@ def codex_problem(fresh=False):
     return _CODEX["problem"]
 
 
-def codex_model(cid):
+def codex_model(cid, s=None):
     """The model named in the settings, or None when Codex chooses (it does not report which in its JSON output)."""
-    m = str(((registry().get(cid) or {}).get("settings") or {}).get("model") or "")
+    m = str((family_now(registry().get(cid) or {})[1] if s is None else s).get("model") or "")
     return m or None
 
 
@@ -297,11 +298,26 @@ FAMILIES = ("claude", "chatgpt")   # a missing family means chatgpt
 def family_problem(family):
     family = "chatgpt" if family in (None, "") else family   # only a missing or empty family means chatgpt
     if project.config()["private_images"]: return project.IMAGES   # no family at all: its images may reach neither Claude nor ChatGPT
+    if not registry():   # a cast.json that cannot be read says nothing of who runs on what: nothing is sent on a guess
+        return "The Lab cannot read cast.json, so nothing was sent."
     if project.config()["private"] and family != "claude":
         return "This project is private: only Claude is used."
     if family not in FAMILIES:
         return f"The family {family!r} is not one the Lab knows (\"claude\" or \"chatgpt\"), so nothing was sent."
     return claude_problem() if family == "claude" else codex_problem()
+
+
+def family_now(c):
+    """A model named for one family is not one the other knows: a fallback runs on its default model. The fallback's
+    problem is asked too, so a private project never falls back to ChatGPT, and neither does one with private_words
+    (whether claude can be used depends on the PATH of the caller)."""
+    family, fb = c.get("family"), c.get("fallback")
+    family = "chatgpt" if family in (None, "") else family   # as in family_problem: any other value is refused there
+    cfg = project.config()
+    words = cfg["private_words"] or any(p.startswith("private_words") for p in cfg["problems"])
+    if family in FAMILIES and fb in FAMILIES and fb != family and family_problem(family) and not family_problem(fb) and not (fb == "chatgpt" and words):
+        return fb, {}
+    return family, c.get("settings") or {}
 
 
 def claude_json(prompt, schema=None, model=None, effort=None, read=False, timeout=300):
@@ -360,8 +376,11 @@ def claude_json(prompt, schema=None, model=None, effort=None, read=False, timeou
 
 # ------------------------------------------------------------------ the second model: the calls that belong to no character
 def second_model():
-    """{"family": "chatgpt" | "claude", "model": name or ""} from lab.json; ChatGPT through Codex when it is not set."""
-    return project.config()["second_model"]
+    """{"family": "chatgpt" | "claude", "model": name or ""} from lab.json; ChatGPT through Codex when it is not set.
+    Its "fallback", with the default model, when only its own family has a problem (family_now)."""
+    s = project.config()["second_model"]
+    family = family_now(s)[0]
+    return s if family == s["family"] else dict(family=family, model=CLAUDE_MODEL if family == "claude" else "")
 
 
 def second_words(s=None):

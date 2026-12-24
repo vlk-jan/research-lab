@@ -18,7 +18,7 @@ project is read from that folder; the app's own folder holds no project data.
               log is written; "07:00" and "19:00"), and screen_width (the width in pixels of the owner's screen, at which the
               Painter's pictures of pages are taken; 1500), and second_model (the model of the two calls that belong to no
               character, the reading check for flags and the second derivation of equations: {"family": "chatgpt" | "claude",
-              "model": "..."}; without it, ChatGPT through Codex. tools/cast.py second_model() reads it), and run_limit (how many runs
+              "model": "...", "fallback": the other family when its own cannot be used}; without it, ChatGPT through Codex. tools/cast.py second_model() reads it), and run_limit (how many runs
               go at once: advisors, rule runs and jobs together; 4), and private (true: only Claude is used, nothing goes to Codex; false). In watch, "who" names characters by id or by name
               ("scribe", "arithmancer", "duelist", "painter", "librarian"); tools/cast.py resolve() turns names into ids.
 """
@@ -95,8 +95,8 @@ def check_config(raw):
             problems.append(f"machine {name}: gpu_cap must be a whole number above zero, or left out"); cap = None
         seen.add(name)
         machines.append(dict(name=name, label=str(m.get("label") or name)[:24], kind=kind, ssh=aliases, partitions=parts, gpu_cap=cap))
-    words = raw.get("private_words") or []
-    if not isinstance(words, list) or not all(isinstance(w, str) for w in words):
+    words = raw.get("private_words", [])   # only a missing key means no words: false, null or "" may be a list gone wrong
+    if not isinstance(words, list) or not all(isinstance(w, str) and w.strip() for w in words):
         problems.append("private_words must be a list of words; until it is, no web search of an advisor is let through"); words = []
     watch = []
     for w in raw.get("watch") or [] if isinstance(raw.get("watch") or [], list) else [None]:
@@ -135,7 +135,10 @@ def check_config(raw):
     family, model = second["family"], second.get("model") or ""
     if not isinstance(model, str) or not re.fullmatch(r"([A-Za-z0-9][A-Za-z0-9._\[\]-]{0,79})?", model):
         problems.append(f"second_model: {model!r} is not the name of a model; the default model is used"); model = ""
-    second = dict(family=family, model=model or (CLAUDE_MODEL if family == "claude" else ""))
+    fallback = second.get("fallback")
+    if fallback is not None and (fallback not in ("chatgpt", "claude") or fallback == family):
+        problems.append(f"second_model: fallback {fallback!r} must be the other family, \"chatgpt\" or \"claude\"; no fallback is used"); fallback = None
+    second = dict(family=family, model=model or (CLAUDE_MODEL if family == "claude" else ""), **({"fallback": fallback} if fallback else {}))
     limit = raw.get("run_limit", 4)
     if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 16:
         problems.append(f"run_limit {limit!r} is not a whole number from 1 to 16; 4 is used"); limit = 4

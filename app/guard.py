@@ -205,8 +205,8 @@ def strings(x):
 def private_word(inp, root, labrel):
     """The first entry of private_words (lab.json) that a web call contains, or None. Raises when lab.json cannot be
     read or the list is not a list of words: the caller then refuses the call."""
-    words = json.load(open(os.path.join(root, labrel, "lab.json"), encoding="utf-8")).get("private_words") or []
-    if not isinstance(words, list) or not all(isinstance(w, str) for w in words):
+    words = json.load(open(os.path.join(root, labrel, "lab.json"), encoding="utf-8")).get("private_words", [])   # as tools/project.py: only a missing key means no words
+    if not isinstance(words, list) or not all(isinstance(w, str) and w.strip() for w in words):
         raise ValueError("private_words is not a list of words")
     raw = " ".join(strings(inp))
     text = plainer(raw + " " + urllib.parse.unquote_plus(raw))

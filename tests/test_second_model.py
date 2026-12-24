@@ -102,6 +102,14 @@ def herald(family, cid="herald", **settings):
     cast.write_atomic(cast.REGISTRY, json.dumps(data))
 
 
+def fallback(cid, family):
+    data = json.load(open(cast.REGISTRY, encoding="utf-8"))
+    for c in data["cast"]:
+        if c["id"] == cid:
+            c["fallback"] = family
+    cast.write_atomic(cast.REGISTRY, json.dumps(data))
+
+
 class Base(unittest.TestCase):
     def setUp(self):
         self.kept = {p: open(p, encoding="utf-8").read() for p in (project.CONFIG, cast.REGISTRY)}
@@ -226,6 +234,103 @@ class Herald(Base):
         self.assertNotIn("--json-schema", calls()[0]["args"])
         os.remove(path)
 
+    def test_without_codex_the_herald_falls_back_to_claude_with_its_default_model(self):
+        herald("chatgpt", model="gpt-x"); fallback("herald", "claude")
+        write(json.dumps(dict(items=[self.item(k) for k in range(3)])))
+        server.herald_once()
+        self.assertEqual([c["name"] for c in calls()], ["codex"])   # Codex can be used: her own family
+        os.remove(CALLS); os.remove(server.HERALD_FILE)
+        self.without("codex"); cast._CODEX.update(t=0)   # Codex's answer is otherwise kept for a minute
+        answer(dict(items=[self.item(k) for k in range(3)]))
+        server.herald_once()
+        a = calls()[0]["args"]
+        self.assertEqual(([c["name"] for c in calls()], a[a.index("--model") + 1]), (["claude"], "claude-opus-5-6"))
+
+    def test_a_private_project_never_falls_back_to_chatgpt(self):
+        private(True)
+        herald("claude"); fallback("herald", "chatgpt")
+        self.without("claude")
+        self.assertEqual(cast.family_now(cast.registry()["herald"])[0], "claude")   # she stays on Claude, which cannot be used
+        write(json.dumps(dict(items=[self.item(k) for k in range(3)])))
+        server.herald_once()
+        self.assertEqual(calls(), [])
+        self.assertTrue(all(x["unjudged"] for x in server.herald_load().values()))
+
+    def nothing_starts(self, says):
+        """The owl, the Herald, the Writer tool and the briefing each refuse, saying `says`, and start nothing."""
+        text, error = server.ask_owl("", "", "What is this?", [])
+        self.assertIsNone(text); self.assertIn(says, error)
+        server.herald_once()
+        self.assertTrue(all(x["unjudged"] for x in server.herald_load().values()))
+        r = subprocess.run([sys.executable, os.path.join(APP, "tools", "write.py"), "Write one line.", "--quiet"], capture_output=True, text=True, env=dict(os.environ, LAB_DIR=project.LAB))
+        self.assertNotEqual(r.returncode, 0); self.assertIn(says, r.stderr)
+        with mock.patch.object(chatelaine, "briefing_facts", lambda: {}), mock.patch.object(chatelaine, "change", lambda fn: None), mock.patch.object(chatelaine, "briefing_plain", lambda f, why: why):
+            path, by = chatelaine.write_briefing()
+        self.assertEqual(by, "plain"); self.assertIn(says, open(path, encoding="utf-8").read())
+        self.assertEqual(calls(), [])
+        os.remove(server.HERALD_FILE)
+
+    def test_a_family_that_is_not_a_name_is_refused_and_not_taken_as_chatgpt(self):
+        for bad in (False, 0, [], {}):
+            for cid in ("herald", "owl", "writer"):
+                herald(bad, cid=cid)
+            self.nothing_starts(repr(bad))
+
+    def test_a_fallback_that_is_not_a_name_is_not_taken(self):
+        for bad in (False, 0, [], {}):
+            for cid in ("herald", "owl", "writer"):
+                herald("chatgpt", cid=cid); fallback(cid, bad)
+            self.assertEqual(cast.family_now(cast.registry()["owl"])[0], "chatgpt")
+
+    def test_a_cast_json_that_cannot_be_read_sends_nothing(self):
+        write(json.dumps(dict(items=[])))
+        cast.write_atomic(cast.REGISTRY, "{ not json")
+        self.nothing_starts("cast.json")
+        for by in ("opus", "chatgpt"):
+            r = subprocess.run([sys.executable, os.path.join(APP, "tools", "write.py"), "Write one line.", "--quiet", "--by", by], capture_output=True, text=True, env=dict(os.environ, LAB_DIR=project.LAB))
+            self.assertNotEqual(r.returncode, 0); self.assertIn("cast.json", r.stderr)
+        self.assertEqual(calls(), [])
+
+    def test_the_family_is_read_once_for_a_call(self):
+        first, then = ("chatgpt", dict(model="gpt-first")), ("claude", dict(model="claude-then"))
+        write(json.dumps(dict(items=[self.item(k) for k in range(3)])))
+        with mock.patch.object(cast, "family_now", side_effect=[first] + [then] * 9):
+            server.herald_once()
+        with mock.patch.object(cast, "family_now", side_effect=[first] + [then] * 9):
+            server.ask_owl("", "", "What is this?", [])
+        self.assertEqual([c["name"] for c in calls()], ["codex", "codex"])
+        for c in calls():
+            self.assertEqual(c["args"][c["args"].index("-m") + 1], "gpt-first")
+        self.assertEqual((cast.log_read("herald")[-1]["model"], cast.log_read("owl")[-1]["model"]), ("gpt-first", "gpt-first"))
+
+    def test_with_private_words_there_is_no_fallback_to_chatgpt(self):
+        herald("claude"); fallback("herald", "chatgpt")
+        self.without("claude")
+        raw = json.load(open(project.CONFIG, encoding="utf-8"))
+        for words, ran in ((["Doe"], []), ("Doe", []), (False, []), (0, []), (None, []), ("", []), ({}, []), ([], ["codex"])):   # a list that is not one is taken as not empty
+            cast.write_atomic(project.CONFIG, json.dumps(dict(raw, private_words=words))); project._CACHE["mtime"] = None
+            write(json.dumps(dict(items=[self.item(k) for k in range(3)])))
+            server.herald_once()
+            self.assertEqual([c["name"] for c in calls()], ran)
+            os.remove(server.HERALD_FILE)
+
+    def test_doctor_counts_a_default_family_and_a_fallback(self):
+        data = json.load(open(cast.REGISTRY, encoding="utf-8"))
+        for c in data["cast"]:
+            c["family"] = "claude"
+        cast.write_atomic(cast.REGISTRY, json.dumps(data))
+        second(dict(family="claude"))
+        doctor = lambda: subprocess.run([sys.executable, os.path.join(APP, "lab.py"), "doctor", project.LAB], capture_output=True, text=True).stdout  # noqa: E731
+        self.assertIn("not used: every character", doctor())
+        fallback("owl", "chatgpt")
+        self.assertIn("used by The owl (only as a fallback)", doctor())
+        fallback("owl", None); herald(None, cid="owl")
+        self.assertIn("used by The owl", doctor())
+        herald("", cid="owl")
+        self.assertIn("used by The owl", doctor())
+        fallback("owl", "claude"); os.remove(os.path.join(BIN, "codex"))
+        self.assertIn("The owl (on its fallback, Claude", doctor())
+
     def test_her_page_offers_claude_models_and_saves(self):
         herald("claude", model="")
         c = cast.registry()["herald"]
@@ -296,6 +401,13 @@ class Unknown(Base):
             bad = server.check()
         self.assertGreaterEqual(bad, 1)
         self.assertEqual(len([ln for ln in out.getvalue().splitlines() if "herald" in ln and "'gemini'" in ln]), 1)
+
+    def test_lab_check_names_a_bad_fallback(self):
+        fallback("herald", "gemini"); fallback("owl", "chatgpt"); herald("chatgpt", cid="owl")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            server.check()
+        self.assertEqual(len([ln for ln in out.getvalue().splitlines() if "fallback" in ln and ("herald" in ln or "owl" in ln)]), 2)
 
 
 class Reading(Base):
@@ -559,6 +671,16 @@ class Engines(Base):
         self.assertIsNone(a["answer"]); self.assertIn("gemini", a["error"])
         self.assertEqual(calls(), [])
 
+    def test_the_second_model_falls_back(self):
+        second(dict(family="chatgpt", model="gpt-x", fallback="claude"))
+        self.without("codex")
+        self.assertEqual(cast.second_model(), dict(family="claude", model="claude-opus-5-6"))
+        answer(dict(applies=[]))
+        import engines
+        engines.run_json("p", dict(type="object"), "low", cast.second_model())   # as its callers do: the model read once, then passed
+        a = calls()[0]["args"]
+        self.assertEqual(([c["name"] for c in calls()], a[a.index("--model") + 1]), (["claude"], "claude-opus-5-6"))
+
 
 class Voices(Base):
     def test_the_owl_calls_claude_safely(self):
@@ -610,6 +732,18 @@ class Config(unittest.TestCase):
             self.assertEqual((got["family"], len(problems)), ("chatgpt", 1))
         got, problems = self.check(second_model=dict(family="claude", model="--bad name"))
         self.assertEqual((got, len(problems)), (dict(family="claude", model="claude-opus-5-6"), 1))
+
+    def test_a_fallback_is_kept_and_a_bad_one_dropped(self):
+        self.assertEqual(self.check(second_model=dict(family="chatgpt", fallback="claude")), (dict(family="chatgpt", model="", fallback="claude"), []))
+        for bad in ("gemini", "chatgpt", 1):
+            got, problems = self.check(second_model=dict(family="chatgpt", fallback=bad))
+            self.assertEqual((got, len(problems)), (dict(family="chatgpt", model=""), 1))
+
+    def test_private_words_present_must_be_a_list_of_words(self):
+        self.assertEqual(project.check_config(dict(private_words=[]))[1], [])
+        for bad in (False, 0, None, "", {}, [""]):
+            value, problems = project.check_config(dict(private_words=bad))
+            self.assertEqual((value["private_words"], len(problems)), ([], 1), repr(bad))
 
     def test_private(self):
         self.assertEqual(project.check_config({})[0]["private"], False)
