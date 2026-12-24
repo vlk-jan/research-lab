@@ -338,6 +338,7 @@ body.dw-narrow .dw-b kbd, body.dw-narrow .dw-b .w { display: none; }
 /* ---------------------------------------------------------------- the left panel */
 .side { position: fixed; top: calc(4.6 * var(--r)); left: 0; bottom: 0; width: var(--side); z-index: 3; background: var(--bg); color: var(--fg2); border-right: 1px solid var(--rule); font-size: calc(.84 * var(--r)); line-height: 1.35; }
 .side-full { height: 100%; overflow-y: auto; padding: calc(.85 * var(--r)) calc(.55 * var(--r)) calc(3 * var(--r)); display: flex; flex-direction: column; gap: calc(.1 * var(--r)); scrollbar-width: thin; }
+.side-full, .drawer, .owl-log, .arch-jobs, .adv-cols > #adv-list, .bar.fit-menu .bar-more { overscroll-behavior: contain; }
 .side a { color: inherit; } .side a:hover { text-decoration: none; }
 .strip-i { display: none; }
 .m { width: 12px; height: 12px; flex: none; display: block; } .m .cut { stroke: var(--bg); }
