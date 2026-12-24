@@ -5,11 +5,12 @@ main.pdf is older than its sources.
     papers()        (name, folder, status page or None) of each paper folder
     files(folder)   (path in the folder, mtime) of its files, and whether the listing was cut at LIMIT entries
     stale(folder)   (name, mtime) of the newest source when main.pdf is older than it, else None
+    log_facts(folder)  page count, error lines, undefined citations and last lines of main.log; None without one, {} when unread
     page(name)      the page of one paper, or None when there is no such paper
     pdf(name)       the path of the paper's main.pdf that the server sends (/paper/<name>/main.pdf), or None
     read(full)      the bytes of such a main.pdf, read without following a link put in since (the server's read_inside), or None
 
-Only the names and times of files are read here, never what is in them. A name from an address is only compared
+Only the names and times of files are read here, and the end of main.log, which is printed as text. A name from an address is only compared
 with the names listed; a folder or file that leads out of the papers folder is left out. The status page an
 agent writes (pages/papers/<name>.md or pages/papers/<name>/index.md) is rendered like any page, below the Lab's own
 facts. The functions of the server are reached through the module `server`, which imports this one.
@@ -26,6 +27,8 @@ E = html.escape
 DIR = "papers"   # the folder at the top of the project with one subfolder per paper
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
 LIMIT = 1000   # entries looked at in one folder: a huge or deep folder cannot stall the page
+TAIL = 200000   # bytes read from the end of main.log: a huge log cannot stall the page; the end holds the outcome
+ERROR = re.compile(r"!|\S[^:]*:\d+: ")   # "! ...", "!pdfTeX error: ..." or, under -file-line-error, "./main.tex:12: ..."
 SOURCES = (".tex", ".bib", ".sty", ".cls", ".bst", ".pdf", ".png", ".jpg", ".jpeg", ".svg", ".eps")
 
 
@@ -99,6 +102,20 @@ def stale(folder, fs=None):
     return r, t
 
 
+def log_facts(folder):
+    full = os.path.join(folder, "main.log")
+    if not os.path.lexists(full):
+        return None
+    b = S().read_inside(full, base(), TAIL)   # a link is not read, nor a log whose folder leads out of the papers folder (as read() has it for the PDF)
+    if b is None:
+        return {}
+    lines = b.decode("utf-8", "replace").splitlines()
+    flat = "".join(lines)   # TeX breaks log lines at 79 characters
+    pages = re.findall(r"Output written on .{0,200}?\((\d+) pages?,", flat)
+    return {"pages": pages[-1] if pages else None, "errors": [l for l in lines if ERROR.match(l)],
+            "cites": flat.count("LaTeX Warning: Citation"), "tail": lines[-40:]}
+
+
 def page(name):
     sv = S()
     p = next((p for p in papers() if p[0] == name), None) if NAME.fullmatch(name) else None
@@ -111,10 +128,15 @@ def page(name):
     head = (f"main.pdf of {E(eu_when(fs['main.pdf']))}" + (" " + sv.pill_raw("warn", f"older than {st[0]}, changed {eu_when(st[1])}") if st else "") + "."
             + (f' <a href="/paper/{name}/main.pdf" target="_blank">Open the PDF</a>' if pdf(name) else " A linked PDF is not served." if os.path.islink(os.path.join(folder, "main.pdf")) else "") if "main.pdf" in fs else "main.pdf is a link. A linked PDF is not served." if os.path.islink(os.path.join(folder, "main.pdf")) else f"No main.pdf in {DIR}/{E(name)} yet.")
     li = "".join(f"<li>{E(r)} <span class=\"muted\">{E(eu_when(t))}</span></li>" for r, t in sorted(fs.items()))
+    lf = log_facts(folder)
+    log = "" if lf is None else '<p class="muted">main.log could not be read.</p>' if not lf else (
+        f'<p>main.log: pages {E(lf["pages"] or "not written")}, errors {len(lf["errors"])}, undefined citations {lf["cites"]}.</p>'
+        + (f'<pre>{E(chr(10).join(lf["errors"]))}</pre>' if lf["errors"] else "")
+        + f'<details><summary>The end of main.log</summary><pre>{E(chr(10).join(lf["tail"]))}</pre></details>')
     body, toc = sv.render_md(rel)[:2] if rel else (f'<p class="muted">No status page yet: pages/{DIR}/{E(name)}.md.</p>', ())
     title = sv.title_of(os.path.join(sv.PAGES, rel)) if rel else name
     md = "<script>window.NB_MD = " + json.dumps(rel).replace("<", "\\u003c") + ";</script>" if rel else ""   # the status page's own path, for the owl and the advisors (app.js owlPage)
-    return sv.shell(title, f"/paper/{name}", f'<article class="prose"><p>{head}</p><details><summary>{len(fs)} files in {DIR}/{E(name)}{f" (only the first {LIMIT} entries were looked at)" if cut else ""}</summary><ul>{li}</ul></details>{body}</article>', toc, md)
+    return sv.shell(title, f"/paper/{name}", f'<article class="prose"><p>{head}</p><details><summary>{len(fs)} files in {DIR}/{E(name)}{f" (only the first {LIMIT} entries were looked at)" if cut else ""}</summary><ul>{li}</ul></details>{log}{body}</article>', toc, md)
 
 
 def pdf(name):

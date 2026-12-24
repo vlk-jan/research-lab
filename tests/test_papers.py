@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -296,6 +297,57 @@ class PaperPage(unittest.TestCase):
             os.remove(ln)
         self.assertIsNone(papers_web.read(os.path.join(self.base, "back", "main.pdf")))   # a folder that leads out
         self.assertIsNone(papers_web.read(os.path.join(self.base, "c")))   # not a regular file
+
+    def test_log_facts(self):
+        self.put("main.log", "This is pdfTeX\n! Undefined control sequence.\nl.12 \\foo\nOutput written on main.pdf (12 pages, 3456 bytes).\n")
+        f = papers_web.log_facts(self.a)
+        self.assertEqual((f["pages"], f["errors"]), ("12", ["! Undefined control sequence."]))
+        self.put("main.log", "(./main.tex\n./main.tex:12: Undefined control sequence.\nl.12 \\foo\n")   # pdflatex -file-line-error
+        self.assertEqual(papers_web.log_facts(self.a)["errors"], ["./main.tex:12: Undefined control sequence."])
+        self.put("main.log", "Output written on main.pdf (1 page, 999 bytes).\n")
+        self.assertEqual(papers_web.log_facts(self.a)["pages"], "1")
+        self.put("main.log", "! early\n" + "x" * 300 + "\n!pdfTeX error: pdflatex (file ./fig.pdf)\n")   # only the end is read
+        with mock.patch.object(papers_web, "TAIL", 50):
+            self.assertEqual(papers_web.log_facts(self.a)["errors"], ["!pdfTeX error: pdflatex (file ./fig.pdf)"])
+
+    def test_log_facts_is_quick(self):
+        # a log made of one repeated start must not make a pattern backtrack quadratically
+        for text in ("Output written on " * 10000, "x:1: " * 40000, "LaTeX Warning: Citation " * 8000):
+            self.put("main.log", text)
+            t = time.time()
+            papers_web.log_facts(self.a)
+            self.assertLess(time.time() - t, 1, text[:20])
+
+    def test_log_citations(self):
+        self.put("main.log", "LaTeX Warning: Citation `a' on page 1 undefined on input line 3.\nLaTeX Warning: Citation `b' on page 1 undefined on input line 4.\n")
+        self.assertEqual(papers_web.log_facts(self.a)["cites"], 2)
+        self.put("main.log", "LaTeX Warning: Citation `a-very-long-key-that-makes-the-line-wrap-in-the-log' on page 1 \nundefined on input line 3.\n")   # TeX breaks a line at 79 characters
+        self.assertEqual(papers_web.log_facts(self.a)["cites"], 1)
+
+    def test_log_on_page(self):
+        self.put("main.log", "<script>alert(1)</script>\n! Bad <b>thing</b>.\nOutput written on main.pdf (3 pages, 1 bytes).\n")
+        body = self.get("/paper/a")[1]
+        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", body)
+        self.assertIn("! Bad &lt;b&gt;thing&lt;/b&gt;.", body)
+        self.assertNotIn("<script>alert", body); self.assertNotIn("<b>thing", body)
+        self.assertIn("pages 3,", body)
+
+    def test_log_link_not_read(self):
+        with open(os.path.join(self.out, "main.log"), "w") as f:
+            f.write("SECRET-LOG ! secret\n")
+        os.remove(os.path.join(self.a, "main.log"))
+        os.symlink(os.path.join(self.out, "main.log"), os.path.join(self.a, "main.log"))
+        self.assertEqual(papers_web.log_facts(self.a), {})
+        body = self.get("/paper/a")[1]
+        self.assertNotIn("SECRET-LOG", body)
+        self.assertIn("main.log could not be read", body)
+        os.symlink(self.out, os.path.join(self.base, "back"))   # a folder that leads out of the papers folder, put in since the listing
+        self.assertEqual(papers_web.log_facts(os.path.join(self.base, "back")), {})
+
+    def test_no_log(self):
+        os.remove(os.path.join(self.a, "main.log"))
+        self.assertIsNone(papers_web.log_facts(self.a))
+        self.assertNotIn("main.log", self.get("/paper/a")[1])
 
 
 if __name__ == "__main__":

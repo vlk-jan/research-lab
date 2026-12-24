@@ -848,8 +848,8 @@ def inside(path, base):
     return path == base or path.startswith(base + os.sep)
 
 
-def read_inside(full, base):
-    """The bytes of full, or None unless the file opened is a regular file and the one inside base: a link put in after
+def read_inside(full, base, tail=0):
+    """The bytes of full (only its last tail bytes when tail is given), or None unless the file opened is a regular file and the one inside base: a link put in after
     a check of the name is not followed (the last part by O_NOFOLLOW, a folder above by comparing what was opened with
     the name), a file that also has a name elsewhere (a hard link) is not shown, and a pipe is not waited on."""
     try:
@@ -860,7 +860,8 @@ def read_inside(full, base):
         st = os.fstat(fd)
         if stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and inside(full, base) and os.path.samestat(st, os.stat(full)):
             with open(fd, "rb", closefd=False) as f:
-                return f.read()
+                f.seek(max(0, st.st_size - tail) if tail else 0)
+                return f.read(tail or -1)   # a file still being written is not read past tail
     except OSError:
         pass
     finally:
