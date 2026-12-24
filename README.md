@@ -88,7 +88,7 @@ A page may end with a list under a heading that starts with “Words used” (on
 
 Home has three sections. “Where things stand” and “Needs your attention” are read from `lab/pages/index.md`; “What changed recently” shows the newest eight rows of the table in `lab/pages/experiments/index.md`. Under “Needs your attention” one quiet line names what the Archmage suggested about questions and is not yet confirmed.
 
-`/cast` shows all characters by tier (the main agent, the advisors, the workers, the reviewers, the voices) and who calls whom. `/cast/<id>` shows one character: what it does now, cost (runs, time, tokens, dollars where known), history with “useful / not useful” verdicts, lessons, instruction, settings, and, for a reviewer or a Hand, a “Summon” box. An advisor's page also lists your threads with the advisor, the things the advisor wants to discuss, and the consultations others asked for.
+`/cast` shows all characters by tier (the main agent, the advisors, the workers, the reviewers, the voices) and who calls whom; each card names the model and thinking effort of the character's next run, and says when that is a fallback or the command line's own default. `/cast/<id>` shows one character: what it does now, cost (runs, time, tokens, dollars where known), history with “useful / not useful” verdicts, lessons, instruction, settings, and, for a reviewer or a Hand, a “Summon” box. An advisor's page also lists your threads with the advisor, the things the advisor wants to discuss, and the consultations others asked for.
 
 `/machines` shows every machine on one page and jobs that finished on a cluster today. A job is flagged when it used less than about a third of what it asked for.
 

@@ -3119,18 +3119,55 @@ def pill_raw(cls, text):
 
 
 def model_words(c, recs):
-    s, last = c.get("settings") or {}, next((r["model"] for r in reversed(recs) if r.get("model")), None)
+    s = c.get("settings") or {}   # the log and cast.json are written by agents: as in model_now, a model in the log that is not text counts as none
+    last = next((r["model"] for r in reversed(recs) if isinstance(r, dict) and isinstance(r.get("model"), str) and r["model"]), None)
     if c.get("family") in castlib.CODEX_FAMILIES:
-        return f"{'MetaCentrum' if c['family'] == 'metacentrum' else 'ChatGPT'}, through the Codex command line: {E(s.get('model') or 'the default model of Codex')}, thinking effort {E(str(s.get('effort') or 'default'))}."
+        return f"{'MetaCentrum' if c['family'] == 'metacentrum' else 'ChatGPT'}, through the Codex command line: {E(str(s.get('model') or 'the default model of Codex'))}, thinking effort {E(str(s.get('effort') or 'default'))}."
     if c.get("kind") == "main":
-        return f"Claude, through Claude Code: {E(s.get('model') or 'the default model')}" + (f" (the last run used {E(last)})" if last and not s.get("model") else "") + "."
+        return f"Claude, through Claude Code: {E(str(s.get('model') or 'the default model'))}" + (f" (the last run used {E(last)})" if last and not s.get("model") else "") + "."
     if claude_cli(c):
-        return (f"Claude, through the claude command line: {E(s.get('model') or claude_default(c)[1])}" + (f" (the last run used {E(last)})" if last and not s.get("model") else "")
+        return (f"Claude, through the claude command line: {E(str(s.get('model') or claude_default(c)[1]))}" + (f" (the last run used {E(last)})" if last and not s.get("model") else "")
                 + f", thinking effort {E(str(s.get('effort') or 'default'))}.")
     m = agent_model(c)
     if castlib.tier(c) == "advisor":
         return "Claude, through Claude Code: " + ("the default model" + (f" (the last run used {E(last)})" if last else "") if m == "inherit" else E(m)) + "."
     return "Claude: " + ("the same model as the session that starts it." if m == "inherit" else f"{E(m)}.")
+
+
+def model_now(c, recs=None, chat=False):
+    """What the next run of a character is given, as the code that starts it passes it (arch_run, adv_run, rule_cmd,
+    herald_once, ask_owl, tools/write.py): engine ("claude" or "codex"), family, model (None when none is passed),
+    default (what None means), effort, fallback (True on its fallback, None when Codex has not answered within the
+    minute), and the model and time of the last run in recs. chat: the Writer's chat, which is always Claude.
+    Starts no command line and never raises: on a broken entry the model is None and the default "unknown"."""
+    last = next((r for r in reversed(recs or []) if isinstance(r, dict) and isinstance(r.get("model"), str) and r["model"]), {})   # the log is written by agents: a model that is not text counts as none
+    out = dict(engine="claude", family="claude", model=None, default="unknown", effort=None, fallback=False, last=last.get("model"), last_t=last.get("ended") or last.get("started"))
+    try:
+        cid, s, own = c.get("id"), c.get("settings") or {}, "chatgpt" if c.get("family") in (None, "") else c["family"]   # as family_now: only a missing or empty family means chatgpt
+        if not cid:   # not a character
+            return out
+        if c.get("kind") == "main":
+            m = str(s.get("model") or "")
+            return dict(out, model=m if re.fullmatch(r"[A-Za-z0-9._\[\]-]+", m) else None, default="Claude Code's default")
+        if cid not in (WRITER, "herald", "owl"):   # the others run through Claude Code with the model line of their agent file
+            m = agent_model(c)
+            return dict(out, model=None if m == "inherit" else m, default="Claude Code's default")
+        if c.get("fallback") in castlib.FAMILIES and c["fallback"] != own and time.time() - castlib._CODEX["t"] > 60 and not project.config()["private"]:
+            family, fb = own, None   # family_now would ask Codex whether it is signed in, which takes seconds
+        else:
+            family, s = castlib.family_now(c); fb = family != own
+        out.update(family=family, fallback=fb)
+        eff = s.get("effort") if s.get("effort") in castlib.EFFORTS else None
+        if chat and cid == WRITER and family != "claude":
+            return dict(out, family="claude", model="opus")
+        if family in castlib.CODEX_FAMILIES:
+            m = str(s.get("model") or "")
+            return dict(out, engine="codex", model=m if re.fullmatch(r"[A-Za-z0-9._-]+", m) else None, default="Codex's default", effort=eff)
+        if family == "claude":
+            return dict(out, model=str(s.get("model") or "") or (project.CLAUDE_MODEL if cid == "herald" else "opus"), effort=eff)
+    except Exception:  # noqa: BLE001   a card of a broken entry still shows
+        pass
+    return out
 
 
 def claude_cli(c):
@@ -3298,9 +3335,13 @@ def cast_index():
     reg, now = castlib.registry(), cast_now()
 
     def card(c):
-        n = len(runs_today(castlib.log_read(c["id"])))
+        recs = castlib.log_read(c["id"])
+        n, m = len(runs_today(recs)), model_now(c, recs)
+        said = (f"{'MetaCentrum' if m['family'] == 'metacentrum' else 'ChatGPT'} through Codex: " if m["engine"] == "codex" else "") + E(m["model"] or m["default"]) + (f", effort {E(m['effort'])}" if m["effort"] else "")
+        said += (f" ({E(m['last'])} at the last run)" if m["last"] and not m["model"] and m["last"] not in castlib.CODEX_FAMILIES else "") + (", on its fallback" if m["fallback"] else ", or its fallback if its own family cannot be used" if m["fallback"] is None else "")
         return (f'<a class="cast-card" href="/cast/{c["id"]}" style="--c:{color_of(c)}">{face(c, 72)}<span><b>{E(c["name"])}</b><span class="small">{E(c.get("job", ""))}</span>'
                 f'<span class="small cc-now" data-busy="{1 if now[c["id"]] else 0}"><b>Now:</b> <span data-now="{c["id"]}">{now_html(now[c["id"]])}</span></span>'
+                f'<span class="small muted">{said}</span>'
                 f'<span class="small muted">{"" if now[c["id"]] else "idle · "}{n} run{"s" if n != 1 else ""} today</span></span></a>')
     by_tier = {k: [c for c in reg.values() if castlib.tier(c) == k] for k, _ in castlib.TIERS}
     bar = list(castlib.advisors().values())   # the order of the bar: the Librarian, then the Arithmancer
