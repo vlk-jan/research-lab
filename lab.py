@@ -177,7 +177,7 @@ def roots(a):
 def cmd_init(a):
     root, labrel, lab = roots(a)
     name = a.name or project_name(lab, os.path.basename(root))
-    git = subprocess.run(["git", "-C", root, "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+    git = subprocess.run(["git", "-C", root, "rev-parse", "--show-toplevel"], capture_output=True, text=True, env={k: v for k, v in os.environ.items() if k != "METACENTRUM_API_KEY"})
     if git.returncode != 0:
         print(f"Note: {root} is not a git repository. The Lab works, but the agents are started in the folder above the Lab folder; `git init` is recommended.")
     elif os.path.realpath(git.stdout.strip()) != os.path.realpath(root):
@@ -319,8 +319,9 @@ def cmd_open(a):
             sys.exit(gone)
     else:   # the start time alone would let any process of the owner's be signalled: it must also be `python lab.py serve <this Lab folder>`
         try:   # ps joins the arguments with spaces, so the whole line is read in that one shape; an odd one (a space in python's path) is refused
-            words = subprocess.run(["ps", "-o", "args=", "-p", str(pid)], capture_output=True, text=True, timeout=5).stdout.strip().split(" ")
-            cwd = [ln[1:] for ln in subprocess.run(["lsof", "-a", "-p", str(pid), "-d", "cwd", "-Fn"], capture_output=True, text=True, timeout=5).stdout.splitlines() if ln.startswith("n")] if shutil.which("lsof") else []
+            env = {k: v for k, v in os.environ.items() if k != "METACENTRUM_API_KEY"}   # the key is for Codex only
+            words = subprocess.run(["ps", "-o", "args=", "-p", str(pid)], capture_output=True, text=True, timeout=5, env=env).stdout.strip().split(" ")
+            cwd = [ln[1:] for ln in subprocess.run(["lsof", "-a", "-p", str(pid), "-d", "cwd", "-Fn"], capture_output=True, text=True, timeout=5, env=env).stdout.splitlines() if ln.startswith("n")] if shutil.which("lsof") else []
         except (OSError, subprocess.SubprocessError):
             sys.exit(gone)
         folder = re.sub(r"(^| )(--dev|--port[ =]\d+)(?= |$)", "", " ".join(words[3:])).strip()

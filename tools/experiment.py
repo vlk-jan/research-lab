@@ -1392,7 +1392,7 @@ HASH_CAP = 50_000_000  # an untracked file larger than this is hashed by its siz
 
 def _git(*args, timeout=30):
     try:
-        r = subprocess.run(["git", "-C", ROOT, *args], capture_output=True, timeout=timeout, env=dict(os.environ, LC_ALL="C", GIT_OPTIONAL_LOCKS="0", GIT_PAGER="cat"))
+        r = subprocess.run(["git", "-C", ROOT, *args], capture_output=True, timeout=timeout, env=dict(cast.codex_env(None), LC_ALL="C", GIT_OPTIONAL_LOCKS="0", GIT_PAGER="cat"))   # the project's git config may run a program: no MetaCentrum key
         return r.stdout if r.returncode == 0 else None
     except (OSError, subprocess.TimeoutExpired):
         return None
@@ -1437,7 +1437,7 @@ def versions(modules):
             "        except Exception: pass\n"
             "print(json.dumps(dict(python=sys.version.split()[0], packages=out)))")
     try:
-        r = subprocess.run([py, "-I", "-c", code, json.dumps(modules)], capture_output=True, text=True, timeout=15, cwd=ROOT)
+        r = subprocess.run([py, "-I", "-c", code, json.dumps(modules)], capture_output=True, text=True, timeout=15, cwd=ROOT, env=cast.codex_env(None))   # the project's own Python: no MetaCentrum key
         d = json.loads(r.stdout)
         missing = [m for m in modules if not any(k == m or k.startswith(m + " (") for k in d["packages"])]
         return d["python"], d["packages"], py, ("not found there: " + ", ".join(missing)) if missing else None

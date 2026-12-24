@@ -147,7 +147,7 @@ if __name__ == "__main__":
                           words=f"\n- At most {a.words} words." if a.words else "", lessons=("\n" + cast.lessons_text("writer") + "\n") if cast.lessons_text("writer") else "")
     run, t0, r, text = cast.new_run(), time.time(), None, ""
     if not a.quiet:
-        subprocess.run([sys.executable, WORK, "start", "Writing", "--who", "writer", "--no-log", "--note", a.task[:90]], capture_output=True)
+        subprocess.run([sys.executable, WORK, "start", "Writing", "--who", "writer", "--no-log", "--note", a.task[:90]], capture_output=True, env=cast.codex_env(None))
     fd, tmp = tempfile.mkstemp(suffix=".md"); os.close(fd)
     ok, model, tin, tout = False, None, None, None
     label = "metacentrum" if own and family == "metacentrum" else "chatgpt"   # how a run through Codex is named when no model is: by the family it went to
@@ -197,4 +197,4 @@ if __name__ == "__main__":
         except Exception as e:  # noqa: BLE001
             print(f"(log not written: {e!r})", file=sys.stderr)
         if not a.quiet:
-            subprocess.run([sys.executable, WORK, "done" if ok else "fail", "Writing", "--who", "writer", "--no-log", "--note", (a.out or "returned to the caller") if ok else "no text"], capture_output=True)
+            subprocess.run([sys.executable, WORK, "done" if ok else "fail", "Writing", "--who", "writer", "--no-log", "--note", (a.out or "returned to the caller") if ok else "no text"], capture_output=True, env=cast.codex_env(None))

@@ -42,6 +42,7 @@ FIELDS = ("run", "who", "name", "asked", "started", "ended", "seconds", "status"
 EFFORTS = ("low", "medium", "high")
 ADVISORS = {"librarian": "citations", "arithmancer": "proof", "duelist": "skeptic"}   # the name an advisor is asked by: its id in cast.json
 SENT_BY = ("you", "archmage", "rule") + tuple(ADVISORS.values())   # an advisor sends Searchers
+KEY = None   # the MetaCentrum key the server took out of its environment at start (server.serve); a tool run by itself reads its own
 TIERS = (("main", "The main agent"), ("advisor", "The advisors"), ("worker", "The workers"), ("reviewer", "The reviewers"), ("voice", "The voices"))
 
 
@@ -242,7 +243,8 @@ def codex_problem(fresh=False):
 
 def codex_env(family):
     """The environment of a Codex call for a character of this family: the MetaCentrum key for that family only."""
-    return {k: v for k, v in os.environ.items() if k != "METACENTRUM_API_KEY" or family == "metacentrum"}
+    env, key = {k: v for k, v in os.environ.items() if k != "METACENTRUM_API_KEY"}, KEY or os.environ.get("METACENTRUM_API_KEY")
+    return dict(env, METACENTRUM_API_KEY=key) if family == "metacentrum" and key else env
 
 
 def codex_model(cid, s=None):
@@ -320,7 +322,7 @@ def family_problem(family):
         return "This project is private: only Claude is used."
     if family not in FAMILIES:
         return f"The family {family!r} is not one the Lab knows (\"claude\", \"chatgpt\" or \"metacentrum\"), so nothing was sent."
-    if family == "metacentrum" and not codex_problem() and not os.environ.get("METACENTRUM_API_KEY"):
+    if family == "metacentrum" and not codex_problem() and "METACENTRUM_API_KEY" not in codex_env("metacentrum"):
         return "METACENTRUM_API_KEY is not set in the environment the Lab was started from."
     return claude_problem() if family == "claude" else codex_problem()
 

@@ -3675,7 +3675,7 @@ def pid_alive(pid, token=None, since=None):
         if since is None:
             return True
     try:   # ponytail: a process id reused within the minute still passes
-        ps = subprocess.run(["ps", "-o", "state=,lstart=", "-p", str(int(pid))], capture_output=True, text=True, timeout=5, env=dict(os.environ, LC_ALL="C", TZ="UTC"))
+        ps = subprocess.run(["ps", "-o", "state=,lstart=", "-p", str(int(pid))], capture_output=True, text=True, timeout=5, env=dict({k: v for k, v in os.environ.items() if k != "METACENTRUM_API_KEY"}, LC_ALL="C", TZ="UTC"))   # also from `lab open`, whose shell may hold the key
         state, start = ps.stdout.strip().split(None, 1)   # nothing printed: ended since
         return not state.startswith("Z") and abs(calendar.timegm(time.strptime(start, "%a %b %d %H:%M:%S %Y")) - since) <= 60
     except (OSError, ValueError, subprocess.SubprocessError):
@@ -3967,8 +3967,8 @@ def rule_follow(item, adopt=False):
                     env.update(LAB_SENT_BY=item.get("sent_by") or "archmage", LAB_TURN=str(item.get("turn") or ""), LAB_BECAUSE="sent as a job", LAB_JOB=rid)
                 else:
                     env.update(LAB_SENT_BY="rule", LAB_BECAUSE=str(item.get("because") or ""), LAB_RULE_RUN=rid, **(dict(LAB_ADVISOR=c["id"]) if c.get("id") in ADV_PROFILE else {}))
-                if engines.off_claude(item, c) and os.environ.get("METACENTRUM_API_KEY"):   # child_env strips it; Codex on MetaCentrum needs it
-                    env["METACENTRUM_API_KEY"] = os.environ["METACENTRUM_API_KEY"]
+                if engines.off_claude(item, c) and castlib.family_now(c)[0] == "metacentrum":   # child_env strips it; Codex on MetaCentrum needs it
+                    env.update((k, v) for k, v in castlib.codex_env("metacentrum").items() if k == "METACENTRUM_API_KEY")
                 with open(out, "w") as fo, open(out + ".err", "w") as fe:
                     proc = subprocess.Popen(rule_cmd(item, c), cwd=ROOT, env=env, stdin=subprocess.DEVNULL, stdout=fo, stderr=fe, start_new_session=True)
                 pid = proc.pid
@@ -7796,7 +7796,7 @@ def text_writer(cid):
         if type(p["k"]) is not int or p["k"] < 0 or os.path.islink(out):   # k comes from the check file: a path in it, or a link, would lead the draft elsewhere
             checklib.change(cid, lambda dd, k=p["k"]: next(x for x in dd["passages"] if x["k"] == k).update(error="refused: the file of its rewrite would lie outside the check's folder"))
             continue
-        r = subprocess.run([sys.executable, WRITE_TOOL, task, "--from", c["target"], *src, "--out", out, "--no-mark"], capture_output=True, text=True, timeout=1000, cwd=ROOT, env=dict(child_env(), **{k: v for k, v in os.environ.items() if k == "METACENTRUM_API_KEY" and castlib.family_now(castlib.registry().get("writer") or {})[0] == "metacentrum"}))   # a Writer on MetaCentrum needs it; write.py keeps it from Claude
+        r = subprocess.run([sys.executable, WRITE_TOOL, task, "--from", c["target"], *src, "--out", out, "--no-mark"], capture_output=True, text=True, timeout=1000, cwd=ROOT, env=dict(child_env(), **{k: v for k, v in castlib.codex_env("metacentrum").items() if k == "METACENTRUM_API_KEY" and castlib.family_now(castlib.registry().get("writer") or {})[0] == "metacentrum"}))   # a Writer on MetaCentrum needs it; write.py keeps it from Claude
         text = writelib.strip_mark(read_text(out)) if r.returncode == 0 else ""   # the note on unaudited sources is never text for the page
         checklib.change(cid, lambda dd, k=p["k"], text=text, err=(r.stderr or r.stdout).strip()[-300:], src=src: next(x for x in dd["passages"] if x["k"] == k).update(
             rewrite=text or None, error=None if text else ("the Writer returned nothing: " + err), sources=src))
@@ -9513,6 +9513,7 @@ def check():
 
 
 def serve(port=None):
+    castlib.KEY = os.environ.pop("METACENTRUM_API_KEY", None)   # no child gets it unless cast.codex_env hands it to Codex on MetaCentrum
     if project.config()["private_images"]: sys.exit("".join(f"lab.json: {p}\n" for p in project.config()["problems"]) + project.IMAGES + " The Lab does not start.")   # the problems first: they say why
     port = port or project.config()["port"]
     os.makedirs(STATE, exist_ok=True)

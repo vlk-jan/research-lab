@@ -36,6 +36,7 @@ def make(folder, out, quality=80):
     if not tools:
         return ["ImageMagick is not installed (no `magick` command), so no portrait was made."], 1
     convert, identify = tools
+    env = {k: v for k, v in os.environ.items() if k != "METACENTRUM_API_KEY"}   # the key is for Codex only
     lines, bad = [], 0
     os.makedirs(out, exist_ok=True)
     for f in sorted(os.listdir(folder)):
@@ -45,7 +46,7 @@ def make(folder, out, quality=80):
             continue
         if not re.fullmatch(r"[A-Za-z0-9_]+", name):
             lines.append(f"skipped {f}: a name has only letters, digits and _"); bad += 1; continue
-        r = subprocess.run(identify + ["-format", "%w %h", src + "[0]"], capture_output=True, text=True)
+        r = subprocess.run(identify + ["-format", "%w %h", src + "[0]"], capture_output=True, text=True, env=env)
         try:
             w, h = (int(x) for x in r.stdout.split())
         except ValueError:
@@ -60,7 +61,7 @@ def make(folder, out, quality=80):
             if z > w:
                 continue
             dst = os.path.join(out, f"{name}-{z}.webp")
-            r = subprocess.run(convert + [src + "[0]", "-resize", f"{z}x{z}", "-strip", "-quality", str(quality), "-define", "webp:method=6", dst], capture_output=True, text=True)
+            r = subprocess.run(convert + [src + "[0]", "-resize", f"{z}x{z}", "-strip", "-quality", str(quality), "-define", "webp:method=6", dst], capture_output=True, text=True, env=env)
             if r.returncode != 0:
                 lines.append(f"failed {f} at {z}: {(r.stderr.strip().splitlines() or ['no message'])[-1]}"); bad += 1; continue
             made.append(f"{z} ({os.path.getsize(dst) / 1024:.1f} kB)")

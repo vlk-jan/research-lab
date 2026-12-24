@@ -40,7 +40,7 @@ def run_json(prompt, schema, effort, second, timeout=900):
         try:
             json.dump(schema, open(sch, "w"))
             # as for claude_json, and nothing that names the project's folders; the MetaCentrum key for that family only
-            env = {k: v for k, v in os.environ.items() if k not in ("CLAUDECODE", "LAB_DIR", "PWD", "OLDPWD") and (k != "METACENTRUM_API_KEY" or second["family"] == "metacentrum")}
+            env = {k: v for k, v in cast.codex_env(second["family"]).items() if k not in ("CLAUDECODE", "LAB_DIR", "PWD", "OLDPWD")}
             # the prompt goes in on standard input ("-"): an argument shows in ps and may hold 128 KB only
             r = subprocess.run(["codex", "exec", "-s", "read-only", "--ephemeral", "--skip-git-repo-check", "--color", "never", "--json", "-C", d, *(["-m", second["model"]] if second["model"] else []), "-c", f'model_reasoning_effort="{effort}"',
                                 *(["-c", 'model_provider="metacentrum"'] if second["family"] == "metacentrum" else []),

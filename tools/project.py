@@ -84,7 +84,8 @@ def _lab():
 
 def _root(lab):
     try:
-        r = subprocess.run(["git", "-C", lab, "rev-parse", "--show-toplevel"], capture_output=True, text=True, timeout=10)
+        r = subprocess.run(["git", "-C", lab, "rev-parse", "--show-toplevel"], capture_output=True, text=True, timeout=10,
+                           env={k: v for k, v in os.environ.items() if k != "METACENTRUM_API_KEY"})   # the key is for Codex only
         if r.returncode == 0 and r.stdout.strip():
             return os.path.realpath(r.stdout.strip())
     except (OSError, subprocess.TimeoutExpired):

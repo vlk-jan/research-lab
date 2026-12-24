@@ -314,7 +314,7 @@ def open_list():
 
 def git_lines(*args):
     try:
-        r = subprocess.run(["git", "-C", ROOT, *args], capture_output=True, text=True, timeout=30, env=dict(os.environ, GIT_PAGER="cat", LC_ALL="C"))
+        r = subprocess.run(["git", "-C", ROOT, *args], capture_output=True, text=True, timeout=30, env=dict(cast.codex_env(None), GIT_PAGER="cat", LC_ALL="C"))
         return [ln for ln in r.stdout.splitlines() if ln.strip()] if r.returncode == 0 else []
     except (OSError, subprocess.TimeoutExpired):
         return []
@@ -412,7 +412,7 @@ def write_log(day, writer_cmd=None):
     os.makedirs(os.path.join(STATE, "drafts"), exist_ok=True)
     out = os.path.join(STATE, "drafts", f"log-{day}.md")
     cmd = writer_cmd or [sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "write.py"), task, "--from", os.path.relpath(mp, ROOT), f"{LABREL}/pages/guide/writing.md", "--out", out, "--quiet"]
-    r = subprocess.run(cmd, capture_output=True, text=True, timeout=1000, cwd=ROOT, env=dict(os.environ, LAB_DIR=LAB))
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=1000, cwd=ROOT, env=dict(cast.codex_env(cast.family_now(cast.registry().get("writer") or {})[0]), LAB_DIR=LAB))   # the key for a Writer on MetaCentrum only
     if r.returncode != 0 or not os.path.exists(out):
         raise RuntimeError("the Writer wrote nothing: " + ((r.stderr or r.stdout).strip().splitlines() or ["no message"])[-1][:200])
     text = open(out, encoding="utf-8").read().strip()
