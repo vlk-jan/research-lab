@@ -21,6 +21,7 @@ import fcntl
 import json
 import math
 import os
+import re
 import time
 
 import cast
@@ -32,6 +33,7 @@ ALIVE = os.path.join(STATE, "rules_alive")   # touched by the server every few s
 LIMIT_S = {"referee": 15 * 60, "speed": 25 * 60, "resources": 15 * 60, "audit": 25 * 60, "citations": 25 * 60, "proof": 25 * 60, "worker": 60 * 60, "steward": 20 * 60,
            "editor": 15 * 60, "skeptic": 25 * 60, "viewer": 20 * 60}
 KEEP = 120
+ID = re.compile(r"[A-Za-z0-9_-]{1,64}")   # an id the Lab gives (a run, a job, a session): it becomes a file name, so no path can hide in it
 
 
 def num(v):

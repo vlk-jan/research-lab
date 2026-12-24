@@ -119,6 +119,8 @@ if __name__ == "__main__":
     ap.add_argument("--by", default=None, choices=["chatgpt", "opus"], help="who writes for this call: Claude Opus through the claude command line, or the ChatGPT model through Codex; "
                     "the default follows the family of the Writer in cast.json")
     a = ap.parse_args()
+    if a.out and not os.path.realpath(a.out).startswith(os.path.realpath(ROOT) + os.sep):   # a link at --out is followed when the draft is written
+        sys.exit(f"--out must name a file inside the project, and {a.out} does not. Nothing was written.")
     me = cast.registry().get("writer") or {}
     family, me["settings"] = cast.family_now(me)   # on a fallback no model setting of his own family is used
     if me.get("family") not in (None, "", *cast.FAMILIES):

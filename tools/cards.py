@@ -296,6 +296,9 @@ def by_reading(script, flags, timeout=150):
     flags = [f for f in flags if f.get("recognize")]
     if not flags:
         return {}, "no open flag to ask about"
+    script = script_of(script)   # the ready record is written by whoever writes the file: only a file inside the project is read
+    if not script:
+        return {}, "the script is not a file of the project"
     try:
         text = open(os.path.join(ROOT, script), encoding="utf-8", errors="replace").read()
     except OSError:

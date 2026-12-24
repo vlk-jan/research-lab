@@ -595,6 +595,8 @@ def exp_index():
                 sline = experiment.state_line(experiment.status(name)) if state in ("running", "ran", "failed") else "being prepared" if state == "notstarted" else "scored"
             except Exception:  # noqa: BLE001
                 sline = STATE_WORDS.get(state, state)
+        if not experiment.NAME.fullmatch(name):
+            sline = experiment.BADNAME
         out[name] = dict(name=name, url="/" + page, page=page, title=title, state=state, older=older, sline=sline, date=name[:10] if re.match(r"\d{4}-\d\d-\d\d", name) else "",
                          changed=changed, problem_t=problem_t, scored=scored, scored_today=bool(scored and time.strftime("%Y-%m-%d", time.localtime(scored)) == today),
                          audit=None if older or not scored else ("ok" if audit and audit["ruling"] == "fine" else "bad" if audit else "none"),
@@ -833,6 +835,8 @@ SNIP = re.compile(r'^--8<--\s+"([^"]+)"\s*$', re.M)
 
 def inside(path, base):
     """True when path is base or lies under it, after links are followed."""
+    if "\0" in path:   # no file is named so, and realpath would raise
+        return False
     path, base = os.path.realpath(path), os.path.realpath(base)
     return path == base or path.startswith(base + os.sep)
 
@@ -853,6 +857,27 @@ def in_pages(rel):
     if not inside(full, PAGES):
         raise ValueError("a page may include only files of the pages folder: " + rel)
     return full
+
+
+def check_file(c):
+    """The file of a check (its target, which an agent can write into the check's state file), or None when it lies
+    outside where the check may change text: a page of the Lab for a check that applies its fixes; else a file of the
+    project that is neither the Lab's own (outside pages/) nor in a .git. Letter case is ignored there, as a Mac volume does."""
+    full = os.path.join(ROOT, str(c.get("target") or ""))
+    if c.get("apply"):
+        return full if inside(full, PAGES) else None
+    if not inside(full, ROOT):
+        return None
+    fold = lambda p: os.path.realpath(p).casefold() + os.sep  # noqa: E731
+    own = fold(full).startswith(fold(project.LAB)) and not fold(full).startswith(fold(PAGES))
+    if own and fold(project.LAB) == fold(ROOT):   # the Lab folder is the top of the project: only what the Lab keeps there is its own
+        own = fold(full)[len(fold(ROOT)):].split(os.sep)[0] in LAB_OWN
+    return None if own or ".git" in [p.casefold() for p in full.split(os.sep) + os.path.realpath(full).split(os.sep)] else full
+
+
+OUTSIDE = "Refused: the file of this check lies outside the project."
+LINKED = "Refused: the folder of this check is a link or lies outside the Lab's checks."
+LAB_OWN = ("state", "tools", "lab", "cast.json", "lab.json", "template.json", "lines.json", "findings.json", "claude.block.md")   # what the Lab keeps in its folder besides pages/, letter case folded
 
 
 MATH = re.compile(r"\\\((?:(?!\\\().)+?\\\)|\\\[(?:(?!\\\[).)+?\\\]", re.S)   # a formula never holds an opener of its own kind: an unclosed one costs no rescan of the rest
@@ -2050,6 +2075,8 @@ def arch_guard(sid, profile="archmage"):
     The guard lets the calls of subagents pass and refuses the main agent's own calls except reading, starting
     subagents and a few commands. It writes "armed" into the notes file when the session starts and one line for
     each call it refused."""
+    if not rules.ID.fullmatch(str(sid)):   # it names a file that is removed: a session id comes from a state file
+        raise ValueError("not a session id of the Lab")
     notes = os.path.join(STATE, f"guard_{sid}.jsonl")
     os.makedirs(STATE, exist_ok=True)
     if os.path.exists(notes):
@@ -3603,7 +3630,7 @@ def rule_cmd(item, c):
     # any other reviewer may do what its definition lets it do, except the steps of git that only the owner takes.
     # A job gets the same guard as a Hand the Archmage starts inside his turn: everything but those steps of git.
     # the steward keeps her own profile however she was queued (send.py hand --as steward carries none)
-    cmd += arch_guard("rule_" + item["id"], item.get("profile") or ("steward" if c.get("id") == "steward" else ADV_PROFILE[c["id"]] + "-check" if c.get("id") in ADV_PROFILE else "open"))[0]
+    cmd += arch_guard("rule_" + item["id"], ("steward" if c.get("id") == "steward" else ADV_PROFILE[c["id"]] + "-check" if c.get("id") in ADV_PROFILE else "open"))[0]
     return cmd
 
 
@@ -4000,6 +4027,9 @@ def rules_tick():
     start, adopt = [], []
 
     def pick(items):
+        for i in items:   # the id becomes a file name: one written by hand into rules.json is never started or adopted
+            if i.get("status") in ("waiting", "running") and not (isinstance(i.get("id"), str) and rules.ID.fullmatch(i["id"])):
+                i.update(status="failed", ended=now, note="refused: its id is not one the Lab gives, so it was not started")
         n = sum(1 for i in items if i.get("status") == "running") + sum(1 for r in ADV_RUNS.values() if r.get("busy"))
         for i in items:
             if i.get("status") == "running" and i["id"] not in RULE_LIVE:
@@ -4350,7 +4380,7 @@ def exp_tick():
     and offered again before any tool or click can use it."""
     import seal
     for name, rec in experiment.load().items():
-        if not isinstance(rec, dict):
+        if not isinstance(rec, dict) or not experiment.NAME.fullmatch(name):   # a key written by hand with a path in it is never settled or started
             continue
         try:   # one entry of the wrong shape stops none after it
             if rec.get("withdrawn"):   # the owner's click ends with a withdrawal. A withdrawal undone before this look launches only the very record he clicked for, which is what he approved
@@ -4374,7 +4404,7 @@ def exp_returns():
     longer one, or one whose length was not given, it waits for the owner."""
     reg = castlib.registry()
     for name, rec in experiment.load().items():
-        ln = rec.get("launch") if isinstance(rec, dict) else None
+        ln = rec.get("launch") if isinstance(rec, dict) and experiment.NAME.fullmatch(name) else None
         if not isinstance(ln, dict) or rec.get("scored") or (rec.get("ended") and time.time() - rec["ended"] > 3600):
             continue
         page, seen = f"experiments/{name}/index.md", {x.get("run") for x in rec.get("returns") or []}
@@ -4911,6 +4941,8 @@ def sr_missing(m):
 
 def exp_header(name):
     """The top of an experiment page: (the header under the title, the run record for the end of the page)."""
+    if not experiment.NAME.fullmatch(name):   # the tools and the timer leave such a folder alone
+        return f'<section class="exp-head xt" data-exp="{E(name)}"><p class="exp-note warn">{E(experiment.BADNAME)}</p></section>', ""
     st, reg = experiment.status(name), castlib.registry()
     ln, j, seen, rd, pending = st["launch"], st["judge"], st["seen"], st["ready"] or {}, st["pending"]
     live = bool(ln and not st["ended"] and not pending)
@@ -7471,7 +7503,9 @@ def proposed_text(c, text):
 def text_change(c, old, new, kind, ref):
     """Apply one replacement of a text that occurs exactly once (a page of the Lab), or add it to the change prepared
     for the owner (a file that leaves the Lab). Returns (status, reason)."""
-    full = os.path.join(ROOT, c["target"])
+    full = check_file(c)
+    if not full:
+        return "refused", "the file of this check lies outside the project, so nothing was changed"
     text = read_text(full)
     if not c.get("apply"):
         cur, _ = proposed_text(c, text)
@@ -7545,8 +7579,8 @@ def writer_sources(passage):
         return None, []
     want = " ".join(passage.split())
     for out, v in sorted(d.items(), key=lambda kv: -(kv[1].get("t") or 0)):
-        if want and want in " ".join(read_text(out).split()):
-            return v.get("task"), [s for s in v.get("sources") or [] if os.path.exists(os.path.join(ROOT, s))]
+        if want and (inside(out, os.path.join(STATE, "drafts")) or inside(out, checklib.DIR) or check_file(dict(target=out))) and want in " ".join(read_text(out).split()):   # a draft of write.py --out: in state/drafts/, a check's folder or the project, not another file of the Lab
+            return v.get("task"), [s for s in v.get("sources") or [] if isinstance(s, str) and not s.startswith("-") and os.path.exists(os.path.join(ROOT, s)) and inside(os.path.join(ROOT, s), ROOT)]   # a name with a dash would be read by write.py as an option
     return None, []
 
 
@@ -7617,7 +7651,11 @@ def text_writer(cid):
     from when they are known. A passage whose text is no longer found on the page is not sent: it is recorded as not
     found, and the second look and the owner are told so."""
     c = checklib.load(cid)
+    if not check_file(c) or str(c["target"]).startswith("-"):   # write.py would read a target with a dash as an option
+        return checklib.change(cid, lambda dd: dd.update(state="failed", note=OUTSIDE))
     d = os.path.join(checklib.DIR, cid)
+    if os.path.islink(d) or not inside(d, checklib.DIR):   # the rewrites are written into it
+        return checklib.change(cid, lambda dd: dd.update(state="failed", note=LINKED))
     os.makedirs(d, exist_ok=True)
     now = read_text(os.path.join(ROOT, c["target"]))
     now = now if c.get("apply") else proposed_text(c, now)[0]
@@ -7638,6 +7676,9 @@ def text_writer(cid):
             continue
         checklib.change(cid, lambda dd, k=p["k"], found=found: next(x for x in dd["passages"] if x["k"] == k).update(found=found))
         out = os.path.join(d, f"rewrite-{p['k']}.md")
+        if type(p["k"]) is not int or p["k"] < 0 or os.path.islink(out):   # k comes from the check file: a path in it, or a link, would lead the draft elsewhere
+            checklib.change(cid, lambda dd, k=p["k"]: next(x for x in dd["passages"] if x["k"] == k).update(error="refused: the file of its rewrite would lie outside the check's folder"))
+            continue
         r = subprocess.run([sys.executable, WRITE_TOOL, task, "--from", c["target"], *src, "--out", out, "--no-mark"], capture_output=True, text=True, timeout=1000, cwd=ROOT, env=dict(child_env(), **{k: v for k, v in os.environ.items() if k == "METACENTRUM_API_KEY" and castlib.family_now(castlib.registry().get("writer") or {})[0] == "metacentrum"}))   # a Writer on MetaCentrum needs it; write.py keeps it from Claude
         text = writelib.strip_mark(read_text(out)) if r.returncode == 0 else ""   # the note on unaudited sources is never text for the page
         checklib.change(cid, lambda dd, k=p["k"], text=text, err=(r.stderr or r.stdout).strip()[-300:], src=src: next(x for x in dd["passages"] if x["k"] == k).update(
@@ -7671,6 +7712,8 @@ def text_round2(c):
     fails goes to the owner. Nothing is sent back again: the program has no step for a third round."""
     check_close_round(c)
     c = checklib.load(c["id"])
+    if not check_file(c):
+        return checklib.change(c["id"], lambda d: d.update(state="failed", note=OUTSIDE))
     two = [f for f in c["findings"] if f["round"] == 2]
     for p in c["passages"]:
         if not p.get("rewrite"):
@@ -7689,7 +7732,10 @@ def text_round2(c):
             if f["old"] in where:
                 where = where.replace(f["old"], f["new"], 1)
         cur = checklib.load(c["id"])
-        now = read_text(os.path.join(ROOT, cur["target"]))
+        full = check_file(cur)   # asked again: the check file is read again here, and its target may have changed since the top
+        if not full:
+            return checklib.change(c["id"], lambda d: d.update(state="failed", note=OUTSIDE))
+        now = read_text(full)
         now = now if cur.get("apply") else proposed_text(cur, now)[0]
         old = next((s for s in (p.get("found"), p["where"]) if s and checklib.occurrences(now, s) == 1), where)
         final = writelib.strip_mark(final)
@@ -7773,6 +7819,8 @@ def second_derivation(cid):
     """For a report file: each equation she recorded is derived again by the second model, from the text up to and
     including the equation and the notation page, without her derivation; then the three are compared."""
     c = checklib.load(cid)
+    if not check_file(c):
+        return checklib.change(cid, lambda d: d.update(state="failed", note=OUTSIDE))
     text, notation = read_text(os.path.join(ROOT, c["target"])), read_text(NOTATION)
     second = castlib.second_model()   # read once: the whole batch is made and credited by this one
     words = castlib.second_words(second)   # the words and the calls from one reading: a fallback may come or go between two
@@ -7910,7 +7958,12 @@ def take_pictures(cid, rnd):
     if project.config()["private_images"]: return [], [project.IMAGES]   # asked here too: a check file need not come from look_start; no picture, so the check fails and says why
     c = checklib.load(cid)
     d = os.path.join(checklib.DIR, cid)
+    if os.path.islink(d) or not inside(d, checklib.DIR):   # the pictures are written into it
+        return [], [LINKED]
     os.makedirs(d, exist_ok=True)
+    for f in os.listdir(d):   # a link under a name a picture is written to would lead the picture elsewhere
+        if os.path.islink(os.path.join(d, f)):
+            os.remove(os.path.join(d, f))
     width, base, pics, notes = project.config()["screen_width"], f"http://127.0.0.1:{SERVER['port']}", [], []
     n = 0
 
@@ -7922,6 +7975,10 @@ def take_pictures(cid, rnd):
     for spec in c["specs"]:
         kind, ref, what = spec["kind"], spec["ref"], spec["what"]
         tmp = os.path.join(d, "tmp.png")
+        if kind in ("shot", "page") and not on_site(ref):   # base + ref stays on this Lab (its own address would rename a drawer's #name)
+            notes.append(f"{what}: not a page of the Lab"); continue
+        if kind in ("image", "pdf") and not inside(os.path.join(ROOT, ref), ROOT):
+            notes.append(f"{what}: not a file of the project"); continue
         if kind == "shot":
             err = shoot(base + ref, tmp, width, spec.get("h") or 1000)
             (notes.append(f"{what}: {err}") if err else add(tmp, what, ref))
@@ -8059,7 +8116,7 @@ def look_round1(c):
 def look_after_hand(c):
     """The Hand has ended: what it changed is taken as seen by the watch rule, and the Painter looks once more."""
     folder = os.path.join(ROOT, os.path.dirname(c["script"]))
-    for f in os.listdir(folder) if os.path.isdir(folder) else []:
+    for f in os.listdir(folder) if os.path.isdir(folder) and inside(folder, PAGES) else []:
         watch_seen(os.path.join(folder, f))
     with WATCH_LOCK:   # the figure files are watched as "fig:" keys
         try:
@@ -8175,7 +8232,7 @@ def moments_tick():
     seen = seen or {}
     sc, hands = seen.setdefault("scored", {}), set(seen.setdefault("hands", []))
     for name, rec in experiment.load().items():
-        t = rec.get("scored") if isinstance(rec, dict) else None
+        t = rec.get("scored") if isinstance(rec, dict) and experiment.NAME.fullmatch(name) else None   # the name becomes a path of a page
         if not t or (sc.get(name) or 0) >= t:
             continue
         sc[name] = t
@@ -8200,7 +8257,7 @@ def moments_tick():
         if first or w.get("status") != "done" or w.get("because") in (RULE_FIG_BACK,) or not w.get("page"):
             continue
         page = w["page"] if str(w["page"]).endswith(".md") else f"{w['page'].rstrip('/')}/index.md"
-        if os.path.exists(os.path.join(PAGES, page)):
+        if os.path.exists(os.path.join(PAGES, page)) and inside(os.path.join(PAGES, page), PAGES):
             look_start("page", RULE_FIG_HAND, page=page)
     seen["hands"] = sorted(hands)[-400:]
     castlib.write_atomic(CHECK_SEEN, json.dumps(seen, indent=1) + "\n")
@@ -9235,6 +9292,9 @@ def check():
             print(f"CAST {LABREL}/cast.json: {cid}: family {c['family']!r} is not \"claude\", \"chatgpt\" or \"metacentrum\""); bad += 1
         if c.get("fallback") is not None and (c["fallback"] not in castlib.FAMILIES or c["fallback"] == ("chatgpt" if c.get("family") in (None, "") else c["family"])):
             print(f"CAST {LABREL}/cast.json: {cid}: fallback {c['fallback']!r} is not another family, \"claude\", \"chatgpt\" or \"metacentrum\" (a fallback to ChatGPT or MetaCentrum is never taken in a private project or while private_words is set)"); bad += 1
+    for n in lines.experiments():
+        if not experiment.NAME.fullmatch(n):
+            print(f"NOTE experiments/{n}: {experiment.BADNAME}")
     for rel in sorted(all_pages()):
         try:
             body, _, _ = render_md(rel)

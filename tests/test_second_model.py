@@ -863,7 +863,7 @@ class Voices(Base):
         with mock.patch.object(server, "chromium", lambda: os.path.join(BIN, "chromium")):
             server.shoot("http://localhost/", os.path.join(TMP, "none.png"), 10, 10); server.page_height("http://localhost/", 10)
         subprocess.run([sys.executable, os.path.join(APP, "lab.py"), "doctor", project.LAB], capture_output=True, text=True)
-        c = dict(target="page.md", passages=[dict(k=1)], apply=True)
+        c = dict(target=os.path.relpath(os.path.join(server.PAGES, "page.md"), server.ROOT), passages=[dict(k=1)], apply=True)   # a check that applies its fixes changes a page of the Lab only
         with mock.patch.multiple(server, WRITE_TOOL=os.path.join(BIN, "write.py"), read_text=lambda p: "x", passage_now=lambda *a: "x",
                                  writer_sources=lambda f: ("t", []), writer_task=lambda *a: "task"), \
                 mock.patch.multiple(server.checklib, DIR=TMP, load=lambda cid: c, change=lambda *a: None, scope_of=lambda *a: (0, 1)):

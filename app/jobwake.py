@@ -57,14 +57,15 @@ def write():
 
 
 def due(told=()):
-    """told: the ids the saved answers of the Archmage say they delivered (read only for the first look)."""
+    """told: the ids the saved answers of the Archmage say they delivered (read only for the first look).
+    An entry whose id is not one the Lab gives is never delivered: its id names the report file that is read."""
     try:
         write()
         if FIRST[0]:   # no turn of this server runs yet, so each "telling" entry is one a stopped server left behind
             now = time.time()
             rules.change(lambda items: [i.update(wake="told", told_t=now) if i.get("id") in told else i.update(wake="pending") for i in items if i.get("kind") == "job" and isinstance(i.get("id"), str) and i.get("wake") == "telling"])
             FIRST[0] = False   # after the write: a look that could not write the queue is made again
-        return [i for i in send.jobs() if isinstance(i.get("id"), str) and i.get("wake") == "pending" and not HOLD[0]]
+        return [i for i in send.jobs() if isinstance(i.get("id"), str) and rules.ID.fullmatch(i["id"]) and i.get("wake") == "pending" and not HOLD[0]]
     except Exception as e:  # noqa: BLE001  the queue cannot be read or written: nothing is sent now, the next pass tries again
         print(f"jobwake: due: {e!r}", flush=True)
         return []

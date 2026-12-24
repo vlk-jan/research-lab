@@ -138,6 +138,8 @@ from dates import eu_date, eu_when
 from project import LABREL, PAGES, ROOT, STATE
 
 FILE = os.path.join(STATE, "experiments.json")
+NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")   # the folder name of an experiment, as the Lab's addresses take it: never a path
+BADNAME = "This folder's name is not one the Lab can run: use letters, digits, - and _."
 WORK = os.path.join(os.path.dirname(os.path.abspath(__file__)), "work.py")
 BEFORE = ("may launch", "not yet")            # what the Judge rules before a launch
 RULINGS = ("fine", "flag", "return") + BEFORE   # how a review ends
@@ -588,6 +590,8 @@ def command_words(argv):
 
 
 def state_dir(name):
+    if not NAME.fullmatch(str(name)):   # a key of experiments.json is written by whoever writes the file
+        raise ValueError(f"not the folder name of an experiment: {name!r}")
     return os.path.join(STATE, "experiments", name)
 
 
@@ -803,7 +807,7 @@ def to_fix(st):
     if st.get("launch") and not st.get("pending"):
         return []
     fam = st.get("family") if isinstance(st.get("family"), str) else None
-    out = {f["id"]: f for f in (cards.load(fam)["flags"] if fam else []) if f.get("state") == "to fix"}
+    out = {f["id"]: f for f in (cards.load(fam)["flags"] if fam in cards.families() else []) if f.get("state") == "to fix"}   # the family of a ready record is never a path
     out.update({f["id"]: f for f in st.get("flags") or [] if f.get("state") == "to fix"})
     return list(out.values())
 
@@ -1394,6 +1398,7 @@ def _git(*args, timeout=30):
 def script_modules(script):
     """The top-level names a Python script imports, without the standard library and the project's own modules."""
     import ast
+    script = cards.script_of(script)   # only a file inside the project is read
     path = os.path.join(ROOT, script or "")
     if not script or not script.endswith(".py") or not os.path.isfile(path):
         return []
@@ -1776,6 +1781,8 @@ def main():
     if not a.args:
         ap.error("name the folder of the experiment")
     name = name_of(page_of(a.args[0])) or ""
+    if name and not NAME.fullmatch(name):
+        sys.exit(f"{name}: {BADNAME}")
     st = status(name) if name else None
     if not st or not st["exists"]:
         sys.exit(f"No experiment page {LABREL}/pages/experiments/{a.args[0].strip('/')}/index.md. Name the folder of the experiment under {LABREL}/pages/experiments/.")
