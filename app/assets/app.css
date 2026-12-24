@@ -416,6 +416,7 @@ body.side-strip .side.peek .side-full, body.side-strip .side:hover .side-full { 
 html.tog-anim body { transition: padding-left .15s ease, padding-right .15s ease; } html.tog-anim .side { transition: width .15s ease; }
 html.tog-anim .drawer:not([hidden]) { animation: dw-in .15s ease; } @keyframes dw-in { from { transform: translateX(24px); opacity: .4; } }
 @media (prefers-reduced-motion: reduce) { html.tog-anim body, html.tog-anim .side { transition: none; } html.tog-anim .drawer:not([hidden]) { animation: none; } }
+@media (prefers-reduced-motion: no-preference) { html.tog-anim .bar { transition: margin-left .15s ease, margin-right .15s ease; } }
 /* the page of a line of inquiry, and the line on an experiment page */
 .line-meta { color: var(--fg3); font-size: .86rem; margin: -.4rem 0 1rem; } .line-q { font-size: 1.1rem; max-width: 46rem; }
 .line-ask { border: 1px solid var(--mid); border-radius: 10px; background: var(--panel); padding: .8rem 1rem; max-width: 46rem; margin: .4rem 0 1rem; font-size: .92rem; }
