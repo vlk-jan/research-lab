@@ -3538,6 +3538,9 @@ def cast_post(cid, act, q):
             line = " ".join(str(q["add"]).split())[:1000]
             if not line:
                 return dict(error="The lesson is empty.")
+            import standing
+            if why := standing.lesson_problem(cid, line):   # a hidden character, or the same sentence on another day
+                return dict(error=why)
             base = text.rstrip("\n")
             text = base + ("\n" if base.splitlines()[-1:] and base.splitlines()[-1].startswith("- ") else "\n\n" if base else "") + f"- {eu_date(time.localtime())}: {line}\n"
         elif q.get("delete"):
@@ -9467,6 +9470,12 @@ def check():
             print("NOTE " + line)
     except Exception as e:  # noqa: BLE001
         print(f"NOTE the Library could not be checked: {e!r}")
+    try:
+        import standing   # what the characters are always sent: a hidden character is counted, a heavy character is noticed
+        for line in standing.problems():
+            print(line); bad += not line.startswith("NOTE")
+    except Exception as e:  # noqa: BLE001
+        print(f"FAIL the standing text: {e!r}"); bad += 1
     warned = 0
     for rel in sorted(all_pages()):   # a short page: its view with the full record must render (counted); its shape is noticed (not counted)
         if not rel.replace(os.sep, "/").endswith("/" + SHORT_FILE) or not experiment.name_of(os.path.dirname(rel).replace(os.sep, "/") + "/index.md"):

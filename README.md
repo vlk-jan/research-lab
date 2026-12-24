@@ -226,7 +226,7 @@ In Git:
 
 - `lab/lab.json` holds the name, port, machines, `private_words`, `watch`, `colors`, `second_model`, and for commits `commit_large_file_mb` (default 1), `builder_evening` (default `"18:00"`) and `report_dir`. `lab/cast.json` holds the characters’ names, jobs, portraits, colors, files, and settings. `lab/lines.json` holds the questions and the assignments not yet confirmed.
 - `lab/pages/` contains `index.md`, `findings/`, `experiments/`, `log/`, `reviews/` (reports and `reviews/briefs/`), `cards/` (one card per family of similar scripts, with its `.json`), `library/` (the Librarian's index and notes), and `guide/` (rules for writing, figures, animations, and experiments; `what-matters.md`; `writer.md`; `notation.md`; `guide/briefs/` instructions for the Archmage, Hand, Herald, owl, Librarian, Arithmancer, and the Writer's chat; `guide/lessons/` with one file per character).
-- `lab/tools/work.py`, `write.py`, `experiment.py`, `commit.py`, `ask.py`, `discuss.py`, `library.py`, `line.py`, `send.py`, `nbfig.py`, `_lab.py`, and `lab/lab` are thin wrappers that find the app. `lab/template.json` records which files came from the template and is used by `lab update`.
+- `lab/tools/work.py`, `write.py`, `experiment.py`, `commit.py`, `ask.py`, `discuss.py`, `library.py`, `line.py`, `send.py`, `standing.py`, `nbfig.py`, `_lab.py`, and `lab/lab` are thin wrappers that find the app. `lab/template.json` records which files came from the template and is used by `lab update`.
 - `.claude/agents/*.md` contains agent definitions; `CLAUDE.md` contains the marked block.
 
 Not in Git:
@@ -315,7 +315,7 @@ To take one listed file as the template has it, run `research-lab/lab update <pr
 
 ## Checking that it works
 
-`lab/lab check` renders every page and the page of every question, and reports broken links and missing pictures; a `Line:` row that names no question is noted. It ends with a line such as `45 pages checked, 0 problems`.
+`lab/lab check` renders every page and the page of every question, and reports broken links and missing pictures; a `Line:` row that names no question is noted. It also counts a character that cannot be seen (zero-width, bidirectional or tag characters, Unicode category Cf) in the files a character is always sent as instructions, and notes a character sent more than 28,000 characters of them; `python3 lab/tools/standing.py` prints how many files and characters each character is sent. A lesson added twice, or with such a character, is refused. It ends with a line such as `45 pages checked, 0 problems`.
 
 `lab/lab doctor` reports which tools are present (`uv`, `git`, `claude`, `codex` and whether it is signed in, `ssh`, Chromium, ImageMagick), whether the files named in `cast.json` exist, and whether each configured machine answers.
 
