@@ -238,9 +238,9 @@ class WebSafety(unittest.TestCase):
         before = c.out("rev-parse", "-q", "--verify", "HEAD")
 
         def undo():
-            c.git("update-ref", "-d", "HEAD") if not before else c.git("reset", "-q", "--soft", before)
+            self.assertEqual((c.git("update-ref", "-d", "HEAD") if not before else c.git("reset", "-q", before))[0], 0)   # mixed: the index goes back with HEAD
             for n in (name, name2):
-                c.git("rm", "-q", "--cached", "--ignore-unmatch", n)
+                self.assertEqual(c.git("rm", "-q", "-f", "--cached", "--ignore-unmatch", n)[0], 0)
                 if os.path.exists(os.path.join(server.ROOT, n)):
                     os.remove(os.path.join(server.ROOT, n))
         self.addCleanup(undo)

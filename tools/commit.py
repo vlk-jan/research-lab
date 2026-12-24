@@ -14,7 +14,8 @@ message in the box. Pushing is a second button. Used from the project root:
 `propose` stores the message and raises "A commit is ready to look at" under "needs you", which leads to the page.
 It also queues the Builder (cast id `maintainability`) by the rule "a commit is prepared", on the code files of the
 proposal only. His findings stand beside the list of files; they do not hold the commit. `--include` names the files
-or folders the proposal is about: only those are ticked when the page opens (files marked in amber stay unticked).
+or folders the proposal is about: only those are ticked when the page opens, also in a new folder; large, data or
+forced files stay unticked.
 
 The repository is the git top-level that contains the Lab folder. The state is <Lab folder>/state/commit.json (the
 proposal, the last commit made from the page) and <Lab folder>/state/builder.json (the Builder's findings by rule
@@ -212,6 +213,8 @@ def changes():
             marks.append(dl)
         if path in forced:
             marks.append("git would ignore it; it was added by force")
+        if os.path.islink(full):
+            marks.append("symbolic link")   # it may point anywhere: only the owner ticks it
         files.append(dict(path=path, x=x, y=y, status=st, size=size, kind=kind, area=area_of(folder or path), marks=marks, folder=folder,
                           text=st != "deleted" and is_text(full), tick=not marks and not folder))
         if folder:
@@ -234,6 +237,20 @@ def changes():
     token = mark.hexdigest()[:16]
     return dict(repo=ROOT, branch=branch, head=head, short=(head or "")[:7], files=files, folders=sorted(folders.values(), key=lambda f: f["path"]), groups=glist,
                 staged=staged, busy=busy(), token=token)
+
+
+def apply_include(ch, include):
+    """Tick what the proposal names: a file under --include is ticked even in a new folder (the folder's amber stays as
+    information); a file outside it is unticked; the other amber marks (large, data, forced) still keep a file unticked."""
+    if not isinstance(include, list) or not include:
+        return
+    include = [x for x in include if isinstance(x, str)]   # commit.json is written by agents; a list with no usable entry ticks nothing
+    n = 0
+    for f in ch["files"]:
+        named = any(f["path"] == x or f["path"].startswith(x.rstrip("/") + "/") for x in include)
+        n += named
+        f["tick"] = named and not f["marks"] and not f["path"].endswith("/")   # a repository nested in a new folder is no file
+    return n
 
 
 def diff_of(path):
@@ -325,6 +342,8 @@ def without_trailers(message):
 def propose(message, group=None, by=None, include=None):
     """Store a proposal, raise the item for the owner, and queue the Builder. Returns (proposal, words)."""
     ch = changes()
+    known = {f["path"] for f in ch["files"]}
+    include = [x for i in include or [] for x in ([i] if any(k == i or k.startswith(i.rstrip("/") + "/") for k in known) or os.path.lexists(os.path.join(ROOT, i)) else i.splitlines()) if x.strip()]   # a name (or folder) git knows or that exists is one path, newline or not (a deleted file too); else one quoted "$(cat list)" is many paths
     files = builder_files(ch, include)
     now = time.time()
     run = queue_builder(RULE_COMMIT, files)
@@ -529,7 +548,7 @@ def human(n):
     return f"{n} B" if n < 1000 else f"{n / 1e3:.0f} KB" if n < 1e6 else f"{n / 1e6:.1f} MB"
 
 
-def print_status(ch):
+def print_status(ch, include=None):
     print(f"Repository {ch['repo']}, branch {ch['branch'] or '(not on a branch)'} at {ch['short'] or '(no commit yet)'}.")
     if ch["busy"]:
         print(f"NOTE: {ch['busy']}; the commit page refuses to commit until it is finished.")
@@ -538,6 +557,7 @@ def print_status(ch):
     if not ch["files"]:
         print("Nothing is changed.")
         return
+    apply_include(ch, include)
     fold = {f["path"]: f for f in ch["folders"]}
     for g in ch["groups"]:
         print(f"\n{g['label']}, {g['area']}:")
@@ -545,8 +565,11 @@ def print_status(ch):
             print(f"  [{'x' if f['tick'] else ' '}] {f['status']:<10} {human(f['size']):>8}  {f['path']}" + ("   ! " + "; ".join(f["marks"]) if f["marks"] else ""))
         for p in g["folders"]:
             fo = fold[p]
-            print(f"  [ ] new folder {human(fo['bytes']):>8}  {p}/   ! added for the first time: {fo['n']} files")
-    print("\n[x] ticked when the page opens; [ ] unticked; ! marked in amber on the page.")
+            kids = [f for f in ch["files"] if f["folder"] == p]
+            print(f"  [{'x' if all(f['tick'] for f in kids) else '-' if any(f['tick'] for f in kids) else ' '}] new folder {human(fo['bytes']):>8}  {p}/   ! added for the first time: {fo['n']} files")
+            for f in kids:
+                print(f"      [{'x' if f['tick'] else ' '}] {human(f['size']):>8}  {f['path']}" + ("   ! " + "; ".join(f["marks"]) if f["marks"] else ""))
+    print("\n[x] ticked when the page opens; [ ] unticked; [-] partly ticked; ! marked in amber on the page.")
 
 
 def main():
@@ -584,11 +607,11 @@ def main():
         if not rules.server_alive():
             print(f"Note: the Lab's server does not seem to be running; the Builder starts when it is ({LABREL}/lab serve).")
         print()
-        print_status(ch)
+        print_status(ch, p["include"])
         return
     if a.verb == "status":
-        print_status(changes())
         p = load().get("proposal")
+        print_status(changes(), (p or {}).get("include"))
         print("\nA proposal waits: “" + p["message"].strip().splitlines()[0] + "”" if p else "\nNo proposal waits.")
         return
     if a.verb == "clear":

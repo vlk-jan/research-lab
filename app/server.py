@@ -6859,9 +6859,7 @@ def commit_page():
     d = commitlib.load()
     p = d.get("proposal")
     include = (p or {}).get("include")
-    if include:   # the proposal names what it is about: only that is ticked (the amber marks still win)
-        for f in ch["files"]:
-            f["tick"] = f["tick"] and any(f["path"] == x or f["path"].startswith(x.rstrip("/") + "/") for x in include)
+    named = commitlib.apply_include(ch, include)   # the proposal names what it is about: only that is ticked, also in a new folder
     fold = {fo["path"]: fo for fo in ch["folders"]}
     head = (f'<p class="lead">For the repository <code>{E(ch["repo"])}</code>, on the branch <b>{E(ch["branch"] or "(not on a branch)")}</b> at <code>{E(ch["short"] or "no commit yet")}</code>. '
             "Ticked files go into the commit: the Lab runs <code>git add</code> for exactly those and <code>git commit</code> with the message below. Nothing is staged until you press Commit.</p>")
@@ -6875,7 +6873,7 @@ def commit_page():
     if p:
         who = castlib.registry().get(p.get("by") or "worker") or {}
         prop = (f'<p class="small">Proposed by {E(who.get("name") or p.get("by") or "a Hand")} at {exp_time(p["t"])}.' + (f" {E(p['group'])}" if p.get("group") else "")
-                + (f' Only the files under {E(", ".join(include))} are ticked.' if include else "") + "</p>")
+                + (f' Only the files under {E(", ".join(x for x in include if isinstance(x, str)))} are ticked.' if named else " The proposal named no file that exists, so none is ticked." if named == 0 else "") + "</p>")
         if p.get("head") and p["head"] != ch["head"]:
             prop += f'<p class="small cm-warn-t">The branch has moved since the proposal (it was made at <code>{E(p["head"][:7])}</code>).</p>'
     else:
@@ -6888,15 +6886,15 @@ def commit_page():
             kids = [f for f in ch["files"] if f["folder"] == path]
             rows += (f'<li class="cm-f amber cm-folder"><label><input type="checkbox" class="cm-fold" data-folder="{E(path)}"> <span class="pill warn">new folder</span> <span class="mono cm-p">{E(path)}/</span></label>'
                      f'<span class="pill warn">added for the first time: {fo["n"]} file{"s" if fo["n"] != 1 else ""}, {f_size(fo["bytes"])}</span>'
-                     f'<details><summary>the files</summary><ul class="cm-list">{"".join(commit_row(k, child=True) for k in kids)}</ul></details></li>')
+                     f'<details{" open" if any(k["tick"] for k in kids) else ""}><summary>the files</summary><ul class="cm-list">{"".join(commit_row(k, child=True) for k in kids)}</ul></details></li>')
         n = len(g["files"]) + sum(fold[x]["n"] for x in g["folders"])
         groups.append(f'<section class="cm-g {COMMIT_KIND_CLS[g["kind"]]}"><h3><label><input type="checkbox" class="cm-all"> {E(g["label"])} · <span class="mono">{E(g["area"])}</span></label>'
                       f' <span class="muted small">{n} file{"s" if n != 1 else ""}</span></h3><ul class="cm-list">{rows}</ul></section>')
     nothing = '<p class="muted">Nothing is changed: there is nothing to commit.</p>' if not ch["files"] else ""
-    marked = sum(1 for f in ch["files"] if f["marks"] or f["folder"])
+    marked = sum(1 for f in ch["files"] if (f["marks"] or f["folder"]) and not f["tick"])
     legend = (f'<p class="small">{len(ch["files"])} changed or new file{"s" if len(ch["files"]) != 1 else ""}. '
               + (f'{pill_raw("warn", "amber")} {marked} of them {"are" if marked != 1 else "is"} unticked because {"they need" if marked != 1 else "it needs"} a look: larger than {commitlib.large_mb():g} MB, '
-                 'in a new folder, a result, data or model file, or a file git would ignore.' if marked else "") + "</p>") if ch["files"] else ""
+                 'in a new folder, a result, data or model file, a symbolic link, or a file git would ignore.' if marked else "") + "</p>") if ch["files"] else ""
     last = d.get("last_commit")
     ps = commitlib.push_state() if last else None
     push = ""
