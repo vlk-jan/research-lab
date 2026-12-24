@@ -2352,7 +2352,8 @@ def adv_run(cid, tid, text, by, depth=None):
                   + "\n\n" + read_text(os.path.join(PAGES, "guide", "writing.md")).strip())
         cmd = ["claude", "-p", prompt, "--output-format", "stream-json", "--verbose", "--tools", "Read,Grep,Glob", "--allowed-tools", "Read,Grep,Glob",
                "--permission-mode", "dontAsk", "--append-system-prompt", system]
-        s = c.get("settings") or {}
+        family, s = castlib.family_now(c)   # his chat is always Claude: another family's model name would be refused
+        s = s if family == "claude" else {}
         cmd += ["--model", str(s.get("model") or "opus")] + (["--effort", s["effort"]] if s.get("effort") in castlib.EFFORTS else [])
         cmd += ["--resume", t["session"]] if t.get("started") else ["--session-id", t["session"]]
         notes = None
