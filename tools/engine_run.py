@@ -116,11 +116,8 @@ def record(cid, item, answer):
                 made = True
                 f.write(answer["report"])
         if fs:
-            # the history as it was, put back whole: a new run may have pushed the oldest of 40 out
-            try:
-                old = open(commit.BUILDER, encoding="utf-8").read()
-            except FileNotFoundError:
-                old = None
+            # the history as it was: a new run may have pushed the oldest of 40 out
+            old = commit.builder_load()
             kept = True
         for f in fs:
             # --opt=value, and the title after the verb with a space before it (commit.py strips it): never read as an option
@@ -145,14 +142,12 @@ def record(cid, item, answer):
         err = f"the report could not be written: {e}"
     left = []
     if kept:
+        # only this run's entry is taken back: what other runs added meanwhile stays, and what ours pushed out comes back
+        def back(d):
+            d.update({k: v for k, v in old.items() if k not in d or k == rid})
+            rid in old or d.pop(rid, None)
         try:
-            import fcntl
-            with open(commit.BUILDER + ".lock", "w") as lk:   # under the lock commit.py takes
-                fcntl.flock(lk, fcntl.LOCK_EX)
-                if old is None:
-                    os.path.exists(commit.BUILDER) and os.remove(commit.BUILDER)
-                else:
-                    cast.write_atomic(commit.BUILDER, old)
+            commit.builder_change(back)
         except OSError as e:
             left.append(str(e))
     if made:

@@ -482,9 +482,14 @@ def clear(note="The proposal was withdrawn."):
 def builder_load():
     try:
         d = json.load(open(BUILDER, encoding="utf-8"))
-        return d if isinstance(d, dict) else {}
     except (OSError, ValueError):
         return {}
+    d = {k: v for k, v in d.items() if isinstance(v, dict)} if isinstance(d, dict) else {}   # agents write this file
+    for r in d.values():   # a finding is what add_finding writes: a dict whose title, place, size and text are words; any other is none, for every reader
+        fs = r.get("findings")
+        r["findings"] = [f for f in fs if isinstance(f, dict) and all(isinstance(f.get(k), str) for k in ("title", "where", "size", "what"))
+                         and isinstance(f.get("fix"), (str, type(None)))] if isinstance(fs, list) else []
+    return d
 
 
 def builder_change(fn):
@@ -494,7 +499,7 @@ def builder_change(fn):
         fcntl.flock(lk, fcntl.LOCK_EX)
         d = builder_load()
         r = fn(d)
-        keep = sorted(d.items(), key=lambda kv: kv[1].get("t") or 0)[-40:]
+        keep = sorted(d.items(), key=lambda kv: rules.num(kv[1].get("t")))[-40:]
         cast.write_atomic(BUILDER, json.dumps(dict(keep), indent=1, ensure_ascii=False) + "\n")
     return r
 
@@ -894,7 +899,7 @@ def main():
         if not fs:
             print("No findings recorded for the latest run of the Builder.")
         for f in fs:
-            print(f"{f['n']}. {f['title']} ({f['where']}): {SIZES.get(f['size'], f['size'])}; could change results: {'yes' if f['results'] else 'no'}. {f['what']}")
+            print(f"{f.get('n', '?')}. {f['title']} ({f['where']}): {SIZES.get(f['size'], f['size'])}; could change results: {'yes' if f.get('results') else 'no'}. {f['what']}")
 
 
 if __name__ == "__main__":
