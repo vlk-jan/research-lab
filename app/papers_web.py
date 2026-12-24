@@ -6,6 +6,8 @@ main.pdf is older than its sources.
     files(folder)   (path in the folder, mtime) of its files, and whether the listing was cut at LIMIT entries
     stale(folder)   (name, mtime) of the newest source when main.pdf is older than it, else None
     page(name)      the page of one paper, or None when there is no such paper
+    pdf(name)       the path of the paper's main.pdf that the server sends (/paper/<name>/main.pdf), or None
+    read(full)      the bytes of such a main.pdf, read without following a link in its last part, or None
 
 Only the names and times of files are read here, never what is in them. A name from an address is only compared
 with the names listed; a folder or file that leads out of the papers folder is left out. The status page an
@@ -16,6 +18,7 @@ import html
 import json
 import os
 import re
+import stat
 from itertools import islice
 
 from dates import eu_when
@@ -107,9 +110,30 @@ def page(name):
     fs = dict(fs)
     st = stale(folder, fs)
     head = (f"main.pdf of {E(eu_when(fs['main.pdf']))}" + (" " + sv.pill_raw("warn", f"older than {st[0]}, changed {eu_when(st[1])}") if st else "") + "."
-            if "main.pdf" in fs else f"No main.pdf in {DIR}/{E(name)} yet.")
+            + (f' <a href="/paper/{name}/main.pdf" target="_blank">Open the PDF</a>' if pdf(name) else " A linked PDF is not served." if os.path.islink(os.path.join(folder, "main.pdf")) else "") if "main.pdf" in fs else "main.pdf is a link. A linked PDF is not served." if os.path.islink(os.path.join(folder, "main.pdf")) else f"No main.pdf in {DIR}/{E(name)} yet.")
     li = "".join(f"<li>{E(r)} <span class=\"muted\">{E(eu_when(t))}</span></li>" for r, t in sorted(fs.items()))
     body, toc = sv.render_md(rel)[:2] if rel else (f'<p class="muted">No status page yet: pages/{DIR}/{E(name)}.md.</p>', ())
     title = sv.title_of(os.path.join(sv.PAGES, rel)) if rel else name
     md = "<script>window.NB_MD = " + json.dumps(rel).replace("<", "\\u003c") + ";</script>" if rel else ""   # the status page's own path, for the owl and the advisors (app.js owlPage)
     return sv.shell(title, f"/paper/{name}", f'<article class="prose"><p>{head}</p><details><summary>{len(fs)} files in {DIR}/{E(name)}{f" (only the first {LIMIT} entries were looked at)" if cut else ""}</summary><ul>{li}</ul></details>{body}</article>', toc, md)
+
+
+def pdf(name):
+    p = next((p for p in papers() if p[0] == name), None) if NAME.fullmatch(name) else None
+    full = p and os.path.join(p[1], "main.pdf")
+    return full if full and S().inside(full, base()) and os.path.isfile(full) and not os.path.islink(full) else None   # the folder or main.pdf may be a link out; read() refuses a linked main.pdf
+
+
+def read(full):
+    # pdf() checked the path, but main.pdf or its folder may have been swapped for a link since: open it without
+    # following a last link (and without waiting on a pipe), then check what was opened
+    try:
+        fd = os.open(full, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+    except OSError:
+        return None
+    try:
+        if stat.S_ISREG(os.fstat(fd).st_mode) and S().inside(os.path.dirname(full), base()):
+            with os.fdopen(fd, "rb", closefd=False) as f:
+                return f.read()
+    finally:
+        os.close(fd)

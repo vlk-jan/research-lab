@@ -8954,6 +8954,10 @@ class H(BaseHTTPRequestHandler):
                 self.send_response(302); self.send_header("Location", f"/finding/{fdr.group(1)}"); self.send_header("Content-Length", "0"); self.end_headers(); return
             if path.startswith("/paper/"):   # the page of one paper folder (app/papers_web.py)
                 import papers_web
+                pdf = papers_web.pdf(path[7:-9]) if path.endswith("/main.pdf") else None
+                data = pdf and papers_web.read(pdf)
+                if data is not None:   # the paper's PDF, with the policy of a raw PDF of the project
+                    self.raw_file = "application/pdf"; return self.send(data, "application/pdf")
                 page = papers_web.page(path[7:])
                 return self.send(page) if page else self.send(shell("Not found", "", "<h1>Not found</h1><p>No such paper.</p>"), code=404)
             pm = re.fullmatch(r"/papers/([A-Za-z0-9][A-Za-z0-9_.-]*?)(?:\.md|/(?:index\.md)?)?", path)

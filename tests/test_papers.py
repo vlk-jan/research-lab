@@ -253,6 +253,49 @@ class PaperPage(unittest.TestCase):
         self.assertIn("BROKEN LINK in papers/a/index.md: /assets/no-such.css", out.getvalue())
         self.assertNotIn("owl", out.getvalue()); self.assertNotIn("app.css", out.getvalue())
 
+    def test_pdf(self):
+        url = f"http://127.0.0.1:{self.httpd.server_address[1]}/paper/a/main.pdf"
+        with urllib.request.urlopen(url) as r:
+            self.assertEqual((r.status, r.read()), (200, b"%PDF"))
+            self.assertEqual(r.headers["Content-Type"], "application/pdf")
+            self.assertEqual(r.headers["Content-Security-Policy"], "default-src 'none'; frame-ancestors 'none'")
+            self.assertEqual(r.headers["X-Content-Type-Options"], "nosniff")
+            self.assertEqual(r.headers["Cache-Control"], "no-store")
+        self.assertIn('href="/paper/a/main.pdf" target="_blank"', self.get("/paper/a")[1])
+        os.symlink(self.out, os.path.join(self.base, "out"))
+        os.makedirs(os.path.join(self.base, "b"))
+        with open(os.path.join(self.base, "b", "main.tex"), "w") as f:
+            f.write("x")
+        with open(os.path.join(self.out, "main.pdf"), "w") as f:
+            f.write("%PDF secret")
+        os.symlink(os.path.join(self.out, "main.pdf"), os.path.join(self.base, "b", "main.pdf"))
+        self.assertIn("A linked PDF is not served.", self.get("/paper/b")[1])
+        back = tempfile.mkdtemp(prefix="lab-test-outside-"); self.addCleanup(shutil.rmtree, back, True)
+        with open(os.path.join(back, "main.pdf"), "w") as f:
+            f.write("%PDF secret")
+        os.symlink(os.path.join(self.a, "main.tex"), os.path.join(back, "main.tex"))   # no paper: the folder leads out, though its main.tex is inside
+        os.symlink(back, os.path.join(self.base, "back"))
+        for p in ("/paper/a/../../lab/lab.json", "/paper/a%2F..%2F..%2Flab%2Flab.json", "/paper/nope/main.pdf", "/paper/out/main.pdf",
+                  "/paper/b/main.pdf", "/paper/back/main.pdf", "/paper/a/main.tex", "/paper/a/main.log", "/paper/a/figs/main.pdf", "/paper/./main.pdf", "/paper/a/main.pdf/"):
+            self.assertEqual(self.get(p)[0], 404, p)
+        os.makedirs(os.path.join(self.base, "c"))
+        with open(os.path.join(self.base, "c", "main.tex"), "w") as f:
+            f.write("x")
+        os.symlink(os.path.join(self.a, "main.pdf"), os.path.join(self.base, "c", "main.pdf"))   # a link, though to a file inside
+        self.assertEqual(self.get("/paper/c/main.pdf")[0], 404)
+        c = self.get("/paper/c")[1]   # the page offers no link that would answer 404, and says why
+        self.assertNotIn("/paper/c/main.pdf", c)
+        self.assertIn("A linked PDF is not served.", c)
+        self.assertEqual(papers_web.read(os.path.join(self.a, "main.pdf")), b"%PDF")
+        # a main.pdf swapped for a link after pdf() looked at it is not read, wherever the link leads
+        for to in (os.path.join(self.out, "main.pdf"), os.path.join(self.a, "main.pdf")):
+            ln = os.path.join(self.base, "c", "swapped.pdf")
+            os.symlink(to, ln)
+            self.assertIsNone(papers_web.read(ln), to)
+            os.remove(ln)
+        self.assertIsNone(papers_web.read(os.path.join(self.base, "back", "main.pdf")))   # a folder that leads out
+        self.assertIsNone(papers_web.read(os.path.join(self.base, "c")))   # not a regular file
+
 
 if __name__ == "__main__":
     unittest.main()
