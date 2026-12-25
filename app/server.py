@@ -274,13 +274,25 @@ def probe_slurm(out):
     return dict(ok=True, jobs=jobs, parts=parts, done=done, dot=dot, say=say, state=f"{run} of my jobs running" if run else "no jobs of mine", gpus_in_use=sum(int(re.search(r"(\d+)$", j["gres"]).group(1)) if re.search(r"(\d+)$", j["gres"]) else 0 for j in jobs if j["state"] == "running"))
 
 
+NUM, TEXT = (int, float), (str, type(None))
+# what the pages read of an entry of work.json and of news.json; a key that is missing counts as None
+WORK_KINDS = dict({k: TEXT for k in ("status", "who", "where", "note", "link", "say", "task", "asked", "sent_by", "because", "page", "ruling", "run", "rule_run", "job", "turn", "kind")},
+                  name=(str,), started=NUM + (type(None),), ended=NUM + (type(None),))
+
+
+def fits(e, kinds):
+    """Is this entry of a state file, written by agents, of the shape the pages read: a dict whose named keys are each
+    of their kind ({key: tuple of types}), a number finite, within the range of a time and not True or False. Keys not named are kept as they are."""
+    return isinstance(e, dict) and all(isinstance(e.get(k), t) and (bool in t or not isinstance(e.get(k), NUM) or (abs(e[k]) < 1e11 and rules.num(e[k]) is e[k])) for k, t in kinds.items())
+
+
 def work_file():
     """Entries written by agents with tools/work.py: running ones, and those that ended today."""
     try:
         items = json.load(open(os.path.join(STATE, "work.json"), encoding="utf-8"))
     except (OSError, ValueError):
         return []
-    items = [w for w in items if isinstance(w, dict)] if isinstance(items, list) else []   # written by agents: skip what is not an entry
+    items = [w for w in items if fits(w, WORK_KINDS)] if isinstance(items, list) else []   # written by agents: skip what is not an entry
     out, today = [], time.strftime("%Y-%m-%d")
     past, logs = {}, {}
 
@@ -318,6 +330,7 @@ def news_today():
         items = json.load(open(NEWS_FILE, encoding="utf-8"))
     except (OSError, ValueError):
         return []
+    items = [n for n in items if fits(n, WORK_KINDS)] if isinstance(items, list) else []   # the Herald's news are entries as in work.json
     today = time.strftime("%Y-%m-%d")
     return [n for n in items if time.strftime("%Y-%m-%d", time.localtime(n.get("ended", 0))) == today]
 
@@ -1336,11 +1349,16 @@ def item_key(w):
     return f"{w.get('name', '')}|{int((w.get('started') or 0) * 1000)}"
 
 
+HERALD_KINDS = dict({k: TEXT for k in ("source", "link", "page", "raw", "run", "verdict", "verdict_note")},
+                    key=(str,), t=NUM, importance=(str,), headline=(str,), text=(str,), needs_you=(bool, type(None)), held=(bool, type(None)), unjudged=(bool, type(None)))
+
+
 def herald_load():
     try:
-        return json.load(open(HERALD_FILE, encoding="utf-8"))
+        d = json.load(open(HERALD_FILE, encoding="utf-8"))
     except (OSError, ValueError):
         return {}
+    return {k: v for k, v in d.items() if fits(v, HERALD_KINDS)} if isinstance(d, dict) else {}   # written by agents too: a message the pages cannot read is left out
 
 
 def herald_today():
@@ -1470,9 +1488,12 @@ WAIT_FOR_LAUNCH = re.compile(r"(Approval cancelled|Approval|Stuck|Request|Flag [
 def needs_load():
     try:
         d = json.load(open(NEEDS_FILE, encoding="utf-8"))
-        return d if isinstance(d, dict) else {}
     except (OSError, ValueError):
         return {}
+    d = d if isinstance(d, dict) else {}
+    d["dismissed"] = {k: t for k, t in d["dismissed"].items() if isinstance(t, (int, float)) and abs(t) < 1e11 and rules.num(t) is t} if isinstance(d.get("dismissed"), dict) else {}   # {key: time}
+    d["handed"] = {k: v for k, v in d["handed"].items() if fits(v, dict(handed=NUM, title=(str,), who=TEXT, what=(str,), t=NUM + (type(None),)))} if isinstance(d.get("handed"), dict) else {}
+    return d
 
 
 def needs_view():
@@ -2374,6 +2395,7 @@ def adv_file(cid):
 
 
 def adv_state(cid):
+    import uuid
     try:
         d = json.load(open(adv_file(cid), encoding="utf-8"))
     except (OSError, ValueError):
@@ -2382,8 +2404,21 @@ def adv_state(cid):
     d["threads"] = [t for t in d.get("threads") or [] if isinstance(t, dict) and all(isinstance(t.get(k), str) for k in ("id", "title", "kind")) and isinstance(t.get("chat"), list)] if isinstance(d.get("threads"), list) else []
     for t in d["threads"]:
         t["chat"] = [m for m in t["chat"] if isinstance(m, dict) and isinstance(m.get("role"), str) and isinstance(m.get("text"), str)]
+        for m in t["chat"]:
+            if "trace" in m:
+                m["trace"] = [r for r in m["trace"] if isinstance(r, dict) and (r.get("k") != "read" or isinstance(r.get("what", []), list))] if isinstance(m["trace"], list) else []   # the page filters its rows, and those of a read
+            # what became of each rewording of the Writer: its times are shown as a clock (as in f_when), and a placed one is undone from its texts
+            if isinstance(m.get("rewrites"), dict):
+                m["rewrites"] = {k: dict(v, warn=[w for w in v["warn"] if isinstance(w, str)] if isinstance(v.get("warn"), list) else [], **{x: rules.num(v.get(x)) if abs(rules.num(v.get(x))) < 1e11 else 0 for x in ("t", "undone")})
+                                 for k, v in m["rewrites"].items() if isinstance(v, dict) and (v.get("status") != "placed" or all(isinstance(v.get(x), str) for x in ("page", "before", "after", "before_ctx", "after_ctx")))}
+            else:
+                m.pop("rewrites", None)   # not none: the buttons add to it with setdefault
         t["updated"] = rules.num(t.get("updated"))   # the threads are sorted by it
         t["by"] = t.get("by") if isinstance(t.get("by"), str) else None
+        t["depth"], t["paper"], t["page"], t["preface"], t["quote"] = (t.get(k) if isinstance(t.get(k), str) else None for k in ("depth", "paper", "page", "preface", "quote"))   # written by agents: a value the pages cannot read is none
+        t["usage"] = {k: v for k, v in t["usage"].items() if rules.num(v) == v} if isinstance(t.get("usage"), dict) else None   # the share of a run is counted from it
+        if not (isinstance(t.get("session"), str) and rules.ID.fullmatch(t["session"])):   # the guard refuses any other: the thread goes on in a new session
+            t["session"], t["started"] = str(uuid.uuid4()), False
     return d
 
 
@@ -3199,7 +3234,7 @@ def f_usd(x):
 
 
 def f_when(t):
-    lt = time.localtime(t or 0)
+    lt = time.localtime(rules.num(t) if isinstance(t, (int, float)) and abs(t) < 1e11 else 0)   # a time an agent wrote may be no number, or out of range
     return time.strftime("%H:%M", lt) if time.strftime("%Y-%m-%d", lt) == time.strftime("%Y-%m-%d") else eu_when(lt, year="auto")
 
 
@@ -8659,7 +8694,7 @@ def look_region(region, size):
         r = [r.get(k, r.get(k2)) for k, k2 in (("x", "left"), ("y", "top"), ("w", "width"), ("h", "height"))]
     try:
         x, y, w, h = (int(round(float(v))) for v in r)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):   # also an infinite number, or one too large for a float
         return None
     if not size:
         return None

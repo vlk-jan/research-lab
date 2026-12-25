@@ -19,7 +19,6 @@ without a ruling is started once more; the two entries name each other).
 """
 import fcntl
 import json
-import math
 import os
 import re
 import time
@@ -38,7 +37,7 @@ ID = re.compile(r"[A-Za-z0-9_-]{1,64}")   # an id the Lab gives (a run, a job, a
 
 def num(v):
     """A time or a length of an entry (queued, not_before, started, ended, limit_s, seconds): written by agents, so anything but a number is 0."""
-    return v if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) else 0
+    return v if isinstance(v, (int, float)) and not isinstance(v, bool) and abs(v) < 1e300 else 0   # not math.isfinite, which fails on an int too large for a float
 
 
 TIMES = ("queued", "not_before", "started", "ended", "limit_s", "seconds")
