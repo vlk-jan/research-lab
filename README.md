@@ -5,7 +5,7 @@ Research Lab is a small local web app that keeps the working record of one resea
 ## Requirements
 
 - Linux or macOS.
-- `uv` to run the app and fetch its single Python package, the Markdown reader `markdown==3.7`.
+- `uv` to run the app and fetch its single Python package, the Markdown reader `markdown==3.7`. The app needs Python 3.12 or newer: the `lab` launcher asks uv for it and uv fetches one if the machine has none; if you start `lab.py` yourself, add `--python '>=3.12'` to your `uv run` line.
 - `git`.
 - Optional: Claude Code, the `claude` command, signed in. It is needed for the Archmage chat, the three advisors (the Librarian, the Arithmancer and the Duelist) and the Librarian's Searchers, the Hands, and the reviewers, including the reviewers that the Lab starts by itself for an experiment.
 - Optional: Codex, the `codex` command, signed in with a ChatGPT plan using `codex login`. It is needed for the Herald, the owl and the Writer when they use ChatGPT, and for the second model when it is ChatGPT: the second look for open flags before a launch (without it, flags are looked for in the code only) and the second derivation of equations. A project can run without Codex; see “Running without Codex”.
