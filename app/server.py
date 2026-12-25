@@ -1034,10 +1034,35 @@ def title_split(box):
     return agent_box(ps[t]), agent_box("".join(ps[:t] + ps[t + 1:]))   # what stands before the title goes after it, never above the Lab's own things
 
 
-def render_md(rel):
+def includes(src, strict=False, left=None):
+    """src with each include replaced by the text of its file, read through read_inside, in one pass: an included file's own includes stay as written.
+    A file that is not a regular UTF-8 file inside the pages folder (missing, a link, a pipe, a folder) is a sentence (strict: an error, for lab check);
+    past 50 includes a page gets a sentence, so one large file included many times is not read many times; a page shown in
+    parts hands one left (a list of the count) to each part."""
+    left = left or [50]
+
+    def one(m):
+        rel = m.group(1)
+        full = os.path.join(PAGES, rel)   # what leads outside (or holds a NUL) is a sentence, not an error
+        left[0] -= 1
+        if left[0] < 0:
+            if strict:
+                raise ValueError("a page includes more than 50 files: " + rel)
+            return f'<p class="muted">The file {html.escape(rel)} is not included: a page includes at most 50 files.</p>'
+        raw = read_inside(full, PAGES) if inside(full, PAGES) else None   # never opened outside; never follows a link, never waits on a pipe
+        try:
+            return raw.decode("utf-8").strip()
+        except (AttributeError, UnicodeDecodeError):
+            if strict:
+                raise ValueError("an included file is missing or is not a text file of the pages folder: " + rel)
+            return f'<p class="muted">The file {html.escape(rel)} is missing.</p>'
+    return SNIP.sub(one, src)
+
+
+def render_md(rel, strict=False):
     import scrub   # the page's raw HTML (figures, SVG) stays; script, style and what reaches the Lab's own elements go
     src = read_plain(in_pages(rel), PAGES)
-    src = SNIP.sub(lambda m: open(in_pages(m.group(1)), encoding="utf-8").read().strip(), src)
+    src = includes(src, strict)
     md = markdown.Markdown(extensions=["tables", "admonition", "md_in_html", "attr_list", "footnotes", "fenced_code", "toc"], extension_configs={"toc": {"permalink": False}})
     body = portraits_in(scrub.scrub(with_math(src, md.convert), base=rel))
     body, wid = words_fold(body)
@@ -6200,11 +6225,11 @@ def inv_answer(name, X):
     return first_sentence((e or {}).get("outcome") or "", 260)
 
 
-def inv_md(text, rel):
+def inv_md(text, rel, left=None):
     """A section of an investigation page as HTML, with its relative links made absolute. Figures are included as on
     an experiment page: a line `--8<-- "<path under pages>"` inside a <figure class="nb-fig">."""
     import scrub
-    src = SNIP.sub(lambda m: open(in_pages(m.group(1)), encoding="utf-8").read().strip(), text or "")
+    src = includes(text or "", left=left)
     return agent_box(scrub.scrub(with_math(src, lambda t: markdown.markdown(t, extensions=["tables", "md_in_html", "attr_list"])), base=rel))
 
 
@@ -6409,9 +6434,9 @@ def plan_load():
         return {}
 
 
-def inv_link_md(text, rel):
+def inv_link_md(text, rel, left=None):
     """Markdown of one field with links (an "Open:" field) as inline HTML, its relative links made absolute."""
-    h = inv_md(text, rel).strip()
+    h = inv_md(text, rel, left).strip()
     import scrub   # one paragraph only: its content alone is whole elements
     return re.sub("^" + re.escape(AGENT[0]) + r"<p>(.*)</p>" + AGENT[1] + "$", lambda m: agent_box(m.group(1)) if scrub.balanced(m.group(1)) else m.group(0), h, flags=re.S)
 
@@ -6531,7 +6556,7 @@ def inv_cost_short(cost):
     return (cost or "").split(";")[0].strip().rstrip(".")
 
 
-def inv_act_row(x, o, X, rel, asked, lead=""):
+def inv_act_row(x, o, X, rel, asked, lead="", left=None):
     """One way forward as a compact row: its title and cost, the action on the right; a click on the row (not on the
     action) opens the rest. The stop option gets the Lab's button that closes the investigation."""
     lid, key = x["id"], o["key"]
@@ -6581,7 +6606,7 @@ def inv_act_row(x, o, X, rel, asked, lead=""):
                    '<span class="form-msg muted small"></span></span>')
             det.append(("", '<span class="muted">“Have this planned” asks the Archmage for a proposal with its tests; nothing runs until you approve it.</span>'))
     if o.get("open"):
-        det.append(("Open", inv_link_md(o["open"], rel)))
+        det.append(("Open", inv_link_md(o["open"], rel, left)))
     dl = "".join((f'<div><dt>{E(k)}</dt><dd>{v}</dd></div>' if k else f'<div class="wide"><dd>{v}</dd></div>') for k, v in det)
     tag = '<span class="inv-act-tag">Recommended</span>' if o["rec"] else ""
     return (f'<div class="inv-act{" rec" if o["rec"] else ""}{" stop" if o["stop"] else ""}" id="opt-{E(key)}"><div class="inv-act-h">'
@@ -6590,7 +6615,7 @@ def inv_act_row(x, o, X, rel, asked, lead=""):
             f'<div class="inv-act-a">{act}</div></div><dl class="inv-act-d" id="optd-{E(key)}" hidden>{dl}</dl></div>')
 
 
-def inv_end_html(x, inv, names, X, rel):
+def inv_end_html(x, inv, names, X, rel, left=None):
     """The section "What is missing, and how to close it": the controls to confirm a suggested investigation on top;
     the checklist, each item with the ways forward that aim at it; the limits accepted for now; then what else waits
     for the owner, the ways forward that aim at no item, and the stop option last."""
@@ -6607,7 +6632,7 @@ def inv_end_html(x, inv, names, X, rel):
                  '<div class="cform-f"><button type="button" class="la inv-btn go" data-act="confirm">Confirm</button><button type="button" class="la inv-btn" data-act="decline">Decline</button>'
                  '<span class="form-msg muted small"></span></div></div>')
     if rest:
-        o.append(inv_md(rest, rel))
+        o.append(inv_md(rest, rel, left))
     by_item, loose, stop = {}, [], []
     items = {it["text"].rstrip(".").lower(): i for i, it in enumerate(c["items"])}
     for op_ in sorted(opts, key=lambda q: not q["rec"]):
@@ -6619,7 +6644,7 @@ def inv_end_html(x, inv, names, X, rel):
     if c["items"]:
         lis = []
         for i, it in enumerate(c["items"]):
-            acts = "".join(inv_act_row(x, q, X, rel, asked, "Firm it up:" if it["done"] else "") for q in by_item.get(i, []))
+            acts = "".join(inv_act_row(x, q, X, rel, asked, "Firm it up:" if it["done"] else "", left) for q in by_item.get(i, []))
             if not acts and not it["done"]:
                 acts = '<p class="inv-none">Nothing aims at this yet.</p>'
             lis.append(f'<li class="{"done" if it["done"] else "todo"}"><span class="ck" aria-hidden="true">{"✓" if it["done"] else ""}</span>'
@@ -6641,8 +6666,8 @@ def inv_end_html(x, inv, names, X, rel):
                     f'<span class="inv-w-a cform-f"><button type="button" class="la inv-btn" data-act="close" data-token="{E(approve_token(f"line:{lid}:close"))}">Close it</button>'
                     '<button type="button" class="la inv-btn" data-act="keep">Keep it open</button><span class="form-msg muted small"></span></span></li>')
     also += inv_waiting(x, names, X, inv)
-    also += [f'<li class="inv-w-opt">{inv_act_row(x, q, X, rel, asked)}</li>' for q in loose]
-    also += [f'<li class="inv-w-opt">{inv_act_row(x, q, X, rel, asked)}</li>' for q in stop]
+    also += [f'<li class="inv-w-opt">{inv_act_row(x, q, X, rel, asked, left=left)}</li>' for q in loose]
+    also += [f'<li class="inv-w-opt">{inv_act_row(x, q, X, rel, asked, left=left)}</li>' for q in stop]
     if also:
         o.append(f'<div class="inv-also no-words"><h3>Also waiting for you</h3><ul>{"".join(also)}</ul></div>')
     return f'<h2 id="missing">{INV_END_HEAD}</h2><div class="inv-end">' + "".join(o) + "</div>"
@@ -6689,6 +6714,7 @@ def inv_page(x, inv, names, X, d, meta_h, asks, record):
     into it, what is going on, how it went), the map, what is missing and how to close it; the Lab's record of it (experiments,
     flags, discussions) in one fold; the words used."""
     rel, sec, lid = inv["rel"], inv["sec"], x["id"]
+    left = [50]   # one count of includes for the whole page, not one per section
     record = record.replace("<h2>The main question</h2>", "<h2>The question as first suggested</h2>", 1)   # the main question is at the top
     hue = q_hue(d)[lid]
     o = [f'<article class="prose inv" data-line="{E(lid)}" style="--qh: var(--q{hue})">']
@@ -6708,28 +6734,28 @@ def inv_page(x, inv, names, X, d, meta_h, asks, record):
     cls = {"Partly concluded": "part", "Concluded": "done", "Open": "open"}.get(st, "open")
     o.append('<h2 class="inv-lbl" id="short-status">Short status</h2>'
              f'<div class="inv-concl {cls}"><p class="inv-st"><b>{E(st or "Status not written")}</b> <span>· {E(inv_facts(names, X))}</span></p>'
-             + inv_md("\n\n".join(paras), rel) + (f'<div class="inv-when">{inv_md(when[0], rel)}</div>' if when else "") + "</div>")
+             + inv_md("\n\n".join(paras), rel, left) + (f'<div class="inv-when">{inv_md(when[0], rel, left)}</div>' if when else "") + "</div>")
     # the story, in the order of the file: why we look into it, what is going on, how it went (and an old "Background")
     story_ids = {"why we": "why", "what is going on": "going-on", "how it went": "how-it-went"}
     story = []
     for h, b in inv["secs"]:
         k = next((k for k in story_ids if k in h.lower()), None)
         if k:
-            o.append(f'<h2 id="{story_ids[k]}">{E(h)}</h2><div class="inv-story">{inv_md(b, rel)}</div>')
+            o.append(f'<h2 id="{story_ids[k]}">{E(h)}</h2><div class="inv-story">{inv_md(b, rel, left)}</div>')
             story.append((story_ids[k], h))
         elif "background" in h.lower():
-            o.append(f'<div class="inv-bg">{inv_md(b, rel)}</div>')
+            o.append(f'<div class="inv-bg">{inv_md(b, rel, left)}</div>')
     m, rest = inv_map_of(inv)
-    o.append('<h2 id="narrowing-down">Narrowing down</h2>' + (inv_md(rest, rel) if rest else "") + inv_map_html(m, X))
+    o.append('<h2 id="narrowing-down">Narrowing down</h2>' + (inv_md(rest, rel, left) if rest else "") + inv_map_html(m, X))
     end_toc = []
     if inv_end_src(inv)[0] in ("new", "two"):   # the end of the page since 1.12.2026: the checklist carries the ways forward
-        o.append(inv_end_html(x, inv, names, X, rel))
+        o.append(inv_end_html(x, inv, names, X, rel, left))
         end_toc.append(("missing", INV_END_HEAD))
     else:   # a page still written with "Still open" and "What next": shown as before
         for key, h, hid in INV_OLD_END:
             t = sec(key)
             if t:
-                o.append(f'<h2 id="{hid}">{h}</h2>' + inv_md(t, rel))
+                o.append(f'<h2 id="{hid}">{h}</h2>' + inv_md(t, rel, left))
                 end_toc.append((hid, h))
         if asks:
             o.append(f'<div id="to-confirm" class="no-words">{asks}</div>')
@@ -6740,7 +6766,7 @@ def inv_page(x, inv, names, X, d, meta_h, asks, record):
              f'<p class="muted small">This page is written by hand in <code>{E(LABREL)}/pages/{E(rel)}</code>' + (f", last revised {E(eu_date(inv['revised']))}" if inv["revised"] else "") + ".</p></div></details>")
     wd = sec("words used")
     if wd:
-        w_h, _ = words_fold(inv_md("## Words used on this page\n\n" + wd, rel))
+        w_h, _ = words_fold(inv_md("## Words used on this page\n\n" + wd, rel, left))
         o.append(w_h)
     o.append("</div></article>")
     toc = [("short-status", "Short status")] + story + [("narrowing-down", "Narrowing down")] + end_toc + [("all-experiments", "All experiments and flags")]
@@ -9564,7 +9590,7 @@ def check():
             print(f"NOTE experiments/{n}: {experiment.BADNAME}")
     for rel in sorted(all_pages()):
         try:
-            body, _, _ = render_md(rel)
+            body, _, _ = render_md(rel, True)
             page_extras(rel, body)   # the header of an experiment page, the tables of a card and the audit marks must render too
         except Exception as e:  # noqa: BLE001
             print(f"FAIL {rel}: {e!r}"); bad += 1; continue

@@ -426,8 +426,8 @@ def figure_html(fig):
     return sv.agent_box(f'<figure class="nb-fig fd-fig" style="max-width:{w}px">{inner}' + (f"<figcaption>{sv.md_inline(cap)}</figcaption>" if cap else "") + "</figure>")
 
 
-def md(text, rel):
-    return S().inv_md(text, rel)
+def md(text, rel, left=None):
+    return S().inv_md(text, rel, left)
 
 
 def page_words(d, text):
@@ -536,7 +536,7 @@ def finding_page(slug):
     by = backlinks(F)[slug]
     n = o["num"].get(slug)
     g = o["group"].get(slug) or ""
-    rel = d["rel"]
+    rel, left = d["rel"], [50]   # one count of includes for the whole page
     out = [path_line(slug, o, F), f'<article class="prose inv fd{" fd-gone" if d["gone"] else ""}" data-finding="{E(slug)}">']
     out.append(f'<p class="inv-kick"><span class="sq" aria-hidden="true"></span>{"Taken back" if d["gone"] else "Finding"} {n or ""}' + (f" · {E(g)}" if g and not d["gone"] else "") + "</p>")
     out.append(f'<h1 class="inv-q fd-q">{E(d["statement"])}</h1>')
@@ -548,7 +548,7 @@ def finding_page(slug):
                    + (f'<p class="fd-set small">{E(GONE[d["status"]])} {E(eu_date(f.get("withdrawn")))}' + (f'; stated {E(sv.eu_text(f["stated"]))}' if f.get("stated") else "") + ".</p>"))
         for k, h in (("where it was stated", "Where it was stated"), ("why it was taken back", "Why it was taken back")):
             if d["sec"](k):
-                out.append(f'<h2 class="inv-lbl" id="{obj_key(h)}">{h}</h2><div class="fd-blk">{md(d["sec"](k), rel)}</div>')
+                out.append(f'<h2 class="inv-lbl" id="{obj_key(h)}">{h}</h2><div class="fd-blk">{md(d["sec"](k), rel, left)}</div>')
                 toc.append((obj_key(h), h))
         if d["rests"]:
             out.append('<h2 class="inv-lbl" id="rests">What took it back</h2><div class="fd-blk">' + rests_html(d, X) + "</div>")
@@ -558,12 +558,12 @@ def finding_page(slug):
             toc.append(("taken-by", "Taken back by"))
     else:
         out.append(level_html(d))
-        out.append(f'<h2 class="inv-lbl" id="where">Where it holds</h2><div class="fd-blk">{md(d["sec"]("where it holds"), rel)}</div>')
+        out.append(f'<h2 class="inv-lbl" id="where">Where it holds</h2><div class="fd-blk">{md(d["sec"]("where it holds"), rel, left)}</div>')
         fig = figure_html(d["figure"]) if d["figure"] else ""
-        out.append('<h2 class="inv-lbl" id="rests">What it rests on</h2><div class="fd-blk">' + rests_html(d, X) + (md(d["rests_prose"], rel) if d["rests_prose"] else "") + fig + "</div>")
+        out.append('<h2 class="inv-lbl" id="rests">What it rests on</h2><div class="fd-blk">' + rests_html(d, X) + (md(d["rests_prose"], rel, left) if d["rests_prose"] else "") + fig + "</div>")
         asked = sv.plan_load().get("finding:" + slug) or {}
         objs = "".join(objection_li(slug, x, X, asked) for x in d["objections"])
-        out.append('<h2 class="inv-lbl" id="overturn">What could overturn it</h2><div class="fd-blk">' + (md(d["objections_prose"], rel) if d["objections_prose"] else "")
+        out.append('<h2 class="inv-lbl" id="overturn">What could overturn it</h2><div class="fd-blk">' + (md(d["objections_prose"], rel, left) if d["objections_prose"] else "")
                    + (f'<ul class="inv-check fd-obj">{objs}</ul>' if objs else '<p class="muted">Nothing on record against it.</p>') + "</div>")
         toc += [("where", "Where it holds"), ("rests", "What it rests on"), ("overturn", "What could overturn it")]
         rel_blocks = []
@@ -579,7 +579,7 @@ def finding_page(slug):
         cond = d["f"].get("condition")
         out.append(f'<h2 class="inv-lbl" id="paper">For the paper</h2><div class="fd-blk"><p><span class="fd-role fd-role-{E(role)}">{E(rw)}</span>'
                    + (f' <span class="fd-cond">only {E(cond[5:] if cond.lower().startswith("only ") else cond)}</span>' if cond else "")
-                   + f' <span class="muted small">· Kind: {E(d["f"].get("kind") or "")}</span></p>{md(d["sec"]("for the paper"), rel)}</div>')
+                   + f' <span class="muted small">· Kind: {E(d["f"].get("kind") or "")}</span></p>{md(d["sec"]("for the paper"), rel, left)}</div>')
         toc.append(("paper", "For the paper"))
     words = page_words(d, d["text"])
     if words:
