@@ -167,8 +167,10 @@ function workDetail() {
     ${done.length ? `<ul class="work">${done.map(item).join("")}</ul>` : '<p class="muted">Nothing has finished today.</p>'}
     ${idle.length ? `<details><summary>${idle.length} of my processes are idle</summary><ul class="work">${idle.map(item).join("")}</ul></details>` : ""}`;
 }
+// One way of judging the answer to a POST of a chat (the owl, the Archmage, an advisor): a good status, no error named, and what a success carries (has).
+const answered = (r, d, has) => r.ok && !!d && !d.error && (!has || !!d[has]);
 // ---- the owl: questions answered by the model of her settings (Claude or Codex, by her family in cast.json). The conversation lives in this browser tab only and is not saved.
-let OWL = [], OWL_QUOTE = "", OWL_BUSY = false;
+let OWL = [], OWL_QUOTE = "", OWL_BUSY = false, OWL_DRAFT = "";   // what is typed in the owl's box, kept when the panel is built again
 try { OWL = JSON.parse(sessionStorage.getItem("nb-owl") || "[]"); } catch (e) {}
 const owlKeep = () => { try { sessionStorage.setItem("nb-owl", JSON.stringify(OWL.slice(-30))); } catch (e) {} };
 const owlPage = () => { if (typeof window.NB_MD === "string") return window.NB_MD;   // a page shown at another address (/paper/<name>) names its Markdown
@@ -183,20 +185,24 @@ function owlLog() {
 }
 function owlQuote() { const q = $("owl-quote"); if (q) { q.hidden = !OWL_QUOTE; q.innerHTML = OWL_QUOTE ? `<span>${esc(OWL_QUOTE.slice(0, 160))}${OWL_QUOTE.length > 160 ? "…" : ""}</span><button type="button" id="owl-unq" aria-label="Drop the selected passage">×</button>` : ""; if ($("owl-unq")) $("owl-unq").addEventListener("click", () => { OWL_QUOTE = ""; owlQuote(); }); } }
 async function owlAsk() {
-  const t = $("owl-in"), text = t.value.trim(); if (OWL_BUSY || (!text && !OWL_QUOTE)) return;
+  const t = $("owl-in"), typed = t.value, text = typed.trim(); if (OWL_BUSY || (!text && !OWL_QUOTE)) return;
   const history = OWL.filter(m => !m.error).map(m => ({role: m.role, text: m.text})), quote = OWL_QUOTE;
-  OWL.push({role: "you", text: text || "Explain this passage.", quote}); t.value = ""; OWL_QUOTE = ""; OWL_BUSY = true; owlQuote(); owlLog();
+  OWL.push({role: "you", text: text || "Explain this passage.", quote}); t.value = OWL_DRAFT = ""; OWL_QUOTE = ""; OWL_BUSY = true; owlQuote(); owlLog();
+  let failed = false;
   try {
     const r = await fetch("/api/ask", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({page: owlPage(), selection: quote, question: text, history})}), d = await r.json();
-    OWL.push(d.error ? {role: "owl", text: "I could not answer: " + d.error, error: true} : {role: "owl", text: d.text, html: d.html});
-  } catch (e) { OWL.push({role: "owl", text: "I could not reach the Lab's server.", error: true}); }
+    failed = !answered(r, d, "text");   // an answer carries text
+    OWL.push(failed ? {role: "owl", text: "I could not answer: " + (d.error || "no answer"), error: true} : {role: "owl", text: d.text, html: d.html});
+  } catch (e) { failed = true; OWL.push({role: "owl", text: "I could not reach the Lab's server.", error: true}); }
   OWL_BUSY = false; owlKeep(); owlLog();
+  if (failed && text && !OWL_DRAFT) { OWL_DRAFT = typed; const n = $("owl-in"); if (n && !n.value) n.value = typed; }   // back exactly as typed; newer text wins; the box in the page now
 }
 function owlBuild() {
   $("drawer-t").textContent = "Ask the owl";
   $("drawer-b").innerHTML = `<div class="owl"><div id="owl-log" class="owl-log"></div><div id="owl-quote" class="owl-quote" hidden></div>
     <form id="owl-form"><textarea id="owl-in" rows="3" placeholder="Ask about this page…"></textarea><div class="owl-f"><button type="button" id="owl-forget">Forget</button><button type="submit">Ask</button></div></form></div>`;
   $("owl-form").addEventListener("submit", e => { e.preventDefault(); owlAsk(); });
+  $("owl-in").value = OWL_DRAFT; $("owl-in").addEventListener("input", e => { OWL_DRAFT = e.target.value; });
   $("owl-in").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); owlAsk(); } });
   $("owl-forget").addEventListener("click", () => { OWL = []; owlKeep(); owlLog(); });
   owlQuote(); owlLog();
@@ -219,7 +225,7 @@ document.addEventListener("click", async e => {
   if (d.thread) advOpen(who, d.thread); else if (d.error) alert(d.error);
 });
 // ---- the Archmage: a chat with Claude Code, run by the Lab's server. The conversation is kept there.
-let ARCH = null, ARCH_T = null;
+let ARCH = null, ARCH_T = null, ARCH_DRAFT = "";   // what is typed in the box, kept when the panel is built again
 const mins = t => { const s = Math.max(0, Date.now() / 1000 - t); return s < 90 ? Math.round(s) + " s" : Math.round(s / 60) + " min"; };
 // The trace of one turn: what he read, what he was refused, whom he sent and why, in order. The rows come from the server.
 const RULING = {fine: "good", "may launch": "good", flag: "warn", "not yet": "warn", "return": "bad"};
@@ -313,17 +319,18 @@ function archLog() {
   if ($("arch-in")) $("arch-in").placeholder = ARCH.busy ? "He is working; what you write now waits and is delivered when he is done…" : "Tell the Archmage what to do, or ask him…";
 }
 async function archLoad() { try { ARCH = await (await fetch("/api/archmage")).json(); archLog(); } catch (e) {} clearTimeout(ARCH_T); if (OPEN === "archmage") ARCH_T = setTimeout(archLoad, ARCH && (ARCH.busy || (ARCH.jobs || []).length || (ARCH.waiting || []).length) ? 2000 : 8000); }
-async function archPost(url, body) { try { const d = await (await fetch(url, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body || {})})).json(); if (d.error) alert(d.error); return d; } catch (e) {} finally { archLoad(); } }
-function archSend() { const t = $("arch-in"), text = t.value.trim(); if (!text) return; t.value = "";
+async function archPost(url, body, has) { try { const r = await fetch(url, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body || {})}), d = await r.json(); if (d.error) alert(d.error); return answered(r, d, has) ? d : null; } catch (e) {} finally { archLoad(); } }   // the answer, or nothing when it is no success
+function archSend() { const t = $("arch-in"), typed = t.value, text = typed.trim(); if (!text) return; t.value = ARCH_DRAFT = "";
   if (ARCH && (ARCH.busy || (ARCH.waiting || []).length)) { ARCH.waiting = (ARCH.waiting || []).concat([{text}]); archLog(); }
   else if (ARCH) { ARCH.chat.push({role: "you", text}); ARCH.busy = true; ARCH.since = ARCH.activity_t = Date.now() / 1000; ARCH.activity = ""; ARCH.partial = ""; archLog(); }
-  archPost("/api/archmage", {text}).then(d => { if (d && d.error && !t.value) t.value = text; }); }
+  archPost("/api/archmage", {text}, "chat").then(d => { if (!d && !ARCH_DRAFT) { ARCH_DRAFT = typed; const n = $("arch-in"); if (n && !n.value) n.value = typed; } }); }   // no answer, a bad status or an answer without the chat is a failure too; back exactly as typed; newer text wins; the box in the page now
 function archBuild() {
   $("drawer-t").textContent = "The Archmage";
   $("drawer-b").innerHTML = `<div class="owl"><div id="arch-log" class="owl-log"></div>
     <div id="arch-jobs" class="arch-jobs" hidden></div>
     <form id="arch-form"><textarea id="arch-in" rows="3" placeholder="Tell the Archmage what to do, or ask him…"></textarea><div class="owl-f"><button type="button" id="arch-new">New conversation</button><span id="arch-model" class="small muted"></span><span><button type="button" id="arch-stop" hidden>Stop</button> <button type="submit" id="arch-send">Send</button></span></div></form></div>`;
   $("arch-form").addEventListener("submit", e => { e.preventDefault(); archSend(); });
+  $("arch-in").value = ARCH_DRAFT; $("arch-in").addEventListener("input", e => { ARCH_DRAFT = e.target.value; });
   $("arch-in").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); archSend(); } });
   $("arch-stop").addEventListener("click", () => archPost("/api/archmage/stop"));
   $("arch-log").addEventListener("click", e => { const b = e.target.closest("[data-unwait]"); if (b && mine(b)) { b.disabled = true; archPost("/api/archmage/unwait", {id: b.dataset.unwait}); } });
@@ -337,7 +344,7 @@ function archBuild() {
 const ADV = {};   // per advisor: {tid: the open thread or null for the list, list, thread, timer}
 const advOf = () => OPEN && OPEN.startsWith("adv:") ? OPEN.slice(4) : null;
 const advSt = id => ADV[id] || (ADV[id] = {tid: (() => { try { return sessionStorage.getItem("nb-adv-" + id) || null; } catch (e) { return null; } })(), list: null, thread: null, t: null, draft: Object.create(null)});
-async function advPost(id, act, body, agent) { try { const r = await fetch(`/api/advisor/${id}/${act}`, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body || {}), agent}), d = await r.json(); return r.ok && d.ok ? d : {...d, error: d.error || "The Lab's server could not do it."}; } catch (e) { return {error: "The Lab's server did not answer."}; } }   // every success says ok
+async function advPost(id, act, body, agent) { try { const r = await fetch(`/api/advisor/${id}/${act}`, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body || {}), agent}), d = await r.json(); return answered(r, d, "ok") ? d : {...d, error: d.error || "The Lab's server could not do it."}; } catch (e) { return {error: "The Lab's server did not answer."}; } }   // every success says ok
 const advHere = (id, tid) => advOf() === id && advSt(id).tid === tid;   // an answer that comes back after another conversation was opened is dropped
 function advOpen(id, tid) {
   if (PAGE_CHAT && PAGE_CHAT !== "adv:" + id) { window.open("/chat/" + id + (tid ? "/" + tid : ""), "_blank"); return; }

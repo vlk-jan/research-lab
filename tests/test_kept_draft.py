@@ -1,4 +1,4 @@
-"""Text typed to an advisor stays in the box when the chat panel is built again (a width change, another drawer and back).
+"""Text typed to an advisor, the Archmage or the owl stays in the box when the chat panel is built again (a width change, another drawer and back).
 
     python3 -m unittest discover -s tests        (from the top of the app; no model is called)
 
@@ -44,6 +44,32 @@ DRIVE = """<script>(async () => {
   for (const s of ["full", "half", "narrow"]) { setSize("adv:writer", s); await sleep(200); snap(s); }
   got.push(["caret", box().selectionStart]);
   openDrawer("archmage"); await sleep(300); openDrawer("adv:writer"); await sleep(500); snap("back");
+  const real = window.fetch; window.fetch = (u, o) => o && o.method === "POST" ? Promise.resolve({ok: true, json: async () => ({chat: [], text: "ok"})}) : real(u, o);   // no message goes anywhere
+  for (const [drawer, id, send] of [["archmage", "arch-in", archSend], ["owl", "owl-in", owlAsk]]) {
+    openDrawer(drawer); await sleep(300); $(id).value = id + " text"; $(id).dispatchEvent(new Event("input"));
+    openDrawer(drawer === "owl" ? "archmage" : "owl"); await sleep(300); openDrawer(drawer); await sleep(300); got.push([id, $(id).value]);
+    send(); await sleep(300); openDrawer("adv:writer"); await sleep(300); openDrawer(drawer); await sleep(300); got.push([id, $(id).value]);
+  }
+  // a send held while the panel is built again, then refused: the new box keeps newer text, else gets the failed text back
+  window.alert = () => {}; let release;
+  window.fetch = (u, o) => o && o.method === "POST" ? new Promise(r => { release = () => r({ok: true, json: async () => ({error: "no"})}); }) : real(u, o);
+  for (const [drawer, id, send] of [["archmage", "arch-in", archSend], ["owl", "owl-in", owlAsk]]) for (const newer of ["", "newer text"]) {
+    openDrawer(drawer); await sleep(300); $(id).value = "held text"; $(id).dispatchEvent(new Event("input")); send(); await sleep(300);
+    openDrawer("adv:writer"); await sleep(300); openDrawer(drawer); await sleep(300);
+    if (newer) { $(id).value = newer; $(id).dispatchEvent(new Event("input")); }
+    release(); await sleep(500); openDrawer("adv:writer"); await sleep(300); openDrawer(drawer); await sleep(300); got.push([id, "held", newer, $(id).value]);
+    $(id).value = ""; $(id).dispatchEvent(new Event("input"));
+  }
+  // no answer at all, or one that is not JSON: the text is back in the box and in the kept draft
+  const down = () => Promise.reject(new Error("down"));
+  for (const [how, answer, said] of [["rejected", down, "lost text"], ["not JSON", () => Promise.resolve({ok: true, json: async () => { throw new SyntaxError("no JSON"); }}), "lost text"],
+      ["status", () => Promise.resolve({ok: false, json: async () => ({})}), "lost text"], ["padded", down, "  lost text \\n"]])
+    for (const [drawer, id, send] of [["archmage", "arch-in", archSend], ["owl", "owl-in", owlAsk]]) {
+      window.fetch = (u, o) => o && o.method === "POST" ? answer() : real(u, o);
+      openDrawer(drawer); await sleep(300); $(id).value = said; $(id).dispatchEvent(new Event("input")); send(); await sleep(300);
+      const now = $(id).value; openDrawer("adv:writer"); await sleep(300); openDrawer(drawer); await sleep(300); got.push([id, how, now, $(id).value, said]);
+      $(id).value = ""; $(id).dispatchEvent(new Event("input"));
+    }
   document.body.insertAdjacentHTML("beforeend", "<pre id=res>" + JSON.stringify(got) + "</pre>");
 })()</script>"""
 
@@ -51,7 +77,7 @@ DRIVE = """<script>(async () => {
 LATE = """<script>(async () => {
   const sleep = ms => new Promise(r => setTimeout(r, ms)), got = {err: []}, box = () => $("adv-in"), type = v => { box().value = v; box().dispatchEvent(new Event("input")); };
   addEventListener("error", e => got.err.push(e.message)); addEventListener("unhandledrejection", e => got.err.push(String(e.reason)));
-  let fail = null; window.fetch = (u, o) => /\\/send$/.test(u) ? new Promise(r => { fail = () => r({json: async () => ({error: "no"})}); }) : Promise.resolve({json: async () => /\\/thread\\//.test(u) ? {id: "%s", title: "t", chat: [], busy: false} : {threads: [], discuss: []}});   // the page is a file: no real answers
+  let fail = null; window.fetch = (u, o) => /\\/send$/.test(u) ? new Promise(r => { fail = () => r({ok: true, json: async () => ({error: "no"})}); }) : Promise.resolve({json: async () => /\\/thread\\//.test(u) ? {id: "%s", title: "t", chat: [], busy: false} : {threads: [], discuss: []}});   // the page is a file: no real answers
   await sleep(300); advOpen("writer", "%s"); await sleep(500);
   type("first"); advSend("writer"); await sleep(50); setSize("adv:writer", "full"); await sleep(200); type("next message"); fail(); await sleep(100);
   got.newer = [box().value]; setSize("adv:writer", "half"); await sleep(200); got.newer.push(box().value);
@@ -105,7 +131,7 @@ class KeptDraft(unittest.TestCase):
             with open(os.path.join(d, "page.html"), "w", encoding="utf-8") as f:
                 f.write(html)
             p = subprocess.run([exe, "--headless", "--disable-gpu", "--no-first-run", "--no-default-browser-check", f"--user-data-dir={d}/profile", "--window-size=1400,900",
-                                "--virtual-time-budget=20000", "--dump-dom", "file://" + os.path.join(d, "page.html")], capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
+                                "--virtual-time-budget=40000", "--dump-dom", "file://" + os.path.join(d, "page.html")], capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
         m = re.search(r'<pre id="res">(.*?)</pre>', p.stdout, re.S)
         self.assertTrue(m, p.stderr[-500:])
         import html as h
@@ -113,6 +139,10 @@ class KeptDraft(unittest.TestCase):
         self.assertEqual(got[:3], [[w, "draft text", True] for w in ("full", "half", "narrow")])   # the text and the focus
         self.assertEqual(got[3], ["caret", 5])
         self.assertEqual(got[4][:2], ["back", "draft text"])
+        self.assertEqual(got[5:9], [["arch-in", "arch-in text"], ["arch-in", ""], ["owl-in", "owl-in text"], ["owl-in", ""]])   # kept across a switch, empty after a send
+        self.assertEqual(got[9:13], [["arch-in", "held", "", "held text"], ["arch-in", "held", "newer text", "newer text"],
+                                     ["owl-in", "held", "", "held text"], ["owl-in", "held", "newer text", "newer text"]])   # a late failure never overwrites newer text
+        self.assertEqual(got[13:], [[id, how, said, said, said] for how, said in (("rejected", "lost text"), ("not JSON", "lost text"), ("status", "lost text"), ("padded", "  lost text \n")) for id in ("arch-in", "owl-in")])   # a send with no answer, a bad status or a different answer loses no text, nor its spaces
 
     def test_a_send_that_fails_late_does_not_overwrite_newer_text(self):
         exe = os.environ.get("LAB_CHROMIUM")
