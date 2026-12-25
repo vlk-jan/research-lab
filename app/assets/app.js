@@ -105,7 +105,7 @@ const faceOf = w => w.who === "worker" ? `hand_${HAND[w.task] || "white"}` : CAS
 const shortName = c => c.name.replace(/^The /, ""), isAdvisor = id => !!(CAST[id] && CAST[id].tier === "advisor"), isTalker = id => isAdvisor(id) || (id === "writer" && !!CAST.writer);
 const sayKey = w => w.key || (w.name + "|" + Math.trunc((w.started || 0) * 1000));
 let SAYING = null, TYPER = null;
-function seen() { try { return JSON.parse(localStorage.getItem("nb-said") || "[]"); } catch (e) { return []; } }
+function seen() { return store("nb-said"); }
 const SHOT = new URLSearchParams(location.search).has("shot");   // a picture taken by the Lab for the Painter: no passing message over the page
 // a link an agent supplied is followed only to a page of this site, and not to /api/ or /owner/, whose GET does work:
 // checked by the server's rule (scrub.py's _url: decoded, \ as /, dot segments resolved before and after, no //); nor to #owner= or an id of the Lab's own
@@ -171,7 +171,7 @@ function workDetail() {
 const answered = (r, d, has) => r.ok && !!d && !d.error && (!has || !!d[has]);
 // ---- the owl: questions answered by the model of her settings (Claude or Codex, by her family in cast.json). The conversation lives in this browser tab only and is not saved.
 let OWL = [], OWL_QUOTE = "", OWL_BUSY = false, OWL_DRAFT = "";   // what is typed in the owl's box, kept when the panel is built again
-try { OWL = JSON.parse(sessionStorage.getItem("nb-owl") || "[]"); } catch (e) {}
+try { const l = JSON.parse(sessionStorage.getItem("nb-owl") || "[]"); if (Array.isArray(l)) OWL = l; } catch (e) {}   // a wrong kind of value is an empty history
 const owlKeep = () => { try { sessionStorage.setItem("nb-owl", JSON.stringify(OWL.slice(-30))); } catch (e) {} };
 const owlPage = () => { if (typeof window.NB_MD === "string") return window.NB_MD;   // a page shown at another address (/paper/<name>) names its Markdown
   const p = decodeURIComponent(location.pathname).replace(/^\//, ""); return p.endsWith(".md") ? p : (p === "" ? "index.md" : ""); };
@@ -530,8 +530,8 @@ function showChat(on) {
 }
 function reading() {
   const s = wideScreen() && !sideClosed() && !!$("side"), c = !!OPEN;
-  if (s || c) { objPut("nb-read", {side: s, chat: c}); if (s) setSide(false); if (c) showChat(false); }
-  else { const w = objGet("nb-read"), side = w.side !== false, chat = !!w.chat; if (side) setSide(true); if (chat) showChat(true); }
+  if (s || c) { objPut("nb-panels", {side: s, chat: c}); if (s) setSide(false); if (c) showChat(false); }
+  else { const w = objGet("nb-panels"), side = w.side !== false, chat = !!w.chat; if (side) setSide(true); if (chat) showChat(true); }
 }
 document.addEventListener("click", e => { const t = e.target.closest("[data-side-tog]"); if (t && mine(t)) { e.preventDefault(); setSide(sideClosed()); } });
 if ($("chat-handle")) $("chat-handle").addEventListener("click", () => showChat(true));
@@ -539,7 +539,7 @@ sideMarks();
 // ---- the party bar: who needs you, who is working, when the next job ends, news, the Archmage, the owl
 const hms = s => { if (!s) return 0; let d = 0; if (s.includes("-")) { d = +s.split("-")[0]; s = s.split("-")[1]; } const p = s.split(":").map(Number); while (p.length < 3) p.unshift(0); return d * 86400 + p[0] * 3600 + p[1] * 60 + p[2]; };
 const span = s => s < 90 ? Math.max(1, Math.round(s)) + " s" : s < 5400 ? Math.round(s / 60) + " min" : (s / 3600).toFixed(1) + " h";
-const store = (k, v) => { try { if (v === undefined) return JSON.parse(localStorage.getItem(k) || "[]"); localStorage.setItem(k, JSON.stringify(v.slice(-200))); } catch (e) { return []; } };
+const store = (k, v) => { try { if (v === undefined) { const l = JSON.parse(localStorage.getItem(k) || "[]"); return Array.isArray(l) ? l : []; } localStorage.setItem(k, JSON.stringify(v.slice(-200))); } catch (e) { return []; } };
 // What needs you: the server's list (waiting items, failed runs, what the Herald marked), and failed jobs on a cluster.
 // Each item can be dismissed from the list; one that did not finish can also be handed to the Archmage ("Have it finished"),
 // which takes it off the list too. Items older than a day are folded there and not counted on the marker.
