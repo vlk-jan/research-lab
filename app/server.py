@@ -2655,6 +2655,7 @@ def adv_view(cid):
 
 
 def adv_thread_view(cid, tid):
+    import discuss
     t = adv_thread(adv_state(cid), tid)
     if t is None:
         return dict(error="There is no such thread.")
@@ -2663,6 +2664,8 @@ def adv_thread_view(cid, tid):
     chat = [dict({k: v for k, v in m.items() if k != "rewrites"}, html=(md_chat(m["text"]) if m.get("opened") else writer_html(m["text"], i, m.get("rewrites")) if cid == WRITER else adv_html(m["text"], i)) if m["role"] != "you" else None)
             for i, m in enumerate(t["chat"])][-80:]
     return dict(id=tid, advisor=cid, name=c["name"], title=t["title"], kind=t["kind"], by=who_words(t.get("by")) if t["kind"] == "consult" else None, archived=bool(t.get("archived")), chat=chat,
+                # the open item whose conversation this is, by the two marks a click on the item looks for (adv_post, open_it)
+                discuss=next((i["id"] for i in discuss.open_items(cid) if isinstance(i.get("id"), str) and (i.get("thread") == tid or i["id"] == t.get("discuss"))), None),
                 pending=None if t.get("started") or t["chat"] and t["chat"][0]["role"] == "you" else {k: t[k] for k in ("quote", "page") if t.get(k)} or None,
                 busy=busy, activity=run.get("activity") or "" if busy else "", since=run.get("since") or 0, trace=run.get("trace") or [] if busy else [],
                 partial=md_chat(run["partial"]) if busy and run.get("partial") else "", run_model=run.get("model") if busy else None, model=model_now(c, chat=True))
@@ -2744,6 +2747,8 @@ def adv_post(cid, act, q):
             return dict(error=err)
         return dict(ok=True, thread=t["id"])
     if act == "discuss":   # the owner marks an item of the list as done
+        if any(i.get("status") == "done" and i.get("id") == q.get("id") and i.get("advisor") == cid for i in discuss.load()):
+            return dict(error="That item is already done.")
         done = discuss.change(lambda items: [i.update(status="done", closed=time.time()) for i in items if i.get("id") == q.get("id") and i.get("advisor") == cid])
         return dict(ok=True) if done else dict(error="That item is no longer on the list.")
     if adv_thread(adv_state(cid), tid) is None:
