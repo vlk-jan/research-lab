@@ -1,11 +1,35 @@
 """The folded left panel acts one way: it opens only on a click of an icon, above the chat, and Settings stays at the
 bottom of the strip. The browser part needs LAB_CHROMIUM (else skipped); the page holds the real app.css and bare markup."""
+import atexit
+import html
 import json
 import os
 import re
+import shutil
 import subprocess
+import sys
 import tempfile
+import threading
 import unittest
+import urllib.request
+import warnings
+from http.server import ThreadingHTTPServer
+from unittest import mock
+
+warnings.simplefilter("ignore", ResourceWarning)
+APP = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(APP, "tools")); sys.path.insert(0, os.path.join(APP, "app"))
+if "project" not in sys.modules:   # the tools read LAB_DIR once: with the other tests in one process, their Lab is used
+    TMP = tempfile.mkdtemp(prefix="lab-test-heads-")
+    atexit.register(shutil.rmtree, TMP, True)
+    os.makedirs(os.path.join(TMP, "proj"))
+    subprocess.run(["git", "init", "-q", os.path.join(TMP, "proj")], check=True)
+    subprocess.run([sys.executable, os.path.join(APP, "lab.py"), "init", os.path.join(TMP, "proj"), "--name", "Test"], check=True, capture_output=True)
+    os.environ["LAB_DIR"] = os.path.join(TMP, "proj", "lab")
+    os.environ["XDG_STATE_HOME"] = os.path.join(TMP, "state")   # the guard's folder of the owner: never the real home
+
+with mock.patch.dict(os.environ, {"PATH": "/usr/bin:/bin"}):   # no real claude
+    import server  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CSS = os.path.join(HERE, "..", "app", "assets", "app.css")
@@ -22,6 +46,19 @@ JS = ("var out=[];for(var c of [['dw-full',1,0],['dw-full',1,1],['dw-half',0,0],
       "var r=s.getBoundingClientRect(),e=document.elementFromPoint(r.right-10,300),g=document.querySelector('.strip-gear').getBoundingClientRect();"
       "out.push({chat:c[0],peek:c[1],closed:c[2],hit:e&&(e.closest('#side')?'side':'other'),gap:r.bottom-g.bottom})}"
       "document.body.insertAdjacentHTML('beforeend','<pre id=w>'+JSON.stringify(out)+'</pre>')")
+
+
+# the real page, the chat open in each size and each colour: the height and the vertical centre of every button in the two heads
+HEADS = """<script>(async () => {
+  const sleep = ms => new Promise(r => setTimeout(r, ms)), got = [];
+  const rects = sel => [...document.querySelectorAll(sel)].map(e => e.getBoundingClientRect()).filter(r => r.width && r.height).map(r => [r.height, r.top + r.height / 2]);
+  await sleep(300);
+  for (const colors of ["current", "desk"]) for (const size of ["narrow", "half"]) {
+    document.documentElement.dataset.colors = colors; if (OPEN !== "archmage") openDrawer("archmage"); setSize("archmage", size); await sleep(300);
+    got.push({colors, size, chat: rects("#drawer .dw-b > *"), nav: rects(".side .pv-tabrow button, .side .pv-tabrow .side-tog")});
+  }
+  document.body.insertAdjacentHTML("beforeend", "<pre id=res>" + JSON.stringify(got) + "</pre>");
+})()</script>"""
 
 
 class PanelLayout(unittest.TestCase):
@@ -48,3 +85,34 @@ class PanelLayout(unittest.TestCase):
                 self.assertEqual(r["hit"], "side", r)
             else:
                 self.assertLess(r["gap"], 60, r)
+
+    def test_the_buttons_in_the_head_of_a_panel_stand_on_one_line(self):
+        exe = os.environ.get("LAB_CHROMIUM")
+        if not exe or not os.path.isfile(exe):
+            self.skipTest("set LAB_CHROMIUM to a chromium or chrome-headless-shell")
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.H)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        self.addCleanup(lambda: (httpd.shutdown(), httpd.server_close()))
+        base = f"http://127.0.0.1:{httpd.server_address[1]}/"
+        page = urllib.request.urlopen(base).read().decode()
+        page = page.replace("<head>", f'<head><base href="{base}">', 1).replace("</body>", HEADS + "</body>")
+        seen = 0
+        for width in (2400, 1600, 760):
+            with tempfile.TemporaryDirectory(prefix="lab-test-heads-browser-") as d:
+                with open(os.path.join(d, "page.html"), "w", encoding="utf-8") as f:
+                    f.write(page)
+                p = subprocess.run([exe, "--headless", "--disable-gpu", "--no-first-run", "--no-default-browser-check", f"--user-data-dir={d}/profile", f"--window-size={width},900",
+                                    "--virtual-time-budget=10000", "--dump-dom", "file://" + os.path.join(d, "page.html")], capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
+            m = re.search(r'<pre id="res">(.*?)</pre>', p.stdout, re.S)
+            self.assertTrue(m, p.stderr[-500:])
+            for r in json.loads(html.unescape(m.group(1))):
+                for head in ("chat", "nav"):
+                    if head == "nav" and not r[head]:
+                        continue   # the panel is folded to its strip, or a drawer of its own
+                    self.assertTrue(r[head], (width, r))
+                    seen += head == "nav"
+                    hs, cs = zip(*r[head])
+                    self.assertGreater(len(hs), 1, (width, r))
+                    self.assertLessEqual(max(hs) - min(hs), 1, (width, head, r))   # one height
+                    self.assertLessEqual(max(cs) - min(cs), 1, (width, head, r))   # one centre line
+        self.assertTrue(seen, "the navigation head was never measured")

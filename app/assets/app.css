@@ -316,7 +316,7 @@ body.drawer-open .frame { grid-template-columns: minmax(0, 1fr); } body.drawer-o
 body.dw-half { --dw: 50vw; } body.dw-full { --dw: calc(100vw - var(--strip)); }
 body.dw-full .drawer { box-shadow: none; }
 .drawer > header { gap: .5rem; } .drawer > header h2 { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.dw-b { display: flex; gap: .35rem; align-items: center; flex: none; } .dw-b a, .dw-b button { font-size: .78rem; padding: .25rem .55rem; } .dw-b a { color: var(--fg2); border: 1px solid var(--rule); border-radius: 7px; white-space: nowrap; }
+.dw-b { display: flex; gap: .35rem; align-items: center; flex: none; } .dw-b a, .dw-b button { font-size: .78rem; padding: .25rem .55rem; } .dw-b a { color: var(--fg2); border: 1px solid var(--rule); border-radius: 7px; white-space: nowrap; line-height: normal; }
 .dw-b a:hover { text-decoration: none; border-color: var(--fg3); color: var(--fg); } .dw-b kbd { font: 500 .66rem var(--mono); color: var(--fg3); margin-left: .3rem; }
 /* in half and full the conversation keeps a readable line length */
 body.dw-half .owl, body.dw-full .owl, body.chat-page .owl { max-width: 52rem; margin: 0 auto; width: 100%; }
@@ -348,6 +348,7 @@ body.dw-narrow .dw-b kbd, body.dw-narrow .dw-b .w { display: none; }
 .flt { display: flex; align-items: center; gap: calc(.5 * var(--r)); border: 1px solid var(--rule); background: var(--panel); border-radius: 7px; padding: calc(.3 * var(--r)) calc(.55 * var(--r)); color: var(--fg3); margin: 0 calc(.1 * var(--r)) calc(.55 * var(--r)); }
 .flt input { flex: 1; min-width: 0; border: 0; background: none; color: var(--fg); font: inherit; font-size: calc(.82 * var(--r)); padding: calc(.05 * var(--r)) 0; outline: none; } .flt input::-webkit-search-cancel-button { filter: grayscale(1); }
 .flt:focus-within { border-color: var(--fg3); } .flt kbd, .dw-b kbd { font: 500 calc(.66 * var(--r)) var(--mono); border: 1px solid var(--rule); border-radius: 4px; padding: 0 calc(.3 * var(--r)); color: var(--fg3); }
+.dw-b kbd { line-height: 1; }   /* the size button is as tall as its neighbours */
 .ng { display: flex; flex-direction: column; gap: 1px; }
 .gh { display: flex; align-items: center; gap: calc(.45 * var(--r)); font: 600 calc(.66 * var(--r))/1 var(--body); letter-spacing: .08em; text-transform: uppercase; color: var(--fg3); padding: calc(.95 * var(--r)) calc(.5 * var(--r)) calc(.45 * var(--r)); }
 .gh i { font-style: normal; font-weight: 500; letter-spacing: 0; text-transform: none; font-size: calc(.72 * var(--r)); margin-left: auto; font-variant-numeric: tabular-nums; } .gh a { color: inherit; }
@@ -391,9 +392,9 @@ body.side-strip .side.peek .side-full { display: flex; } body.side-strip .side.p
 .side-tog, .chat-tog { display: grid; place-items: center; border: 0; background: none; padding: calc(.4 * var(--r)); border-radius: 7px; color: var(--fg3); cursor: pointer; }
 .side-tog:hover, .chat-tog:hover { background: var(--panel); color: var(--fg); }
 .side-tog .m, .chat-tog .m { width: 15px; height: 15px; color: inherit; }
-.side .pv-tabrow .side-tog { margin: 0 calc(.1 * var(--r)) calc(.35 * var(--r)) auto; align-self: center; }
+.side .pv-tabrow .side-tog { width: calc(2.3 * var(--r)); height: calc(2.3 * var(--r)); box-sizing: border-box; padding: 0; margin: 0 calc(.1 * var(--r)) 0 auto; align-self: flex-end; }   /* the size and the foot of a tab */
 .side .strip-i .side-tog { margin-bottom: calc(.35 * var(--r)); padding: calc(.45 * var(--r)); }
-.drawer .dw-b .chat-tog { padding: .32rem .4rem; border: 1px solid var(--rule); }
+.drawer .dw-b .chat-tog { padding: .28rem .4rem; border: 1px solid var(--rule); }
 .drawer .dw-b .chat-tog .m { width: 14px; height: 14px; }
 #chat-handle { display: none; position: fixed; right: 0; top: calc(5.4 * var(--r)); z-index: 4; width: var(--hw); height: calc(2.3 * var(--r)); padding: 0; background: var(--bg); border: 1px solid var(--rule); border-right: 0; border-radius: 7px 0 0 7px; }
 #chat-handle:hover { background: var(--panel); }
