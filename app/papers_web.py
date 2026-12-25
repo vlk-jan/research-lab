@@ -135,7 +135,7 @@ def page(name):
         + f'<details><summary>The end of main.log</summary><pre>{E(chr(10).join(lf["tail"]))}</pre></details>')
     body, toc = sv.render_md(rel)[:2] if rel else (f'<p class="muted">No status page yet: pages/{DIR}/{E(name)}.md.</p>', ())
     title = sv.title_of(os.path.join(sv.PAGES, rel)) if rel else name
-    md = "<script>window.NB_MD = " + json.dumps(rel).replace("<", "\\u003c") + ";</script>" if rel else ""   # the status page's own path, for the owl and the advisors (app.js owlPage)
+    md = "<script>window.NB_MD = " + json.dumps(rel).replace("<", "\\u003c") + ";</script>" if rel else ""   # the status page's own path, for the advisors (app.js owlPage)
     return sv.shell(title, f"/paper/{name}", f'<article class="prose"><p>{head}</p><details><summary>{len(fs)} files in {DIR}/{E(name)}{f" (only the first {LIMIT} entries were looked at)" if cut else ""}</summary><ul>{li}</ul></details>{log}{body}</article>', toc, md)
 
 

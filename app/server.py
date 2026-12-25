@@ -1287,12 +1287,15 @@ def with_lessons(cid, text):
     return text + ("\n\n" + ls if ls else "")
 
 
-def ask_owl(page, selection, question, history):
+def ask_owl(page, selection, question, history, about=None):
     """One answer, read-only, nothing kept on the other side. The engine follows her family in cast.json: "claude" runs
-    the claude command line (model and effort from her settings, only the tools that read), "chatgpt" runs Codex."""
+    the claude command line (model and effort from her settings, only the tools that read), "chatgpt" runs Codex.
+    about: without a Markdown page, what she is told of the page instead (app/owl_page.py)."""
     parts = [with_lessons("owl", brief("owl"))]
     if page:
         parts.append(f"The scientist is reading this page of the Lab: {LABREL}/pages/{page}\nRead it first.")
+    elif about:
+        parts.append(about)
     if history:
         parts.append("The conversation so far:\n" + "\n".join(("Scientist: " if h.get("role") == "you" else "You: ") + str(h.get("text", ""))[:3000] for h in history[-8:]))
     if selection:
@@ -1541,7 +1544,8 @@ def needs_view():
                     except Exception:  # noqa: BLE001
                         gone = False
                 if gone:
-                    experiment.item_close(w["name"], "launched" if ln else "no longer waits for approval")
+                    if not getattr(REQ, "reading", False):   # a page built to be read to the owl closes nothing (app/owl_page.py): the owner's own page does
+                        experiment.item_close(w["name"], "launched" if ln else "no longer waits for approval")
                     continue
             level = "warn"
         elif "fail" in st or "time" in st:
@@ -5055,7 +5059,7 @@ def flag_needs():
         if out[-1]["t"] is None:
             out[-1]["t"] = seen[out[-1]["key"]] = time.time()
             new = True
-    if new:
+    if new and not getattr(REQ, "reading", False):   # a page built to be read to the owl records nothing (app/owl_page.py): the owner's own page notes the time
         castlib.write_atomic(FLAG_RAISED, json.dumps(seen, indent=1) + "\n")
     return out
 
@@ -9325,10 +9329,17 @@ class H(BaseHTTPRequestHandler):
                         return self.send(json.dumps(dict(error=f"The old chat could not be kept ({e}), so it was not cleared.")), "application/json")
                     arch_save(dict(session=None, started=False, chat=[], waiting=[]))
                 return self.send(json.dumps(arch_view()), "application/json")
-            page = os.path.normpath(str(q.get("page") or "").lstrip("/"))
+            import owl_page   # a page the Lab makes itself: its text, or a sentence that she has none
+            addr = str(q.get("page") or "")
+            page = os.path.normpath(addr.lstrip("/"))
+            about = owl_page.about(addr)
+            if about != owl_page.NO_PAGE:   # a made page is given before the Markdown file it is made from
+                page = ""
+            elif (page != "." or addr) and os.path.isdir(os.path.join(PAGES, page)):
+                page = os.path.normpath(os.path.join(page, "index.md"))   # a folder is shown as its index.md, as the GET does, also at an address of a made page that makes none (/findings/ before the first finding)
             if page.startswith("..") or not page.endswith(".md") or not os.path.exists(os.path.join(PAGES, page)) or not inside(os.path.join(PAGES, page), PAGES):
                 page = ""
-            text, err = ask_owl(page, str(q.get("selection") or ""), str(q.get("question") or ""), q.get("history") or [])
+            text, err = ask_owl(page, str(q.get("selection") or ""), str(q.get("question") or ""), q.get("history") or [], None if page else about)
             if err:
                 return self.send(json.dumps(dict(error=err)), "application/json")
             return self.send(json.dumps(dict(text=text, html=md_chat(text))), "application/json")

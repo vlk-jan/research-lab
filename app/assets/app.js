@@ -173,7 +173,7 @@ const answered = (r, d, has) => r.ok && !!d && !d.error && (!has || !!d[has]);
 let OWL = [], OWL_QUOTE = "", OWL_BUSY = false, OWL_DRAFT = "";   // what is typed in the owl's box, kept when the panel is built again
 try { const l = JSON.parse(sessionStorage.getItem("nb-owl") || "[]"); if (Array.isArray(l)) OWL = l; } catch (e) {}   // a wrong kind of value is an empty history
 const owlKeep = () => { try { sessionStorage.setItem("nb-owl", JSON.stringify(OWL.slice(-30))); } catch (e) {} };
-const owlPage = () => { if (typeof window.NB_MD === "string") return window.NB_MD;   // a page shown at another address (/paper/<name>) names its Markdown
+const owlPage = () => { if (typeof window.NB_MD === "string") return window.NB_MD;   // a page shown at another address (/paper/<name>) names its Markdown, for the advisors
   const p = decodeURIComponent(location.pathname).replace(/^\//, ""); return p.endsWith(".md") ? p : (p === "" ? "index.md" : ""); };
 function owlLog() {
   const l = $("owl-log"); if (!l) return;
@@ -190,7 +190,7 @@ async function owlAsk() {
   OWL.push({role: "you", text: text || "Explain this passage.", quote}); t.value = OWL_DRAFT = ""; OWL_QUOTE = ""; OWL_BUSY = true; owlQuote(); owlLog();
   let failed = false;
   try {
-    const r = await fetch("/api/ask", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({page: owlPage(), selection: quote, question: text, history})}), d = await r.json();
+    const r = await fetch("/api/ask", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({page: decodeURIComponent(location.pathname), selection: quote, question: text, history})}), d = await r.json();
     failed = !answered(r, d, "text");   // an answer carries text
     OWL.push(failed ? {role: "owl", text: "I could not answer: " + (d.error || "no answer"), error: true} : {role: "owl", text: d.text, html: d.html});
   } catch (e) { failed = true; OWL.push({role: "owl", text: "I could not reach the Lab's server.", error: true}); }
