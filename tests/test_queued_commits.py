@@ -3,13 +3,19 @@
     python3 -m unittest tests.test_queued_commits        (from the top of the app; works in temporary repositories)
 """
 import atexit
+import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
+import urllib.error
+import urllib.request
 import warnings
+from http.server import ThreadingHTTPServer
 from unittest import mock
 
 warnings.simplefilter("ignore", ResourceWarning)
@@ -32,10 +38,21 @@ QB = C.queue_builder   # the real one, before a test replaces it
 
 
 class QueuedCommits(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):   # the Lab's server, for the presses a browser sends
+        cls.httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.H)
+        cls.port = cls.httpd.server_address[1]
+        threading.Thread(target=cls.httpd.serve_forever, daemon=True).start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.httpd.shutdown(); cls.httpd.server_close()
+
     def setUp(self):
         d = self.d = tempfile.mkdtemp(prefix="lab-test-queued-")
         self.addCleanup(shutil.rmtree, d, True)
         os.makedirs(os.path.join(d, "state"))
+        self.hooks = os.path.join(d, "hooks")
         self.wait = mock.MagicMock()
         for p in (mock.patch.object(C, "ROOT", os.path.join(d, "repo")), mock.patch.object(C, "STATE", os.path.join(d, "state")),
                   mock.patch.object(C, "FILE", os.path.join(d, "state", "commit.json")), mock.patch.object(C, "queue_builder", return_value=None), mock.patch.object(C.cast.project, "LAB", d),
@@ -294,6 +311,217 @@ class QueuedCommits(unittest.TestCase):
         with mock.patch.object(sys, "argv", ["commit.py", "status"]), redirect_stdout(out):
             C.main()
         self.assertIn("1 more proposal was written behind these, beyond the 9 that can wait at once: it is left out", out.getvalue())
+
+    def page(self):
+        with mock.patch.object(server.REQ, "browser", True, create=True):   # as served to a browser: the page carries its one-time tokens
+            return str(server.commit_page())
+
+    def click(self, html, once=None):
+        """The owner's one click on "Commit all in order" of the page html."""
+        tok = re.search(r'id="cm-form" data-token="([^"]*)"', html).group(1)
+        if once is None:
+            once = re.search(r'id="cm-series" data-once="([^"]*)"', html).group(1)
+        h = mock.Mock(client_address=("127.0.0.1", 1), headers={"Sec-Fetch-Site": "same-origin"})
+        h.server.server_address = ("127.0.0.1", 2)
+        return server.commit_all_post(h, dict(token=tok, once=once))
+
+    def hook(self, name, body):
+        os.makedirs(self.hooks, exist_ok=True)
+        with open(os.path.join(self.hooks, name), "w") as f:
+            f.write("#!/bin/sh\n" + body + "\n")
+        os.chmod(os.path.join(self.hooks, name), 0o755)
+
+    def log(self):
+        return C.out("log", "--format=%s", "HEAD").splitlines()
+
+    def test_one_click_commits_the_series_in_order(self):
+        self.two()
+        self.write("n.txt", "new\n")
+        C.propose("Add n", include=["n.txt"], after=True)
+        html = self.page()
+        self.assertIn("Commit all 3 in order", html)
+        r = self.click(html)
+        self.assertTrue(r.get("ok"), r)
+        self.assertEqual(self.log(), ["Add n", "Change x", "Change a", "one"])
+        self.assertEqual([c["files"] for c in r["done"]], [["a.txt"], ["x.sh"], ["n.txt"]])
+        d = C.load()
+        self.assertNotIn("proposal", d)
+        self.assertEqual(d.get("next") or [], [])
+        self.assertEqual(C.out("status", "--porcelain"), "")
+
+    def test_a_file_changed_after_the_page_stops_the_series_at_its_commit(self):
+        self.two()
+        old = C.out("rev-parse", "HEAD")
+        self.hook("post-commit", "echo again > x.sh")   # the second file is written again once the first commit stands
+        r = self.click(self.page())
+        self.assertFalse(r.get("ok"))
+        self.assertEqual([c["summary"] for c in r["done"]], ["Change a"])
+        self.assertIn("Change x", r["error"])
+        self.assertIn("not the same as when the page was loaded", r["error"])
+        self.assertEqual(self.log(), ["Change a", "one"])
+        self.assertEqual(C.out("rev-parse", "HEAD^"), old)
+        self.assertEqual(C.load()["proposal"]["message"], "Change x\n\nWhy x.")   # it waits for the single button
+
+    def test_a_series_changed_after_the_page_commits_nothing(self):
+        self.two()
+        html = self.page()
+        C.change(lambda d: d["next"][0].update(message="Something else"))
+        r = self.click(html)
+        self.assertTrue(r["error"].startswith("Refused"), r)
+        self.assertEqual(self.log(), ["one"])
+
+    def test_the_click_needs_its_one_time_token_once(self):
+        self.two()
+        html = self.page()
+        self.assertTrue(self.click(html, once="")["error"].startswith("Refused"))
+        once = re.search(r'id="cm-series" data-once="([^"]*)"', html).group(1)
+        h = mock.Mock(client_address=("127.0.0.1", 1), headers={"Sec-Fetch-Site": "same-origin"})
+        h.server.server_address = ("127.0.0.1", 2)
+        self.assertTrue(server.commit_all_post(h, dict(token="x", once=once))["error"].startswith("Refused"))   # spent on a wrong page token
+        self.assertTrue(self.click(html, once=once)["error"].startswith("Refused"))
+        self.assertEqual(self.log(), ["one"])
+
+    def test_a_hook_that_fails_the_second_commit_leaves_one_commit(self):
+        self.two()
+        self.hook("pre-commit", "git diff --cached --name-only | grep -q x.sh && exit 1; exit 0")
+        r = self.click(self.page())
+        self.assertEqual(len(r["done"]), 1)
+        self.assertIn("Change x", r["error"])
+        self.assertIn("git commit failed", r["error"])
+        self.assertEqual(self.log(), ["Change a", "one"])
+
+    def test_something_staged_outside_the_series_refuses_it(self):
+        self.two()
+        self.write("o.txt", "other\n"); C.git("add", "o.txt")
+        html = self.page()
+        self.assertNotIn('id="cm-series"', html)
+        self.assertIn('id="cm-commit"', html)
+        import commit_queue
+        with mock.patch.object(server.REQ, "browser", True, create=True):
+            once = server.approve_token("commit-all:" + C.changes()["token"] + ":" + commit_queue.mark(commit_queue.series(commit_queue.read(C.load()))))
+        r = self.click(html, once=once)
+        self.assertIn("o.txt", r["error"])
+        self.assertEqual(self.log(), ["one"])
+
+    def test_each_commit_of_the_series_brings_up_the_next_as_a_single_commit_does(self):
+        self.two()
+        self.write("n.py", "x = 1\n")
+        C.propose("Add n", include=["n.py"], after=True)
+        self.wait.reset_mock(); C.queue_builder.reset_mock()
+        seen = []   # when the owner's item is raised: the proposal that came up, and whether it was made at the head of that moment
+        self.wait.side_effect = lambda message, by: seen.append((message, C.load()["proposal"]["head"] == C.out("rev-parse", "HEAD")))
+        r = self.click(self.page())
+        self.assertTrue(r.get("ok"), r)
+        self.assertEqual(seen, [("Change x\n\nWhy x.", True), ("Add n", True)])
+        self.assertEqual([c.args[1] for c in C.queue_builder.call_args_list], [["x.sh"], ["n.py"]])   # the Builder, for each
+
+    INNER = "unset GIT_INDEX_FILE; git -c core.hooksPath=/dev/null "
+
+    def test_a_hooks_own_commit_above_the_first_stops_the_series_there(self):
+        self.two()
+        self.hook("post-commit", f"echo 1 > e1\n{self.INNER}add e1\n{self.INNER}commit -q -m e1")
+        r = self.click(self.page())
+        self.assertFalse(r.get("ok"))
+        self.assertEqual(self.log(), ["e1", "Change a", "one"])   # no second commit of the series on a branch that is not where the page's commit put it
+        self.assertEqual([(c["short"], c["summary"], c["files"]) for c in r["done"]], [(C.out("rev-parse", "HEAD^")[:7], "Change a", ["a.txt"])])   # the Lab's own, not the hook's
+        self.assertIn("commits above it that the Lab did not make", r["error"])
+        self.assertNotIn("once", r)
+        self.assertEqual(C.load()["proposal"]["message"], "Change x\n\nWhy x.")
+
+    def test_a_commit_a_hook_made_on_another_branch_is_not_called_uncommitted(self):
+        self.two()
+        C.git("branch", "side")
+        self.hook("pre-commit", "unset GIT_INDEX_FILE; git switch -q side; exit 0")
+        r = self.click(self.page())
+        self.assertEqual(r["done"], [])
+        self.assertIn("Change a", r["error"])
+        self.assertIn("was made on side, not on main", r["error"])
+        self.assertNotIn("not committed", r["error"])
+        self.assertEqual(C.out("log", "--format=%s", "main").splitlines(), ["one"])
+        self.assertEqual(C.out("log", "--format=%s", "side").splitlines(), ["Change a", "one"])
+        self.assertEqual(C.load()["proposal"]["message"], "Change a\n\nWhy a.")
+
+    def test_a_later_commit_holds_what_git_stored_when_the_page_was_shown(self):
+        self.write("x.sh", "echo more\r\n")
+        self.two()
+        self.hook("post-commit", "echo 'x.sh text' > .gitattributes")   # the same bytes on disk, but from now on git would store them without the \r
+        r = self.click(self.page())
+        self.assertEqual([c["summary"] for c in r["done"]], ["Change a"])
+        self.assertIn("Change x", r["error"])
+        self.assertIn("not the same as when the page was loaded", r["error"])
+        self.assertEqual(self.log(), ["Change a", "one"])
+
+    def test_a_commit_the_state_could_not_note_stops_the_series_with_that_said(self):
+        self.two()
+        html = self.page()
+        with mock.patch.object(C.commit_queue, "advance", side_effect=OSError("disk full")):
+            r = self.click(html)
+        self.assertEqual([c["summary"] for c in r["done"]], ["Change a"])
+        self.assertIn("The commit stands", r["error"])
+        self.assertIn("disk full", r["error"])
+        self.assertNotIn("not committed", r["error"])
+        self.assertEqual(self.log(), ["Change a", "one"])
+
+
+    def send(self, path, body=None, owner=None, headers=None):
+        """(status, body) of a request to the Lab's server, as a browser on its page sends it."""
+        h = dict(headers or {"Content-Type": "application/json", "Sec-Fetch-Site": "same-origin"}, **({"X-Lab-Owner": owner} if owner else {}))
+        req = urllib.request.Request(f"http://127.0.0.1:{self.port}{path}", data=None if body is None else json.dumps(body).encode(), headers=h)
+        try:
+            r = urllib.request.build_opener(Stay).open(req)
+        except urllib.error.HTTPError as e:
+            r = e
+        return r.status, r.read().decode("utf-8", "replace") or r.headers.get("Location") or ""
+
+    def pressed(self):
+        """The owner's session, and the body the button sends from the commit page loaded as a document."""
+        import owner
+        code, loc = self.send(owner.login_url(self.port).split(str(self.port), 1)[1], headers={})
+        self.assertEqual(code, 302)
+        html = self.send("/commit", headers={"Sec-Fetch-Dest": "document", "User-Agent": "Mozilla/5.0"})[1]
+        tok = re.search(r'id="cm-form" data-token="([^"]*)"', html).group(1)
+        return loc.split("=", 1)[1], dict(token=tok, once=re.search(r'id="cm-series" data-once="([^"]+)"', html).group(1))
+
+    def test_the_button_commits_the_series_through_the_server_once(self):
+        self.two()
+        s, body = self.pressed()
+        self.assertEqual(self.send("/api/commit/all", body)[0], 403)   # no owner's session: nothing done, the token kept
+        self.assertEqual(self.log(), ["one"])
+        code, r = self.send("/api/commit/all", body, owner=s)
+        self.assertEqual(code, 200, r)
+        self.assertEqual([c["summary"] for c in json.loads(r)["done"]], ["Change a", "Change x"])
+        self.assertEqual(self.log(), ["Change x", "Change a", "one"])
+
+    def test_the_value_of_the_button_works_once(self):
+        self.two()
+        s, body = self.pressed()
+        self.assertEqual(self.send("/api/commit/all", dict(body, token="x"), owner=s)[0], 403)   # spent on a press for another page token
+        self.assertEqual(self.send("/api/commit/all", body, owner=s)[0], 403)   # the same value again, with the series and the page unchanged
+        self.assertEqual(self.log(), ["one"])
+
+    def test_two_presses_at_once_commit_one_series(self):
+        self.two()
+        (s, b1), (_, b2) = self.pressed(), self.pressed()
+        got, go = [], threading.Barrier(2)
+        def press(b):
+            go.wait(); got.append(self.send("/api/commit/all", b, owner=s))
+        ts = [threading.Thread(target=press, args=(b,)) for b in (b1, b2)]
+        [t.start() for t in ts]; [t.join() for t in ts]
+        self.assertEqual(sorted(c for c, _ in got), [200, 403], got)
+        self.assertEqual(self.log(), ["Change x", "Change a", "one"])
+
+    def test_a_message_a_hook_changed_is_shown_for_each_commit_of_the_series(self):
+        self.two()
+        self.hook("commit-msg", 'printf "\nSigned-off-by: T\n" >> "$1"')
+        r = self.click(self.page())
+        self.assertTrue(r.get("ok"), r)
+        self.assertEqual([c["message"] for c in r["done"]], ["Change a\n\nWhy a.\n\nSigned-off-by: T", "Change x\n\nWhy x.\n\nSigned-off-by: T"])
+        self.assertEqual(C.out("log", "-1", "--format=%B").strip(), r["done"][1]["message"])
+
+
+class Stay(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a):
+        return None
 
 
 if __name__ == "__main__":

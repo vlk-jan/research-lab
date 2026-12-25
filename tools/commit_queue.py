@@ -7,7 +7,13 @@ norm(name)          a name of --include as the Lab compares it, or None for a sp
 put(d, p, after)    store p as the proposal (withdrawing the series), or with after behind the ones that wait; a refusal in words, or None
 advance(d, new)     after a commit of the proposal: the first that waits becomes the proposal, made at the new head new
 after(new, had, p)  once commit.json is written: the Builder and "needs you" again for the proposal p that came up, or close it
+series(r)           of r = read(d): the proposal and those that wait, when all of them can be used, for the one click on the whole series
+mark(s)             a mark of the series s, by the time, the names and the message of each, for the token of that click
+ticks(ch, e)        the files the page ticks for the proposal e in the changes ch
+commit_all(tok, s)  commit the series s of the page with token tok in order, each as the single button does; stop at the first error
 """
+import hashlib
+import json
 import os
 import re
 import time
@@ -138,3 +144,60 @@ def after(new, had, p):
         commit.came_up(p)
     elif had:
         commit.item_close(f"The owner committed it on the commit page as {new[:7]}.")
+
+
+def series(r):
+    """Of r = read(d): a series is clicked as a whole only when every waiting entry can be read and the first names its files too."""
+    p = r["proposal"]
+    return [p] + r["next"] if p and p["include"] and r["next"] and not r["unread"] else []
+
+
+def mark(s):
+    return hashlib.sha256(json.dumps([[e["t"], e["include"], e["message"]] for e in s]).encode()).hexdigest()[:16]
+
+
+def ticks(ch, e):
+    import commit
+    c = dict(ch, files=[dict(f) for f in ch["files"]])
+    commit.apply_include(c, e["include"])
+    return [f["path"] for f in c["files"] if f["tick"]]
+
+
+def commit_all(tok, s):
+    """Under the caller's commit lock; s from series(read(d)). The first commit is checked against the page's token as the
+    single button's; each later one only on the bytes and modes that token covered and on the objects git stores for them,
+    kept in memory here, at the commit made just before it. What a step did is what do_commit says of it: a commit that
+    stands on the page's branch is listed, and only after one that went through whole is the next one made.
+    dict(ok, done [{short, summary, files, message}]) or dict(done, error)."""
+    import commit
+    same = "The changes are not the same as when the page was loaded. Load the page again and look before committing."
+    ch = commit.changes()
+    paths = [ticks(ch, e) for e in s]
+    later = list(dict.fromkeys(x for ps in paths[1:] for x in ps))
+    ch2 = commit.changes(set(later))   # what the later commits may hold, read as the page token was
+    if ch["token"] != tok or ch2["token"] != tok:
+        return dict(done=[], error=same)
+    extra = [x for x in ch2["staged"] if not any(x in ps for ps in paths)]
+    if extra:   # with no choice made on the page, only the series' own files may be staged
+        return dict(done=[], error="The index holds staged changes outside the series, so nothing was committed: " + ", ".join(extra[:10]) + ". Use the single Commit button.")
+    lost = [x for x in later if x not in ch2["blobs"]]
+    if lost:
+        return dict(done=[], error="These could not be read as the page showed them (unreadable, or behind a link), so nothing was committed: " + ", ".join(lost[:10]))
+    want = commit.stored(ch2, later)   # as git stores them now, after its conversion for each path: a later commit holds exactly these
+    if isinstance(want, str):
+        return dict(done=[], error=want)
+    done, expect = [], None
+    for e, ps in zip(s, paths):
+        name = subject(e["message"])
+        p = read(commit.load())["proposal"] if expect else e   # the one that came up after the commit before, through the one reader
+        if not p or [p[k] for k in ("t", "include", "message")] != [e[k] for k in ("t", "include", "message")]:
+            return dict(done=done, error=f"“{name}” was not committed: the series was changed after the page was shown.")
+        r = commit.do_commit(ps, e["message"], "leave", tok, e["t"], expect=expect)
+        if r.get("hash"):   # the Lab's commit stands on the page's branch, also when not all went well
+            done.append(dict(short=r["short"], summary=r["summary"], files=r["files"], message=r.get("message")))   # the message as git stored it, when a hook or git's cleanup changed it
+        if not r.get("ok"):   # never "was not committed" here: a hook may have left a commit on another branch
+            return dict(done=done, error=r["error"] if r.get("hash") else f"The series stopped at “{name}”: {r['error']}")
+        if r.get("note"):   # the commit stands, but the state did not follow it: the next one may not have come up
+            return dict(done=done, error=r["note"])
+        expect = dict(head=r["hash"], branch=ch2["branch"], blobs=ch2["blobs"], want=want)
+    return dict(ok=True, done=done)

@@ -736,6 +736,21 @@ if ($("cm-form") || $("cm-push")) {
       say(b, ""); setTimeout(() => location.reload(), d.message || d.note ? 10000 : 2500);
     } catch (err) { say(b, "The Lab's server did not answer.", true); b.disabled = false; }
   });
+  if ($("cm-series")) {   // the whole series as the page shows it: off once the ticks or the message are changed here
+    const off = () => { $("cm-series").disabled = true; };
+    if ($("cm-msg").value !== $("cm-msg").defaultValue || ticks().some(t => t.checked !== t.defaultChecked)) off();   // a reload or back may put back edits without an event
+    $("cm-msg").addEventListener("input", off); all(".cm-tick, .cm-fold, .cm-all").forEach(t => t.addEventListener("change", off));
+    $("cm-series").addEventListener("click", async e => {
+      const b = e.currentTarget; b.disabled = true; say(b, "Committing…");
+      try { const d = await (await fetch("/api/commit/all", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({token: $("cm-form").dataset.token, once: b.dataset.once})})).json();
+        if (d.once) $("cm-form").dataset.once = d.once;   // nothing was committed: the single Commit button stays usable
+        const done = (d.done || []).map(c => `<p><span class="pill good">committed</span> <code>${esc(c.short)}</code> ${esc(c.summary)}</p>${c.message ? `<pre class="mono small">${esc(c.message)}</pre><p class="small">A hook or git's own cleanup changed the message; the commit holds it as above.</p>` : ""}`).join("");
+        if (!done) return say(b, d.error || "Nothing was committed.", true);
+        $("cm-done").innerHTML = `<div class="cm-ok">${done}${d.error ? `<p class="small">${esc(d.error)}</p>` : ""}<p class="small">The page reloads in a moment to show what is left and the Push step.</p></div>`;
+        say(b, ""); setTimeout(() => location.reload(), d.error || (d.done || []).some(c => c.message) ? 10000 : 2500);
+      } catch (err) { say(b, "The Lab's server did not answer.", true); }
+    });
+  }
   if ($("cm-push-b")) $("cm-push-b").addEventListener("click", async e => {
     const b = e.currentTarget; b.disabled = true; say(b, "Pushing…");
     try { const d = await (await fetch("/api/commit/push", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({once: b.dataset.once})})).json();

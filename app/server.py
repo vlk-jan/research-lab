@@ -7190,9 +7190,13 @@ def commit_page():
     elif last and ps and ps.get("error") and last.get("hash") and commitlib.git("merge-base", "--is-ancestor", last["hash"], "HEAD")[0] == 0:
         push = f'<div class="cm-push" id="cm-push"><h3>Push</h3><p class="small">{E(ps["error"])}</p><div class="cform-f"><button type="button" id="cm-push-b" data-once="{E(approve_token(f'push:{ch["head"] or ""}|{ps.get("branch")}|{ps.get("upstream")}'))}">Push</button><span class="form-msg muted small"></span></div></div>'
     msg = (p or {}).get("message") or ""
+    sr = commit_queue.series(d)   # d through the one reader, above
+    inside = {x for e in sr for x in commit_queue.ticks(ch, e)}
+    allb = (f'<button type="button" id="cm-series" data-once="{E(approve_token("commit-all:" + ch["token"] + ":" + commit_queue.mark(sr)))}">Commit all {len(sr)} in order</button>'
+            if len(sr) > 1 and not ch["busy"] and all(x in inside for x in ch["staged"]) else "")   # the files of every one are listed below with their diffs
     form = (f'<div class="cm-form" id="cm-form" data-token="{E(ch["token"])}" data-once="{E(approve_token("commit:" + ch["token"]))}" data-proposal="{E(str((p or {}).get("t") or ""))}"><h3>Message</h3><textarea id="cm-msg" rows="{max(6, min(18, msg.count(chr(10)) + 3))}" spellcheck="true">{E(msg)}</textarea>'
             f'<p class="muted small">A short subject line, an empty line, then what and why. No line is added to it; a hook or git\'s own whitespace cleanup may still change it, and then the page shows it as committed.</p>'
-            f'<div class="cform-f"><button type="button" id="cm-commit"{" disabled" if ch["busy"] or not ch["files"] else ""}>Commit the ticked files</button><span class="muted small" id="cm-count"></span>'
+            f'<div class="cform-f"><button type="button" id="cm-commit"{" disabled" if ch["busy"] or not ch["files"] else ""}>Commit the ticked files</button>{allb}<span class="muted small" id="cm-count"></span>'
             '<span class="form-msg muted small"></span></div><div id="cm-done"></div></div>') if ch["files"] else ""
     good, bad, over = d["next"], d["unread"], d["over"]
     nxt = ""
@@ -7211,6 +7215,21 @@ def commit_page():
             f'<p class="muted small">Only you commit and push, with these buttons. Agents prepare a proposal with <code>python3 {E(LABREL)}/tools/commit.py propose</code>; the Lab refuses '
             '<code>git commit</code>, <code>git push</code> and <code>git add</code> in every run it starts.</p>')
     return shell("Commit", "/commit", f'<article class="commit">{body}</article>')
+
+
+def commit_all_post(handler, q):
+    """The owner's one click on "Commit all in order": the series the page showed, checked and committed under the lock."""
+    import commit_queue
+    tok = q.get("token") if isinstance(q.get("token"), str) else ""
+    with COMMIT_LOCK:
+        sr = commit_queue.series(commit_queue.read(commitlib.load()))
+        err = approve_refusal(handler, "commit-all:" + tok + ":" + commit_queue.mark(sr), q.get("once"))   # a series changed since the page names another token
+        if err:
+            return dict(error=err)
+        r = commit_queue.commit_all(tok, sr)
+    if r.get("error") and not r["done"]:   # nothing was committed: the single Commit button can be used again
+        r["once"] = token_add("commit:" + tok)
+    return r
 
 
 def launch_page(name):
@@ -9103,7 +9122,7 @@ class H(BaseHTTPRequestHandler):
                 r = dict(error=repr(e)[:300])
             return self.send(json.dumps(r), "application/json", code=403 if str(r.get("error") or "").startswith("Refused") else 200)
         js = re.fullmatch(r"/api/jobs/(j[0-9a-f]{7})/stop", path)
-        if path not in ("/api/ask", "/api/archmage", "/api/archmage/new", "/api/archmage/stop", "/api/archmage/unwait", "/api/commit", "/api/commit/push", "/api/needs/dismiss", "/api/needs/finish", "/api/open-items") and not m and not x and not v and not lp and not js:
+        if path not in ("/api/ask", "/api/archmage", "/api/archmage/new", "/api/archmage/stop", "/api/archmage/unwait", "/api/commit", "/api/commit/all", "/api/commit/push", "/api/needs/dismiss", "/api/needs/finish", "/api/open-items") and not m and not x and not v and not lp and not js:
             return self.send("not found", code=404)
         try:
             q = json.loads(raw)
@@ -9119,6 +9138,9 @@ class H(BaseHTTPRequestHandler):
                 if r.get("error"):   # a press that committed nothing gets a new token, so that the page can be used again
                     r["once"] = token_add("commit:" + str(q.get("token")))
                 return self.send(json.dumps(r), "application/json")
+            if path == "/api/commit/all":   # the owner's one click for the whole series the page showed
+                r = commit_all_post(self, q if isinstance(q, dict) else {})
+                return self.send(json.dumps(r), "application/json", code=403 if str(r.get("error") or "").startswith("Refused") else 200)
             if path == "/api/needs/dismiss":   # the owner takes an item off the list of what needs them
                 try:
                     pid = peer_pid(self.client_address[1], self.server.server_address[1]) if sys.platform.startswith("linux") else None

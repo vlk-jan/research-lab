@@ -574,9 +574,39 @@ def add_finding(f):
 
 
 # ------------------------------------------------------------------ the two buttons, run by the server
-def do_commit(paths, message, staged_choice=None, token=None, proposal_t=None):
-    """Commit exactly these files with this message. Returns dict(ok, hash, summary, stat, files) or dict(error, [staged]).
-    proposal_t: the time of the proposal the page showed; only that proposal is cleared."""
+def stored(ch, paths):
+    """{path: (mode, object), or None for a deletion}: each of paths as git stores the bytes read for ch's token, after its
+    conversion for the path (the objects are written). In words instead when git could not store one."""
+    filemode = ch["filemode"] != "false"
+    want = {}
+    for p in paths:
+        b = ch["blobs"][p]
+        if b is None or b[0] == "160000":
+            want[p.rstrip("/")] = b and (b[0], b[1].decode())
+            continue
+        if ch["ids"].get(p) == "?":
+            f = (out("check-attr", "filter", "--", p) or "").rpartition(": filter: ")[2]
+            return f"git could not convert {p} with its filter {f or '(none)'} when the page was loaded, so the page cannot show what would be committed and nothing was committed. Fix the filter, or commit it in a terminal."
+        code, o, e = git("hash-object", "-w", "--stdin", *(["--path", p] if b[0] != "120000" else []), input=b[1])
+        if code != 0 or not o.strip():
+            return "git could not store " + p + ", so nothing was committed: " + e.decode("utf-8", "replace").strip()[:500]
+        if b[0] != "120000" and p not in ch["ids"] and len(b[1]) <= large_mb() * 1e6:   # a file the token covers by its object, without one: nothing to compare with
+            return "The changes are not the same as when the page was loaded. Load the page again and look before committing."
+        if ch["ids"].get(p, o.decode().strip()) != o.decode().strip():   # the file changed between its read and the token's look at it
+            return "The changes are not the same as when the page was loaded. Load the page again and look before committing."
+        mode = b[0]
+        if mode in ("100644", "100755") and not filemode:   # as git add: the index keeps its mode, a new file is 100644
+            mode = (ch["index"].get(p) or ("100644",))[0]
+            mode = mode if mode in ("100644", "100755") else "100644"
+        want[p] = (mode, o.decode().strip())
+    return want
+
+
+def do_commit(paths, message, staged_choice=None, token=None, proposal_t=None, expect=None):
+    """Commit exactly these files with this message. Returns dict(ok, hash, summary, stat, files) or dict(error, [staged]);
+    an error carries hash, short, summary and files too when the Lab's commit stands on the page's branch all the same.
+    proposal_t: the time of the proposal the page showed; only that proposal is cleared. expect: for a later commit of a
+    series (commit_queue.commit_all), dict(head, branch, blobs, want) in place of the token."""
     paths = [p for p in dict.fromkeys(paths or []) if isinstance(p, str) and p]
     message = (message or "").replace("\r\n", "\n")
     if not paths:
@@ -588,7 +618,10 @@ def do_commit(paths, message, staged_choice=None, token=None, proposal_t=None):
         return dict(error=f"Nothing was committed: {ch['busy']}. Finish or abort it in a terminal first.")
     if not ch["branch"]:
         return dict(error="Nothing was committed: the repository is not on a branch (a detached HEAD).")
-    if token != ch["token"]:   # no token is no proof that the owner saw this page: refused too
+    if expect is not None:   # only the bytes and modes the page's token covered, on the commit made just before
+        if (ch["head"], ch["branch"]) != (expect["head"], expect["branch"]) or any(ch["blobs"].get(p, 0) != expect["blobs"].get(p, 1) for p in paths):
+            return dict(error="The changes are not the same as when the page was loaded. Load the page again and look before committing.")
+    elif token != ch["token"]:   # no token is no proof that the owner saw this page: refused too
         return dict(error="The changes are not the same as when the page was loaded. Load the page again and look before committing.")
     names = [f["path"] for f in ch["files"]]
     odd = [p for p in paths if p not in names]
@@ -615,29 +648,12 @@ def do_commit(paths, message, staged_choice=None, token=None, proposal_t=None):
     if os.path.exists(idx + ".lock"):   # the owner's index could not follow the commit afterwards
         return dict(error="The index is locked by another git (" + idx + ".lock), so nothing was committed.")
     # What goes in: each ticked path as the bytes hashed for the token, and, when chosen, each staged entry as the token saw it.
-    filemode = ch["filemode"] != "false"
-    want = {}
-    for p in paths:
-        b = ch["blobs"][p]
-        if b is None or b[0] == "160000":
-            want[p.rstrip("/")] = b and (b[0], b[1].decode())
-            continue
-        if ch["ids"].get(p) == "?":
-            f = (out("check-attr", "filter", "--", p) or "").rpartition(": filter: ")[2]
-            return dict(error=f"git could not convert {p} with its filter {f or '(none)'} when the page was loaded, so the page cannot show what would be committed and nothing was committed. Fix the filter, or commit it in a terminal.")
-        code, o, e = git("hash-object", "-w", "--stdin", *(["--path", p] if b[0] != "120000" else []), input=b[1])
-        if code != 0 or not o.strip():
-            return dict(error="git could not store " + p + ", so nothing was committed: " + e.decode("utf-8", "replace").strip()[:500])
-        if b[0] != "120000" and p not in ch["ids"] and len(b[1]) <= large_mb() * 1e6:   # a file the token covers by its object, without one: nothing to compare with
-            return dict(error="The changes are not the same as when the page was loaded. Load the page again and look before committing.")
-        if ch["ids"].get(p, o.decode().strip()) != o.decode().strip():   # the file changed between its read and the token's look at it
-            return dict(error="The changes are not the same as when the page was loaded. Load the page again and look before committing.")
-        mode = b[0]
-        if mode in ("100644", "100755") and not filemode:   # as git add: the index keeps its mode, a new file is 100644
-            mode = (ch["index"].get(p) or ("100644",))[0]
-            mode = mode if mode in ("100644", "100755") else "100644"
-        want[p] = (mode, o.decode().strip())
+    want = stored(ch, paths)
+    if isinstance(want, str):
+        return dict(error=want)
     if any(p in ch["big"] for p in paths) and big_conversion(ch["big"]) != ch["how"]:   # a large file was stored by what decides its conversion: it must still be what the token saw
+        return dict(error="The changes are not the same as when the page was loaded. Load the page again and look before committing.")
+    if expect is not None and any(expect["want"].get(p, 0) != v for p, v in want.items()):   # git's conversion for a path changed since
         return dict(error="The changes are not the same as when the page was loaded. Load the page again and look before committing.")
     if staged_choice == "include":
         for p in extra:
@@ -780,19 +796,20 @@ def do_commit(paths, message, staged_choice=None, token=None, proposal_t=None):
     except Exception as e:  # noqa: BLE001   the commit stands: it is said beside it, never instead of it
         kept = f" The commit stands, but the Lab could not note it in its state ({e!r}), so the next proposal may not have come up."
         became += kept
+    made = dict(hash=new, short=new[:7], summary=summary, files=in_commit)   # it stands, whatever is said below
     if switched:
-        return dict(error=f"The commit {new[:7]} was made on {b}." + switched + " Your index was not changed; look at it with git status." + became)
+        return dict(made, error=f"The commit {new[:7]} was made on {b}." + switched + " Your index was not changed; look at it with git status." + became)
     if left and newer:   # a reset would throw away what was staged meanwhile
-        return dict(error=f"The commit {new[:7]} was made on {b}, but your index could not follow it for " + ", ".join(left[:10]) + ", because a newer version of "
+        return dict(made, error=f"The commit {new[:7]} was made on {b}, but your index could not follow it for " + ", ".join(left[:10]) + ", because a newer version of "
                     + ("them was" if len(left) > 1 else "it was") + " staged meanwhile. The commit holds the version the page showed; "
                     + " ".join(f"git diff --cached -- {shlex.quote(p)}" for p in left[:10]) + " shows the difference." + became)
     if left:
-        return dict(error=f"The commit {new[:7]} was made on {ch['branch']}, but your index could not follow it for " + ", ".join(left[:10])
+        return dict(made, error=f"The commit {new[:7]} was made on {ch['branch']}, but your index could not follow it for " + ", ".join(left[:10])
                     + " (another git held the index), so it still shows them as changed. To bring the index up to date, run in a terminal: "
                     + f"git reset -q {new[:7]} -- " + " ".join(shlex.quote(p) for p in left) + became)
     if top or below:
-        return dict(error=f"The commit {new[:7]} was made on {b}." + became)
-    return dict(ok=True, hash=new, short=new[:7], summary=summary, stat=stat, files=in_commit, message=final, note=kept.strip() or None)
+        return dict(made, error=f"The commit {new[:7]} was made on {b}." + became)
+    return dict(made, ok=True, stat=stat, message=final, note=kept.strip() or None)
 
 
 def push_state():
