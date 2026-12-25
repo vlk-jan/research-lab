@@ -8178,6 +8178,8 @@ def page_height(url, width):
     """The height of the page in pixels at this width, as the app reports it for a picture (?shot=1)."""
     import tempfile
     exe = chromium()
+    if not exe:
+        return 2200   # shoot() says that there is no browser
     prof = tempfile.mkdtemp(prefix="lab-shot-")
     try:
         r = subprocess.run([exe, "--headless", "--disable-gpu", "--no-first-run", f"--user-data-dir={prof}", f"--window-size={width},1100", "--virtual-time-budget=6000", "--dump-dom",
@@ -8267,7 +8269,7 @@ def look_start(kind, because, page=None, target=None, specs=None, script=None):
     if project.config()["private_images"]: return None   # no pictures are taken: they would go to Claude
     if kind != "tour" and open_check("look", page=page, target=target, look=kind):
         return None
-    if kind == "tour" and open_check("look", look="tour"):
+    if kind == "tour" and (open_check("look", look="tour") or not chromium()):   # the tour is all pictures of screens: with no browser it would only leave a failed check at each new version
         return None
     if specs is None:
         specs = []
