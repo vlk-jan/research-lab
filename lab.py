@@ -273,7 +273,6 @@ def use_lab(arg):
 
 def cmd_serve(a):
     lab = use_lab(a.lab)
-    pointer(lab)
     if a.dev:   # the app's script and style sheet are read from disk at every request, and hooks run app/guard.py itself
         os.environ["LAB_DEV"] = "1"
     import server

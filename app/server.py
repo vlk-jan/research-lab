@@ -8418,7 +8418,9 @@ def app_version():
     import hashlib
     h = hashlib.sha256()
     for f in ("app/server.py", "app/guard.py", "app/assets/app.js", "app/assets/app.css"):
-        h.update(open(os.path.join(APP, f), "rb").read() if os.path.exists(os.path.join(APP, f)) else b"")
+        if os.path.exists(os.path.join(APP, f)):
+            with open(os.path.join(APP, f), "rb") as fh:   # closed here, not when it is collected: a signal that arrives during that is lost, and serve() calls this while it starts
+                h.update(fh.read())
     return h.hexdigest()[:12]
 
 
@@ -8427,7 +8429,8 @@ def app_tour_due():
     with this rule only notes the version and starts nothing."""
     f, v = os.path.join(STATE, "checks", "app_seen.json"), app_version()
     try:
-        was = json.load(open(f, encoding="utf-8")).get("version")
+        with open(f, encoding="utf-8") as fh:
+            was = json.load(fh).get("version")
     except (OSError, ValueError):
         was = None
     castlib.write_atomic(f, json.dumps(dict(version=v, t=time.time(), first=was is None)) + "\n")
@@ -9654,10 +9657,12 @@ def serve(port=None):
     castlib.KEY = os.environ.pop("METACENTRUM_API_KEY", None)   # no child gets it unless cast.codex_env hands it to Codex on MetaCentrum
     if project.config()["private_images"]: sys.exit("".join(f"lab.json: {p}\n" for p in project.config()["problems"]) + project.IMAGES + " The Lab does not start.")   # the problems first: they say why
     port = port or project.config()["port"]
-    os.makedirs(STATE, exist_ok=True)
     for p in project.config()["problems"]:
         print(f"lab.json: {p}")
     httpd = ThreadingHTTPServer(("127.0.0.1", port), H)   # this computer only
+    os.makedirs(STATE, exist_ok=True)   # only now, with the port held: a start that fails leaves the project as it was
+    with open(os.path.join(STATE, "lab_home"), "w", encoding="utf-8") as f:   # the project's wrappers now run this copy of the app
+        f.write(APP + "\n")
     SERVER["port"] = port
     if not dev_mode():
         asset_load()
