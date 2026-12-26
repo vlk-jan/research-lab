@@ -22,6 +22,7 @@ import test_second_model as second  # noqa: E402
 
 sys.path.insert(0, os.path.join(APP, "app"))
 import server  # noqa: E402
+server.castlib.USER_SETTINGS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "no-user-settings.json")   # never the developer's own settings
 
 GIT = shutil.which("git")
 

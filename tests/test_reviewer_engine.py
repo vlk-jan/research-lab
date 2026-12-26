@@ -35,6 +35,7 @@ import engine_run  # noqa: E402
 import project  # noqa: E402
 import rules  # noqa: E402
 import server  # noqa: E402
+server.castlib.USER_SETTINGS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "no-user-settings.json")   # never the developer's own settings
 import work  # noqa: E402
 
 ITEM = dict(id="r1", who="referee", page="experiments/engine-test/index.md")

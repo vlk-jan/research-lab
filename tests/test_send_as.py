@@ -29,6 +29,7 @@ import cast  # noqa: E402
 import project  # noqa: E402
 import rules  # noqa: E402
 import server  # noqa: E402
+server.castlib.USER_SETTINGS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "no-user-settings.json")   # never the developer's own settings
 
 BRIEF = "A brief that is long enough to be accepted by the tool."
 

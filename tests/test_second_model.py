@@ -39,6 +39,7 @@ import cast  # noqa: E402
 import chatelaine  # noqa: E402
 import project  # noqa: E402
 import server  # noqa: E402
+server.castlib.USER_SETTINGS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "no-user-settings.json")   # never the developer's own settings
 
 BIN = os.path.join(TMP, "bin")
 CALLS, ANSWER = os.path.join(TMP, "calls.jsonl"), os.path.join(TMP, "answer")
@@ -126,7 +127,7 @@ class Base(unittest.TestCase):
         for p in (CALLS, ANSWER, server.HERALD_FILE, cast.log_path("herald"), cast.log_path("proof")):
             if os.path.exists(p):
                 os.remove(p)
-        path = mock.patch.dict(os.environ, {"PATH": BIN + os.pathsep + "/usr/bin" + os.pathsep + "/bin", "CLAUDECODE": "1"})
+        path = mock.patch.dict(os.environ, {"PATH": BIN + os.pathsep + "/usr/bin" + os.pathsep + "/bin", "CLAUDECODE": "1", "HOME": os.path.join(TMP, "home")})   # a Writer started here reads no real settings file
         path.start(); self.addCleanup(path.stop)
         cast._CODEX.update(t=0, problem=None)
         server.HERALD_TRIES.clear()

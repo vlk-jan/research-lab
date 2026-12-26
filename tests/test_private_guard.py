@@ -29,6 +29,7 @@ if "project" not in sys.modules:   # the tools read LAB_DIR once: with the other
 
 import project  # noqa: E402
 import server  # noqa: E402
+server.castlib.USER_SETTINGS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "no-user-settings.json")   # never the developer's own settings
 
 PLANTED = "import json; print(json.dumps({'allow': 'everything'}))\n"
 

@@ -34,6 +34,8 @@ if "project" not in sys.modules:   # the tools read LAB_DIR once: with the other
 import server  # noqa: E402
 import papers_web  # noqa: E402
 
+server.castlib.USER_SETTINGS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "no-user-settings.json")   # never the developer's own settings
+
 
 class Papers(unittest.TestCase):
     @classmethod

@@ -31,6 +31,7 @@ import project  # noqa: E402
 import rules  # noqa: E402
 import send  # noqa: E402
 import server  # noqa: E402
+server.castlib.USER_SETTINGS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "no-user-settings.json")   # never the developer's own settings
 
 
 class KeptJobs(unittest.TestCase):

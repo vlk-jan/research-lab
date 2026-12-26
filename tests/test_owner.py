@@ -229,7 +229,7 @@ class OwnerSession(unittest.TestCase):
         self.addCleanup(X.change, lambda d: d.pop(name, None)); self.addCleanup(shutil.rmtree, os.path.dirname(page), True)
         X.make_ready(name, ["echo", "run"], where="local", minutes=1)
         r = subprocess.run([sys.executable, os.path.join(APP, "tools", "experiment.py"), "launch", name, "--force", reason],
-                           capture_output=True, text=True, env=dict(os.environ, LAB_DIR=server.project.LAB))
+                           capture_output=True, text=True, env=dict(os.environ, LAB_DIR=server.project.LAB, HOME=os.path.join(os.path.dirname(server.project.LAB), "home")))
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("waits for the owner", r.stdout)
         return X.status(name)["ready"]["force"]

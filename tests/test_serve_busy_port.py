@@ -21,7 +21,7 @@ class BusyPort(unittest.TestCase):
         self.root = os.path.join(self.tmp.name, "project")
         os.makedirs(self.root)
         # no real claude on PATH, and the guard's copy kept outside the owner's own state folder
-        self.env = dict(os.environ, PATH="/usr/bin:/bin", XDG_STATE_HOME=os.path.join(self.tmp.name, "xdg"))
+        self.env = dict(os.environ, PATH="/usr/bin:/bin", XDG_STATE_HOME=os.path.join(self.tmp.name, "xdg"), HOME=os.path.join(self.tmp.name, "home"))
         self.env.pop("LAB_DIR", None); self.env.pop("RESEARCH_LAB_HOME", None)
         subprocess.run([sys.executable, os.path.join(APP, "lab.py"), "init", self.root, "--name", "Test"], check=True, capture_output=True, env=self.env)
         self.lab = os.path.join(self.root, "lab")

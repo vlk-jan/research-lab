@@ -81,6 +81,16 @@ class Standing(unittest.TestCase):
                 self.refused(tool, {"file_path": path, "content": "x"})
             self.refused("NotebookEdit", {"notebook_path": path, "new_source": "x"})
 
+    def test_the_owners_own_claude_settings(self):   # the user file of Claude Code, beside the project's
+        for name in ("settings.json", "settings.local.json", "SETTINGS.json"):
+            for tool in ("Write", "Edit", "MultiEdit"):
+                self.refused(tool, {"file_path": os.path.join(HOME, ".claude", name), "content": "x"})
+                self.refused(tool, {"file_path": os.path.join(HOME, ".CLAUDE", name), "content": "x"}, "archmage", agent_id="a1", agent_type="hand")
+        self.assertEqual(run_guard("Write", write(os.path.join(HOME, ".claude", "notes.md")))[0], 0)
+        for path in ("~/.claude/settings.json", "~/.claude/settings.local.json", "~/.ssh/config", "~/.ssh/config.d/x.conf"):   # ~ as the tools expand it; ssh reads its config at every connection
+            self.refused("Write", write(path))
+        self.assertEqual(run_guard("Write", write("~/.ssh/notes.md"))[0], 0)
+
     def test_what_the_agents_load_from_the_project(self):   # agents, commands and hooks of Claude Code, the servers it starts, the settings of Codex
         for path in (".claude/agents/hand.md", ".claude/agents/new.md", ".Claude/skills/x/SKILL.md", ".claude/hooks/x.sh", ".mcp.json", ".MCP.json", " .mcp.json", ".codex/config.toml", "lab/../.codex/x"):
             self.refused("Write", write(path))

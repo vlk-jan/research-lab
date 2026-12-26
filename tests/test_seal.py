@@ -27,6 +27,8 @@ import server  # noqa: E402
 import seal  # noqa: E402
 import rules  # noqa: E402
 
+server.castlib.USER_SETTINGS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "no-user-settings.json")   # never the developer's own settings
+
 X, NAME = server.experiment, J.NAME
 LAUNCH = server.lab_launch   # the real one: route(launch=False) patches it
 CLOSE = server.rule_close

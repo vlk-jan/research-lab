@@ -39,6 +39,7 @@ if "project" not in sys.modules:   # the tools read LAB_DIR once: with the other
 import cast  # noqa: E402
 import project  # noqa: E402
 import server  # noqa: E402
+server.castlib.USER_SETTINGS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "no-user-settings.json")   # never the developer's own settings
 
 GUARD = os.path.join(APP, "app", "guard.py")
 BIN, CALLS, ARM, SLOW = os.path.join(TMP, "bin"), os.path.join(TMP, "calls.jsonl"), os.path.join(TMP, "arm"), os.path.join(TMP, "slow")
@@ -90,7 +91,7 @@ class Stand(unittest.TestCase):
         for p in (CALLS, ARM, SLOW):
             if os.path.exists(p):
                 os.remove(p)
-        path = mock.patch.dict(os.environ, {"PATH": BIN + os.pathsep + "/usr/bin" + os.pathsep + "/bin"})
+        path = mock.patch.dict(os.environ, {"PATH": BIN + os.pathsep + "/usr/bin" + os.pathsep + "/bin", "HOME": os.path.join(TMP, "home")})   # a Writer started here reads no real settings file
         path.start(); self.addCleanup(path.stop)
         kept = {p: open(p, encoding="utf-8").read() if os.path.exists(p) else None for p in (cast.log_path("owl"), cast.log_path("writer"))}   # the Lab is shared with the other tests
         self.addCleanup(lambda: [cast.write_atomic(p, t) if t is not None else os.path.exists(p) and os.remove(p) for p, t in kept.items()])

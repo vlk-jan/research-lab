@@ -2299,7 +2299,8 @@ def arch_guard(sid, profile="archmage"):
     file). A hook, given for this run only and written to no settings file, runs app/guard.py before every tool call.
     The guard lets the calls of subagents pass and refuses the main agent's own calls except reading, starting
     subagents and a few commands. It writes "armed" into the notes file when the session starts and one line for
-    each call it refused."""
+    each call it refused. The run loads only the project's and the Lab's settings (--setting-sources project,local);
+    own_settings() carries over the person's deny and ask rules and a sandbox that is on."""
     if not rules.ID.fullmatch(str(sid)):   # it names a file that is removed: a session id comes from a state file
         raise ValueError("not a session id of the Lab")
     notes = os.path.join(guard_home(), f"guard_{sid}.jsonl")   # not in the project: an agent could write "armed" there itself
@@ -2310,7 +2311,70 @@ def arch_guard(sid, profile="archmage"):
     if not os.path.isfile(GUARD_HOOK["path"]):   # the owner removed it while the server ran
         guard_install()
     hook = dict(type="command", command=" ".join(shlex.quote(x) for x in (stable_python(), GUARD_HOOK["path"], ROOT, LABREL, notes, profile, APP)) + " || exit 2", timeout=30)
-    return ["--settings", json.dumps(dict(hooks=dict(PreToolUse=[dict(matcher="*", hooks=[dict(hook, onFailure="block")])], SessionStart=[dict(hooks=[hook])]))), "--strict-mcp-config"], notes   # a guarded run loads no MCP server
+    # the person's own settings (hooks, plugins, env, allow rules) are not loaded; what keeps them safe is carried over
+    return ["--setting-sources", "project,local", "--settings", json.dumps(dict(own_settings(), hooks=dict(PreToolUse=[dict(matcher="*", hooks=[dict(hook, onFailure="block")])], SessionStart=[dict(hooks=[hook])]))), "--strict-mcp-config"], notes   # a guarded run loads no MCP server
+
+
+settings_file = castlib.settings_file   # the one strict reader of settings files, which claude_json uses too
+
+
+def settings_merge(a, b):
+    """b over a, key by key: lists joined, objects merged, any other value b's; but an object or list of a is never
+    replaced by another kind of value in b (null, false), which would drop a's rules."""
+    out = dict(a)
+    for k, v in b.items():
+        w = out.get(k)
+        out[k] = settings_merge(w, v) if isinstance(w, dict) and isinstance(v, dict) else w + [x for x in v if x not in w] if isinstance(w, list) and isinstance(v, list) else w if isinstance(w, (dict, list)) else v
+    return out
+
+
+def own_settings():
+    """What a guarded run keeps of the person's settings file, which it does not load: the deny and ask rules and, when the file
+    turns it on, the sandbox, which then cannot be left and lets the Lab's tools reach the Lab. Whether a run stops
+    when the sandbox cannot start (failIfUnavailable) is the person's: where it cannot start, forcing it would stop
+    every agent; sandbox_unavailable() says when that is so. A settings.local.json beside it counts too: Claude Code's
+    documents do not rank it, so the rules of both hold and a switch that one of them turns on stays on.
+    Raises ValueError when either file cannot be read."""
+    user, local = settings_file(castlib.USER_SETTINGS), settings_file(castlib.USER_SETTINGS.removesuffix(".json") + ".local.json")
+    d = settings_merge(user, local)
+    for top, k, on in (("sandbox", "enabled", True), ("sandbox", "failIfUnavailable", True), ("permissions", "disableBypassPermissionsMode", "disable")):
+        if isinstance(d.get(top), dict) and any(isinstance(x.get(top), dict) and x[top].get(k) == on for x in (user, local)):
+            d[top] = dict(d[top], **{k: on})
+    out, perm, sb = {}, d.get("permissions"), d.get("sandbox")
+    if isinstance(perm, dict):
+        # "/x" in a path rule is relative to the file it came from, ~/.claude/settings.json: it is written so here;
+        # "~/", "//" and bare paths (relative to the working directory, like "**/.env") mean the same here.
+        # the ask rules too, which held in the Lab's runs while the file was loaded (allow rules are not carried)
+        out["permissions"] = {k: [re.sub(r"^(Read|Edit|Write|NotebookEdit|Glob|Grep)\(/(?!/)", r"\1(~/.claude/", r) for r in perm[k] if isinstance(r, str)]
+                              for k in ("deny", "ask") if isinstance(perm.get(k), list)}
+        if perm.get("disableBypassPermissionsMode") == "disable":
+            out["permissions"]["disableBypassPermissionsMode"] = "disable"
+        if not out["permissions"]:
+            del out["permissions"]
+    if isinstance(sb, dict) and sb.get("enabled") is True:
+        def home(x):   # a sandbox path without "/" or "~/" is relative to ~/.claude in the person's file
+            return x if not isinstance(x, str) or x.startswith(("/", "~/")) else "~/.claude/" + x.removeprefix("./")
+        fs = sb.get("filesystem") if isinstance(sb.get("filesystem"), dict) else {}
+        net = sb.get("network") if isinstance(sb.get("network"), dict) else {}
+        # ponytail: on Linux allowLocalBinding does nothing and each sandboxed command has its own loopback, so a copied
+        # sandbox cuts the Lab's tools off from the Lab there, as the person's own sandbox does today
+        out["sandbox"] = dict(sb, filesystem={k: [home(x) for x in v] if isinstance(v, list) else v for k, v in fs.items()},
+                              allowUnsandboxedCommands=False, network=dict(net, allowLocalBinding=True))
+    return out
+
+
+def sandbox_unavailable():
+    """The sentence the owner is shown when his settings turn the sandbox on and it cannot start here, so that the
+    Lab's agents run outside it (or stop, where his file sets failIfUnavailable); None otherwise. On macOS the sandbox
+    needs nothing installed."""
+    try:
+        sb = own_settings().get("sandbox")
+    except ValueError as e:   # no agent starts: said at start and by lab check
+        return str(e)
+    miss = [p for p in ("bwrap", "socat") if not shutil.which(p)] if sys.platform.startswith("linux") and sb else []
+    if miss:
+        return (f"Your ~/.claude/settings.json turns the sandbox on, but {' and '.join(miss)} {'is' if len(miss) == 1 else 'are'} not installed here, so the sandbox cannot start and "
+                + ("every agent of the Lab stops (failIfUnavailable)." if sb.get("failIfUnavailable") is True else "the Lab's agents run without it."))
 
 
 def guard_notes(notes):
@@ -9898,6 +9962,8 @@ def check():
             print(f"CAST {LABREL}/cast.json: {cid}: family {c['family']!r} is not \"claude\", \"chatgpt\" or \"metacentrum\""); bad += 1
         if c.get("fallback") is not None and (c["fallback"] not in castlib.FAMILIES or c["fallback"] == ("chatgpt" if c.get("family") in (None, "") else c["family"])):
             print(f"CAST {LABREL}/cast.json: {cid}: fallback {c['fallback']!r} is not another family, \"claude\", \"chatgpt\" or \"metacentrum\" (a fallback to ChatGPT or MetaCentrum is never taken in a private project or while private_words is set)"); bad += 1
+    if w := sandbox_unavailable():   # noticed, not counted: the machine, not the project
+        print("NOTE " + w)
     for n in lines.experiments(True):
         if not experiment.NAME.fullmatch(n):
             print(f"NOTE experiments/{n}: {experiment.BADNAME}")
@@ -9998,6 +10064,8 @@ def serve(port=None):
     port = port or project.config()["port"]
     for p in project.config()["problems"]:
         print(f"lab.json: {p}")
+    if w := sandbox_unavailable():
+        print(w)
     httpd = ThreadingHTTPServer(("127.0.0.1", port), H)   # this computer only
     os.makedirs(STATE, exist_ok=True)   # only now, with the port held: a start that fails leaves the project as it was
     with open(os.path.join(STATE, "lab_home"), "w", encoding="utf-8") as f:   # the project's wrappers now run this copy of the app

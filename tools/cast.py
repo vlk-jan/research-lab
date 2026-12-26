@@ -21,6 +21,7 @@ import os
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -329,6 +330,32 @@ def family_problem(family):
     return claude_problem() if family == "claude" else codex_problem()
 
 
+USER_SETTINGS = os.path.expanduser("~/.claude/settings.json")   # by ~, as the child finds it: child_env strips the CLAUDE* variables
+
+
+def no_constant(name):
+    raise ValueError(f"{name} is not JSON")
+
+
+def settings_file(path):
+    """A settings file of Claude Code as a dict, {} when there is none. One that is there and cannot be read as JSON
+    (a comment, a trailing comma, NaN, not UTF-8, not an object, not a regular file) raises ValueError naming it: its
+    deny rules would be lost. Every starter of an agent reads the person's files with it, claude_json too."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)   # a pipe in its place is not waited on
+        with open(fd, encoding="utf-8-sig") as f:   # a byte order mark is still JSON to Claude Code
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise OSError("not a regular file")
+            d = json.load(f, parse_constant=no_constant)
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError, RecursionError) as e:   # RecursionError: a deeply nested file
+        raise ValueError(f"{path} cannot be read as a settings file ({type(e).__name__}), so the Lab starts no agent, which would run without its rules. Correct the file or remove it.") from None
+    if not isinstance(d, dict):
+        raise ValueError(f"{path} is not a settings file (not a JSON object), so the Lab starts no agent, which would run without its rules. Correct the file or remove it.")
+    return d
+
+
 def family_now(c):
     """A model named for one family is not one the other knows: a fallback runs on its default model. The fallback's
     problem is asked too, so a private project never falls back to ChatGPT or MetaCentrum, and neither does one with
@@ -354,10 +381,14 @@ def claude_json(prompt, schema=None, model=None, effort=None, read=False, timeou
     given with --settings, must still run, or the answer is dropped."""
     out = dict(answer=None, error=None, model=model or CLAUDE_MODEL, tokens_in=None, tokens_out=None)
     if project.config()["private_images"]: return dict(out, error=project.IMAGES)   # asked here too, for callers that start Claude without family_problem
+    try:   # Claude Code loads the person's files itself and drops one it cannot read, deny rules and all
+        settings_file(USER_SETTINGS); settings_file(USER_SETTINGS.removesuffix(".json") + ".local.json")
+    except ValueError as e:
+        return dict(out, error=str(e))
     tools = "Read,Grep,Glob" if read else ""
     cmd = ["claude", "-p", "--safe-mode", "--model", out["model"], "--tools", tools, "--permission-mode", "dontAsk", "--no-session-persistence", "--output-format", "json"]
     cmd += (["--allowed-tools", tools] if read else []) + (["--effort", effort] if effort in EFFORTS else []) + (["--json-schema", json.dumps(schema)] if schema else [])
-    env = {k: v for k, v in os.environ.items() if k not in ("CLAUDECODE", "METACENTRUM_API_KEY")}   # a call from inside Claude Code is otherwise refused as nested; the key is for Codex only
+    env = {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE") and k != "METACENTRUM_API_KEY"}   # a call from inside Claude Code is otherwise refused as nested, and CLAUDE_CONFIG_DIR would load files other than the ones read above; the key is for Codex only
     empty = tempfile.mkdtemp(prefix="lab-claude-")   # without read the folder it runs in; with read the guard's notes
     notes = os.path.join(empty, "guard.jsonl")
     if read:   # as server.arch_guard builds it: a hook that fails blocks the call

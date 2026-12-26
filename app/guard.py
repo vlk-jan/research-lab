@@ -1915,17 +1915,19 @@ def git_refuse(d, notes, labrel, why):
 STANDING = ("pages/guide/lessons", "pages/guide/briefs", "pages/reviews/briefs", "cast.json", "pages/guide/writer.md", "lab.json", "CLAUDE.block.md")
 STANDING_ROOT = ("CLAUDE.md", "CLAUDE.local.md", ".claude/CLAUDE.md", ".claude/rules", ".claude/settings.json", ".claude/settings.local.json", "AGENTS.md",
                  ".claude", ".mcp.json", ".codex")   # what Claude Code and Codex load as the project's own: agents, commands and hooks too, and the servers they start
+STANDING_HOME = tuple(os.path.join(os.path.expanduser("~"), ".claude", n) for n in ("settings.json", "settings.local.json"))   # the person's own: their hooks and rules reach every session of his
+STANDING_HOME += tuple(os.path.join(os.path.expanduser("~"), ".ssh", n) for n in ("config", "config.d"))   # ssh reads its config there by default: a ProxyCommand or Match exec in it runs here at every ssh
 
 
 def standing_refusal(d, root, labrel):
     """Why a call of an editing tool is refused because it changes a standing instruction, or None. For every profile and
-    helper: the lessons, the briefs, cast.json, lab.json, the Writer's file, the project's block and the files above, and
-    this guard; in any letter case, through a link, and before the file exists (may_be). A write through the shell is
+    helper: the lessons, the briefs, cast.json, lab.json, the Writer's file, the project's block and the files above, the
+    person's own ~/.claude/settings.json and settings.local.json, ~/.ssh/config and config.d, and this guard; in any letter case, through a link, and before the file exists (may_be). A write through the shell is
     read by line_writes (program_refusal), for these files too. Not covered:
     pages/guide/what-matters.md and writing.md, which agents keep current. The Lab's own code is program_refusal's."""
     if d.get("tool_name") not in WRITE:
         return None
-    guarded = [os.path.join(root, labrel, p) for p in STANDING] + [os.path.join(root, p) for p in STANDING_ROOT] + [os.path.abspath(__file__)]
+    guarded = [os.path.join(root, labrel, p) for p in STANDING] + [os.path.join(root, p) for p in STANDING_ROOT] + [os.path.abspath(__file__)] + list(STANDING_HOME)
     for path, full in targets(d, root):
         if any(may_be(full, g) for g in guarded):
             return f"{path} is a standing instruction of the Lab"
@@ -2130,7 +2132,7 @@ def program_refusal(d, root, labrel, app, notes):
         standing = [os.path.join(labrel, p) for p in STANDING] + list(STANDING_ROOT)
         names = [os.path.join(labrel, "lab"), os.path.join(labrel, "tools"), os.path.join(labrel, "state", "lab_home")] + standing \
             + [x for g in own + [mine] + ([app] if app in code else []) for x in (g, os.path.realpath(g))]
-        guarded = code + own + [os.path.join(root, p) for p in standing] + [mine]
+        guarded = code + own + [os.path.join(root, p) for p in standing] + [mine] + list(STANDING_HOME)
         if syntax_checks_only(str(inp.get("command") or "")):
             return None
         CALL[0], PYPATH[:] = str(inp.get("command") or ""), []

@@ -1100,6 +1100,14 @@ class Program(unittest.TestCase):
             put(os.path.join(ROOT, f"reads{k}.py"), script)   # no figure script: read as before
             self.passes("Bash", {"command": f"python3 reads{k}.py"})
 
+    def test_the_owners_own_claude_settings_from_the_shell(self):
+        s = os.path.join(HOME, ".claude", "settings.json")
+        for line in ("echo '{}' > ~/.claude/settings.json", "echo '{}' > $HOME/.claude/settings.local.json", "cd ~/.claude && echo x > settings.json", f"cp ok.sh {s}",
+                     f"sed -i s/a/b/ {s}", f"python3 -c \"open('{s}', 'w')\"", "cd ~ && tee .claude/settings.local.json", f"mv ok.sh {os.path.dirname(s)}/SETTINGS.json",
+                     "echo 'Host *' > ~/.ssh/config", "cp box.conf ~/.ssh/config", "cat box.conf >> ~/.ssh/config", "cp box.conf ~/.ssh/config.d/x"):
+            self.refused("Bash", {"command": line})
+        self.passes("Bash", {"command": f"cat {s}"})
+
     def test_pages_still_pass(self):
         self.passes("Write", write("lab/pages/experiments/e.md"))
 
