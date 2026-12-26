@@ -56,6 +56,7 @@ Ending with code 2 refuses the call, and what was written to standard error is s
 also written to the notes file, which the server counts after the run. At the start of the session the same file gets
 a line "armed": the server stops the run if that line is missing, since then Claude Code did not load the check.
 """
+import ast
 import collections
 import fnmatch
 import functools
@@ -1590,6 +1591,131 @@ CODE_READ_BAD = {"rg": ("--pre", "--pre-glob", "--hostname-bin"), "find": SEARCH
 # a way for code to write a file it names: an open for writing, a delete, a rename, a copy, a program it runs (other code only reads);
 # not a shell's 2>&1, 2>&- or >/dev/null, each up to the end of its word (>&1x and >/dev/null/x name a file)
 WRITES = re.compile(r"""write|append|unlink|remove|rename|replace|rmtree|rmdir|\brm|truncate|link|touch|chmod|shutil|copy|move|system|subprocess|popen|spawn|exec|>(?!(?:&[ \t]*(?:\d+-?|-)|>?[ \t]*/dev/null)(?:[ \t\n;&|)]|\Z))|['"][rbtU]*[wax+][<>rbtU+]*['"]""", re.I)
+# a figure script may put the Lab's tools on its import path (sys.path.insert(0, os.path.join(D, "../../../tools")), from nbfig import Plot):
+# read with Python's own parser, it is let through only in a narrow shape, and its other strings are read as before
+FIG_API = {"os": {"path", "makedirs", "mkdir", "listdir", "getcwd", "sep", "walk"}, "sys": {"argv", "exit", "stdout", "stderr", "stdin"},
+           "os.path": {"join", "dirname", "abspath", "basename", "exists", "isfile", "isdir", "splitext", "split", "normpath", "realpath", "expanduser", "relpath"},
+           "json": {"load", "loads", "dump", "dumps"}, "math": None, "itertools": None,
+           "statistics": {"mean", "median", "stdev", "pstdev", "variance", "pvariance", "fmean", "geometric_mean", "harmonic_mean", "quantiles", "mode"},
+           "csv": {"reader", "writer", "DictReader", "DictWriter"}, "collections": {"Counter", "defaultdict", "OrderedDict", "namedtuple", "deque"},
+           "re": {"compile", "match", "search", "sub", "subn", "findall", "finditer", "split", "fullmatch", "escape", "I", "IGNORECASE", "M", "MULTILINE", "S", "DOTALL"},
+           "glob": {"glob", "iglob"}, "random": {"random", "seed", "choice", "choices", "shuffle", "uniform", "randint", "sample", "gauss"},
+           "datetime": {"datetime", "date", "timedelta", "timezone"}, "copy": {"copy", "deepcopy"}, "nbfig": {"Plot"}}   # a module's names a figure script may use (None: all but _ ones)
+FIG_HINT = ("; a figure script may put the Lab's tools on its import path only as a top-level sys.path.insert(0, os.path.join(D, \"../../../tools\"))"
+            " and use `from nbfig import Plot`, with json, os.path, math, statistics, csv, collections, re, glob, random, datetime and copy, and no other mention of the Lab's code")
+FIG_BAD = {"getattr", "setattr", "delattr", "vars", "globals", "locals", "dir", "eval", "exec", "compile", "__import__", "__builtins__", "breakpoint", "help", "format", "format_map"}
+
+
+def figure_script(text):
+    """The strings of a Python script that puts a folder on its import path only in plain sys.path calls, outside those calls; None when its shape is not that,
+    False when it writes by a path that is not plainly inside its own folder."""
+    if "\ufffd" in text or any(m and m.group(1).lower().replace("_", "-") not in ("utf-8", "utf8", "utf-8-sig")
+                                for ln in re.split(r"[\r\n\f]", text)[:4] for m in [re.search(r"#.*?coding[:=][ \t]*([-\w.]*)", ln)]):
+        return None   # a file Python may decode in another way than it is read here
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError):
+        return None
+    # what it writes (open for writing, Plot's save, os.makedirs and mkdir) it names plainly, inside its own folder: a literal
+    # without .., the script's folder (D = os.path.dirname(os.path.abspath(__file__))), a name set once to one of those, and
+    # os.path.join of them; a path built in another way (pieces, a format, a listing, folders above) refuses the script
+    up = {id(c): n for n in ast.walk(tree) for c in ast.iter_child_nodes(n)}
+    binds = collections.defaultdict(list)   # every way a name gets a value
+    for n in ast.walk(tree):
+        for name in ([n.id] if isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load) else [n.arg] if isinstance(n, ast.arg)
+                     else [n.asname or n.name] if isinstance(n, ast.alias) else [n.name] if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.ExceptHandler))
+                     else n.names if isinstance(n, (ast.Global, ast.Nonlocal)) else []):
+            binds[name].append(n)
+    def path_of(f):   # os.path.<name>
+        return isinstance(f, ast.Attribute) and isinstance(f.value, ast.Attribute) and f.value.attr == "path" and isinstance(f.value.value, ast.Name) and f.value.value.id == "os" and f.attr
+    def inside(e, ok):
+        if isinstance(e, ast.Constant):
+            return isinstance(e.value, str) and e.value[:1] not in ("/", "\\", "~", "") and ".." not in re.split(r"[/\\]", e.value)
+        if isinstance(e, ast.Name):
+            return e.id in ok
+        if isinstance(e, ast.Call) and not e.keywords and path_of(e.func) == "dirname" and len(e.args) == 1:   # the script's folder
+            a = e.args[0]
+            a = a.args[0] if isinstance(a, ast.Call) and not a.keywords and path_of(a.func) in ("abspath", "realpath") and len(a.args) == 1 else a
+            return isinstance(a, ast.Name) and a.id == "__file__"
+        return isinstance(e, ast.Call) and not e.keywords and path_of(e.func) == "join" and e.args and all(inside(a, ok) for a in e.args)
+    ok, grew = set(), True
+    while grew:   # a name set once by a plain assignment to such a path
+        grew = False
+        for name, bs in binds.items():
+            if name not in ok and len(bs) == 1 and isinstance(up.get(id(bs[0])), ast.Assign) and up[id(bs[0])].targets == [bs[0]] and inside(up[id(bs[0])].value, ok):
+                ok.add(name); grew = True
+    def plain(e):   # a path: strings, __file__, a name of ok, + and os.path's join, dirname, abspath, realpath, normpath
+        if isinstance(e, ast.Constant) and isinstance(e.value, str) or isinstance(e, ast.Name) and (e.id == "__file__" or e.id in ok):
+            return True
+        if isinstance(e, ast.BinOp) and isinstance(e.op, ast.Add):
+            return plain(e.left) and plain(e.right)
+        f = e.func if isinstance(e, ast.Call) else None
+        return (isinstance(f, ast.Attribute) and f.attr in ("join", "dirname", "abspath", "realpath", "normpath") and not e.keywords and all(plain(a) for a in e.args)
+                and isinstance(f.value, ast.Attribute) and f.value.attr == "path" and isinstance(f.value.value, ast.Name) and f.value.value.id == "os")
+    calls = []
+    for st in tree.body:
+        c = st.value if isinstance(st, ast.Expr) else None
+        f = c.func if isinstance(c, ast.Call) else None
+        if (isinstance(f, ast.Attribute) and f.attr in ("insert", "append") and isinstance(f.value, ast.Attribute) and f.value.attr == "path"
+                and isinstance(f.value.value, ast.Name) and f.value.value.id == "sys" and not c.keywords
+                and [type(a) for a in c.args[:-1]] == ([ast.Constant] if f.attr == "insert" else []) and len(c.args) == (2 if f.attr == "insert" else 1) and plain(c.args[-1])):
+            calls.append(st)
+    if len(calls) != 1:
+        return None
+    # the names the checks below trust are never bound by the script (os and sys only by their import); a class, a match or
+    # a def of a _ name or a set attribute (os.path.join = ...) can bind or run what those checks do not see
+    if any(n in binds for n in ("__file__", "__name__", "open")) or any(not isinstance(b, ast.alias) or b.asname for n in ("os", "sys") for b in binds.get(n, ())) \
+            or any(isinstance(n, (ast.ClassDef, ast.Match)) or isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name.startswith("_")
+                   or isinstance(n, ast.Attribute) and not isinstance(n.ctx, ast.Load) for n in ast.walk(tree)):
+        return False
+    # only the call's own words (sys.path.insert) and its strings are left out of the checks below: its other names are read as any others
+    f = calls[0].value.func
+    skip = {id(f), id(f.value), id(f.value.value)} | {id(n) for n in ast.walk(calls[0]) if isinstance(n, ast.Constant)}
+    base = {}   # the attribute a name stands under
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Attribute):
+            base[id(n.value)] = n
+    def api(mod, name):
+        return mod in FIG_API and not name.startswith("_") and (FIG_API[mod] is None or name in FIG_API[mod])
+    strings = []
+    for n in ast.walk(tree):
+        if id(n) in skip:
+            continue
+        if isinstance(n, ast.Import):
+            if any(a.asname or a.name not in FIG_API for a in n.names):
+                return None
+        elif isinstance(n, ast.ImportFrom):
+            if n.level or n.module in ("os", "sys") or not all(api(n.module, a.name) for a in n.names):
+                return None
+        elif isinstance(n, ast.Attribute):
+            if n.attr.startswith("_") or n.attr in FIG_BAD:
+                return None
+        elif isinstance(n, ast.Name):
+            if n.id in FIG_BAD or n.id.startswith("__") and n.id not in ("__file__", "__name__"):
+                return None
+            if n.id in FIG_API:   # a module only under a name of it that it may use (os.path under one of os.path's)
+                a = base.get(id(n))
+                if a is None or not api(n.id, a.attr) or a.attr == "path" and (base.get(id(a)) is None or not api("os.path", base[id(a)].attr)):
+                    return None
+        elif isinstance(n, ast.Constant) and isinstance(n.value, (str, bytes)):
+            strings.append(n.value if isinstance(n.value, str) else n.value.decode("latin-1"))
+    for n in ast.walk(tree):
+        if id(n) in skip:
+            continue
+        what = "open" if isinstance(n, ast.Name) and n.id == "open" else n.attr if isinstance(n, ast.Attribute) and n.attr in ("save", "makedirs", "mkdir") else None
+        if what is None:
+            continue
+        c = up.get(id(n))
+        if not (isinstance(c, ast.Call) and c.func is n and c.args) or any(k.arg in (None, "file", "opener") for k in c.keywords) or any(isinstance(a, ast.Starred) for a in c.args):   # open(*[p, "w"]) hides its mode
+            return False
+        mode = c.args[1] if len(c.args) > 1 else next((k.value for k in c.keywords if k.arg == "mode"), None)
+        if what == "open" and (mode is None or isinstance(mode, ast.Constant) and isinstance(mode.value, str) and not set(mode.value) & set("wax+")):
+            continue
+        if not inside(c.args[0], ok):
+            return False
+    return strings
+
+
 GIT_READS = GIT_READ | {"blame", "ls-files", "ls-tree", "shortlog", "rev-parse", "cat-file", "check-ignore"}   # the verbs of git that only read; git_verb has its say on the rest of the line too
 # a wrapper's options that take the next word as their value (env -u NAME): that word is not the program it runs.
 # Not env -C or sudo -D, which change the folder, nor sudo -h, whose value is only glued (-hHOST); an option not named here, just before the program, refuses (line_writes)
@@ -1775,6 +1901,17 @@ def line_writes(raw, cwd, guarded, names, tools, root, depth=0, filled=False, pa
     def holds(lit, at):   # a folder that holds a guarded path
         return any(g.startswith(f) for b in ([at] if at is not None else bases) for f in [fold(os.path.realpath(os.path.join(b, os.path.expanduser(lit)))).rstrip(os.sep) + os.sep] for g, _ in real)
 
+    def script_names(text, at, here, py):   # a script file: a figure script that puts the Lab's tools on its import path names them only there
+        said = py and (named.search(fold(text)) or any(uses(lit, at, here) for lit in re.findall(r"""['"]([^'"\s]+)['"]""", text)))
+        strings = figure_script(text) if said else None
+        if strings is None:
+            return code_names(text, at, here)
+        if strings is False:
+            return True
+        base = {fold(os.path.basename(g.rstrip(os.sep))) for g in guarded}   # a piece of a guarded path's name: os.path.join(D, "..", "tools", "x.py")
+        return any(DOT_GIT.search(" " + t) or named.search(fold(t)) or any(uses(w, at, here) for w in [t] + t.split()) for t in strings) \
+            or bool(code_names(text, at, here)) and any(base & set(re.split(r"[/\\\s]+", fold(t))) for t in strings)
+
     # the code an interpreter reads, without the runs of the Lab itself (lab/lab, python3 <tools>/x.py) in command position;
     # only where the shell's reading of the line is plain: every here-document cut where the shell ends it, no escape, comment or array outside them,
     # every quote outside them closed and seen as the shell sees it (bare: each quoted word blanked, so no run is found inside one),
@@ -1925,8 +2062,9 @@ def line_writes(raw, cwd, guarded, names, tools, root, depth=0, filled=False, pa
                     if why:
                         return f"{run} is a module, and {why}"
                     sh = prog in SHELLS or prog in (".", "source") or (direct and (not text.startswith("#!") or "sh" in text.split("\n", 1)[0]))
-                    if line_writes(text, at, guarded, names, tools, root, depth + 1) if sh else code_names(text, at, here):
-                        return f"the script {run} writes the Lab's own code, its check, a standing instruction, or the files that name which copy of it runs"
+                    if line_writes(text, at, guarded, names, tools, root, depth + 1) if sh else script_names(text, at, here, prog.startswith("python")):
+                        return f"the script {run} writes the Lab's own code, its check, a standing instruction, or the files that name which copy of it runs" \
+                            + (FIG_HINT if not sh and prog.startswith("python") and re.search(r"\btools\b", text) else "")
             if prog in ("cd", "pushd", "popd"):   # later relative paths are read from where it goes
                 to = next((a for a in args if a == "-" or a[:1] != "-"), "~") if prog != "popd" else "-"
                 to = None if at is None or to == "-" or set(to) & (GLOB | set("$`")) else os.path.normpath(os.path.join(at, os.path.expanduser(to)))

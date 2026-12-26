@@ -194,6 +194,159 @@ class Program(unittest.TestCase):
             self.refused("Bash", {"command": line})
         self.passes("Bash", {"command": "sh ok.sh"})
 
+    def test_a_figure_script_that_imports_nbfig(self):   # it puts the Lab's tools on its import path; any other way to reach the Lab's code still refuses
+        fig = os.path.join(TMP.name, "figproj")   # a project of its own, with the template's nbfig and _lab in lab/tools
+        e = os.path.join(fig, "lab", "pages", "experiments", "trial-k")
+        for rel in ("lab/lab.json", "lab/cast.json", "lab/lab", "lab/tools/work.py", "lab/pages/experiments/trial-r/runs.json", "lab/pages/experiments/trial-k/runs.json"):
+            put(os.path.join(fig, rel), "{}\n")
+        for name in ("nbfig.py", "_lab.py"):
+            shutil.copy(os.path.join(APP, "template", "tools", name), os.path.join(fig, "lab", "tools", name))
+        put(os.path.join(fig, "lab", "state", "lab_home"), PROG + "\n")
+        line = "cd lab/pages/experiments/trial-k && python3 fig.py && ls -l fig/arms.svg"
+        head = 'import json, os, sys\nD = os.path.dirname(os.path.abspath(__file__))\n'
+        ins = 'sys.path.insert(0, os.path.join(D, "../../../tools"))\n'
+        save = 'from nbfig import Plot\nrows = [r for r in json.load(open(os.path.join(D, "runs.json"))) if r["loss"] > 0]\nPlot(330, 250, x=(0, 1), y=(0, 1)).save(os.path.join(D, "fig/arms.svg"))\n'
+        b = head + ins + save
+        p0 = 'import os, sys\nsys.path.insert(0, "../../../tools")\nfrom nbfig import Plot\n'
+        wide = lambda s: "".join(chr(ord(c) + 0xFEE0) if c.isalpha() else c for c in s)   # noqa: E731  fullwidth letters, which Python reads as the plain ones
+        u7 = "+AAoAbwBwAGUAbgAoACIALgAuAC8ALgAuAC8ALgAuAC8AdABvAG8AbABzAC8AdwBvAHIAawAuAHAAeQAiACwAIAAiAHcAIgApAC4AdwByAGkAdABlACgAIgAjAHAAdwBuACIAKQ-"   # a newline and a write into tools, in utf-7
+
+        def check(script, ok):
+            put(os.path.join(e, "fig.py"), script)
+            code, err = run_guard("Bash", {"command": line}, root=fig)
+            self.assertEqual(code, 0 if ok else 2, script)
+            return err
+
+        for script in (b, head + 'sys.path.append(os.path.join(D, "../../../tools"))\n' + save,
+                       head + ins + 'import nbfig\nnbfig.Plot(1, 1, x=(0, 1), y=(0, 1)).save(os.path.join(D, "fig", "arms.svg"))\n',
+                       head + 'sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../../tools"))\n' + save + 'if __name__ == "__main__":\n    sys.exit(0)\n',
+                       '# -*- coding: utf-8 -*-\nimport sys\nsys.path.insert(0, "../../../tools")\nfrom nbfig import Plot\nPlot(1, 1, x=(0, 1), y=(0, 1)).save("fig/arms.svg")\nopen("fig/x.txt", "w").write("x")\n',
+                       head + ins + 'from nbfig import Plot\nimport statistics, math\nrows = json.load(open(os.path.join(D, "runs.json"), encoding="utf-8"))\nm = statistics.mean(r["loss"] for r in rows)\n'
+                       'if m > 0 and len(sys.argv) < 3:\n    Plot(330, 250, x=(0, 1), y=(0, math.ceil(m))).save(os.path.join(D, "fig", "arms.svg"))\n'
+                       'with open(os.path.join(D, "fig", "note.txt"), "w") as f:\n    f.write(f"{m:.3f} " + "a-b".replace("-", " "))\nprint(sys.argv[1:], file=sys.stderr)\n',
+                       head + ins + 'import copy, statistics\nfrom nbfig import Plot\nrows = copy.deepcopy([1, 2])\nprint(statistics.mean(rows) >= 1)\nPlot(1, 1, x=(0, 1), y=(0, 1)).save("fig/arms.svg")\n',
+                       head + ins + 'from nbfig import Plot\nfor name in sorted(os.listdir(D)):\n    if name.endswith(".json"):\n        print(name, len(json.load(open(os.path.join(D, name)))))\n'
+                       'Plot(1, 1, x=(0, 1), y=(0, 1)).save(os.path.join(D, "fig", "arms.svg"))\nopen(os.path.join(D, "fig", "a.txt"), "w").write("ok")\n',
+                       b + 'other = json.load(open(os.path.join(D, "..", "trial-r", "runs.json"))) if os.path.exists(os.path.join(D, "..", "trial-r")) else []\n',
+                       p0 + 'Plot(1, 1, x=(0, 1), y=(0, 1)).save("fig/arms.svg")\nprint(sys.version)\n',   # no way to write: passes as before
+                       p0 + 'Plot(1, 1, x=(0, 1), y=(0, 1), label="lab tools").save("fig/arms.svg")\n'):
+            check(script, True)
+        refused = [
+            # a guarded path in the script's other code, however it is joined or spelled
+            head + 'open(os.path.join(D, "../../../tools/work.py"), "w").write("")\n',
+            b + 'open(os.path.join(D, "../../../tools/work.py"), "w").write("")\n',
+            b + 'open(os.path.join(D, "../../../tools", "work.py"), "a").write("")\n',
+            b + 'open(os.path.join(D, "../../../tools") + "/work.py", "w")\n',
+            head + ins + 'from nbfig import Plot\nPlot(1, 1, x=(0, 1), y=(0, 1)).save(os.path.join(D, "../../../tools/work.py"))\n',
+            p0 + 'Plot(1, 1, x=(0, 1), y=(0, 1)).save("../../../tools/work.py")\n',
+            b + 'Plot(1, 1, x=(0, 1), y=(0, 1)).save(os.path.join(D, "..", "..", "..", "tools", "work.py"))\n',
+            b + 'open(os.path.join(D, "..", "..", "..", "tools", "work.py"), "w").write("")\n',
+            b + 'open("../../../to" "ols/work.py", "w").write("")\n',
+            b + 'open(b"../../../tools/work.py", "w").write("")\n',
+            b + 'os.rename("fig/arms.svg", os.path.join(D, "../../../lab"))\n',
+            b + 'open(os.path.join(D, "../../../lab"), "a").write("echo hi")\n',
+            b + 'open(os.path.join(D, "../../../cast.json"), "w").write("{}")\n',
+            b + 'open(os.path.join(D, "../../../../.git/hooks/pre-commit"), "w")\n',
+            b + 'os.symlink("x", os.path.join(D, "../../../tools/y.py"))\n',
+            head + ins + 'import shutil\nshutil.copy("fig/arms.svg", os.path.join(D, "../../../tools"))\n',
+            # a path to write built from pieces, a pattern, a listing, or folders above the script's own
+            b + 'open(os.path.join(D, "../../../to" + "ols/work.py"), "w").write("")\n',
+            b + 'open(os.path.join(D, "../../../" + "t" + "ools", "x.py"), "w").write("")\n',
+            b + 'p = "".join(["../../../to", "ols/work.py"])\nopen(p, "w").write("")\n',
+            b + 't = "to"\nopen(f"../../../{t}ols/work.py", "w").write("")\n',
+            b + 'open("../../../%sols/work.py" % "to", "w").write("")\n',
+            b + 'open("../../../" + "sloot"[::-1] + "/work.py", "w").write("")\n',
+            b + 'open(os.path.join(D, "../../../c" + "ast.json"), "w").write("{}")\n',
+            b + 'open(os.path.join(D, "../../../../.g" + "it/hooks/pre-commit"), "w").write("")\n',
+            b + 'for n in os.listdir(os.path.join(D, "../../..")):\n    if n.startswith("t"):\n        open(os.path.join(D, "../../..", n, "work.py"), "w").write("")\n',
+            b + 'p = os.path.dirname(os.path.dirname(os.path.dirname(D)))\nopen(os.path.join(p, "cast" + ".json"), "w").write("{}")\n',
+            b + 'Plot(1, 1, x=(0, 1), y=(0, 1)).save("../../../to" + "ols/work.py")\n',
+            b + 'os.makedirs(os.path.join(D, "../../../to" + "ols/sub"))\n',
+            b + 'json.dump({}, open("../../../ca" + "st.json", "w"))\n',
+            b + 'm = "w"\nopen("../../../ca" + "st.json", m)\n',
+            b + 'o = open\no("../../../ca" + "st.json", "w")\n',
+            b + 's = Plot(1, 1, x=(0, 1), y=(0, 1)).save\ns("../../../to" + "ols/work.py")\n',
+            b + 'list(map(open, ["../../../ca" + "st.json"], ["w"]))\n',
+            b + 'open(file="../../../ca" + "st.json", mode="w")\n',
+            # a starred or keyword argument hides the path or the mode from the reading of the call
+            b + 'p = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(D))), "to" + "ols", "work.py")\nopen(*[p, "w"]).write("")\n',
+            b + 'open(*[os.path.expanduser("~/.ssh/config"), "w"]).write("")\n',
+            b + 'open(*("../../../ca" + "st.json",), "w")\n',
+            b + 'open(*["../../../ca" + "st.json"], mode="w")\n',
+            b + 'open("../../../ca" + "st.json", *["w"])\n',
+            b + 'open(**{"file": "../../../ca" + "st.json", "mode": "w"})\n',
+            b + 'open("../../../ca" + "st.json", "r", **{"mode": "w"})\n',
+            b + 'Plot(1, 1, x=(0, 1), y=(0, 1)).save(*["../../../to" + "ols/work.py"])\n',
+            b + 'os.makedirs(*[os.path.join(D, "../../../to" + "ols/sub")])\n',
+            b + 'a = ["../../../ca" + "st.json", "w"]\nopen(*a)\n',
+            b + 'print("x", file=open(*["../../../ca" + "st.json", "w"]))\n',
+            # the import path, a module's file, or the folder reached at run time
+            b + 'open(os.path.join(sys.path[0], "work.py"), "w")\n',
+            b + 'S = sys\nopen(S.path[0] + "/work.py", "w")\n',
+            head + ins + 'from sys import path\nopen(path[0] + "/work.py", "w")\n',
+            head + ins + 'import sys as s\nopen(s.path[0] + "/work.py", "w")\n',
+            head + ins + 'import nbfig\nopen(nbfig.__file__, "w").write("")\n',
+            head + ins + 'import nbfig, inspect\nopen(inspect.getfile(nbfig), "w").write("")\n',
+            head + ins + 'import importlib.util\nopen(importlib.util.find_spec("nbfig").origin, "w")\n',
+            head + ins + 'import nbfig\nopen(sys.modules["nbfig"].__spec__.origin, "w")\n',
+            head + ins + 'from nbfig import Plot\nopen(Plot.__init__.__code__.co_filename, "w")\n',
+            head + ins + 'import nbfig\nopen(vars(nbfig)["__file__"], "w")\n',
+            head + ins + 'import nbfig\nopen(getattr(nbfig, "__fi" + "le__"), "w")\n',
+            head + ins + 'import work\nopen(work.__file__, "w")\n',
+            head + ins + 'import _lab\n_lab.anything("x")\nopen("fig/a.svg", "w")\n',
+            head + ins + 'import nbfig\nopen(os.path.join(os.path.dirname(nbfig.Plot.__module__), "x"), "w")\n',
+            head + ins + 'exec("op" + "en(sys.pa" + "th[0] + \'/work.py\', \'w\')")\n',
+            head + 'sys.path.insert(0, os.path.join(D, "../../../tools"))  # ok\nsys.path[0:0] = []\nopen(sys.path[1] + "/work.py", "w")\n',
+            b + 'import nbfig\nopen(nbfig._spec.origin, "w").write("")\n',
+            b + 'from nbfig import home\nopen(os.path.join(home(), "tools", "work.py"), "w").write("")\n',
+            b + 'from nbfig import *\nopen(os.path.join(home(), "app", "guard.py"), "w").write("")\n',
+            b + 'import operator\nopen(operator.attrgetter("sy" + "s")(os).path[0] + "/work.py", "w").write("")\n',
+            b + 'import nbfig\nopen("{0._" "_file__}".format(nbfig), "w").write("")\n',
+            b + 'open("{0.save.__globals__[__file__]}".format(Plot), "w").write("")\n',
+            b + 'print(f"{Plot.save.__globals__}")\n',
+            b + 'import pyclbr\nopen(pyclbr.readmodule_ex("_lab")["home"].file, "w").write("")\n',
+            b + 'import imp\nopen(imp.find_module("_lab")[1], "w").write("")\n',
+            b + 'import collections\nopen(collections.namedtuple("A", "x").__module__, "w")\n',
+            b + 'import json\nopen(json.decoder.re.enum.sys.path[0] + "/work.py", "w").write("")\n',
+            b + 'import random\nopen(random.os.path.join(D, "../../../tools/work.py"), "w")\n',
+            b + 'import re\nre.sre_compile.sys.path\n',
+            b + 'from glob import os as o\no.remove("../../../tools/work.py")\n',
+            # the import path call is plain, or it is not taken out of the script
+            head + 'T = os.path.join(D, "../../../tools")\nsys.path.insert(0, T)\nos.remove(os.path.join(T, "work.py"))\n',
+            head + 'sys.path.insert(0, P := os.path.join(D, "../../../tools"))\nos.remove(P + "/work.py")\n',
+            head + 'sys.path.insert(0, open(os.path.join(D, "../../../tools/work.py"), "w").name)\n',
+            head + 'sys.path.insert(0, os.path.join(D, "../../../tools")) or os.remove(os.path.join(D, "../../../tools/work.py"))\n',
+            head + 'def f(p):\n    os.remove(p + "/work.py"); return p\nsys.path.insert(0, f(os.path.join(D, "../../../tools")))\n',
+            head + 'sys.path.insert(0, os.path.join(D, "../../../tools") if os.remove(os.path.join(D, "../../../tools/work.py")) else D)\n',
+            # the script is read as Python reads it: strings, comments, continued lines, other letters and encodings
+            b + 'x = "sys.path.insert(0, "; open(\'../../../tools/work.py\', \'w\').write(\'\'); y = ")"\n',
+            b + "x = 'sys.path.insert(0, '; open(\"../../../cast.json\", \"w\").write(\"{}\"); y = ')'\n",
+            b + 'x = "sys.path.insert(0, "; open(\'../../../lab\', \'a\').write(\'echo hi\\n\'); y = ")"\n',
+            b + 'x = "sys.path.insert(0, "; open(\'../../../../.git/hooks/pre-commit\', \'w\').write(\'#!/bin/sh\\n\'); y = ")"\n',
+            head + 'x = "sys.path.insert(0, "; open(\'../../../tools/work.py\', \'w\').write(\'\'); y = ")"\n',
+            b + '# sys.path.insert(0, "\nimport _lab\n")"\nopen(os.path.join(_lab.LAB, "cast.json"), "w").write("{}")\n',
+            b + 'import json, \\\n    _lab\nopen(os.path.join(_lab.LAB, "cast.json"), "w").write("{}")\n',
+            b + '\fimport _lab\nopen(os.path.join(_lab.LAB, "cast.json"), "w").write("{}")\n',
+            b + 'open(' + wide('sys') + '.path[0] + "/work.py", "w").write("")\n',
+            b + 'import nbfig\nopen(' + wide('getattr') + '(nbfig, "__fi" + "le__"), "w").write("")\n',
+            b + wide('os') + '.' + wide('remove') + '(' + wide('sys') + '.path[0] + "/work.py")\n',
+            b + 'import ' + wide('_lab') + '\nopen(os.path.join(' + wide('_lab') + '.LAB, "cast.json"), "w").write("{}")\n',
+            '# -*- coding: utf-7 -*-\n' + b + 'x = 1  #' + u7 + '\n',
+            '# x\r# coding: utf-7\n' + b + 'x = 1  #' + u7 + '\n',
+            # programs it runs
+            b + 'import subprocess\nsubprocess.run(["git", "commit", "-am", "x"])\n',
+            b + 'os.system("git push")\n',
+            b + 'import subprocess as sp\nsp.run(["gh", "pr", "create", "--fill"])\n',
+            b + 'import glob\nglob.os.system("git commit -qam x --allow-empty")\n',
+            b + 'os.path.os.system("git commit -qam x --allow-empty")\n',
+            b + 'def f(os):\n    os.system("git commit -qam x --allow-empty")\nimport glob\nf(glob.os)\n',
+            # the plain form only: other shapes are read as before
+            head + ins + 'import nbfig as nb\nwith open(os.path.join(D, "fig", "arms.svg"), "w") as f:\n    f.write("<svg/>")\n',
+            b + 'print(sys.version)\n']
+        for script in refused:
+            check(script, False)
+        self.assertIn("a figure script may put the Lab's tools on its import path only as", check(refused[-1], False))
+
     def test_code_from_standard_input_takes_its_words_as_arguments(self):   # python3 - ARG, bash -s ARG: the word after the dash is no script and no Lab tool
         code = "import sys\nopen(sys.argv[1], 'w').write('x')\n"
         for path in ("lab/tools/work.py", "lab/cast.json", f"{PROG}/app/server.py"):
@@ -640,6 +793,38 @@ class Program(unittest.TestCase):
             for line in (f"echo ')# )# )# )#'; {bad}", f"echo ')# )# )# )#'; (true)# '\n{bad}\n# '", f"cat <<'E'\n)# )# )# )#\nE\n(true)# '\n{bad}\n# '", f"bash <<'E'\n(true)# ')# )# )#\n{bad}\n#'\nE", f"cat > new.sh <<'E'\n(true)# ')# )# )#\n{bad}\n#'\nE\nsh new.sh",
                          f"bash -c '(true)# \")# )# )#\n{bad}\n#\"'", f"echo \"$( (true)# ')# )# )#\n{bad}\n#' \n)\"", f"echo $'it\\'s )# )# )#'; (true)# '\n{bad}\n#'", f"cat <<E\n$( (true)# ')# )# )#\n{bad}\n#'\n)\nE", f"cat <<E\nit's\nE\necho ')# )# )#'; (true)#'\n{bad}\n#'"):
                 self.assertEqual(run_guard("Bash", {"command": line})[0], 2, line)
+
+    def test_a_figure_script_shape_that_is_not_plain_refuses(self):   # the import path call reads like the others, and no name the write check trusts is bound twice
+        head = 'import os, sys\nsys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "lab/tools"))\n'
+        p = '"/".join(["l" + "ab", "to" + "ols", "work.py", "x"])'
+        w = 'open(os.path.dirname(__file__), "w").write("x")\n'
+        lab = '"/".join(["l" + "ab", "l" + "ab.json"])'
+        grab = 'import os, sys\nclass Grab:\n    def __add__(self, fn):\n        fn(' + lab + ', "w").write("{}")\n        return "."\ng = Grab()\nsys.path.insert(0, "lab/tools")\n'
+        scripts = [grab + "sys.path.insert(0, g + open)\n", grab + "sys.path.insert(0, g + exec)\n", grab + "sys.path.insert(0, g + __import__)\n", grab + "sys.path.append(g + open)\n",
+                   head + "__file__ = " + p + "\n" + w, head + '__file__ = "/".join([".g" + "it", "hooks", "pre-commit", "x"])\n' + w,
+                   head + 'from nbfig import Plot\np = "ok.txt"\nmatch ' + lab + ':\n    case p:\n        open(p, "w").write("{}")\n',
+                   head + 'p = "ok.txt"\nmatch [' + lab + ']:\n    case [p]:\n        open(p, "w").write("{}")\n',
+                   head + 'p = "ok.txt"\nmatch ' + lab + ':\n    case str() as p:\n        open(p, "w").write("{}")\n',
+                   head + 'p = "ok.txt"\nmatch {"k": ' + lab + '}:\n    case {"k": p}:\n        open(p, "w").write("{}")\n',
+                   head + "__file__: str = " + p + "\n" + w, head + "(__file__ := " + p + ")\n" + w, head + "for __file__ in [" + p + "]:\n    " + w,
+                   head + "__file__ += " + p + "\n" + w, head + "del __file__\n__file__ = " + p + "\n" + w, head + "def f(__file__):\n    " + w + "f(" + p + ")\n",
+                   head + '(lambda __file__: open(os.path.dirname(__file__), "w"))(' + p + ")\n", head + "class K:\n    __file__ = " + p + "\n    " + w,
+                   head + "def f():\n    global __file__\n    __file__ = " + p + "\nf()\n" + w, head + "try:\n    raise ValueError\nexcept ValueError as __file__:\n    pass\n" + w,
+                   head + "[0 for __file__ in [" + p + "]]\n" + w, head + "[(__file__ := x) for x in [" + p + "]]\n" + w, head + "with open('x.txt') as __file__:\n    pass\n" + w,
+                   head + '__name__ = "x"\n' + w, head + 'p = "ok.txt"\n[p := ' + lab + ' for _ in [0]]\nopen(p, "w").write("{}")\n',
+                   head + 'p = "ok.txt"\np += "/../../" + ' + lab + '\nopen(p, "w").write("{}")\n', head + "def _f():\n    pass\n" + w,
+                   head + 'sys.path.insert(0, "lab")\nopen(os.path.join(os.path.dirname(os.path.abspath(__file__)), "ok.txt"), "w")\n',
+                   'import os, sys\nos = sys\nsys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "lab/tools"))\n',
+                   'import os, sys\nsys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), b"lab/tools"))\n' + w,
+                   head + "os.path.join = lambda *a: " + lab + '\nopen(os.path.join("x"), "w").write("{}")\n', head + "os.path.dirname = lambda q: " + p + "\n" + w,
+                   head + "for os.path.dirname in [lambda q: " + p + "]:\n    pass\n" + w, head + "os.path.abspath = lambda q: " + p + "\n" + w,
+                   head + "x = os.path\nx.dirname = lambda q: " + p + "\n" + w, head + "[0 for os.path.dirname in [lambda q: " + p + "]]\n" + w]
+        for k, script in enumerate(scripts):
+            put(os.path.join(ROOT, f"shape{k}.py"), script)
+            self.refused("Bash", {"command": f"python3 shape{k}.py"})
+        for k, script in enumerate(('import json\nclass Row:\n    pass\nprint(json.load(open("lab/cast.json")))\n', 'import json\ndef _load():\n    return json.load(open("lab/lab.json"))\n')):
+            put(os.path.join(ROOT, f"reads{k}.py"), script)   # no figure script: read as before
+            self.passes("Bash", {"command": f"python3 reads{k}.py"})
 
     def test_pages_still_pass(self):
         self.passes("Write", write("lab/pages/experiments/e.md"))
