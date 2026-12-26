@@ -8789,6 +8789,9 @@ def look_region(region, size):
     return (x0, y0, x1 - x0, y1 - y0) if x1 - x0 >= 2 and y1 - y0 >= 2 else None
 
 
+LOOK_AGREED = "Agreed is kept on this check as your word; nothing else happens: no Hand is started and no open item is made."
+LOOK_NOTPROBLEM = ("Not a problem needs one line of why; that line goes into the figure guide under \u201cLearned from reviews\u201d and into the Painter's lessons, "
+                   "which she reads before every run, so she should not raise it again.")
 LOOK_MARGIN = 120   # pixels of context around a finding's region in its crop
 
 
@@ -8831,7 +8834,10 @@ def look_page(cid):
     data_f = []
     o.append(f'<h2 id="findings">Findings</h2>' + ("" if fs else '<p class="muted">None.</p>'))
     if fs:
-        o.append('<p class="muted small">Each finding shows the part of the picture it is about, outlined. Click it to see the whole picture.</p><div class="lk-list">')
+        o.append('<p class="muted small">Each finding shows the part of the picture it is about, outlined. Click it to see the whole picture.</p>'
+                 f'<p class="muted small">{LOOK_AGREED} {LOOK_NOTPROBLEM}</p>'
+                 + ('<p class="muted small">A finding with one right answer on a figure made by a script went to a Hand once before you saw it; the Painter then looked a second time.</p>' if any(f.get("sent") for f in fs) else "")
+                 + '<div class="lk-list">')
     for i, f in enumerate(fs):
         n = f.get("picture") or ""
         p, size = pics.get(n) or {}, sizes.get(n)
@@ -8851,10 +8857,12 @@ def look_page(cid):
                     f'<span class="lk-box" style="left:{pc(x - x0, cw)};top:{pc(y - y0, ch)};width:{pc(w, cw)};height:{pc(h, ch)}"></span></span>')
         else:
             crop = f'<span class="lk-cv lk-full" style="aspect-ratio:{size[0]}/{size[1]}"><img src="{src(n)}" alt="" loading="lazy"></span><span class="lk-nor small">no region marked</span>'
-        stx = f.get("status") or ("sent to a Hand" if f.get("sent") else "")
+        stx = f.get("status") or (("the Hand did not run, or the second look did not finish" if st in ("closed", "failed") else "sent to a Hand") if f.get("sent") else "")
         own = f.get("owner")
-        btn = (f'<span class="pill {"good" if own == "agreed" else "warn"}">{E(own)}</span>' + (f' <span class="small">{E(f.get("owner_why") or "")}</span>' if f.get("owner_why") else "") if own else
-               f'<span class="look-v"><button type="button" class="chk-act" data-act="agreed" data-k="{E(str(f.get("k")))}">agreed</button><input class="look-why" type="text" placeholder="why it is not a problem (one line)" aria-label="Why it is not a problem"><button type="button" class="chk-act quiet" data-act="notproblem" data-k="{E(str(f.get("k")))}">not a problem</button></span>')
+        done = ("Recorded on this check only; nothing was started." if own == "agreed" else "Added to the figure guide and to the Painter's lessons (when cast.json names her lessons file).")
+        btn = (f'<span class="pill {"good" if own == "agreed" else "warn"}">{E(own)}</span>' + (f' <span class="small">{E(f.get("owner_why") or "")}</span>' if f.get("owner_why") else "")
+               + f' <span class="small muted">{E(eu_when(f["owner_t"]) + ". " if isinstance(f.get("owner_t"), (int, float)) else "")}{E(done)}</span>' if own else
+               f'<span class="look-v"><button type="button" class="chk-act" data-act="agreed" title="{E(LOOK_AGREED)}" data-k="{E(str(f.get("k")))}">Agreed</button><input class="look-why" type="text" placeholder="why it is not a problem (one line)" aria-label="Why it is not a problem"><button type="button" class="chk-act quiet" data-act="notproblem" title="{E(LOOK_NOTPROBLEM)}" data-k="{E(str(f.get("k")))}">Not a problem</button></span>')
         meta = [f"{E(n)}" + (f": {E(p.get('what'))}" if p.get("what") else "")]
         if (f.get("round") or 1) > 1:
             meta.append(f"round {f['round']}")
