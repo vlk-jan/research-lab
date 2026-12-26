@@ -460,6 +460,7 @@ document.addEventListener("click", async e => {
   if (t) return advOpen("writer", t.id);
   const d = await advPost("writer", "new", {page, title: "About: " + (b.dataset.title || page)}, by); if (d.thread) advOpen("writer", d.thread); else if (d.error) alert(d.error);
 });
+let NEWS_BACK = false;   // ponytail: only News links machines, so this is the one place a machine view has to come back to
 function renderDrawer() {
   if (OPEN === "owl") { if (!$("owl-form")) owlBuild(); return; }
   if (OPEN === "archmage") { if (!$("arch-form")) archBuild(); return; }
@@ -468,7 +469,7 @@ function renderDrawer() {
   const H = S.hosts, m = mOf(OPEN);
   if (OPEN !== "work" && OPEN !== "news" && OPEN !== "needs" && !m) return openDrawer(OPEN);   // a machine that is no longer in lab.json: close
   $("drawer-t").textContent = OPEN === "work" ? "Background work" : OPEN === "news" ? "News" : OPEN === "needs" ? "Needs you" : m.label;
-  $("drawer-b").innerHTML = (OPEN === "news" ? newsDetail() : OPEN === "needs" ? needsDetail() : OPEN === "work" ? workDetail() : m.kind === "slurm" ? slurmDetail(H[m.name], m.gpu_cap) : boxDetail(m.name, H[m.name]))
+  $("drawer-b").innerHTML = (m && NEWS_BACK ? '<p><button type="button" id="drawer-back" class="quiet">‹ News</button></p>' : "") + (OPEN === "news" ? newsDetail() : OPEN === "needs" ? needsDetail() : OPEN === "work" ? workDetail() : m.kind === "slurm" ? slurmDetail(H[m.name], m.gpu_cap) : boxDetail(m.name, H[m.name]))
     + (machines().length ? `<p class="drawer-f"><button id="refresh2" type="button">Check now</button> <a href="/machines">All machines on one page</a></p>` : "");
   if ($("refresh2")) $("refresh2").addEventListener("click", () => load(true));
 }
@@ -642,7 +643,8 @@ function render() {
 let LOAD_T = null;
 async function load(force) { try { const r = await fetch("/api/status" + (force ? "?refresh=1" : "")); S = await r.json(); render(); } catch (e) {} }
 all(".bar [data-open]").forEach(b => b.addEventListener("click", () => openDrawer(b.dataset.open)));
-document.addEventListener("click", e => { const g = e.target.closest("[data-goto]"); if (g && mine(g)) { e.preventDefault(); if (OPEN !== g.dataset.goto) openDrawer(g.dataset.goto); } });
+document.addEventListener("click", e => { const g = e.target.closest("[data-goto]"); if (g && mine(g)) { e.preventDefault(); if (OPEN !== g.dataset.goto) { NEWS_BACK = OPEN === "news"; openDrawer(g.dataset.goto); } } });
+document.addEventListener("click", e => { const b = e.target.closest("#drawer-back"); if (b && mine(b)) openDrawer("news"); });
 $("drawer-size").addEventListener("click", e => { const b = e.target.closest("[data-size]"); if (b && OPEN) setSize(OPEN, b.dataset.size); });
 if ($("refresh")) $("refresh").addEventListener("click", () => load(true));
 if (PAGE_CHAT) { const cp = $("chat-page"); if (PAGE_CHAT.startsWith("adv:") && cp && cp.dataset.thread) advSt(PAGE_CHAT.slice(4)).tid = cp.dataset.thread; else if (PAGE_CHAT.startsWith("adv:")) advSt(PAGE_CHAT.slice(4)).tid = null; openDrawer(PAGE_CHAT); }
