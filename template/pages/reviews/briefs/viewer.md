@@ -58,8 +58,9 @@ including its lines learned from reviews, and name the rule broken where there i
 - A judgment finding always goes to the owner, with the picture and your sentence.
 - On the Lab's own screens nothing is sent to a Hand: your findings are listed with the pictures and raised as one
   quiet item.
-- The owner marks each finding "agreed" or "not a problem". "Not a problem" becomes a dated line of the figure
-  guide and one of your lessons.
+- The owner marks each finding "agreed" or "not a problem". "Agreed" makes an open item for an agent to fix it;
+  the click does not send it to a Hand. "Not a problem" becomes a dated line of the figure guide and one of your
+  lessons.
 
 ## Your ruling
 

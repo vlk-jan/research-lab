@@ -8789,7 +8789,8 @@ def look_region(region, size):
     return (x0, y0, x1 - x0, y1 - y0) if x1 - x0 >= 2 and y1 - y0 >= 2 else None
 
 
-LOOK_AGREED = "Agreed is kept on this check as your word; nothing else happens: no Hand is started and no open item is made."
+LOOK_AGREED = ("Agreed makes one open item asking an agent to fix it; no Hand is started. On a finding a Hand already fixed, "
+               "or on the Lab's screens, it is only kept on this check as your word.")
 LOOK_NOTPROBLEM = ("Not a problem needs one line of why; that line goes into the figure guide under \u201cLearned from reviews\u201d and into the Painter's lessons, "
                    "which she reads before every run, so she should not raise it again.")
 LOOK_MARGIN = 120   # pixels of context around a finding's region in its crop
@@ -8859,10 +8860,13 @@ def look_page(cid):
             crop = f'<span class="lk-cv lk-full" style="aspect-ratio:{size[0]}/{size[1]}"><img src="{src(n)}" alt="" loading="lazy"></span><span class="lk-nor small">no region marked</span>'
         stx = f.get("status") or (("the Hand did not run, or the second look did not finish" if st in ("closed", "failed") else "sent to a Hand") if f.get("sent") else "")
         own = f.get("owner")
-        done = ("Recorded on this check only; nothing was started." if own == "agreed" else "Added to the figure guide and to the Painter's lessons (when cast.json names her lessons file).")
+        oi = f.get("owner_item") if re.fullmatch(r"oi-\d+", str(f.get("owner_item") or "")) else None
+        done = (f'Open item <a href="/open-items.md#{oi}">{oi}</a> asks an agent to fix it.' if oi else "Recorded on this check only; nothing was started." if own == "agreed" else "Added to the figure guide and to the Painter's lessons (when cast.json names her lessons file).")
         btn = (f'<span class="pill {"good" if own == "agreed" else "warn"}">{E(own)}</span>' + (f' <span class="small">{E(f.get("owner_why") or "")}</span>' if f.get("owner_why") else "")
-               + f' <span class="small muted">{E(eu_when(f["owner_t"]) + ". " if isinstance(f.get("owner_t"), (int, float)) else "")}{E(done)}</span>' if own else
-               f'<span class="look-v"><button type="button" class="chk-act" data-act="agreed" title="{E(LOOK_AGREED)}" data-k="{E(str(f.get("k")))}">Agreed</button><input class="look-why" type="text" placeholder="why it is not a problem (one line)" aria-label="Why it is not a problem"><button type="button" class="chk-act quiet" data-act="notproblem" title="{E(LOOK_NOTPROBLEM)}" data-k="{E(str(f.get("k")))}">Not a problem</button></span>')
+               + f' <span class="small muted">{E(eu_when(f["owner_t"]) + ". " if isinstance(f.get("owner_t"), (int, float)) else "")}{done if oi else E(done)}</span>' if own else
+               f'<p class="small muted"><a href="#finding-{E(str(f["of"]))}">see finding #{E(str(f["of"]))}</a></p>' if f.get("of") else
+               f'<span class="look-v" data-token="{E(approve_token("look:%s:%s" % (cid, f.get("k"))))}"><button type="button" class="chk-act" data-act="agreed" title="{E(LOOK_AGREED)}" data-k="{E(str(f.get("k")))}">'
+               + ("Agreed: make an open item" if c.get("look") != "tour" and f.get("status") != "fixed" else "Agreed") + '</button><input class="look-why" type="text" placeholder="why it is not a problem (one line)" aria-label="Why it is not a problem"><button type="button" class="chk-act quiet" data-act="notproblem" title="{E(LOOK_NOTPROBLEM)}" data-k="{E(str(f.get("k")))}">Not a problem</button></span>')
         meta = [f"{E(n)}" + (f": {E(p.get('what'))}" if p.get("what") else "")]
         if (f.get("round") or 1) > 1:
             meta.append(f"round {f['round']}")
@@ -8897,7 +8901,8 @@ def look_page(cid):
 
 def look_verdict(cid, k, v, why):
     """The owner's word on one finding of the Painter. "not a problem" needs one line of why, which becomes a dated
-    line of the figure guide under "Learned from reviews" and a lesson of the Painter."""
+    line of the figure guide under "Learned from reviews" and a lesson of the Painter. "agreed" on a figure, page or PDF
+    check makes one open item for an agent (not on a fixed finding); a finding takes one answer."""
     c = checklib.load(cid)
     f = next((f for f in (c or {}).get("findings") or [] if f.get("k") == k), None)
     if not f:
@@ -8905,6 +8910,17 @@ def look_verdict(cid, k, v, why):
     if v not in ("agreed", "not a problem"):
         return dict(error="The word is agreed or not a problem.")
     why, note = " ".join(str(why or "").split())[:300], None
+
+    def refused(c, f):   # checked before the guide is written, and again under the check's lock
+        if f.get("owner"):
+            return "You answered this finding already."
+        if f.get("of"):
+            return f"This is the Painter's second look at finding #{f['of']}; answer that one."
+        if f.get("sent") and not f.get("status") and c.get("state") not in ("closed", "failed"):
+            return "A Hand is fixing this; answer after the Painter's second look."
+    err = refused(c, f)
+    if err:
+        return dict(error=err)
     if v == "not a problem":
         if not why:
             return dict(error="Say in one line why it is not a problem.")
@@ -8925,7 +8941,23 @@ def look_verdict(cid, k, v, why):
                 castlib.write_atomic(les, base + ("\n" if base.splitlines()[-1].startswith("- ") else "\n\n") + f"- {day}: Not a problem: {f['what'][:160].rstrip('.')}. Why: {why}\n")
             except (TypeError, ValueError, PermissionError):
                 note = "The line was added to the figure guide; the Painter's lesson was not written, because cast.json names a file the Lab does not write."
-    checklib.change(cid, lambda d: next(x for x in d["findings"] if x["k"] == k).update(owner=v, owner_why=why or None, owner_t=time.time()))
+    def put(d):
+        x = next(x for x in d["findings"] if x["k"] == k)
+        err = refused(d, x)
+        if err:
+            return err
+        if v == "agreed" and d.get("look") != "tour" and x.get("status") != "fixed":
+            import standing
+            if standing.hidden(str(x.get("what") or "")):   # an agent reads the open item as its task
+                return "The finding holds a character that cannot be seen, so nothing was written."
+            # ponytail: item_add shares no lock with the flag and plan buttons, so two buttons in one instant could lose an item; a lock in item_add if that ever happens
+            x["owner_item"] = chat.item_add(f"Fix a figure: {' '.join(str(x.get('what') or '').split())[:300].rstrip('.')}. The owner agreed with the Painter's finding #{k} on {d.get('page') or d.get('target')}.",
+                                            f"[the Painter's check](/look/{cid}#finding-{k}), from the owner's button",
+                                            "Change the figure, its script or the page so that the finding is gone; the Painter looks again when the changed figure is watched, or when a Hand's figure entry ends.")
+        x.update(owner=v, owner_why=why or None, owner_t=time.time())
+    err = checklib.change(cid, put)
+    if err:
+        return dict(error=err)
     return dict(ok=True, note=note) if note else dict(ok=True)
 
 
@@ -8953,6 +8985,11 @@ def check_post(handler, kind, cid, act, q):
     if kind == "text" and act == "apply":
         return text_apply_proposed(cid)
     if kind == "look" and act in ("agreed", "notproblem"):
+        if act == "notproblem" and not str(q.get("why") or "").split():   # before the token is used up, so that the same page can send the line
+            return dict(error="Say in one line why it is not a problem.")
+        got = token_take(q.get("token"))
+        if not got or got[0] != f"look:{cid}:{q.get('k')}" or time.time() - got[1] > 86400:
+            return dict(error="Refused: the request does not carry the token of the page as it was shown in a browser. Load the page again and press the button.")
         return look_verdict(cid, q.get("k"), "agreed" if act == "agreed" else "not a problem", q.get("why"))
     return dict(error="No such action.")
 
