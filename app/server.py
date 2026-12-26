@@ -8219,8 +8219,13 @@ def proof_close(cid):
 
 
 # ---- the Painter
+# The Lab runs what it finds, so the program comes only from the server's own environment or from these fixed paths: never from lab.json or the home folder.
+MAC_BROWSERS = ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/Applications/Chromium.app/Contents/MacOS/Chromium"]
+
+
 def chromium():
-    return shutil.which("chromium") or shutil.which("chromium-browser") or shutil.which("google-chrome")
+    return (os.environ.get("LAB_CHROMIUM") or shutil.which("chromium") or shutil.which("chromium-browser") or shutil.which("google-chrome")
+            or next((b for b in MAC_BROWSERS if os.path.isfile(b) and os.access(b, os.X_OK)), None))
 
 
 def shoot(url, out, width, height):

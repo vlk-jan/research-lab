@@ -21,6 +21,8 @@ class NoBrowser(sm.Base):
         self.addCleanup(empty.cleanup)
         p = mock.patch.dict(os.environ, PATH=empty.name)   # no chromium, chromium-browser or google-chrome on it
         p.start(); self.addCleanup(p.stop)
+        p = mock.patch.object(server, "MAC_BROWSERS", [])   # a Mac with Chrome in /Applications would find it
+        p.start(); self.addCleanup(p.stop)
         os.environ.pop("LAB_CHROMIUM", None)
         self.assertIsNone(server.chromium())
 
@@ -38,6 +40,41 @@ class NoBrowser(sm.Base):
         before = len(server.checklib.all_checks("look"))
         self.assertIsNone(server.look_start("tour", "a test", specs=server.tour_specs()))
         self.assertEqual(len(server.checklib.all_checks("look")), before)
+
+
+class FindsBrowser(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="lab-test-browser-")
+        self.addCleanup(self.tmp.cleanup)
+        self.path = os.path.join(self.tmp.name, "nopath"); os.mkdir(self.path)
+        p = mock.patch.dict(os.environ, PATH=self.path)
+        p.start(); self.addCleanup(p.stop)
+        os.environ.pop("LAB_CHROMIUM", None)
+
+    def prog(self, name, mode=0o755):
+        f = os.path.join(self.tmp.name, name)
+        open(f, "w").write("#!/bin/sh\n"); os.chmod(f, mode)
+        return f
+
+    def test_a_fixed_application_path(self):
+        f = self.prog("Chrome")
+        with mock.patch.object(server, "MAC_BROWSERS", [f]):
+            self.assertEqual(server.chromium(), f)
+
+    def test_a_listed_file_that_cannot_run_is_not_found(self):
+        with mock.patch.object(server, "MAC_BROWSERS", [self.prog("flat", 0o644), os.path.join(self.tmp.name, "gone")]):
+            self.assertIsNone(server.chromium())
+
+    def test_lab_chromium_wins_over_the_list_and_path(self):
+        f, g = self.prog("Chrome"), self.prog("mine")
+        os.symlink(self.prog("onpath"), os.path.join(self.path, "chromium"))
+        with mock.patch.object(server, "MAC_BROWSERS", [f]), mock.patch.dict(os.environ, LAB_CHROMIUM=g):
+            self.assertEqual(server.chromium(), g)
+
+    def test_a_browser_on_path_wins_over_the_list(self):
+        os.symlink(self.prog("onpath"), os.path.join(self.path, "chromium"))
+        with mock.patch.object(server, "MAC_BROWSERS", [self.prog("Chrome")]):
+            self.assertEqual(server.chromium(), os.path.join(self.path, "chromium"))
 
 
 if __name__ == "__main__":
