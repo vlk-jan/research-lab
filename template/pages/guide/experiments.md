@@ -81,7 +81,8 @@ The command returns at once, and nobody waits. From there the Lab does the rest 
    run" (the next launch of these scripts then waits until the flag is marked fixed, unless it is launched with
    `--force` and a reason, and an open item asks an agent to fix it) or "Put off", with a reason.
 7. **After the run**, `experiment.py end <folder>` records its end (the Lab records it itself when `ready` was given
-   `--until-exit`, for a command that runs as long as the experiment). The end starts a Hand by the rule "a run has
+   `--until-exit`, for a command that runs as long as the experiment, and once a job it follows on a machine of lab.json
+   and the start command have both ended; a job that did not complete is reported, not scored). The end starts a Hand by the rule "a run has
    ended", which scores the page by [its brief](briefs/scoring.md) and records `experiment.py score <folder>`; a run
    that ended with an error is reported, not scored. Scoring is against the bars as they were approved; `experiment.py approved <folder>`
    prints them. The Lab then starts the Judge, who checks the scoring against those bars, and the Tracker, who traces

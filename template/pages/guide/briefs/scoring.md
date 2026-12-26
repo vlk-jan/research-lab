@@ -1,7 +1,7 @@
 # Brief: scoring a run that has ended
 
 The Lab starts a Hand with this brief by the rule "a run has ended": when the start command of an experiment exits
-(for a page declared ready with `--until-exit`), or when `experiment.py end <folder>` is called. The Hand runs on the
+(for a page declared ready with `--until-exit`), when a job the Lab follows and its start command have both ended, or when `experiment.py end <folder>` is called. The Hand runs on the
 strongest model, its kind of work is "experiment", and it works on one page. The owner may edit this page; the Lab
 reads it at every run.
 

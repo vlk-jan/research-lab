@@ -63,7 +63,7 @@ echo "#mine"; ps -u "$USER" -o pid=,etime=,pcpu=,rss=,args= --sort=-pcpu | grep 
 echo "#pids"; ps -u "$USER" -o pid=
 echo "#marks"; grep -a -s -z -H -o '^LAB_MARK=[A-Za-z0-9._-]*$' /proc/[0-9]*/environ | tr '\0' '\n' | head -n 400
 echo "#end"'''
-SLURM_CMD = r'''echo "#jobs"; squeue -u "$USER" -h -o "%i|%j|%T|%M|%l|%P|%b|%C|%m|%R"
+SLURM_CMD = r'''echo "#jobs"; squeue -u "$USER" -h -o "%i|%j|%T|%M|%l|%P|%b|%C|%m|%R" && echo "#queue-ok"
 echo "#nodes"; sinfo -h -N PARTS -O "Partition:|,NodeList:|,StateCompact:|,CPUsState:|,Gres:|,GresUsed:|"
 echo "#done"; sacct -u "$USER" -S today -n -P -o JobID,JobName,State,Elapsed,Timelimit,ReqMem,MaxRSS,AllocCPUS,TotalCPU,Partition
 echo "#end"'''
@@ -155,11 +155,14 @@ def machines_cfg():
     return ms
 
 
-def probe_cmd(m):
-    """The one command sent to a machine. The partition names come from lab.json and were checked there (tools/project.py)."""
+def probe_cmd(m, jobs=()):
+    """The one command sent to a machine. The partition names come from lab.json and were checked there (tools/project.py).
+    jobs: the job ids the Lab follows there, whose accounting is asked for from their start, not today's alone (app/labjobs.py)."""
     if m["kind"] == "box":
         return BOX_CMD
-    return SLURM_CMD.replace("PARTS", ("-p " + ",".join(m["partitions"])) if m["partitions"] else "")
+    cmd = SLURM_CMD.replace("PARTS", ("-p " + ",".join(m["partitions"])) if m["partitions"] else "")
+    ids = ",".join(dict.fromkeys(b for b in map(labjobs.base, jobs) if b))   # digits only: the ids are written by agents and reach a shell
+    return cmd.replace('echo "#end"', 'echo "#follow"; sacct -u "$USER" -j ' + ids + " -n -P -o " + re.search(r"sacct .* -o (\S+)", cmd).group(1) + ' && echo "#follow-ok"\necho "#end"') if ids else cmd
 
 
 # ------------------------------------------------------------------ compute status
@@ -308,11 +311,13 @@ def probe_slurm(out, names=None):
         _, i, _, t = (int(x) for x in n["cpus"].split("/"))   # cores allocated/idle/other/total
         d["total"] += tot; d["free"] += max(tot - us, 0); d["cores"] += t; d["cores_free"] += i
     pools = {k: dict(d, parts=sorted(d["parts"])) for k, d in sorted(pools.items(), key=lambda kd: (not kd[1]["gpu"], kd[0]))}   # GPU pools first
-    done, cur = [], None
+    done, cur, unread = [], None, set()   # unread: the job of each row that could not be read, "" when its id could not be either
     for ln in b.get("done", []):
         p = ln.split("|")
-        if len(p) < 10:
-            skipped += 1; continue
+        i = labjobs.base(p[0]) if len(p) > 1 else ""   # an id with nothing after it may be cut short
+        p[1:-8] = ["|".join(p[1:-8])] if len(p) > 10 else p[1:-8]   # a "|" in the job's name: no other field can hold one
+        if len(p) != 10 or not i:
+            skipped += 1; unread.add(i); continue
         try:   # each row on its own: a row of a wrong shape is counted, the others are read
             if "." not in p[0]:
                 cur = None
@@ -322,7 +327,7 @@ def probe_slurm(out, names=None):
             elif cur is not None:
                 cur["max_gb"] = max(cur["max_gb"], mem_gb(p[6]))
         except (ValueError, IndexError, OverflowError):
-            skipped += 1
+            skipped += 1; unread.add(i)
     for j in done:
         el, lim = secs(j["elapsed"]), secs(j["limit"])
         j["mem_frac"] = j["max_gb"] / j["req_gb"] if j["req_gb"] else None
@@ -337,11 +342,14 @@ def probe_slurm(out, names=None):
             if j["cpu_frac"] is not None and j["cpus"] > 1 and j["cpu_frac"] < 0.35:
                 j["flags"].append(f"{j['cpus']} cores asked, {j['cpu_frac'] * j['cpus']:.1f} used")
     done = done[::-1]   # newest first; app/labjobs.py keeps the ended ones and the 14 shown
+    f = probe_slurm("#done\n" + "\n".join(b["follow"])) if "follow" in b else dict(done=[], unread=unread)   # the followed jobs' accounting (probe_cmd), read as today's is
+    skipped += f.get("skipped", 0)   # a job whose row stays unreadable has no end: the card says that there is such a row
     run = sum(j["state"] == "running" for j in jobs)
     free_g = sum(d["free"] for d in pools.values())
     dot = "mine" if jobs else ("free" if free_g else "other")
     say = (f"{run} of my jobs running" + (f", {len(jobs) - run} waiting" if len(jobs) > run else "")) if jobs else (f"{free_g} GPUs free" if free_g else "no GPU free")
-    return dict(ok=True, jobs=jobs, pools=pools, done=done, skipped=skipped, dot=dot, say=say, state=f"{run} of my jobs running" if run else "no jobs of mine", gpus_in_use=sum(int(re.search(r"(\d+)$", j["gres"]).group(1)) if re.search(r"(\d+)$", j["gres"]) else 0 for j in jobs if j["state"] == "running"))
+    answered = "queue-ok" in b and "follow-ok" in b   # both the queue and the followed jobs' accounting answered: a job neither has is gone
+    return dict(ok=True, jobs=jobs, pools=pools, done=done, follow=f["done"], unread=f["unread"], answered=answered, skipped=skipped, dot=dot, say=say, state=f"{run} of my jobs running" if run else "no jobs of mine", gpus_in_use=sum(int(re.search(r"(\d+)$", j["gres"]).group(1)) if re.search(r"(\d+)$", j["gres"]) else 0 for j in jobs if j["state"] == "running"))
 
 
 NUM, TEXT = (int, float), (str, type(None))
@@ -442,12 +450,14 @@ def poll_machines():
 
     def one(h):
         err = "not reachable"
+        launches = labjobs.own(h)   # before the machine is asked: a launch recorded while it answers is judged by the next answer
+        jobs = [j for _, _, j in launches] + [v[1] for k, v in ((PREV.get(h["name"]) or {}).get("lab") or {}).items() if not k.startswith("mark:")]
         for alias in h["ssh"]:
             try:
-                out = ssh(alias, probe_cmd(h))
+                out = ssh(alias, probe_cmd(h, jobs))
                 r = probe_box(out, h.get("ignore_gpus") or ()) if h["kind"] == "box" else probe_slurm(out, h.get("pools") or {})
                 r.update(kind=h["kind"], via=alias, fallback=alias != h["ssh"][0], checked=time.time())
-                labjobs.mark(r, h, out, PREV.get(h["name"]))   # the jobs the Lab launched, the only ones that are news
+                labjobs.mark(r, h, out, PREV.get(h["name"]), launches)   # the jobs the Lab launched, the only ones that are news
                 with LOCK:
                     STATUS["hosts"][h["name"]] = r
                 return
@@ -465,6 +475,12 @@ def poll_machines():
         hosts = dict(STATUS["hosts"])
     try:
         events = news_update(PREV, hosts)
+        for h in hosts.values():   # the jobs that ended end their runs; one that fails loses none of the news
+            for k, states in (h.get("ends") or {}).items():
+                try:
+                    exp_job_ended(k, states)
+                except Exception as e:  # noqa: BLE001
+                    print(f"rules: job {k}: {e!r}", flush=True)
         PREV.update({n: snapshot(h) if h.get("ok") else dict(PREV.get(n) or {}, ok=False) for n, h in hosts.items()})   # the launches of the last answer stay
         with LOCK:   # read and written in one step, as in news_add: what another thread adds in between would be lost
             old = news_today() if events else []
@@ -4251,6 +4267,8 @@ def rule_retry(item, why):
     """Queue the same run once more, half a minute later. Returns the id of the new entry, or None."""
     if item.get("retry_of") or item.get("no_retry"):
         return None
+    if item.get("because") == experiment.RULE_ENDED and "launch" not in item:   # a scoring that names no launch (an earlier version's) would be taken for the newest
+        return None
     new = dict(item, id=castlib.new_run(), status="waiting", queued=time.time(), not_before=time.time() + 30, started=None, ended=None, pid=None, retry_of=item["id"], note=None, error=None)
     for k in ("tokens_in", "tokens_out", "cost_usd", "model_used", "retried", "reason"):
         new.pop(k, None)
@@ -4331,7 +4349,7 @@ def rules_tick():
         return
     start, adopt = [], []
 
-    def pick(items):
+    def pick(items, exps):
         for i in items:   # the id becomes a file name: one written by hand into rules.json is never started or adopted
             if i.get("status") in ("waiting", "running") and not (isinstance(i.get("id"), str) and rules.ID.fullmatch(i["id"])):
                 i.update(status="failed", ended=now, note="refused: its id is not one the Lab gives, so it was not started")
@@ -4342,11 +4360,24 @@ def rules_tick():
                     adopt.append(dict(i))
                 else:   # the server stopped between taking the entry and starting it
                     i.update(status="waiting", started=None); n -= 1
+        for i in items:   # a scoring starts only while its run may still be scored (experiment.may_score), the record read under its lock
+            m = re.fullmatch(r"experiments/(.+)/index\.md", str(i.get("page")))
+            if i.get("status") != "waiting" or i.get("because") != experiment.RULE_ENDED:
+                continue
+            rec = exps.get(m and m.group(1)) or {}
+            rules.bind(i, (rec.get("launch") or {}).get("t") or 0, now)
+            if i.get("status") == "waiting" and not experiment.may_score(rec, i["launch"]):
+                if (rec.get("launch") or {}).get("t") != i["launch"]:
+                    i.update(status="failed", ended=now, note="not started: a later launch replaced the run it was to score")
+                else:   # its launch may be scored later (the last of further attempts named): queued again then (exp_tick)
+                    i.update(status="failed", ended=now, note="not started: the run it was to score was stopped, did not complete, waits for further attempts or was scored")
+                    rec["launch"].pop("scoring_queued", None)
         for i in sorted(items, key=lambda i: rules.num(i.get("queued"))):
             if i.get("status") == "waiting" and rules.num(i.get("not_before")) <= now and n < limit:
                 i.update(status="running", started=now); n += 1; start.append(dict(i))
     with ADV_LOCK:   # an advisor cannot start between the count and the pick; adv_start takes no lock of rules.json
-        rules.change(pick)
+        # the experiments' lock first, then the queue's, as queue_scoring takes them: no launch or end is recorded while a scoring is picked
+        experiment.change(lambda d: rules.change(lambda items: pick(items, d)))
     for i, ad in [(i, False) for i in start] + [(i, True) for i in adopt]:
         if i["id"] not in RULE_LIVE:
             t = threading.Thread(target=rule_follow, args=(i, ad), daemon=True)
@@ -4658,9 +4689,11 @@ def flat(text):
 
 def exp_exited(name, code, t=None):
     """The start command has ended. For a job on another machine that says little; when the page was declared ready
-    with --until-exit, it is the end of the run. A code other than 0 waits for the Archmage's attention. t: the time
+    with --until-exit, it is the end of the run, unless the Lab follows its job (labjobs.followed): then the later of the exit
+    and the job's end is. A code other than 0 waits for the Archmage's attention. t: the time
     of the launch it was started for; once another launch was recorded since, its exit changes nothing of that one."""
     now = time.time()
+    machines = machines_cfg()
     try:   # the id the command printed, read before the lock is taken: a long log is not read under it, one not in UTF-8 gives none
         j = labjobs.job_in_log(read_text(experiment.run_log(name))) if code == 0 else None
     except ValueError:
@@ -4674,25 +4707,67 @@ def exp_exited(name, code, t=None):
         ln.update(exit=code, exit_t=now)
         if j and ln.get("by") == "lab" and not ln.get("job"):   # the Herald then follows that job
             ln["job"] = j
-        if (ln["until_exit"] if "until_exit" in ln else (rec.get("ready") or {}).get("until_exit")) and not rec.get("ended"):   # a launch recorded before it kept its own
+        follow = labjobs.followed(ln, machines)   # its run ends with its job too, whatever --until-exit says
+        if (ln.get("job_ended") if follow else ln["until_exit"] if "until_exit" in ln else (rec.get("ready") or {}).get("until_exit")) and not rec.get("ended"):   # a launch recorded before it kept its own
             rec["ended"] = now
-        return dict(ln, ended=rec.get("ended"))
+            if any(s != "completed" for s in ln.get("job_states") or {}):
+                rec["stopped"] = "its job did not complete"
+        return dict(ln, ended=rec.get("ended"), follow=follow)
     try:
         ln = experiment.change(put)
     finally:   # only now: until the exit is recorded, exp_tick takes the process for alive and records no exit of its own
         EXP_PROCS.pop(name, None)
     if not ln:
         return
-    if ln.get("ended"):   # the rule "a run has ended": a Hand scores the page, or reports what the log says after an error
-        experiment.queue_scoring(name, code)
+    if ln.get("ended"):
+        exp_run_ended(name, ln, code)
     took = f_dur(now - ln["t"])
     news_add(ln.get("where") or "local", f"The start command of the experiment {name} ended after {took}" + (f" with code {code}." if code is not None else "; the Lab was not running then, so its code is not known.")
-             + (" The run is recorded as ended." if ln.get("ended") else ""))
+             + (" The run is recorded as ended." if ln.get("ended") else f" The run is recorded as ended when its job {ln['job']} has ended." if ln["follow"] else ""))
     if code not in (0, None):
         raw = read_inside(os.path.realpath(experiment.run_log(name)), STATE, 600) or b""   # only the end, whatever bytes it holds
         last = json.dumps(flat(" ".join(raw.decode("utf-8", "replace").splitlines()[-3:])), ensure_ascii=False)   # a program's output: quoted, on one line
         experiment.item_wait(experiment.item_name(name, "Start command"), "main", f"experiments/{name}/index.md", "the start command of an experiment failed",
                              f"For the Archmage: the start command of {name} ended with code {code} after {took}. The last lines of its output: {last}")
+
+
+def exp_job_ended(key, states):
+    """A machine check found the job of a launch ended (app/labjobs.py; key as own() makes it, so a relaunch's earlier job changes
+    nothing). The run ends now if its start command has ended too, or if the launch was not the Lab's. states: the
+    accounting's {state: count}, none on a box."""
+    # ponytail: the job id is the one the command printed (job_in_log); a wrong id that is a real ended job of the owner's ends the run early
+    name, now = key.split("|", 1)[0], time.time()
+
+    def put(d):
+        rec = d.get(name) or {}
+        ln = rec.get("launch") or {}
+        if f"{name}|{ln.get('t')}|{str(ln.get('job') or '').strip()}" != key or ln.get("job_ended"):
+            return None
+        ln.update(job_ended=now, job_states=states)
+        if (ln.get("exit_t") or ln.get("by") != "lab") and not rec.get("ended"):
+            rec["ended"] = now
+            if any(s != "completed" for s in states):
+                rec["stopped"] = "its job did not complete"
+            return dict(ln)
+    ln = experiment.change(put)
+    if ln:
+        exp_run_ended(name, ln, ln.get("exit"))
+    elif labjobs.UNKNOWN in states:   # a launch replaced since, whose job left the queue with no accounting: nothing to end or score, but nobody knows how it ended
+        # its own title: the item of the current launch's job, on the same page, would be overwritten by it
+        experiment.item_wait(experiment.item_name(name, "Earlier job"), "main", f"experiments/{name}/index.md", "the end of a job is not known",
+                             f"For the Archmage: the job {key.split('|', 2)[2]} of an earlier launch of {name} has left the queue of its machine, and its accounting has no record of it: "
+                             "how it ended is not known. Nothing is scored.")
+
+
+def exp_run_ended(name, ln, code):
+    """The rule "a run has ended": a Hand scores the page, or reports what the log says after an error. A job the Lab
+    followed that did not complete is scored by nobody: the Archmage is told."""
+    if not any(s != "completed" for s in ln.get("job_states") or {}):
+        experiment.queue_scoring(name, code, ln.get("t"))
+        return
+    experiment.item_wait(experiment.item_name(name, "Job"), "main", f"experiments/{name}/index.md", "the job of an experiment did not complete",
+                         f"For the Archmage: the job {ln.get('job')} of {name} on {ln.get('where')} ended " + ", ".join(f"{n} {s}" for s, n in ln["job_states"].items())
+                         + ". The run is recorded as ended and nothing is scored.")
 
 
 def exp_job_seen(name, t):
@@ -4733,6 +4808,9 @@ def exp_tick():
                 exp_job_seen(name, ln.get("t"))
             if isinstance(ln, dict) and ln.get("by") == "lab" and ln.get("pid") and not ln.get("exit_t") and name not in EXP_PROCS and not pid_alive(ln["pid"], "LAB_EXPERIMENT=" + name):
                 exp_exited(name, None, ln.get("t"))   # started by a server before this one, and gone
+            # an ended run whose scoring could not be queued then, whoever recorded its end: queued now, once (queue_scoring)
+            if isinstance(ln, dict) and not ln.get("scoring_queued") and experiment.may_score(rec, ln.get("t")):
+                experiment.queue_scoring(name, ln.get("exit"), ln.get("t"))
         except Exception as e:  # noqa: BLE001
             print(f"rules: experiment {name}: {e!r}", flush=True)
 

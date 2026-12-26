@@ -4,6 +4,7 @@ the owner still counts for capacity. The machines answer with recorded text; no 
     python3 -m unittest discover -s tests        (from the top of the app; no server, no model is called)
 """
 import atexit
+import contextlib
 import json
 import os
 import re
@@ -30,6 +31,8 @@ if "project" not in sys.modules:   # the tools read LAB_DIR once: with the other
 
 import server  # noqa: E402
 
+REAL_PUT = server.rules.put   # the queue of rule runs itself, for the tests that read what it holds
+
 BOX = dict(name="boxa", label="Box A", kind="box", ssh=["boxa"], partitions=[], gpu_cap=None)
 CLUSTER = dict(name="clusta", label="Clust A", kind="slurm", ssh=["clusta"], partitions=[], gpu_cap=None)
 NOW = time.time()
@@ -44,10 +47,19 @@ def box_text(busy, pids, marks=None):
             + ("" if marks is None else "#marks\n" + "".join(f"/proc/{p}/environ:LAB_MARK={w}\n" for p, w in marks.items())) + "#end\n")
 
 
-def slurm_text(running, done, names={}):
+def slurm_text(running, done, names={}, follow=None, queue_ok=True, follow_ok=True):
+    """follow: the accounting rows of the followed jobs, from their start (#follow); by default today's. queue_ok, follow_ok:
+    whether squeue and that sacct answered."""
     jobs = "".join(f"{i}|{names.get(i, 'train')}|RUNNING|10:00|1:00:00|gpu|gres/gpu:1|4|16G|node01\n" for i in running)
-    acct = "".join(f"{i}|{names.get(i, 'train')}|{st}|10:00|1:00:00|16G||4|00:10:00|gpu\n" for i, st in done)
-    return "#jobs\n" + jobs + "#nodes\ngpu*|node01|mix|8/24/0/32|gpu:a100:4|gpu:a100:2|\n#done\n" + acct + "#end\n"
+    jobs += "#queue-ok\n" * queue_ok
+    acct = lambda rows: "".join(f"{i}|{names.get(i, 'train')}|{st}|10:00|1:00:00|16G||4|00:10:00|gpu\n" for i, st in rows)  # noqa: E731
+    return ("#jobs\n" + jobs + "#nodes\ngpu*|node01|mix|8/24/0/32|gpu:a100:4|gpu:a100:2|\n#done\n" + acct(done)
+            + "#follow\n" + acct(done if follow is None else follow) + "#follow-ok\n" * follow_ok + "#end\n")
+
+
+def cut_row(text, row):
+    """A cluster's answer with one more row, of the wrong shape, in the accounting of the followed jobs."""
+    return text.replace("#follow-ok", row + "\n#follow-ok")
 
 
 def launch(job, where, pid=None):
@@ -69,22 +81,26 @@ class LabJobsNews(unittest.TestCase):
 
     def polls(self, machine, answers, exps):
         """Run poll_once once per answer of the machine; the sentences of the Herald for each poll. A list of records is one per poll;
-        an answer that is an exception is the machine not answering."""
-        got, real, it = [], server.news_update, iter(answers)
+        an answer that is an exception is the machine not answering. exps None: the Lab's own record, and the ends of jobs act on it."""
+        got, real, it, self.sent = [], server.news_update, iter(answers), []
 
         def ssh(alias, cmd):
+            self.sent.append(cmd)
             a = next(it)
             if isinstance(a, Exception):
                 raise a
-            return a
+            return a() if callable(a) else a   # a function: what happens on the machine while it is asked
 
         def news(prev, hosts):
             r = real(prev, hosts); got.append([x[1] for x in r]); return r
         news_file = os.path.join(server.STATE, "news-jobs-test.json")   # the Lab writes only inside its project
         self.addCleanup(lambda: os.path.exists(news_file) and os.remove(news_file))
-        with mock.patch.object(server, "machines_cfg", return_value=[machine]), mock.patch.object(server, "ssh", side_effect=ssh), \
-                mock.patch.object(server.experiment, "load", side_effect=exps if isinstance(exps, list) else lambda: exps), mock.patch.object(server, "news_update", side_effect=news), \
-                mock.patch.object(server, "NEWS_FILE", news_file):
+        with contextlib.ExitStack() as stack:
+            if exps is not None:   # records made up for the Herald only: nothing of them is written or scored
+                stack.enter_context(mock.patch.object(server.experiment, "load", side_effect=exps if isinstance(exps, list) else lambda: exps))
+                stack.enter_context(mock.patch.object(server, "exp_job_ended"))
+            stack.enter_context(mock.patch.object(server, "machines_cfg", return_value=[machine])); stack.enter_context(mock.patch.object(server, "ssh", side_effect=ssh))
+            stack.enter_context(mock.patch.object(server, "news_update", side_effect=news)); stack.enter_context(mock.patch.object(server, "NEWS_FILE", news_file))
             for _ in answers:
                 server.poll_once()
         return got
@@ -319,6 +335,455 @@ class LabJobsNews(unittest.TestCase):
         self.assertEqual([len(g) for g in got], [0, 1, 0], got)
         self.assertIn(self.NAME, got[1][0])
 
+    # a run whose job the Lab follows ends when its start command and its job have both ended: scored once, or reported when the job did not complete
+    def follow(self, out="", **launch):
+        """A launch of the Lab's own record (by the Lab unless said), its run log, lab.json's two machines; the scorings and the items are counted."""
+        name = self.NAME
+        server.experiment.change(lambda d: d.update({name: {"launch": dict({"t": NOW - 60, "where": "clusta", "by": "lab", "pid": 4242, "until_exit": False}, **launch)}}))
+        self.addCleanup(server.experiment.change, lambda d: d.pop(name, None))
+        os.makedirs(server.experiment.state_dir(name), exist_ok=True)
+        with open(server.experiment.run_log(name), "w", encoding="utf-8") as f:
+            f.write(f"# {time.strftime('%Y-%m-%d %H:%M:%S')} the Lab starts: rci submit train.sh\n" + out)
+        self.news = os.path.join(server.STATE, "news-follow-test.json")
+        self.addCleanup(lambda: os.path.exists(self.news) and os.remove(self.news))
+        self.put, self.item = mock.MagicMock(), mock.MagicMock()
+        for p in (mock.patch.object(server, "machines_cfg", return_value=[CLUSTER, BOX]), mock.patch.object(server.experiment.rules, "put", self.put),
+                  mock.patch.object(server.experiment, "item_wait", self.item), mock.patch.object(server, "NEWS_FILE", self.news)):
+            p.start(); self.addCleanup(p.stop)
+
+    def scorings(self):
+        return sum(c.args[1] == server.experiment.RULE_ENDED for c in self.put.call_args_list)
+
+    def rec(self):
+        return server.experiment.load()[self.NAME]
+
+    def test_waiting_command_ends_at_its_exit_after_the_job(self):
+        self.follow("rci: job 4711  commit abc\n", job="4711")
+        self.polls(CLUSTER, [slurm_text(["4711"], []), slurm_text([], [("4711", "COMPLETED")])], None)
+        self.assertEqual((self.rec().get("ended"), self.scorings()), (None, 0))
+        server.exp_exited(self.NAME, 0)
+        self.assertTrue(self.rec().get("ended")); self.assertEqual(self.scorings(), 1)
+
+    def test_submit_only_ends_when_its_job_has_ended(self):
+        self.follow("rci: job 4712  commit abc\n")
+        server.exp_exited(self.NAME, 0)
+        self.assertEqual((self.rec().get("ended"), self.rec()["launch"].get("job"), self.scorings()), (None, "4712", 0))
+        self.assertTrue(any("recorded as ended when its job 4712 has ended" in n["say"] for n in json.load(open(self.news, encoding="utf-8"))))
+        self.polls(CLUSTER, [slurm_text(["4712"], []), slurm_text([], [("4712", "COMPLETED")])], None)
+        self.assertTrue(self.rec().get("ended")); self.assertIsNone(self.rec().get("stopped")); self.assertEqual(self.scorings(), 1)
+        self.polls(CLUSTER, [slurm_text([], [("4712", "COMPLETED")])], None)
+        self.restart(); os.remove(self.file)   # the end is seen again after a restart that kept nothing
+        self.polls(CLUSTER, [slurm_text([], [("4712", "COMPLETED")])] * 2, None)
+        self.assertEqual(self.scorings(), 1)
+
+    def test_failed_job_waits_for_the_archmage(self):
+        self.follow("rci: job 4713  commit abc\n")
+        server.exp_exited(self.NAME, 0)
+        self.polls(CLUSTER, [slurm_text(["4713"], []), slurm_text([], [("4713", "FAILED")])], None)
+        self.assertTrue(self.rec().get("ended")); self.assertEqual(self.rec().get("stopped"), "its job did not complete")
+        self.assertEqual(self.scorings(), 0)
+        self.assertEqual([c.args[:2] for c in self.item.call_args_list], [(f"Job: {self.NAME}", "main")])
+        self.assertIn("failed", self.item.call_args.args[4])
+
+    def test_until_exit_waits_for_a_followed_job(self):
+        self.follow(job="4714", until_exit=True)
+        self.polls(CLUSTER, [slurm_text(["4714"], [])], None)
+        server.exp_exited(self.NAME, 0)
+        self.assertIsNone(self.rec().get("ended"))
+        self.polls(CLUSTER, [slurm_text([], [("4714", "COMPLETED")])], None)
+        self.assertTrue(self.rec().get("ended")); self.assertEqual(self.scorings(), 1)
+
+    def test_launch_by_hand_ends_with_its_job(self):
+        self.follow(by="hand", job="1000", where="boxa", pid=None)
+        self.polls(BOX, [box_text([1000], [1000, 1]), box_text([], [1])], None)
+        self.assertTrue(self.rec().get("ended")); self.assertEqual(self.scorings(), 1)
+
+    def test_box_job_never_seen_running_ends(self):
+        self.follow(job="1000", where="boxa")
+        server.exp_exited(self.NAME, 0)
+        self.assertIsNone(self.rec().get("ended"))
+        self.polls(BOX, [box_text([], [1]), box_text([], [1])], None)
+        self.assertTrue(self.rec().get("ended")); self.assertEqual(self.scorings(), 1)
+
+    def test_unfollowed_launch_as_before(self):
+        for launch, ends in ((dict(until_exit=True), True), (dict(until_exit=False), False), (dict(job="4715", where="elsewhere", until_exit=True), True)):
+            self.follow(**launch)
+            server.exp_exited(self.NAME, 0)
+            self.assertEqual((bool(self.rec().get("ended")), self.scorings()), (ends, int(ends)), launch)
+
+    def test_relaunch_is_not_ended_by_the_earlier_job(self):
+        self.follow(job="4716", exit=0, exit_t=NOW - 30)
+        self.polls(CLUSTER, [slurm_text(["4716"], [])], None)
+        server.experiment.change(lambda d: d[self.NAME].update(history=[d[self.NAME]["launch"]], launch={"t": NOW, "where": "clusta", "by": "lab", "job": "4717", "exit": 0, "exit_t": NOW}))
+        self.polls(CLUSTER, [slurm_text(["4717"], [("4716", "COMPLETED")])], None)
+        self.assertIsNone(self.rec()["launch"].get("job_ended")); self.assertIsNone(self.rec().get("ended")); self.assertEqual(self.scorings(), 0)
+
+    def test_scoring_only_for_a_run_that_may_be_scored(self):   # whoever asks: the automatic end, `end`, `complete`
+        for extra, ln in ((dict(stopped="its job did not complete"), {}), ({}, dict(owner_stop={"t": NOW, "label": "Box A"})), ({}, dict(job_states={"failed": 1})), ({"ended": None}, {})):
+            self.follow(job="4723", exit=0, exit_t=NOW - 30, **ln)
+            server.experiment.change(lambda d: d[self.NAME].update(dict(dict(ended=NOW - 20), **extra)))
+            self.assertIsNone(server.experiment.queue_scoring(self.NAME, 0, NOW - 60), (extra, ln))
+            self.assertIsNone(self.rec()["launch"].get("scoring_queued"))
+        self.assertEqual(self.scorings(), 0)
+
+    def test_scoring_belongs_to_its_launch(self):
+        self.follow(job="4724", exit=0, exit_t=NOW - 30)
+        server.experiment.change(lambda d: d[self.NAME].update(ended=NOW - 20))
+        self.assertIsNone(server.experiment.queue_scoring(self.NAME, 0, NOW - 1))   # the end of another launch
+        self.assertEqual(self.scorings(), 0)
+        ids = []
+        self.addCleanup(server.rules.change, lambda items: [items.remove(i) for i in list(items) if i.get("id") in ids])
+        with mock.patch.object(server.experiment.rules, "put", REAL_PUT):
+            first = server.experiment.queue_scoring(self.NAME, 0, NOW - 60)
+            ids.append(first["id"])
+            self.assertIsNone(server.experiment.queue_scoring(self.NAME, 0, NOW - 60))
+            server.experiment.change(lambda d: d[self.NAME].update(history=[{k: d[self.NAME].get(k) for k in ("launch", "ended")}], ended=NOW + 1,
+                                                                    launch={"t": NOW, "where": "clusta", "by": "lab", "pid": 4243, "exit": 1, "exit_t": NOW + 1}))
+            second = server.experiment.queue_scoring(self.NAME, 1, NOW)   # the relaunch failed: its own request, with its own code
+            ids.append(second["id"])
+        self.assertEqual((first["launch"], second["launch"]), (NOW - 60, NOW))
+        self.assertIn("code 1", second["request"])
+        with mock.patch.object(server, "rule_follow"), mock.patch.dict(server.RULE_LIVE), mock.patch.dict(server.ADV_RUNS, clear=True):
+            server.rules_tick()
+        got = {i["id"]: i for i in server.rules.load() if i.get("id") in ids}
+        self.assertEqual(got[first["id"]]["status"], "failed"); self.assertIn("later launch", got[first["id"]]["note"])
+        self.assertNotEqual(got[second["id"]]["status"], "failed")
+
+    def test_scoring_queued_before_launches_were_named_counts(self):
+        self.follow(job="4725", exit=0, exit_t=NOW - 30)
+        server.experiment.change(lambda d: d[self.NAME].update(ended=NOW - 20))
+        page = f"experiments/{self.NAME}/index.md"
+        old = REAL_PUT("worker", server.experiment.RULE_ENDED, page, "score it")   # an entry written by an earlier version: no launch
+        self.addCleanup(server.rules.change, lambda items: [items.remove(i) for i in list(items) if i.get("page") == page])
+        with mock.patch.object(server.experiment.rules, "put", REAL_PUT):
+            self.assertIsNone(server.experiment.queue_scoring(self.NAME, 0, NOW - 60))
+        with mock.patch.object(server, "rule_follow"), mock.patch.dict(server.RULE_LIVE), mock.patch.dict(server.ADV_RUNS, clear=True):
+            server.rules_tick()
+        got = [i for i in server.rules.load() if i.get("page") == page]
+        self.assertEqual([i["id"] for i in got], [old["id"]]); self.assertNotEqual(got[0]["status"], "failed")
+
+    def test_end_not_recorded_is_tried_again(self):
+        self.follow(job="4721", exit=0, exit_t=NOW - 30)
+        real, calls = server.exp_job_ended, []
+
+        def once(k, states):   # the record cannot be written the first time
+            calls.append(k)
+            if len(calls) == 1:
+                raise OSError("no space left")
+            real(k, states)
+        done = slurm_text([], [("4721", "COMPLETED")])
+        with mock.patch.object(server, "exp_job_ended", once):
+            got = self.polls(CLUSTER, [slurm_text(["4721"], []), done, done, done], None)
+        self.assertEqual([len(g) for g in got], [0, 1, 0, 0], got)
+        self.assertTrue(self.rec().get("ended")); self.assertEqual(self.scorings(), 1)
+
+    def test_scoring_not_queued_is_queued_later(self):
+        self.follow(job="4722", exit=0, exit_t=NOW - 30)
+        calls = []
+
+        def put(*a, **k):   # the queue cannot be written the first time
+            calls.append(a)
+            if len(calls) == 1:
+                raise OSError("no space left")
+            return mock.DEFAULT
+        self.put.side_effect = put
+        self.polls(CLUSTER, [slurm_text(["4722"], []), slurm_text([], [("4722", "COMPLETED")])], None)
+        self.assertTrue(self.rec().get("ended")); self.assertIsNone(self.rec()["launch"].get("scoring_queued"))
+        server.exp_tick(); server.exp_tick()
+        self.assertTrue(self.rec()["launch"].get("scoring_queued")); self.assertEqual(self.scorings(), 2)   # the one that failed, then one
+
+    def test_job_ended_counts_once(self):
+        self.follow(job="4725", exit=0, exit_t=NOW - 30)
+        k = f"{self.NAME}|{NOW - 60}|4725"
+        server.exp_job_ended(k, {"completed": 1}); server.exp_job_ended(k, {"failed": 1})
+        self.assertEqual(self.rec()["launch"]["job_states"], {"completed": 1}); self.assertIsNone(self.rec().get("stopped"))
+        self.assertEqual(self.scorings(), 1)
+
+    def test_an_earlier_launch_changes_nothing(self):
+        self.follow("Submitted batch job 4726\n")
+        with mock.patch.object(server, "news_add"):
+            server.exp_job_seen(self.NAME, NOW - 120); server.exp_exited(self.NAME, 0, NOW - 120)
+        self.assertEqual((self.rec()["launch"].get("job"), self.rec()["launch"].get("exit_t"), self.rec().get("ended")), (None, None, None))
+
+    def test_box_process_recorded_during_the_check_is_not_its_end(self):
+        self.follow(where="boxa", exit=0, exit_t=NOW - 30)
+
+        def meanwhile():   # the start command prints its process id after the box listed its processes
+            server.experiment.change(lambda d: d[self.NAME]["launch"].update(job="456"))
+            return box_text([], [1])
+        self.polls(BOX, [meanwhile], None)
+        self.assertEqual((self.rec().get("ended"), self.rec()["launch"].get("job_ended"), self.scorings()), (None, None, 0))
+
+    def test_box_without_process_list_ends_nothing(self):
+        self.follow(job="1000", where="boxa", exit=0, exit_t=NOW - 30)
+        self.polls(BOX, [box_text([], [])] * 2, None)
+        self.assertIsNone(self.rec().get("ended")); self.assertEqual(self.scorings(), 0)
+
+    def test_check_asks_the_accounting_of_followed_jobs(self):
+        cmd = server.probe_cmd(CLUSTER, ["202", "303_4", "x;y", "", "77+0"])
+        self.assertIn('echo "#follow"; sacct -u "$USER" -j 202,303,77 -n -P -o ', cmd)
+        self.assertLess(cmd.index("#follow"), cmd.index('echo "#end"'))
+        self.assertIn(' && echo "#follow-ok"', cmd); self.assertIn('%R" && echo "#queue-ok"', cmd)   # only a command that succeeded says so
+        self.assertNotIn("#follow", server.probe_cmd(CLUSTER, []))
+
+    def test_array_with_a_task_failed_on_an_earlier_day(self):
+        self.follow(job="4727", exit=0, exit_t=NOW - 30)
+        got = self.polls(CLUSTER, [slurm_text(["4727_1"], [], follow=[("4727_0", "FAILED")]),
+                                   slurm_text([], [("4727_1", "COMPLETED")], follow=[("4727_0", "FAILED"), ("4727_1", "COMPLETED")])], None)
+        self.assertEqual(len(got[1]), 1, got); self.assertIn("failed", got[1][0])
+        self.assertEqual(self.rec().get("stopped"), "its job did not complete"); self.assertEqual(self.scorings(), 0)
+        self.assertEqual([j["id"] for j in server.STATUS["hosts"]["clusta"]["done"]], ["4727_1"])   # the list shown stays today's
+
+    def test_suspended_job_has_not_ended(self):
+        self.follow(job="4728", exit=0, exit_t=NOW - 30)
+        got = self.polls(CLUSTER, [slurm_text(["4728"], []), slurm_text([], [("4728", "SUSPENDED")]), slurm_text([], [], follow=[("4728", "REQUEUED")])], None)
+        self.assertEqual(got, [[], [], []]); self.assertIsNone(self.rec().get("ended"))
+
+    def test_job_with_an_unreadable_accounting_row_waits(self):
+        ok = [("4801_0", "COMPLETED")]
+        for row, waits in (("4801_1|train|FAILED|10:00", True), ("4801_1|train|FAILED|INVALID|1:00:00|16G||4|00:10:00|gpu", True), ("4801_1|train|FAILED|10:00|1:00:00|16G||x|00:10:00|gpu", True),
+                           ("48", True), ("|train|FAILED|10:00|1:00:00|16G||4|00:10:00|gpu", True), ("4802|train|FAILED", False)):   # an id that cannot be read may be any job's
+            self.follow(job="4801", exit=0, exit_t=NOW - 30)
+            self.polls(CLUSTER, [slurm_text(["4801_0", "4801_1"], [])] + [cut_row(slurm_text([], ok), row)] * 4, None)
+            self.assertEqual((not self.rec().get("ended"), self.scorings()), (waits, int(not waits)), row); self.item.assert_not_called()
+            self.polls(CLUSTER, [slurm_text([], ok + [("4801_1", "COMPLETED")])], None)   # the next answer can be read
+            self.assertTrue(self.rec().get("ended"), row); self.assertEqual(self.scorings(), 1, row)
+            self.restart(); os.remove(self.file)
+
+    def test_job_with_a_bar_in_its_name_is_read(self):
+        for name, state, scored in (("lr=1|wd=0", "COMPLETED", 1), ("lr=1|wd=0", "FAILED", 0), ("a|COMPLETED", "FAILED", 0), ("a|b|COMPLETED|10:00", "CANCELLED by 7", 0)):
+            self.follow(job="4801", exit=0, exit_t=NOW - 30)
+            got = self.polls(CLUSTER, [slurm_text([], [("4801", "RUNNING")], {"4801": name}), slurm_text([], [("4801", state)], {"4801": name})], None)
+            self.assertEqual([len(g) for g in got], [0, 1], (name, got)); self.assertIn(state.split()[0].lower(), got[1][0])
+            self.assertEqual((bool(self.rec().get("stopped")), self.scorings(), self.item.call_count), (not scored, scored, int(not scored)), (name, state))
+            self.assertEqual(server.STATUS["hosts"]["clusta"]["skipped"], 0)
+            self.restart(); os.remove(self.file)
+
+    def test_accounting_row_that_stays_unreadable_is_counted_on_the_card(self):
+        self.follow(job="4801", exit=0, exit_t=NOW - 30)
+        self.polls(CLUSTER, [slurm_text(["4801"], [])] + [cut_row(slurm_text([], []), "4801|train|COMPLETED|INVALID|1:00:00|16G||4|00:10:00|gpu")] * 4, None)
+        self.assertEqual((self.rec().get("ended"), self.scorings(), server.STATUS["hosts"]["clusta"]["skipped"]), (None, 0, 1))
+
+    def test_replaced_launch_waits_for_its_accounting(self):
+        first, again = {"beta": launch("111", "clusta")}, {"beta": {"launch": {"t": NOW, "where": "clusta", "job": "112"}}}
+        got = self.polls(CLUSTER, [slurm_text(["111", "112"], []), slurm_text(["112"], []), slurm_text(["112"], [("111", "FAILED")])], [first, again, again])
+        self.assertEqual([len(g) for g in got], [0, 0, 1], got)
+        for w in ("beta", "no longer its current launch", "failed"):
+            self.assertIn(w, got[2][0])
+
+    def test_replaced_launch_gone_from_queue_and_accounting(self):
+        self.follow(job="4729", exit=0, exit_t=NOW - 30)
+        self.polls(CLUSTER, [slurm_text(["4729"], [])], None)
+        server.experiment.change(lambda d: d[self.NAME].update(history=[{"launch": d[self.NAME]["launch"]}], launch={"t": NOW, "where": "clusta", "by": "lab", "job": "4730"}))
+        got = self.polls(CLUSTER, [slurm_text(["4730"], [], follow=[])] * 4, None)
+        self.assertEqual([len(g) for g in got], [0, 1, 0, 0], got)
+        for w in (self.NAME, "no longer its current launch", "state unknown"):
+            self.assertIn(w, got[1][0])
+        self.assertEqual([c.args[:2] for c in self.item.call_args_list], [(f"Earlier job: {self.NAME}", "main")])   # not the current launch's item
+        self.assertEqual(self.scorings(), 0); self.assertIsNone(self.rec().get("ended"))
+
+
+    def test_replaced_launch_not_missing_while_the_cluster_does_not_answer(self):
+        self.follow(job="4731", exit=0, exit_t=NOW - 30)
+        self.polls(CLUSTER, [slurm_text(["4731"], [])], None)
+        server.experiment.change(lambda d: d[self.NAME].update(history=[{"launch": d[self.NAME]["launch"]}], launch={"t": NOW, "where": "clusta", "by": "lab", "job": "4732"}))
+        silent = "#jobs\n#nodes\n#done\n#follow\n#end\n"   # queue and accounting down: every block empty, no command said it answered
+        got = self.polls(CLUSTER, [silent, silent, slurm_text([], [], follow=[("4731", "RUNNING")]), slurm_text([], [], follow=[("4731", "FAILED")])], None)
+        self.assertEqual([len(g) for g in got], [0, 0, 0, 1], got)
+        self.assertIn("failed", got[3][0]); self.assertNotIn("state unknown", got[3][0])
+        self.assertEqual([c.args[:2] for c in self.item.call_args_list], [])
+
+    # a scoring starts an agent: it is queued, and started, only while the run it is for may be scored
+    def test_scoring_queued_and_started_only_when_allowed(self):
+        N, T, page = self.NAME, NOW - 60, f"experiments/{self.NAME}/index.md"
+
+        def rec(f):
+            return lambda: server.experiment.change(lambda d: f(d[N]))
+
+        def relaunch(r):
+            r.update(history=[{"launch": r["launch"], "ended": r["ended"]}], launch={"t": NOW, "where": "clusta", "by": "lab", "pid": 4250, "exit": 0, "exit_t": NOW}, ended=NOW)
+
+        def legacy(queued):   # an entry written by an earlier version, which named no launch
+            def put():
+                old = REAL_PUT("worker", server.experiment.RULE_ENDED, page, "score it")
+                server.rules.change(lambda items: [i.update(queued=queued) for i in items if i["id"] == old["id"]])
+            return put
+
+        def claimed(replace):   # the server stopped after taking the entry and before starting its process
+            def put():
+                server.rules.change(lambda items: [i.update(status="running", started=NOW) for i in items if i.get("page") == page])
+                if replace:
+                    server.experiment.change(lambda d: relaunch(d[N]))
+            return put
+
+        def unanswered():   # one task failed on an earlier day; today's accounting has the other completed while the followed jobs' query failed
+            server.experiment.change(lambda d: [d[N].update(ended=None), [d[N]["launch"].pop(k) for k in ("job_ended", "job_states")]])
+            self.polls(CLUSTER, [slurm_text(["4740_1"], [], follow=[("4740_0", "FAILED")]), slurm_text([], [("4740_1", "COMPLETED")], follow_ok=False)], None)
+
+        def answered():
+            server.experiment.change(lambda d: [d[N].update(ended=None), [d[N]["launch"].pop(k) for k in ("job_ended", "job_states")]])
+            self.polls(CLUSTER, [slurm_text(["4740"], []), slurm_text([], [("4740", "COMPLETED")])], None)
+
+        def unread():   # every row the accounting gave completely says completed; one task's row was cut short
+            server.experiment.change(lambda d: [d[N].update(ended=None), [d[N]["launch"].pop(k) for k in ("job_ended", "job_states")]])
+            self.polls(CLUSTER, [slurm_text(["4740_0", "4740_1"], [])] + [cut_row(slurm_text([], [("4740_0", "COMPLETED")]), "4740_1|train|FAILED")] * 3, None)
+
+        nothing = lambda: None  # noqa: E731
+        table = [   # what happens before the scoring is asked for, what happens after, then: an entry for the launch, how many started
+            ("ended", nothing, nothing, True, 1),
+            ("not ended", rec(lambda r: r.update(ended=None)), nothing, False, 0),
+            ("replaced before", rec(relaunch), nothing, False, 0),
+            ("replaced after", nothing, rec(relaunch), True, 0),
+            ("stopped", rec(lambda r: r.update(stopped="stopped by hand")), nothing, False, 0),
+            ("stopped after", nothing, rec(lambda r: r.update(stopped="stopped by hand")), True, 0),
+            ("owner stop", rec(lambda r: r["launch"].update(owner_stop={"t": NOW, "label": "Clust A"})), nothing, False, 0),
+            ("owner stop after", nothing, rec(lambda r: r["launch"].update(owner_stop={"t": NOW, "label": "Clust A"})), True, 0),
+            ("failed job", rec(lambda r: r["launch"].update(job_states={"completed": 1, "failed": 1})), nothing, False, 0),
+            ("failed job after", nothing, rec(lambda r: r["launch"].update(job_states={"failed": 1})), True, 0),
+            ("accounting unanswered", unanswered, nothing, False, 0),
+            ("accounting row cut short", unread, nothing, False, 0),
+            ("accounting answered", answered, nothing, True, 1),
+            ("attempts open after", nothing, rec(lambda r: r.update(attempts={"open": True, "t": NOW})), True, 0),
+            ("scored after", nothing, rec(lambda r: r.update(scored=NOW)), True, 0),
+            ("legacy entry of this launch", legacy(T + 30), nothing, True, 1),
+            ("legacy entry of an earlier launch", legacy(T - 30), nothing, True, 1),
+            ("legacy entry, record queued", rec(lambda r: r["launch"].update(scoring_queued=T + 30)), legacy(T + 30), True, 1),
+            ("restart mid-start", nothing, claimed(False), True, 1),
+            ("restart mid-start, replaced", nothing, claimed(True), True, 0),
+        ]
+        for what, before, after, queued, started in table:
+            self.follow(job="4740", exit=0, exit_t=T + 10, job_ended=T + 20, job_states={"completed": 1})
+            server.experiment.change(lambda d: d[N].update(ended=T + 20))
+            self.addCleanup(server.rules.change, lambda items: [items.remove(i) for i in list(items) if i.get("page") == page])
+            with mock.patch.object(server.experiment.rules, "put", REAL_PUT), mock.patch.object(server, "news_add"):
+                before()
+                server.experiment.queue_scoring(N, 0, T)
+                after()
+                with mock.patch.object(server, "rule_follow"), mock.patch.dict(server.RULE_LIVE), mock.patch.dict(server.ADV_RUNS, clear=True):
+                    server.rules_tick()
+            got = [i for i in server.rules.load() if i.get("page") == page and i.get("because") == server.experiment.RULE_ENDED]
+            self.assertEqual((any(i.get("launch") == T for i in got), [i.get("launch") for i in got if i["status"] == "running"]), (queued, [T] * started), (what, got))
+            self.assertFalse([i for i in got if i["status"] == "waiting"], what)   # nothing is left to start later
+            server.rules.change(lambda items: [items.remove(i) for i in list(items) if i.get("page") == page])
+
+    def test_entry_of_an_earlier_version_is_bound_when_claimed(self):
+        N, T, page = self.NAME, NOW - 60, f"experiments/{self.NAME}/index.md"
+        self.follow(job="4751", exit=0, exit_t=T + 10, job_ended=T + 20, job_states={"completed": 1})
+        server.experiment.change(lambda d: d[N].update(ended=T + 20))
+        old = dict(REAL_PUT("worker", server.experiment.RULE_ENDED, page, "score it"), queued=T + 30)   # written by an earlier version, waiting
+        self.addCleanup(server.rules.change, lambda items: [items.remove(i) for i in list(items) if i.get("page") == page])
+        old.pop("launch", None)
+        server.rules.change(lambda items: [items.remove(i) for i in list(items) if i.get("page") == page] + [items.append(old)])
+        server.experiment.change(lambda d: d[N].update(history=[{"launch": d[N]["launch"], "ended": d[N]["ended"]}], ended=None,
+                                                       launch={"t": NOW, "where": "clusta", "by": "lab", "pid": 4252, "scoring_queued": NOW}))
+        with mock.patch.object(server, "rule_follow"), mock.patch.dict(server.RULE_LIVE), mock.patch.dict(server.ADV_RUNS, clear=True):
+            server.rules_tick()
+        got = [i for i in server.rules.load() if i.get("page") == page]
+        self.assertEqual([i["status"] for i in got], ["failed"]); self.assertIn("later launch replaced", got[0]["note"])
+        self.assertEqual(self.rec()["launch"].get("scoring_queued"), NOW)
+
+    def test_scoring_of_an_earlier_version_is_not_tried_again(self):
+        old = {"id": server.castlib.new_run(), "who": "worker", "because": server.experiment.RULE_ENDED, "page": "experiments/oldone/index.md", "status": "running"}
+        self.assertIsNone(server.rule_retry(old, "no ruling"))   # with no launch named, the retry would be taken for the newest launch
+        self.assertFalse([i for i in server.rules.load() if i.get("page") == old["page"]])
+
+    def test_a_look_that_changes_nothing_writes_nothing(self):
+        server.experiment.change(lambda d: d.update(cutshort={"launch": {"t": NOW, "where": "clusta"}}))
+        self.addCleanup(server.experiment.change, lambda d: d.pop("cutshort", None))
+        with open(server.experiment.FILE, "rb") as f:
+            full = f.read()
+        raw = full[:-5]
+        with open(server.experiment.FILE, "wb") as f:   # cut short, as by a full disk or a hand edit
+            f.write(raw)
+        self.addCleanup(lambda: open(server.experiment.FILE, "wb").write(full))
+        page = "experiments/cutshort/index.md"
+        REAL_PUT("worker", "a page has changed", page, "look")
+        self.addCleanup(server.rules.change, lambda items: [items.remove(i) for i in list(items) if i.get("page") == page])
+        with mock.patch.object(server, "rule_follow"), mock.patch.dict(server.RULE_LIVE), mock.patch.dict(server.ADV_RUNS, clear=True):
+            server.rules_tick()
+        self.assertEqual(open(server.experiment.FILE, "rb").read(), raw)
+
+    def test_scoring_held_for_attempts_comes_after_the_last(self):
+        N, T, page = self.NAME, NOW - 60, f"experiments/{self.NAME}/index.md"
+        self.follow(exit=0, exit_t=T + 10)
+        server.experiment.change(lambda d: d[N].update(ended=T + 20))
+        self.addCleanup(server.rules.change, lambda items: [items.remove(i) for i in list(items) if i.get("page") == page])
+        with mock.patch.object(server.experiment.rules, "put", REAL_PUT), mock.patch.object(server, "rule_follow"), mock.patch.dict(server.RULE_LIVE), \
+                mock.patch.dict(server.ADV_RUNS, clear=True):
+            server.experiment.queue_scoring(N, 0, T)
+            server.experiment.change(lambda d: d[N].update(attempts={"open": True, "t": NOW}))   # declared before the scoring started
+            server.rules_tick()
+            server.experiment.change(lambda d: d[N]["attempts"].update(open=False, closed=NOW))   # that run was the last
+            server.exp_tick(); server.rules_tick()
+        got = [i["status"] for i in server.rules.load() if i.get("page") == page]
+        self.assertEqual(got, ["failed", "running"])
+
+    def test_scoring_asks_for_the_launch_that_ended(self):
+        self.follow(until_exit=True)
+        real = server.exp_run_ended
+
+        def replaced(name, ln, code):   # a relaunch is recorded, and ends, between the end of the first run and its scoring
+            server.experiment.change(lambda d: d[name].update(history=[{"launch": d[name]["launch"], "ended": d[name]["ended"]}], ended=NOW,
+                                                              launch={"t": NOW, "where": "clusta", "by": "lab", "pid": 4251, "exit": 0, "exit_t": NOW}))
+            real(name, ln, code)
+        with mock.patch.object(server, "exp_run_ended", replaced), mock.patch.object(server, "news_add"):
+            server.exp_exited(self.NAME, 0, NOW - 60)
+        self.assertEqual(self.scorings(), 0); self.assertIsNone(self.rec()["launch"].get("scoring_queued"))
+
+    def test_one_entry_per_launch_whatever_its_state(self):
+        page = "experiments/onceonly/index.md"
+        self.addCleanup(server.rules.change, lambda items: [items.remove(i) for i in list(items) if i.get("page") == page])
+        for status in ("running", "done", "failed"):
+            first = REAL_PUT("worker", server.experiment.RULE_ENDED, page, "score it", launch=NOW - 5)
+            server.rules.change(lambda items: [i.update(status=status, started=NOW) for i in items if i["id"] == first["id"]])
+            self.assertIsNone(REAL_PUT("worker", server.experiment.RULE_ENDED, page, "score it", launch=NOW - 5), status)
+            server.rules.change(lambda items: [items.remove(i) for i in list(items) if i.get("page") == page])
+
+    def test_end_recorded_by_hand_is_queued_again(self):
+        self.follow(by="hand", pid=None)
+        calls = []
+
+        def put(*a, **k):   # the queue cannot be written the first time
+            calls.append(a)
+            if len(calls) == 1:
+                raise OSError("no space left")
+            return mock.DEFAULT
+        self.put.side_effect = put
+        server.experiment.end_record(self.NAME)
+        with self.assertRaises(OSError):
+            server.experiment.queue_scoring(self.NAME, None, NOW - 60)
+        server.exp_tick(); server.exp_tick()
+        self.assertTrue(self.rec()["launch"].get("scoring_queued")); self.assertEqual(self.scorings(), 2)   # the one that failed, then one
+
+    def test_end_needs_the_followed_jobs_accounting(self):
+        self.follow(job="4742", exit=0, exit_t=NOW - 30)
+        self.polls(CLUSTER, [slurm_text(["4742"], []), slurm_text([], [("4742", "COMPLETED")], follow_ok=False),
+                             slurm_text([], [("4742", "COMPLETED")], follow=[("4742", "REQUEUED")])], None)
+        self.assertIsNone(self.rec().get("ended")); self.assertEqual(self.scorings(), 0)
+        self.assertIn("-j 4742 ", self.sent[0])   # the check that was sent asks for the followed job's accounting
+
+    def test_missing_needs_both_answers(self):
+        for queue_ok, follow_ok in ((True, False), (False, True)):
+            first, again = {"beta": launch("511", "clusta")}, {"beta": {"launch": {"t": NOW, "where": "clusta", "job": "512"}}}
+            got = self.polls(CLUSTER, [slurm_text(["511", "512"], [])] + [slurm_text(["512"], [], follow=[], queue_ok=queue_ok, follow_ok=follow_ok)] * 3,
+                             [first, again, again, again])
+            self.assertEqual(got, [[]] * 4, (queue_ok, follow_ok))
+            self.restart(); os.remove(self.file)
+
+    def test_missing_count_kept_across_a_restart(self):
+        first, again = {"beta": launch("521", "clusta")}, {"beta": {"launch": {"t": NOW, "where": "clusta", "job": "522"}}}
+        gone = slurm_text(["522"], [], follow=[])
+        got = self.polls(CLUSTER, [slurm_text(["521", "522"], []), gone], [first, again])
+        self.restart()
+        got += self.polls(CLUSTER, [gone], again)
+        self.assertEqual([len(g) for g in got], [0, 0, 1], got); self.assertIn("state unknown", got[2][0])
+
+    def test_current_launch_missing_then_replaced_is_told(self):
+        first, again = {"beta": launch("531", "clusta")}, {"beta": {"launch": {"t": NOW, "where": "clusta", "job": "532"}}}
+        gone = slurm_text([], [], follow=[])
+        got = self.polls(CLUSTER, [slurm_text(["531"], []), gone, gone, gone], [first, first, again, again])
+        self.assertEqual([len(g) for g in got], [0, 0, 0, 1], got); self.assertIn("state unknown", got[3][0])
+
 
     # a job an agent starts by itself carries the Lab's mark: a cluster job named lab-<words>, a box process with LAB_MARK=<words>
     MARKED = {"301": "lab-eval-seeds", "302": "lab-eval-seeds", "303": "rci-cleanup"}
@@ -426,6 +891,7 @@ class LabJobsNews(unittest.TestCase):
             self.assertEqual([len(g) for g in got], [0, 0, 1, 0], got)
             for w in ("beta", "no longer its current launch", "failed"):
                 self.assertIn(w, got[2][0])
+            self.restart(); os.remove(self.file)   # the relaunch's job, never listed, is not the next case's
         run, gone = box_text([1000], [1000]), box_text([], [1])
         got = self.polls(BOX, [run, run, gone, gone], [{"alpha": launch("1000", "boxa")}, {}, {}, {}])
         self.assertEqual([len(g) for g in got], [0, 0, 1, 0], got); self.assertIn("no longer its current launch", got[2][0])

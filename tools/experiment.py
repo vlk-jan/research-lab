@@ -508,7 +508,7 @@ RECORD = {"t": NUMBER, "command": str, "cwd": str, "machine": str, "host": str, 
 LAUNCH = {"bars_hash": str, "setup_hash": str, "cost_hash": str, "bars": str, "setup": str, "t": TIME, "where": str, "job": str, "minutes": NUMBER, "forced": str,
           "missing": [str], "judge": bool, "seen": {"t": NUMBER, "of": str, "own": bool, "lowered": [str], "_need": ("t", "of")}, "note": str, "by": str, "pid": int, "command": str,
           "record": RECORD, "judge_notes": [NOTE], "cost": COST, "exit": int, "exit_t": NUMBER, "scoring_queued": NUMBER, "force_asked": str,
-          "until_exit": bool}
+          "until_exit": bool, "job_ended": NUMBER, "job_states": {"*": int}}
 RUN = {"launch": LAUNCH, "ended": NUMBER, "scored": NUMBER, "estimate": {"t": TIME, "ends": NUMBER, "by": str, "_need": ("ends",)}, "returns": [{"run": str, "who": str, "t": NUMBER, "action": str}], "stopped": str}
 WITHDRAWAL = {"t": NUMBER, "reason": str, "by": str, "ready": READY, "approval": APPROVAL, "until": NUMBER, "how": str}
 SHAPE = dict(RUN, history=[RUN], ready=READY, approval=APPROVAL, withdrawn=WITHDRAWAL, withdrawals=[WITHDRAWAL], family=str, approval_cut=NUMBER, offered=str,
@@ -552,8 +552,10 @@ def change(fn):
     with open(FILE + ".lock", "w") as lk:
         fcntl.flock(lk, fcntl.LOCK_EX)
         d = load()
+        before = json.dumps(d, sort_keys=True)
         out = fn(d)
-        save(d)
+        if json.dumps(d, sort_keys=True) != before:   # a look that changed nothing writes nothing: an unreadable file, loaded as {}, is not overwritten by it
+            save(d)
     return out
 
 
@@ -1248,9 +1250,21 @@ def scoring_ask(name, code=None, ended=None):
                if attempt_n(load().get(name) or {}) > 1 else ""))
 
 
-def queue_scoring(name, code=None):
+def may_score(rec, t):
+    """Whether a scoring of the launch recorded at t may exist, for the record rec read under change()'s lock: the one test
+    where a scoring is queued (queue_scoring) and where a waiting one is started (app/server.py rules_tick). Its run has
+    ended, the launch is still the record's current one, nothing stopped it (nor the owner from a machine's card), every
+    state of its followed job is completed (app/labjobs.py takes them only from an accounting answer that succeeded), no
+    further attempt is declared possible, and the page is not scored."""
+    ln = rec.get("launch") or {}
+    return (bool(ln) and t is not None and ln.get("t") == t and bool(rec.get("ended")) and not rec.get("scored") and not rec.get("stopped")
+            and not ln.get("owner_stop") and not (rec.get("attempts") or {}).get("open") and all(s == "completed" for s in ln.get("job_states") or {}))
+
+
+def queue_scoring(name, code, t):
     """The rule "a run has ended": queue a Hand that scores the page (or, after an error, reports what the log says).
-    Once per run: the record keeps that it was queued."""
+    Once per launch: the record keeps that it was queued, and the entry names the launch. Only when may_score holds,
+    whoever asks; t: the launch the caller saw end."""
     rec = load().get(name) or {}
     if not rec.get("launch") or rec.get("scored") or (rec.get("launch") or {}).get("scoring_queued"):
         return None
@@ -1259,14 +1273,14 @@ def queue_scoring(name, code=None):
         return None
 
     def put(d):
-        ln = (d.get(name) or {}).get("launch") or {}
-        if ln.get("scoring_queued"):
-            return False
+        rec = d.get(name) or {}
+        ln = rec.get("launch") or {}
+        if ln.get("scoring_queued") or not may_score(rec, t):
+            return None
         ln["scoring_queued"] = time.time()
-        return True
-    if not change(put):
-        return None
-    return rules.put("worker", RULE_ENDED, f"experiments/{name}/index.md", scoring_ask(name, code, rec.get("ended")), limit_s=SCORING_LIMIT_S, model="opus")
+        # under the record's lock, so a queue that cannot be written leaves the run unmarked (app/server.py exp_tick queues it again)
+        return rules.put("worker", RULE_ENDED, f"experiments/{name}/index.md", scoring_ask(name, code, rec.get("ended")), limit_s=SCORING_LIMIT_S, model="opus", launch=ln.get("t"))
+    return change(put)
 
 
 # ------------------------------------------------------------------ attempts: a repair that may need more than one run under the same bars
@@ -1697,7 +1711,7 @@ def attempts_verb(verb, name, rec, running, tool):
     item_close(item_name(name, "Attempt"), f"attempt {k} was the last")
     if running:
         print(f"Recorded: attempt {k} of {name}, running since {when(rec['launch']['t'])}, is the last. The page is scored by the rule \"a run has ended\" when it ends."); return
-    q = queue_scoring(name, (rec.get("launch") or {}).get("exit")) if rec.get("launch") and rec.get("ended") else None
+    q = queue_scoring(name, rec["launch"].get("exit"), rec["launch"].get("t")) if rec.get("launch") and rec.get("ended") else None
     print(f"Recorded: attempt {k} of {name} is the last." + (" A Hand that scores the page has been queued; the earlier attempts stay in the record." if q
                                                               else " No ended run waits for scoring (it is already scored or queued, or nothing was launched)."))
 
@@ -1984,7 +1998,7 @@ def main():
         if rec.get("ended"):
             sys.exit(f"The run of {name} is already recorded as ended at {when(rec['ended'])}.")
         end_record(name)
-        q = queue_scoring(name, rec["launch"].get("exit"))
+        q = queue_scoring(name, rec["launch"].get("exit"), rec["launch"].get("t"))
         print(f"End of {name} recorded at {when(now)}, {(now - rec['launch']['t']) / 60:.0f} min after the launch."
               + (" A Hand that scores the page has been queued by the rule \"a run has ended\"; if you were sent to score it, say so in your report and do not score it twice." if q else "")
               + (f" This was attempt {attempt_n(rec)}, and further attempts were declared possible, so nobody scores the page yet: start the next attempt with `relaunch`"

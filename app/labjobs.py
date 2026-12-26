@@ -4,15 +4,22 @@ Only these are news; every job of the owner still counts for capacity and is lis
 
     base(i)        the leading digits of a Slurm job id: 123 of 123, 123_4, 123_[0-9], 123+0
     own(m)         the launches recorded for machine m: [(key, experiment, job)]
+    followed(ln, ms) whether the Lab follows the job of a launch: it has one, on a machine of lab.json (ms)
     marked(name)   the words of a cluster job named lab-<words>, or None
     box_marks(out) the marks of a box's #marks block: {words: {pid, ...}}
-    mark(h, m, out, p) marks the Lab's jobs in a machine's answer (out, its text) and keeps the launches and marks present in h["lab"],
-                   with those of the last check (p) that left the record while their job runs;
-                   on a cluster also the launches whose every task has ended, by the whole accounting answer, in h["acct"],
-                   and the newest 14 ended jobs in h["done"], the list shown
-    ended(p, c, h) one sentence per launch or mark present at the last check (p) and gone now (c), on a cluster per launch in h["acct"]
+    mark(h, m, out, p, launches) marks the Lab's jobs in a machine's answer (out, its text) and keeps the launches and marks present in h["lab"],
+                   with those of the last check (p) that left the record while their job runs; launches: own(m) taken before the machine
+                   was asked (a launch recorded while it answered is not judged by that answer);
+                   on a cluster also the launches whose every task has ended, by the whole accounting answer (h["follow"], the followed
+                   jobs' from their start, and today's) when both it and the queue answered (h["answered"]), in h["acct"]; a launch
+                   still recorded that neither has stays in h["lab"]; a launch that left the record and is in neither the queue nor the
+                   accounting at two checks in a row that both answered (h["answered"]) is there with the state UNKNOWN,
+                   and the newest 14 ended jobs in h["done"], the list shown; in h["ends"] {key: the accounting's states} of those in h["acct"],
+                   on a box {key: {}} of the launches whose process is gone: the ends of jobs the Lab's record acts on (app/server.py)
+    ended(p, c, h) one sentence per launch or mark present at the last check (p) and gone now (c), on a cluster per launch in h["acct"]:
+                   [(the launch's key, or None for a mark's, sentence)]
     job_in_log(t, bare) the job id the Lab's start command printed in its run log, or None; a number alone only with bare
-    load(ms)       the last check before a restart, {machine: snapshot}, from state/herald_jobs.json; fills ANNOUNCED and HELD
+    load(ms, raw)  the last check before a restart, {machine: snapshot}, from state/herald_jobs.json (raw, its bytes); fills ANNOUNCED and HELD
     save(prev)     writes the last check, ANNOUNCED and HELD there
 """
 import collections
@@ -27,9 +34,11 @@ import experiment
 DAYS = 14
 MAX_MARKS = 20   # sentences about marks per machine and check
 WORDS = r"[A-Za-z0-9._-]{1,40}"   # a mark is text a machine answers with: only these reach the Herald
-ANNOUNCED = set()   # launches whose end was announced: on a box a later process with the same id is not one of them
+ANNOUNCED = set()   # launches whose end was announced: told once; their run ends by the record (job_ended), which may fail and be tried again
 HELD = {}   # per machine, the box processes that shared a mark with a launch: the launch speaks for them, also after it ended
 FILE = os.path.join(experiment.STATE, "herald_jobs.json")   # the three above across a restart; agents can write it too
+TERMINAL = {"completed", "failed", "cancelled", "timeout", "node_fail", "out_of_memory", "preempted", "boot_fail", "deadline", "revoked"}   # sacct's ended states: suspended, requeued and the rest are no end
+UNKNOWN = "state unknown"
 KEY = re.compile("(" + experiment.NAME.pattern + r")\|(\d{1,11}(?:\.\d+)?)\|([^|]{1,80})|mark:(" + WORDS + ")")   # a launch's key, as own() makes it, or a mark's
 
 
@@ -45,15 +54,19 @@ def own(m):
         job = str(ln.get("job") or "").strip()
         if not job or not experiment.NAME.fullmatch(name) or str(ln.get("where") or "").lower() not in names:
             continue
-        # ponytail: a box's process id can be reused; dropped once announced or recorded as ended (kept across a restart), but one reused
+        # ponytail: a box's process id can be reused; dropped once its end is recorded (kept across a restart), but one reused
         # while the Lab was down is taken for the launch until it ends; start times in #pids would tell them apart
         if time.time() - (ln.get("t") or 0) > DAYS * 86400:
             continue
         key = f"{name}|{ln.get('t')}|{job}"
-        if key in ANNOUNCED or m["kind"] == "box" and rec.get("ended"):
+        if ln.get("job_ended") or m["kind"] == "box" and rec.get("ended"):
             continue
         out.append((key, name, job))
     return out
+
+
+def followed(ln, machines):
+    return bool(str(ln.get("job") or "").strip()) and str(ln.get("where") or "").lower() in {str(m[k]).lower() for m in machines for k in ("name", "label")}
 
 
 def marked(name):
@@ -71,8 +84,8 @@ def box_marks(out):
     return got
 
 
-def mark(h, m, out="", p=None):
-    launches = own(m)
+def mark(h, m, out="", p=None, launches=None):
+    launches = own(m) if launches is None else list(launches)
     have = {k for k, _, _ in launches}   # the rest left the record (a relaunch, the 14 days, recorded as ended): followed while their job runs
     launches += [(k, v[0], v[1]) for k, v in ((p or {}).get("lab") or {}).items() if not k.startswith("mark:") and k not in have | ANNOUNCED]
     tag = lambda k: ["dropped"] * (k not in have)   # noqa: E731
@@ -84,6 +97,10 @@ def mark(h, m, out="", p=None):
         held &= set(h.get("pids", []))   # a process that has gone is not held: its id may be given to another
         held.update(p for pids in marks.values() if pids & (held | {j for _, _, j in launches}) for p in pids)
         h["lab"].update({"mark:" + w: [w, "", m["label"]] for w, pids in marks.items() if not pids & held})
+        # every process of the owner is listed (never none: the answer's own shell), so a missing id is an end, also of one never seen running
+        # ponytail: a reused id only delays the end; start times in #pids would tell them apart
+        if h.get("pids"):
+            h["ends"] = {k: {} for k, _, j in launches if k in have and j not in h["pids"]}
         return
     by_base = {base(j): n for k, n, j in launches if base(j) and k in have}
     for j in h["jobs"] + h["done"]:
@@ -91,19 +108,42 @@ def mark(h, m, out="", p=None):
             j["lab"] = by_base[base(j["id"])]
         elif marked(j["name"]) and base(j["id"]) not in {base(x) for _, _, x in launches}:   # a dropped launch is followed as itself
             j["lab"] = "mark:" + marked(j["name"])
+    rows = {}
+    for x in h.pop("follow", []) + h["done"]:   # of two rows of one id, one that has not ended wins: an end is not taken from the staler answer
+        if x["id"] not in rows or x["state"] not in TERMINAL:
+            rows[x["id"]] = x
+    rows = list(rows.values())
+    answered = h.pop("answered", False)
     running = {base(j["id"]) for j in h["jobs"]}
-    # an incomplete queue answer is no end: a job is over when neither the queue nor its accounting has it running
-    live = h["jobs"] + [j for j in h["done"] if j["state"] in ("running", "pending")]
+    # an incomplete queue answer is no end: a job is over when the queue does not have it and its accounting has it only in ended states
+    live = h["jobs"] + [j for j in rows if j["state"] not in TERMINAL]
     running |= {base(j["id"]) for j in live}
+    # nor is an accounting with a row that could not be read, which may be a task that failed: any job's when the row's id is lost
+    unread = h.pop("unread", set())
+    running |= {base(j) for _, _, j in launches} if "" in unread else unread
     h["lab"] = {k: [n, j, m["label"]] + tag(k) for k, n, j in launches if base(j) in running}
     h["marks"] = sorted({marked(j["name"]) for j in live} - {None})
     h["lab"].update({j["lab"]: [j["lab"][5:], "", m["label"]] for j in live if str(j.get("lab")).startswith("mark:")})
     h["done"] = [j for j in h["done"] if j["state"] not in ("running", "pending")]
     h["acct"] = {}
     for k, n, j in launches:
-        done = [x for x in h["done"] if base(x["id"]) == base(j)]
-        if done and base(j) not in running:
+        done = [x for x in rows if base(x["id"]) == base(j)]
+        if base(j) in running:
+            continue
+        # an end only by an answer of both the queue and the followed jobs' accounting: today's rows alone miss a task that failed on an earlier day
+        if done and answered:
             h["acct"][k] = [n, j, m["label"], dict(collections.Counter(x["state"] for x in done)), list(dict.fromkeys(f for x in done for f in x.get("flags") or []))] + tag(k)
+        elif k in have:   # still current and not settled: kept, so that a relaunch before its accounting comes starts its count as missing
+            h["lab"][k] = [n, j, m["label"]]
+        else:   # left the record, and neither the queue nor the accounting has it: once more, then its end is told as not known
+            seen = ((p or {}).get("lab") or {}).get(k, [])[3:]
+            if not answered:   # an empty answer of a cluster whose queue or accounting failed proves nothing: kept as it was
+                h["lab"][k] = [n, j, m["label"]] + (seen or ["dropped"])
+            elif seen == ["dropped", "missing"]:
+                h["acct"][k] = [n, j, m["label"], {UNKNOWN: 1}, [], "dropped"]
+            else:
+                h["lab"][k] = [n, j, m["label"], "dropped", "missing"]
+    h["ends"] = {k: v[3] for k, v in h["acct"].items()}
     h["done"] = h["done"][:14]
 
 
@@ -112,13 +152,15 @@ def ended(p, c, h):
     marks = sorted(k for k in p.get("lab") or {} if k.startswith("mark:") and k not in c.get("lab", {}) and k[5:] not in h.get("marks", []))
     if h.get("kind") == "slurm":   # by the accounting, not by a change of the queue: a check missed or misread hides no end and makes none
         for k, (name, job, label, st, flags, *dropped) in (h.get("acct") or {}).items():
+            if k in ANNOUNCED:   # its run's end was not recorded then: tried again (h["ends"]), not told again
+                continue
             ANNOUNCED.add(k)
             t = f"The job of the experiment {name} on {label} has ended" + (" (no longer its current launch)" if dropped else "") + ": " + ", ".join(s if n == 1 else f"{n} {s}" for s, n in st.items())
             out.append((k, t + "." + (" It asked for more than it used (" + "; ".join(flags) + "). The Vaultwarden has the details." if flags else "")))
     else:
         for k, (name, job, label, *dropped) in (p.get("lab") or {}).items():
-            if k in c.get("lab", {}) or k.startswith("mark:") or job in h.get("pids", []):
-                continue   # left the record (a relaunch, the 14 days, recorded as ended), not the machine
+            if k in c.get("lab", {}) or k.startswith("mark:") or job in h.get("pids", []) or k in ANNOUNCED:
+                continue   # left the record (a relaunch, the 14 days, recorded as ended), not the machine; or told already
             ANNOUNCED.add(k)
             out.append((k, f"The job of the experiment {name} on {label} has ended" + (" (no longer its current launch)." if dropped else ".")))
     # ponytail: at most MAX_MARKS sentences per machine and check, the rest counted; a mark's words, not its runs, are told apart
@@ -167,7 +209,7 @@ def load(machines, raw):
                 prev[name] = dict(ok=s["ok"])
                 if isinstance(s.get("lab"), dict):   # without it, the next answer is the machine's first
                     prev[name]["lab"] = {k: [x.group(4), "", labels[name]] if x.group(4) else [x.group(1), x.group(3), labels[name]] + v[3:]
-                                         for k, v in s["lab"].items() if (x := KEY.fullmatch(k)) and isinstance(v, list) and v[3:] in ([], ["dropped"])}
+                                         for k, v in s["lab"].items() if (x := KEY.fullmatch(k)) and isinstance(v, list) and v[3:] in ([], ["dropped"], ["dropped", "missing"])}
     except Exception:  # noqa: BLE001
         return {}
     return prev

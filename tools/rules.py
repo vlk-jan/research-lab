@@ -9,13 +9,15 @@ was put while the server was down, or that was waiting when the server was stopp
     put(who, because, page, request, delay=0)    queue a run of the reviewer `who` (an id of cast.json)
     load()                                       the entries, oldest first
     change(fn)                                   apply fn to the list under a lock and write it back
+    bind(i, t, now)                              an entry queued without a launch, by an earlier version: bound to the launch at t, or failed
 
 An entry: id, who, because (the name of the rule, shown beside the gold "§"), page (a path under pages/), request
 (what the reviewer is asked), file (a watched file outside the Lab, from the top of the project, when the rule is
 about one), queued, not_before (it does not start earlier), limit_s (after that long it is stopped
 and recorded as "ran out of time"), status (waiting, running, done, failed, ran out of time), started, ended, pid,
 and optionally model and profile (of the guard), note (why it failed, in words), retry_of and retried (a run that ended
-without a ruling is started once more; the two entries name each other).
+without a ruling is started once more; the two entries name each other), launch (the time of the launch whose run a
+scoring is for).
 """
 import fcntl
 import json
@@ -71,22 +73,38 @@ def change(fn):
     return out
 
 
-def put(who, because, page, request, delay=0, limit_s=None, file=None, model=None, profile=None, each=False):
+def put(who, because, page, request, delay=0, limit_s=None, file=None, model=None, profile=None, each=False, launch=None):
     """Queue one run. Nothing is added when the same reviewer already waits for the same page (and file) under the same rule;
-    with each, only when he waits with the same request.
+    with each, only when he waits with the same request; with launch, when an entry for that launch is in the queue at all,
+    but one refused before it started.
+    A waiting entry queued without a launch (by an earlier version) is bound to it (bind).
     model: the model for this run instead of the one on the character's page; profile: the guard's profile instead of "open"."""
     now = time.time()
     item = dict(id=cast.new_run(), who=who, because=because, page=page, request=request, queued=now, not_before=now + max(0, delay),
                 limit_s=limit_s or LIMIT_S.get(who, 20 * 60), status="waiting", started=None, ended=None, pid=None, **(dict(file=file) if file else {}),
-                **(dict(model=model) if model else {}), **(dict(profile=profile) if profile else {}))
+                **(dict(model=model) if model else {}), **(dict(profile=profile) if profile else {}), **(dict(launch=launch) if launch is not None else {}))
 
     def add(items):
-        if any(i.get("status") == "waiting" and (i.get("who"), i.get("because"), i.get("page"), i.get("file")) == (who, because, page, file)
-               and (not each or i.get("request") == request) for i in items):
+        mine = [i for i in items if (i.get("who"), i.get("because"), i.get("page"), i.get("file")) == (who, because, page, file)]
+        if launch is not None:
+            for i in mine:
+                bind(i, launch, now)
+        if any((i.get("launch") == launch and not (i.get("status") == "failed" and not i.get("started"))) if launch is not None else i.get("status") == "waiting" and (not each or i.get("request") == request) for i in mine):
             return None
         items.append(item)
         return item
     return change(add)
+
+
+def bind(i, t, now):
+    """An entry for a launch queued by an earlier version names no launch: waiting, it is for the launch recorded at t when
+    it was queued after t, and fails as obsolete when queued before, so it neither blocks nor stands in for that launch's own."""
+    if "launch" in i or i.get("status") != "waiting":
+        return
+    if num(i.get("queued")) >= t:
+        i["launch"] = t
+    else:
+        i.update(status="failed", ended=now, note="not started: a later launch replaced the run it was to score")
 
 
 def server_alive():
