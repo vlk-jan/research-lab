@@ -302,9 +302,9 @@ details.trace .no { color: var(--bad); }
 @media (max-width: 700px) { .cm-f { font-size: .8rem; } .cm-diff, .cm-folder > details { margin-left: .4rem; } }
 
 /* ---------------------------------------------------------------- the frame: the left panel, the page, the drawer in three sizes
-   --side is the width of the left panel; it folds to a strip (--strip) while a drawer is wider than narrow. */
+   --side is the width of the left panel; it folds to a strip (--strip) when hidden. */
 :root { --side: calc(16.5 * var(--r)); --strip: calc(2.9 * var(--r)); --dw: calc(24 * var(--r)); --hw: calc(2 * var(--r)); }
-body { --lp: var(--side); --rp: 0px; padding-left: var(--lp); padding-right: var(--rp); } body.side-strip, body.chat-page { --lp: var(--strip); } body.chat-page { --lp: 0px; }
+body { --lp: var(--side); --rp: 0px; padding-left: var(--lp); padding-right: var(--rp); } body.chat-page { --lp: 0px; }
 .bar { margin-left: calc(-1 * var(--lp)); margin-right: calc(-1 * var(--rp)); }
 .frame { display: grid; grid-template-columns: minmax(0, 1fr) 13rem; gap: 2.5rem; max-width: 76rem; margin: 0 auto; padding: 0 1.5rem 0 2.25rem; }
 .main { padding: 2.2rem 0 5rem; min-width: 0; } .main.wide { grid-column: 1 / 3; }
@@ -313,7 +313,8 @@ body { --lp: var(--side); --rp: 0px; padding-left: var(--lp); padding-right: var
    "On this page" is shown beside the text only where both fit (see the end of this section) */
 body.drawer-open { --rp: var(--dw); } body.chat-page { --rp: 0px; }
 body.drawer-open .frame { grid-template-columns: minmax(0, 1fr); } body.drawer-open .main.wide { grid-column: 1; } body.drawer-open .toc { display: none; }
-body.dw-half { --dw: 50vw; } body.dw-full { --dw: calc(100vw - var(--strip)); }
+/* a shown panel pushes a half or full chat narrower (a half chat never below narrow, never above half of the window) */
+body.dw-half { --dw: max(min(50vw, calc(24 * var(--r))), calc(50vw - var(--lp) + var(--strip))); } body.dw-full { --dw: calc(100vw - var(--lp)); }
 body.dw-full .drawer { box-shadow: none; }
 .drawer > header { gap: .5rem; } .drawer > header h2 { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dw-b { display: flex; gap: .35rem; align-items: center; flex: none; } .dw-b a, .dw-b button { font-size: .78rem; padding: .25rem .55rem; } .dw-b a { color: var(--fg2); border: 1px solid var(--rule); border-radius: 7px; white-space: nowrap; line-height: normal; }
@@ -373,13 +374,8 @@ details.sg > summary { color: var(--fg2); font-weight: 400; }
 .nav-none { margin: calc(.2 * var(--r)) calc(.5 * var(--r)); font-size: calc(.78 * var(--r)); color: var(--fg3); }
 .side.filtering details.lg > .lb { display: flex !important; } .side [data-hide] { display: none !important; }
 @media (prefers-reduced-motion: reduce) { .m.fold { transition: none; } }
-/* the strip: while a drawer is wider than narrow (and on a narrow screen) the panel folds to its section marks; it
-   opens over the page on a click of an icon */
-body.side-strip .side { width: var(--strip); }
-body.side-strip .side-full { display: none; } body.side-strip .strip-i { display: flex; flex-direction: column; align-items: center; gap: calc(.35 * var(--r)); padding: calc(.8 * var(--r)) 0; }
+/* the strip: a panel hidden by its toggle (and on a narrow screen) folds to its section marks */
 .strip-i button { border: 0; background: none; padding: calc(.45 * var(--r)); border-radius: 7px; color: var(--fg3); } .strip-i button:hover { background: var(--panel); color: var(--fg); } .strip-i .m { width: 15px; height: 15px; }
-body.side-strip .side.peek { width: var(--side); box-shadow: 8px 0 24px var(--shadow); }
-body.side-strip .side.peek .side-full { display: flex; } body.side-strip .side.peek .strip-i { display: none; }
 .side.peek { z-index: 5; }
 @media (max-width: 1100px) { :root { --side: calc(15 * var(--r)); } .toc { display: none; } .frame { grid-template-columns: minmax(0, 1fr); padding: 0 1.25rem 0 1.5rem; } .main.wide { grid-column: 1; }
   body.drawer-open.dw-narrow:not(.chat-page) { --rp: 0px; } body.dw-narrow .drawer { box-shadow: -8px 0 24px var(--shadow); } }

@@ -484,7 +484,7 @@ function stepSize() { if (!OPEN || PAGE_CHAT) return; const cur = sizeOf(OPEN); 
 const chatUrl = k => k === "archmage" || k === "owl" ? "/chat/" + k : k && k.startsWith("adv:") ? "/chat/" + k.slice(4) + (advSt(k.slice(4)).tid ? "/" + advSt(k.slice(4)).tid : "") : null;
 function applySize() {
   const s = OPEN ? sizeOf(OPEN) : null, b = document.body;
-  SIZES.forEach(x => b.classList.toggle("dw-" + x, s === x)); b.classList.toggle("side-strip", !!s && s !== "narrow" && !PAGE_CHAT && !sideClosed());
+  SIZES.forEach(x => b.classList.toggle("dw-" + x, s === x));
   const sb = $("drawer-size"); if (sb) { const nx = s ? SIZES[(SIZES.indexOf(s) + 1) % SIZES.length] : "half"; sb.hidden = !!PAGE_CHAT; sb.innerHTML = `${SIZE_WORDS[nx]}<kbd>Alt W</kbd>`; sb.title = `Size: ${s || "narrow"}. Press for ${nx} (Alt+W steps through narrow, half and full; Escape leaves full).`; }
   const tb = $("drawer-tab"), u = chatUrl(OPEN); if (tb) { tb.hidden = !u || !!PAGE_CHAT; if (u) tb.href = u; }
   if ($("drawer-x")) $("drawer-x").hidden = !!PAGE_CHAT;
@@ -805,12 +805,12 @@ if (SIDE) {
     const j = {ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: all.length - 1}[e.key]; if (j === undefined) return;
     e.preventDefault(); const t = all[(j + all.length) % all.length]; window.nbTab(t.dataset.tab, true); t.focus(); showCur();
   });
-  SIDE.addEventListener("click", e => { const b = e.target.closest("[data-strip]"); if (!b) return; if (sideClosed() && wideScreen() && !(OPEN && sizeOf(OPEN) !== "narrow")) setSide(true); else peekSide(true); const t = $(b.dataset.strip); if (t && t.dataset.sec && typeof window.nbTab === "function") window.nbTab(t.dataset.sec, true); if (b.dataset.strip === "nav-q") openFind(); else if (t) t.scrollIntoView({block: "start"}); });
+  SIDE.addEventListener("click", e => { const b = e.target.closest("[data-strip]"); if (!b) return; if (sideClosed() && wideScreen()) setSide(true); else peekSide(true); const t = $(b.dataset.strip); if (t && t.dataset.sec && typeof window.nbTab === "function") window.nbTab(t.dataset.sec, true); if (b.dataset.strip === "nav-q") openFind(); else if (t) t.scrollIntoView({block: "start"}); });
   document.addEventListener("click", e => { if (!e.target.closest("#side")) peekSide(false); });
   const hook = new URLSearchParams(location.search).get("filter"); if (hook && q) { q.value = hook; navFilter(hook); }   // ?filter=<text>: the filter as typed (also a test hook)
   const find = new URLSearchParams(location.search).get("find"); if (find !== null && q) { openFind(); q.value = find; navFilter(find); }   // ?find=<text>: the search opened and typed into (also a test hook)
 }
-function peekSide(on) { if (SIDE) SIDE.classList.toggle("peek", !!on && (document.body.classList.contains("side-strip") || sideClosed() || matchMedia("(max-width: 760px)").matches)); }
+function peekSide(on) { if (SIDE) SIDE.classList.toggle("peek", !!on && (sideClosed() || matchMedia("(max-width: 760px)").matches)); }
 // the one search: opened by the keys / and f and by the magnifier of the strip; Escape or a chosen tab clears it
 function openFind() { if (!SIDE || !$("nav-q")) return; peekSide(true); $("nav-q").focus(); }
 function closeFind() { if ($("nav-q") && $("nav-q").value) { $("nav-q").value = ""; navFilter(""); } }

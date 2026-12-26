@@ -39,12 +39,15 @@ def css():
         return f.read()
 
 
-# for each state: the point 10 px inside the panel's right edge, and how far the gear's bottom is above the panel's bottom
-JS = ("var out=[];for(var c of [['dw-full',1,0],['dw-full',1,1],['dw-half',0,0],['dw-half',0,1]]){"
+# for each state: the panel's width, the chat's edges, the width of --side and --strip, the point 10 px inside the panel's right edge,
+# and how far the gear's bottom is above the panel's bottom
+JS = ("var out=[];document.body.insertAdjacentHTML('beforeend','<i id=ps style=\"position:absolute;width:var(--side)\"></i><i id=pt style=\"position:absolute;width:var(--strip)\"></i>');"
+      "for(var c of [['dw-full',1,0],['dw-full',0,0],['dw-full',1,1],['dw-full',0,1],['dw-half',1,0],['dw-half',0,0],['dw-half',1,1],['dw-half',0,1]]){"
       "document.documentElement.toggleAttribute('data-side',false);if(c[2])document.documentElement.setAttribute('data-side','closed');"
-      "document.body.className=(c[2]?'':'side-strip ')+'drawer-open '+c[0];var s=document.getElementById('side');s.classList.toggle('peek',!!c[1]);"
-      "var r=s.getBoundingClientRect(),e=document.elementFromPoint(r.right-10,300),g=document.querySelector('.strip-gear').getBoundingClientRect();"
-      "out.push({chat:c[0],peek:c[1],closed:c[2],hit:e&&(e.closest('#side')?'side':'other'),gap:r.bottom-g.bottom})}"
+      "document.body.className='drawer-open '+c[0];var s=document.getElementById('side');s.classList.toggle('peek',!!c[1]);"
+      "var r=s.getBoundingClientRect(),e=document.elementFromPoint(r.right-10,300),g=document.querySelector('.strip-gear').getBoundingClientRect(),d=document.querySelector('.drawer').getBoundingClientRect();"
+      "out.push({chat:c[0],peek:c[1],closed:c[2],hit:e&&(e.closest('#side')?'side':'other'),gap:r.bottom-g.bottom,side:r.width,left:d.left,right:d.right,width:d.width,"
+      "ps:document.getElementById('ps').getBoundingClientRect().width,pt:document.getElementById('pt').getBoundingClientRect().width,vw:innerWidth})}"
       "document.body.insertAdjacentHTML('beforeend','<pre id=w>'+JSON.stringify(out)+'</pre>')")
 
 
@@ -65,7 +68,7 @@ class PanelLayout(unittest.TestCase):
     def test_no_hover_opens_the_strip_on_a_wide_screen(self):
         self.assertFalse(".side-strip .side:hover" in css(), "a folded panel opens on hover")
 
-    def test_a_peeking_panel_is_above_the_chat_and_settings_is_at_the_bottom(self):
+    def layout(self, size):
         exe = os.environ.get("LAB_CHROMIUM")
         if not exe or not os.path.isfile(exe):
             self.skipTest("set LAB_CHROMIUM to a chromium or chrome-headless-shell")
@@ -76,15 +79,33 @@ class PanelLayout(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="lab-test-panel-") as d:
             with open(os.path.join(d, "page.html"), "w", encoding="utf-8") as f:
                 f.write(doc)
-            p = subprocess.run([exe, "--headless", "--disable-gpu", "--no-first-run", "--window-size=1600,900", f"--user-data-dir={d}/profile",
+            p = subprocess.run([exe, "--headless", "--disable-gpu", "--no-first-run", f"--window-size={size}", f"--user-data-dir={d}/profile",
                                 "--dump-dom", "file://" + os.path.join(d, "page.html")], capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
         m = re.search(r'<pre id="w">(.*?)</pre>', p.stdout, re.S)
         self.assertTrue(m, p.stderr[-500:])
-        for r in json.loads(m.group(1).replace("&quot;", '"')):
-            if r["peek"]:
-                self.assertEqual(r["hit"], "side", r)
+        return json.loads(m.group(1).replace("&quot;", '"'))
+
+    def test_a_shown_panel_pushes_the_chat_and_a_folded_one_is_a_strip(self):
+        for r in self.layout("1600,900"):
+            if r["closed"]:
+                self.assertAlmostEqual(r["width"], 800 if r["chat"] == "dw-half" else r["vw"] - r["pt"], delta=1, msg=r)
+                if r["peek"]:
+                    self.assertEqual(r["hit"], "side", r)
+                else:
+                    self.assertAlmostEqual(r["side"], r["pt"], delta=1, msg=r)
+                    self.assertLess(r["gap"], 60, r)
             else:
-                self.assertLess(r["gap"], 60, r)
+                self.assertAlmostEqual(r["side"], r["ps"], delta=1, msg=r)
+                if r["chat"] == "dw-full":
+                    self.assertAlmostEqual(r["left"], r["side"], delta=1, msg=r)
+                else:
+                    self.assertAlmostEqual(r["width"], r["vw"] / 2 - r["ps"] + r["pt"], delta=1, msg=r)
+                    self.assertAlmostEqual(r["right"], r["vw"], delta=1, msg=r)
+
+    def test_a_half_chat_beside_the_panel_is_never_narrower_than_narrow(self):
+        for r in self.layout("1000,900"):
+            if r["chat"] == "dw-half" and not r["closed"]:
+                self.assertAlmostEqual(r["width"], 456, delta=1, msg=r)
 
     def test_the_buttons_in_the_head_of_a_panel_stand_on_one_line(self):
         exe = os.environ.get("LAB_CHROMIUM")
