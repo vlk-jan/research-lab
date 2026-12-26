@@ -113,7 +113,7 @@ class KeptDraft(unittest.TestCase):
         build = JS[JS.index("function advBuild"):]
         self.assertIn("a.draft", build[:build.index("\n}\n")])
         send = JS[JS.index("async function advSend"):JS.index("function advBuild")]
-        self.assertRegex(send, r"draft\[[^\]]*\]\s*=\s*\"\"")
+        self.assertRegex(send, r"draft\[[^\]]*\]\s*=\s*draftDrop\(.*?,\s*typed\)")
 
     def test_a_draft_survives_a_rebuild_of_the_panel(self):
         exe = os.environ.get("LAB_CHROMIUM")

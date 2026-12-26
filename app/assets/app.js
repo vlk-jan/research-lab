@@ -193,7 +193,7 @@ function owlQuote() { const q = $("owl-quote"); if (q) { q.hidden = !OWL_QUOTE; 
 async function owlAsk() {
   const t = $("owl-in"), typed = t.value, text = typed.trim(); if (OWL_BUSY || (!text && !OWL_QUOTE)) return;
   const history = OWL.filter(m => !m.error).map(m => ({role: m.role, text: m.text})), quote = OWL_QUOTE;
-  OWL.push({role: "you", text: text || "Explain this passage.", quote}); t.value = OWL_DRAFT = ""; OWL_QUOTE = ""; OWL_BUSY = true; owlQuote(); owlLog(true);
+  OWL.push({role: "you", text: text || "Explain this passage.", quote}); t.value = OWL_DRAFT = draftDrop("owl", typed); OWL_QUOTE = ""; OWL_BUSY = true; owlQuote(); owlLog(true);
   let failed = false;
   try {
     const r = await fetch("/api/ask", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({page: decodeURIComponent(location.pathname), selection: quote, question: text, history})}), d = await r.json();
@@ -201,14 +201,14 @@ async function owlAsk() {
     OWL.push(failed ? {role: "owl", text: "I could not answer: " + (d.error || "no answer"), error: true} : {role: "owl", text: d.text, html: d.html});
   } catch (e) { failed = true; OWL.push({role: "owl", text: "I could not reach the Lab's server.", error: true}); }
   OWL_BUSY = false; owlKeep(); owlLog();
-  if (failed && text && !OWL_DRAFT) { OWL_DRAFT = typed; const n = $("owl-in"); if (n && !n.value) n.value = typed; }   // back exactly as typed; newer text wins; the box in the page now
+  if (failed && text && !OWL_DRAFT) { OWL_DRAFT = typed; if (!draftGet("owl")) draftSet("owl", typed); const n = $("owl-in"); if (n && !n.value) n.value = typed; }   // back exactly as typed; newer text wins, of this tab or kept by another; the box in the page now
 }
 function owlBuild() {
   $("drawer-t").textContent = "Ask the owl";
   $("drawer-b").innerHTML = `<div class="owl"><div id="owl-log" class="owl-log"></div><div id="owl-quote" class="owl-quote" hidden></div>
     <form id="owl-form"><textarea id="owl-in" rows="3" placeholder="Ask about this page…"></textarea><div class="owl-f"><button type="button" id="owl-forget">Forget</button><button type="submit">Ask</button></div></form></div>`;
   $("owl-form").addEventListener("submit", e => { e.preventDefault(); owlAsk(); });
-  $("owl-in").value = OWL_DRAFT; $("owl-in").addEventListener("input", e => { OWL_DRAFT = e.target.value; });
+  $("owl-in").value = OWL_DRAFT || (OWL_DRAFT = draftGet("owl")); $("owl-in").addEventListener("input", e => { OWL_DRAFT = draftSet("owl", e.target.value); });
   $("owl-in").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); owlAsk(); } });
   $("owl-forget").addEventListener("click", () => { OWL = []; owlKeep(); owlLog(); });
   owlQuote(); owlLog();
@@ -326,17 +326,17 @@ function archLog(sent) {
 }
 async function archLoad() { try { ARCH = await (await fetch("/api/archmage")).json(); archLog(); } catch (e) {} clearTimeout(ARCH_T); if (OPEN === "archmage") ARCH_T = setTimeout(archLoad, ARCH && (ARCH.busy || (ARCH.jobs || []).length || (ARCH.waiting || []).length) ? 2000 : 8000); }
 async function archPost(url, body, has) { try { const r = await fetch(url, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body || {})}), d = await r.json(); if (d.error) alert(d.error); return answered(r, d, has) ? d : null; } catch (e) {} finally { archLoad(); } }   // the answer, or nothing when it is no success
-function archSend() { const t = $("arch-in"), typed = t.value, text = typed.trim(); if (!text) return; t.value = ARCH_DRAFT = "";
+function archSend() { const t = $("arch-in"), typed = t.value, text = typed.trim(); if (!text) return; t.value = ARCH_DRAFT = draftDrop("arch", typed);
   if (ARCH && (ARCH.busy || (ARCH.waiting || []).length)) { ARCH.waiting = (ARCH.waiting || []).concat([{text}]); archLog(true); }
   else if (ARCH) { ARCH.chat.push({role: "you", text}); ARCH.busy = true; ARCH.since = ARCH.activity_t = Date.now() / 1000; ARCH.activity = ""; ARCH.partial = ""; archLog(true); }
-  archPost("/api/archmage", {text}, "chat").then(d => { if (!d && !ARCH_DRAFT) { ARCH_DRAFT = typed; const n = $("arch-in"); if (n && !n.value) n.value = typed; } }); }   // no answer, a bad status or an answer without the chat is a failure too; back exactly as typed; newer text wins; the box in the page now
+  archPost("/api/archmage", {text}, "chat").then(d => { if (!d && !ARCH_DRAFT) { ARCH_DRAFT = typed; if (!draftGet("arch")) draftSet("arch", typed); const n = $("arch-in"); if (n && !n.value) n.value = typed; } }); }   // no answer, a bad status or an answer without the chat is a failure too; back exactly as typed; newer text wins, of this tab or kept by another; the box in the page now
 function archBuild() {
   $("drawer-t").textContent = "The Archmage";
   $("drawer-b").innerHTML = `<div class="owl"><div id="arch-log" class="owl-log"></div>
     <div id="arch-jobs" class="arch-jobs" hidden></div>
     <form id="arch-form"><textarea id="arch-in" rows="3" placeholder="Tell the Archmage what to do, or ask him…"></textarea><div class="owl-f"><button type="button" id="arch-new">New conversation</button><span id="arch-model" class="small muted"></span><span><button type="button" id="arch-stop" hidden>Stop</button> <button type="submit" id="arch-send">Send</button></span></div></form></div>`;
   $("arch-form").addEventListener("submit", e => { e.preventDefault(); archSend(); });
-  $("arch-in").value = ARCH_DRAFT; $("arch-in").addEventListener("input", e => { ARCH_DRAFT = e.target.value; });
+  $("arch-in").value = ARCH_DRAFT || (ARCH_DRAFT = draftGet("arch")); $("arch-in").addEventListener("input", e => { ARCH_DRAFT = draftSet("arch", e.target.value); });
   $("arch-in").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); archSend(); } });
   $("arch-stop").addEventListener("click", () => archPost("/api/archmage/stop"));
   $("arch-log").addEventListener("click", e => { const b = e.target.closest("[data-unwait]"); if (b && mine(b)) { b.disabled = true; archPost("/api/archmage/unwait", {id: b.dataset.unwait}); } });
@@ -398,17 +398,17 @@ function advLog(id, sent) {
 async function advLoad(id) {
   const a = advSt(id), tid = a.tid; clearTimeout(a.t); if (advOf() !== id) return;
   try {
-    if (tid) { const d = await (await fetch(`/api/advisor/${id}/thread/${tid}`)).json(); if (!advHere(id, tid)) return; if (d.error) return advOpen(id, null); a.thread = d; advLog(id); }
+    if (tid) { const d = await (await fetch(`/api/advisor/${id}/thread/${tid}`)).json(); if (!advHere(id, tid)) return; if (d.error) { a.draft[tid] = draftSet(advKey(id, tid), ""); return advOpen(id, null); } a.thread = d; advLog(id); }
     if (!tid || advFull()) { const L = await (await fetch(`/api/advisor/${id}`)).json(); if (!advHere(id, tid)) return; a.list = L; const b = $("adv-list"); if (b && !(document.activeElement && document.activeElement.id === "adv-new-in" && $("adv-new-in").value)) { b.innerHTML = advListHtml(id); const on = a.tid && b.querySelector(`[data-thread="${a.tid}"]`); if (on) on.classList.add("on"); } }
   } catch (e) {}
   if (advHere(id, tid)) a.t = setTimeout(() => advLoad(id), a.thread && a.tid && a.thread.busy ? 1500 : 8000);
 }
 async function advSend(id) {
   const a = advSt(id), tid = a.tid, th = a.thread, t = $("adv-in"), typed = t.value, text = typed.trim(); if (!text || !a.thread || a.thread.busy) return;
-  t.value = ""; a.draft[a.tid] = ""; a.thread.chat.push(Object.assign({role: "you", text}, a.thread.pending || {})); a.thread.pending = null; a.thread.busy = true; a.thread.since = Date.now() / 1000; a.thread.activity = ""; a.thread.partial = ""; a.thread.trace = []; advLog(id, true);
+  t.value = ""; a.draft[tid] = draftDrop(advKey(id, tid), typed); a.thread.chat.push(Object.assign({role: "you", text}, a.thread.pending || {})); a.thread.pending = null; a.thread.busy = true; a.thread.since = Date.now() / 1000; a.thread.activity = ""; a.thread.partial = ""; a.thread.trace = []; advLog(id, true);
   const d = await advPost(id, "send", {thread: tid, text}), here = advHere(id, tid), m = here && own("#adv-form .form-msg"); if (m) { m.textContent = d.error || ""; m.classList.toggle("bad", !!d.error); }   // beside Send, where advLoad does not wipe it
   if (d.error) {   // late: the panel may have been built again, the owner may have typed more or left; newer text wins
-    th.busy = false; if (!a.draft[tid]) { a.draft[tid] = typed; const n = here && $("adv-in"); if (n && !n.value) n.value = typed; }
+    th.busy = false; if (!a.draft[tid]) { a.draft[tid] = typed; if (!draftGet(advKey(id, tid))) draftSet(advKey(id, tid), typed); const n = here && $("adv-in"); if (n && !n.value) n.value = typed; }
     if (here) advLog(id);
   }
   advLoad(id);
@@ -421,7 +421,7 @@ function advBuild(id) {
     <form id="adv-form"><textarea id="adv-in" rows="3" placeholder="${id === "writer" ? "Ask what the page says, or name a passage that is unclear…" : id === "skeptic" ? "A conclusion to test, or a question about one…" : id === "proof" ? "Ask about a formula, a symbol, a derivation…" : "Ask what is known, what a work says, whether an idea is new…"}"></textarea><div class="owl-f"><span class="form-msg"></span><span id="adv-model" class="small muted"></span><span><button type="button" id="adv-stop" hidden>Stop</button> <button type="submit" id="adv-send">Send</button></span></div></form></div>`;
   $("drawer-b").innerHTML = full ? `<div class="adv-cols">${list}${conv}</div>` : conv;
   $("adv-form").addEventListener("submit", e => { e.preventDefault(); advSend(id); });
-  $("adv-in").value = a.draft[a.tid] || ""; $("adv-in").addEventListener("input", e => { a.draft[a.tid] = e.target.value; });   // a rebuild of the panel keeps what was typed
+  $("adv-in").value = a.draft[a.tid] || (a.draft[a.tid] = draftGet(advKey(id, a.tid))); $("adv-in").addEventListener("input", e => { a.draft[a.tid] = draftSet(advKey(id, a.tid), e.target.value); });   // a rebuild of the panel keeps what was typed
   $("adv-in").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); advSend(id); } });
   if ($("adv-back")) $("adv-back").addEventListener("click", () => advOpen(id, null));
   $("adv-stop").addEventListener("click", async () => { const d = await advPost(id, "stop", {thread: tid}); if (!advHere(id, tid)) return; if (d.error) return alert(d.error); advLoad(id); });
@@ -484,6 +484,11 @@ const SIZES = ["narrow", "half", "full"], PREV_SIZE = {};
 const PAGE_CHAT = document.body.dataset.chat || null;   // a chat shown as a page of its own (/chat/<id>)
 const objGet = k => { try { const v = JSON.parse(localStorage.getItem(k) || "{}"); return v && typeof v === "object" && !Array.isArray(v) ? v : {}; } catch (e) { return {}; } };
 const objPut = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
+// the drafts typed to the owl, the Archmage and the advisors, kept in this browser until sent or emptied; ponytail: the storage belongs to the address and port, so two projects of one name there share them
+const DKEY = typeof LAB.project === "string" ? "nb-drafts:" + LAB.project : null, advKey = (id, tid) => "adv:" + id + ":" + tid;
+const draftGet = k => { const v = DKEY && objGet(DKEY)[k]; return typeof v === "string" ? v : ""; };
+const draftSet = (k, text) => { if (DKEY) { const o = objGet(DKEY); delete o[k]; if (text.trim()) o[k] = text.slice(0, 20000); for (const x of Object.keys(o).slice(0, -30)) delete o[x]; objPut(DKEY, o); } return text; };
+const draftDrop = (k, sent) => { if (draftGet(k) === sent.slice(0, 20000)) draftSet(k, ""); return ""; };   // a send removes the kept text only when it is still what was sent: another tab may have kept newer text   // the oldest of more than 30 go
 const sizeKey = k => k && k.startsWith("m:") ? "machines" : k;
 function sizeOf(k) { if (PAGE_CHAT && k === PAGE_CHAT) return "full"; const z = objGet("nb-size")[sizeKey(k)]; return SIZES.includes(z) ? z : k === "adv:proof" ? "half" : "narrow"; }
 function setSize(k, v) { const z = objGet("nb-size"), was = sizeOf(k); z[sizeKey(k)] = v; objPut("nb-size", z); if (v === "full" && was !== "full") PREV_SIZE[k] = was; applySize(); if (k === OPEN && advOf() && (was === "full") !== (v === "full")) { const t = $("adv-in"), f = t && t === document.activeElement, c = f && [t.selectionStart, t.selectionEnd]; $("drawer-b").innerHTML = ""; advBuild(advOf()); if (f) { $("adv-in").focus({preventScroll: true}); $("adv-in").setSelectionRange(...c); } } }
