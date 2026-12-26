@@ -1,4 +1,4 @@
-"""The chat's head offers Narrow, Half and Full as three buttons: one click gives that size, the current one shows pressed.
+"""The chat's head offers Full, Half and Narrow as three buttons: one click gives that size, the current one shows pressed.
 
     python3 -m unittest discover -s tests        (from the top of the app; no model is called)
 
@@ -80,6 +80,13 @@ class SizeChoice(unittest.TestCase):
         got = self.dump("", DRIVE % tid)
         self.assertEqual(got, [["start", "narrow", ["narrow"]], ["full", "full", ["full"]], ["narrow", "narrow", ["narrow"]],
                                ["again", "narrow", ["narrow"]], ["half", "half", ["half"]], ["step", "full", ["full"]]])
+
+    def test_the_buttons_read_full_half_narrow(self):
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.H)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        self.addCleanup(lambda: (httpd.shutdown(), httpd.server_close()))
+        page = urllib.request.urlopen(f"http://127.0.0.1:{httpd.server_address[1]}/").read().decode()
+        self.assertEqual(re.findall(r'data-size="(\w+)"', page), ["full", "half", "narrow"])
 
     def test_the_group_is_hidden_on_a_chat_page(self):
         got = self.dump("chat/archmage", PAGE)

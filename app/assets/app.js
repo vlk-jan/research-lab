@@ -480,7 +480,7 @@ function renderDrawer() {
     + (machines().length ? `<p class="drawer-f"><button id="refresh2" type="button">Check now</button> <a href="/machines">All machines on one page</a></p>` : "");
   if ($("refresh2")) $("refresh2").addEventListener("click", () => load(true));
 }
-// ---- the drawer in three sizes: narrow, half the window (the page stays beside it), full. Each drawer remembers its own.
+// ---- the drawer in three sizes: narrow, half of the page's width (the page stays beside it), full. Each drawer remembers its own.
 const SIZES = ["narrow", "half", "full"], PREV_SIZE = {};
 const PAGE_CHAT = document.body.dataset.chat || null;   // a chat shown as a page of its own (/chat/<id>)
 const objGet = k => { try { const v = JSON.parse(localStorage.getItem(k) || "{}"); return v && typeof v === "object" && !Array.isArray(v) ? v : {}; } catch (e) { return {}; } };

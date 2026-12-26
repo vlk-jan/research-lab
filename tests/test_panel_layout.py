@@ -46,7 +46,8 @@ JS = ("var out=[];document.body.insertAdjacentHTML('beforeend','<i id=ps style=\
       "document.documentElement.toggleAttribute('data-side',false);if(c[2])document.documentElement.setAttribute('data-side','closed');"
       "document.body.className='drawer-open '+c[0];var s=document.getElementById('side');s.classList.toggle('peek',!!c[1]);"
       "var r=s.getBoundingClientRect(),e=document.elementFromPoint(r.right-10,300),g=document.querySelector('.strip-gear').getBoundingClientRect(),d=document.querySelector('.drawer').getBoundingClientRect();"
-      "out.push({chat:c[0],peek:c[1],closed:c[2],hit:e&&(e.closest('#side')?'side':'other'),gap:r.bottom-g.bottom,side:r.width,left:d.left,right:d.right,width:d.width,"
+      "out.push({chat:c[0],peek:c[1],closed:c[2],hit:e&&(e.closest('#side')?'side':'other'),gap:r.bottom-g.bottom,side:r.width,left:d.left,right:d.right,width:d.width,bl:getComputedStyle(document.querySelector('.drawer')).borderLeftWidth,"
+      "page:(function(){var b=getComputedStyle(document.body);return document.body.clientWidth-parseFloat(b.paddingLeft)-parseFloat(b.paddingRight)})(),"
       "ps:document.getElementById('ps').getBoundingClientRect().width,pt:document.getElementById('pt').getBoundingClientRect().width,vw:innerWidth})}"
       "document.body.insertAdjacentHTML('beforeend','<pre id=w>'+JSON.stringify(out)+'</pre>')")
 
@@ -91,7 +92,11 @@ class PanelLayout(unittest.TestCase):
     def test_a_shown_panel_pushes_the_chat_and_a_folded_one_is_a_strip(self):
         for r in self.layout("1600,900"):
             if r["closed"]:
-                self.assertAlmostEqual(r["width"], 800 if r["chat"] == "dw-half" else r["vw"] - r["pt"], delta=1, msg=r)
+                self.assertAlmostEqual(r["width"], (r["vw"] - r["pt"]) / 2 if r["chat"] == "dw-half" else r["vw"] - r["pt"], delta=1, msg=r)
+                if r["chat"] == "dw-half":
+                    self.assertAlmostEqual(r["page"], r["width"], delta=1, msg=r)
+                else:
+                    self.assertEqual(r["bl"], "0px", r)
                 if r["peek"]:
                     self.assertEqual(r["hit"], "side", r)
                 else:
@@ -101,8 +106,10 @@ class PanelLayout(unittest.TestCase):
                 self.assertAlmostEqual(r["side"], r["ps"], delta=1, msg=r)
                 if r["chat"] == "dw-full":
                     self.assertAlmostEqual(r["left"], r["side"], delta=1, msg=r)
+                    self.assertEqual(r["bl"], "0px", r)
                 else:
-                    self.assertAlmostEqual(r["width"], r["vw"] / 2 - r["ps"] + r["pt"], delta=1, msg=r)
+                    self.assertAlmostEqual(r["width"], (r["vw"] - r["ps"]) / 2, delta=1, msg=r)
+                    self.assertAlmostEqual(r["page"], r["width"], delta=1, msg=r)
                     self.assertAlmostEqual(r["right"], r["vw"], delta=1, msg=r)
 
     def test_a_half_chat_beside_the_panel_is_never_narrower_than_narrow(self):
