@@ -397,8 +397,8 @@ PREV = {}
 def news_today():
     """What the Herald has announced today: machine and job events found between two checks."""
     try:
-        items = json.load(open(NEWS_FILE, encoding="utf-8"))
-    except (OSError, ValueError):
+        items = json.loads(read_inside(NEWS_FILE, STATE) or b"")   # a pipe put there is not waited on, under POLL_LOCK or LOCK
+    except ValueError:
         return []
     items = [n for n in items if fits(n, WORK_KINDS)] if isinstance(items, list) else []   # the Herald's news are entries as in work.json
     today = time.strftime("%Y-%m-%d")
@@ -412,22 +412,33 @@ def snapshot(h):
 
 
 def news_update(prev, hosts):
-    """Compare the last check with this one and return sentences for what changed."""
+    """Compare the last check with this one and return (machine, sentence, the launch's key or None) for what changed."""
     out = []
     for name, h in hosts.items():
         p, c = prev.get(name), snapshot(h)
         if p is not None and p["ok"] and not c["ok"]:
-            out.append((name, f"{name} does not answer since {time.strftime('%H:%M')}."))
+            out.append((name, f"{name} does not answer since {time.strftime('%H:%M')}.", None))
         elif p is not None and not p["ok"] and c["ok"]:
-            out.append((name, f"{name} answers again."))
+            out.append((name, f"{name} answers again.", None))
         if c["ok"]:   # what ended before the first answer is not news; what ended while the machine did not answer is
             said = labjobs.ended(p or {}, c, h)
-            out += [(name, t) for t in said if "lab" in (p or {})]
+            out += [(name, t, k) for k, t in said if "lab" in (p or {})]
     return out
 
 
+POLL_LOCK = threading.Lock()
+
+
 def poll_once():
+    """One check of every machine. The poller and the page's refresh take turns: two at once would tell one end twice."""
+    with POLL_LOCK:
+        poll_machines()
+
+
+def poll_machines():
     machines = machines_cfg()
+    if not PREV:   # after a restart, the last check is the one before it (load never raises)
+        PREV.update(labjobs.load(machines, read_inside(labjobs.FILE, STATE, 1 << 20)))   # a pipe put there is not waited on
 
     def one(h):
         err = "not reachable"
@@ -436,7 +447,7 @@ def poll_once():
                 out = ssh(alias, probe_cmd(h))
                 r = probe_box(out, h.get("ignore_gpus") or ()) if h["kind"] == "box" else probe_slurm(out, h.get("pools") or {})
                 r.update(kind=h["kind"], via=alias, fallback=alias != h["ssh"][0], checked=time.time())
-                labjobs.mark(r, h, out)   # the jobs the Lab launched, the only ones that are news
+                labjobs.mark(r, h, out, PREV.get(h["name"]))   # the jobs the Lab launched, the only ones that are news
                 with LOCK:
                     STATUS["hosts"][h["name"]] = r
                 return
@@ -455,10 +466,16 @@ def poll_once():
     try:
         events = news_update(PREV, hosts)
         PREV.update({n: snapshot(h) if h.get("ok") else dict(PREV.get(n) or {}, ok=False) for n, h in hosts.items()})   # the launches of the last answer stay
-        if events:
-            now = time.time()
-            items = news_today() + [dict(name="News", kind="news", who="herald", where=w, status="done", started=now + k * 0.001, ended=now, say=t) for k, (w, t) in enumerate(events)]
-            castlib.write_atomic(NEWS_FILE, json.dumps(items[-40:], indent=1))
+        with LOCK:   # read and written in one step, as in news_add: what another thread adds in between would be lost
+            old = news_today() if events else []
+            told = {n.get("key") for n in old}
+            events = [e for e in events if e[2] is None or e[2] not in told]   # a launch's end written before a restart that lost what was announced: told once
+            if events:
+                now = time.time()
+                items = old + [dict(name="News", kind="news", who="herald", where=w, status="done", started=now + k * 0.001, ended=now, say=t, **({"key": x} if x else {}))
+                               for k, (w, t, x) in enumerate(events)]
+                castlib.write_atomic(NEWS_FILE, json.dumps(items[-40:], indent=1))
+        labjobs.save(PREV)   # last: a file that cannot be written loses no news
     except Exception:  # noqa: BLE001
         pass
 
