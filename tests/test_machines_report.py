@@ -50,6 +50,18 @@ class BoxCard(unittest.TestCase):
         h = server.probe_box(box(BUSY, "other,7,100,GPU-3\nother,8,30000,GPU-0\n"))
         self.assertEqual(([g["index"] for g in h["gpus"]], h["free_gpus"], h["say"], h["state"]), ([0, 1, 2, 4], 0, "busy with other people's work", "busy"))
 
+    def test_a_gpu_user_carries_its_pid(self):
+        h = server.probe_box(box(IDLE, "alice,4242,30000,GPU-0\n"))
+        self.assertEqual(h["gpus"][0]["users"][0]["pid"], "4242")
+
+    def test_a_process_with_a_number_that_is_not_finite_is_counted(self):
+        h = server.probe_box(box(IDLE).replace("#mine\n", "#mine\n11 01:00 nan 100 /usr/bin/python3 a.py\n12 01:00 5.0 2097152 /usr/bin/python3 b.py\n"))
+        self.assertEqual(([p["pid"] for p in h["mine"]], h["skipped"]), (["12"], 1))
+
+    def test_a_process_line_that_cannot_be_read_is_counted(self):
+        h = server.probe_box(box(IDLE).replace("#mine\n", "#mine\n11 01:00 many 100 python3 a.py\n\uff11\uff12 01:00 5.0 100 python3 b.py\n13 01:00 5.0 100 python3 c.py\n14 1:x 50.0 100 python3 d.py\n15 " + "9" * 400 + "-00:00 5.0 100 python3 e.py\n"))
+        self.assertEqual(([p["pid"] for p in h["mine"]], h["skipped"]), (["13"], 4))
+
     def test_named_card_is_left_out(self):
         h = server.probe_box(box(IDLE), ignore=(4,))
         self.assertEqual([g["index"] for g in h["gpus"]], [0, 1, 2])   # the display card is out too

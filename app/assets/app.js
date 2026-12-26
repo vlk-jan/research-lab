@@ -64,6 +64,8 @@ const MATH_D = {delimiters: [{left: "\\(", right: "\\)", display: false}, {left:
 addEventListener("load", () => { if (typeof window.renderMathInElement === "function") document.querySelectorAll("[data-agent], [data-math]").forEach(x => { if (!x.parentElement.closest("[data-agent], [data-math]")) renderMathInElement(x, MATH_D); }); });
 
 const dotOf = h => !h ? "unknown" : !h.ok ? "down" : h.dot;
+// Rows of my jobs on a machine's card; every value is machine text, so each goes through esc, and never mdi.
+const jobRows = rows => rows.length ? `<ul class="work">${rows.map(r => `<li><div class="w-h"><span class="mono w-n">${esc(r.head)}</span><span class="pill ${r.state === "running" ? "mid" : "warn"}">${esc(r.state)}</span></div><div class="muted small">${esc(r.sub)}</div></li>`).join("")}</ul>` : '<p class="muted">None of mine.</p>';
 function boxDetail(name, h) {
   if (!h) return '<p class="muted">Not checked yet.</p>';
   if (!h.ok) return `<p><span class="pill bad">not reachable</span></p><p class="muted small">${esc(h.error || "")}${h.last_ok ? " · last answer " + ago(h.last_ok) : ""}</p>`;
@@ -73,6 +75,8 @@ function boxDetail(name, h) {
     <div class="muted small">${g.users.length ? g.users.map(u => (u.mine ? "me" : esc(u.user)) + " " + u.gb.toFixed(1) + " GB").join(", ") : "nobody"}</div></div>`).join("")
     + `<div class="gpu"><div class="row"><span>cores busy</span>${bar(h.load / h.cores)}<span class="num">${h.load.toFixed(1)} / ${h.cores}</span></div>
     <div class="row"><span>memory</span>${bar(h.mem_used / h.mem_total)}<span class="num">${h.mem_used.toFixed(0)} / ${h.mem_total.toFixed(0)} GB</span></div></div>
+    <p><b>My busiest processes</b></p>${jobRows(h.mine.map(p => { const gi = h.gpus.filter(g => g.users.some(u => u.pid === p.pid)).map(g => g.index), x = Object.values(h.lab || {}).find(v => v[1] === p.pid);
+      return {head: p.pid + "  " + p.cmd, state: p.cpu >= 10 && hms(p.elapsed) >= 60 ? "running" : "idle", sub: [p.elapsed, (p.cpu / 100).toFixed(2) + " cores", p.gb.toFixed(1) + " GB"].concat(gi.length ? "GPU " + gi.join(", ") : [], x ? "experiment " + x[0] : []).join(" · ")}; }))}
     <p class="muted small">checked ${ago(h.checked)}${h.fallback ? ", through " + esc(h.via) : ""}${h.skipped ? " · " + h.skipped + " lines not understood" : ""}</p>`;
 }
 function slurmDetail(h, cap) {
@@ -82,7 +86,8 @@ function slurmDetail(h, cap) {
     return `<div class="row"><span>${esc(p)}</span>${bar(total ? 1 - free / total : 0)}<span class="num">${esc(free)} of ${esc(total)} ${d.gpu ? "GPUs" : "cores"} free</span></div>
     <div class="muted small">${d.parts.map(esc).join(", ")}${d.out ? " · " + esc(plural(d.out, "node")) + " out of service" : ""}</div>`; }).join("")
     + (cap ? `<div class="row"><span>my GPUs</span>${bar(h.gpus_in_use / cap, h.gpus_in_use >= cap ? "full" : "")}<span class="num">${h.gpus_in_use} of ${cap} allowed</span></div>`
-      : `<div class="row"><span>my GPUs</span>${bar(0)}<span class="num">${h.gpus_in_use} in use</span></div>`) + `</div>${h.skipped ? `<p class="muted small">${plural(h.skipped, "line")} not understood</p>` : ""}<p class="muted small">checked ${ago(h.checked)}${h.fallback ? ", through " + esc(h.via) : ""}</p>`;
+      : `<div class="row"><span>my GPUs</span>${bar(0)}<span class="num">${h.gpus_in_use} in use</span></div>`) + `</div><p><b>My jobs</b></p>${jobRows(h.jobs.map(j => ({head: j.id + "  " + j.name, state: j.state,
+    sub: [j.partition + " · " + (j.gres || "no GPU") + ", " + j.cpus + " cores, " + j.mem, j.elapsed + " of " + j.limit, j.where].join(" · ") + (!j.lab ? "" : j.lab.startsWith("mark:") ? " · the Lab's job " + j.lab.slice(5) : " · experiment " + j.lab)})))}${h.skipped ? `<p class="muted small">${plural(h.skipped, "line")} not understood</p>` : ""}<p class="muted small">checked ${ago(h.checked)}${h.fallback ? ", through " + esc(h.via) : ""}</p>`;
 }
 function workItems() {
   const H = S.hosts, live = [], done = [], idle = [];

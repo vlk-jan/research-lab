@@ -113,7 +113,7 @@ details { margin-top: .6rem; } summary { cursor: pointer; color: var(--fg2); fon
 .drawer > header { display: flex; align-items: center; justify-content: space-between; margin-bottom: .6rem; } .drawer h2 { margin: 0; font-size: 1.2rem; } .drawer h3 { font-size: .78rem; font-family: var(--body); letter-spacing: .06em; text-transform: uppercase; color: var(--fg3); margin: 1.2rem 0 .4rem; }
 .drawer p { margin: .4rem 0; } .drawer .gpu:first-of-type { border-top: 0; } .drawer-f { margin-top: 1.2rem !important; padding-top: .8rem; border-top: 1px solid var(--rule); display: flex; gap: 1rem; align-items: center; font-size: .86rem; }
 .say { display: flex; align-items: center; gap: .5rem; font-weight: 500; }
-.work { list-style: none; margin: 0; padding: 0; } .work li { padding: .55rem 0; border-bottom: 1px solid var(--rule); display: flex; flex-direction: column; gap: .2rem; } .work li:last-child { border: 0; }
+.work { list-style: none; margin: 0; padding: 0; } .work li { padding: .55rem 0; border-bottom: 1px solid var(--rule); display: flex; flex-direction: column; gap: .2rem; overflow-wrap: anywhere; } .work li:last-child { border: 0; }
 .w-h { display: flex; align-items: center; gap: .5rem; } .w-n { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tag { font: 600 .64rem var(--body); letter-spacing: .05em; text-transform: uppercase; color: var(--fg3); border: 1px solid var(--rule); border-radius: 4px; padding: 0 .3rem; } .flags { display: flex; flex-wrap: wrap; gap: .25rem; }
 :where(.bar, .side) .tag { font-size: calc(.64 * var(--r)); padding: 0 calc(.3 * var(--r)); }

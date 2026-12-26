@@ -229,7 +229,7 @@ def probe_box(out, ignore=()):
             try:
                 if not m.isascii() or not math.isfinite(gb := float(m) / 1024):
                     raise ValueError(ln)
-                by_uuid[uuid]["users"].append(dict(user=u or "?", gb=gb))
+                by_uuid[uuid]["users"].append(dict(user=u or "?", gb=gb, pid=pid))
             except ValueError:
                 skipped += 1
     ld = b.get("load", ["0 0 0", "1", "Mem: 0 0 0"])
@@ -238,7 +238,15 @@ def probe_box(out, ignore=()):
     for ln in b.get("mine", []):
         p = ln.split(None, 4)
         if len(p) == 5:
-            mine.append(dict(pid=p[0], elapsed=p[1], cpu=float(p[2]), gb=float(p[3]) / 1048576, cmd=re.sub(r"^\S*/(python\S*)\s+(-u\s+)?", "", p[4])[:90]))
+            try:
+                if not (p[0].isascii() and p[0].isdigit() and (p[2] + p[3]).isascii()):
+                    raise ValueError(ln)   # int() and float() read the digits of other scripts
+                cpu, gb, _ = float(p[2]), float(p[3]) / 1048576, secs(p[1])
+            except (ValueError, OverflowError):   # a day count too big for a float
+                skipped += 1; continue
+            if not (math.isfinite(cpu) and math.isfinite(gb)):
+                skipped += 1; continue   # nan and 1e400 are not JSON
+            mine.append(dict(pid=p[0], elapsed=p[1], cpu=cpu, gb=gb, cmd=re.sub(r"^\S*/(python\S*)\s+(-u\s+)?", "", p[4])[:90]))
     free = [g for g in gpus if g["mem_used"] < 1.0 and g["util"] < 10]
     me = (b.get("me") or [""])[0].strip()
     for g in gpus:
