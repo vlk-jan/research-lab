@@ -55,7 +55,7 @@ addEventListener("keydown", e => {
   if (e.key === "Escape" && document.activeElement === $("nav-q")) { $("nav-q").value = ""; navFilter(""); $("nav-q").blur(); closeFind(); return; }
   if (e.key === "Enter" && document.activeElement === $("nav-q") && $("nav-q").value.trim()) { e.preventDefault(); location.href = "/search?q=" + encodeURIComponent($("nav-q").value.trim()); }
   if (!typing && !e.ctrlKey && !e.altKey && !e.metaKey && !PAGE_CHAT && (e.key === "[" || e.key === "]" || e.key === "\\")) { e.preventDefault(); if (e.key === "[") toggleSide(); else if (e.key === "]") showChat(!OPEN); else reading(); return; }
-  if (e.key === "Escape" && OPEN && !PAGE_CHAT) { if (sizeOf(OPEN) === "full") setSize(OPEN, PREV_SIZE[OPEN] && PREV_SIZE[OPEN] !== "full" ? PREV_SIZE[OPEN] : "half"); else openDrawer(null); }
+  if (e.key === "Escape" && OPEN && !PAGE_CHAT) { if (sizeOf(OPEN) === "full") setSize(OPEN, PREV_SIZE.all && PREV_SIZE.all !== "full" ? PREV_SIZE.all : "half"); else openDrawer(null); }
 });
 // Formulas are typeset only where they are meant to be: in the boxes of what agents wrote, the chats and what the server marks data-math
 // (the proof and notation pages); never in the places where the owner decides (an approval, a forced launch, the commit page), where
@@ -490,9 +490,8 @@ const DKEY = typeof LAB.project === "string" ? "nb-drafts:" + LAB.project : null
 const draftGet = k => { const v = DKEY && objGet(DKEY)[k]; return typeof v === "string" ? v : ""; };
 const draftSet = (k, text) => { if (DKEY) { const o = objGet(DKEY); delete o[k]; if (text.trim()) o[k] = text.slice(0, 20000); for (const x of Object.keys(o).slice(0, -30)) delete o[x]; objPut(DKEY, o); } return text; };
 const draftDrop = (k, sent) => { if (draftGet(k) === sent.slice(0, 20000)) draftSet(k, ""); return ""; };   // a send removes the kept text only when it is still what was sent: another tab may have kept newer text   // the oldest of more than 30 go
-const sizeKey = k => k && k.startsWith("m:") ? "machines" : k;
-function sizeOf(k) { if (PAGE_CHAT && k === PAGE_CHAT) return "full"; const z = objGet("nb-size")[sizeKey(k)]; return SIZES.includes(z) ? z : k === "adv:proof" ? "half" : "narrow"; }
-function setSize(k, v) { const z = objGet("nb-size"), was = sizeOf(k); z[sizeKey(k)] = v; objPut("nb-size", z); if (v === "full" && was !== "full") PREV_SIZE[k] = was; applySize(); if (k === OPEN && advOf() && (was === "full") !== (v === "full")) { const t = $("adv-in"), f = t && t === document.activeElement, c = f && [t.selectionStart, t.selectionEnd]; $("drawer-b").innerHTML = ""; advBuild(advOf()); if (f) { $("adv-in").focus({preventScroll: true}); $("adv-in").setSelectionRange(...c); } } }
+function sizeOf(k) { if (PAGE_CHAT && k === PAGE_CHAT) return "full"; const z = objGet("nb-size").all; return SIZES.includes(z) ? z : "narrow"; }
+function setSize(k, v) { const z = objGet("nb-size"), was = sizeOf(k); z.all = v; objPut("nb-size", z); if (v === "full" && was !== "full") PREV_SIZE.all = was; applySize(); if (k === OPEN && advOf() && (was === "full") !== (v === "full")) { const t = $("adv-in"), f = t && t === document.activeElement, c = f && [t.selectionStart, t.selectionEnd]; $("drawer-b").innerHTML = ""; advBuild(advOf()); if (f) { $("adv-in").focus({preventScroll: true}); $("adv-in").setSelectionRange(...c); } } }
 function stepSize() { if (!OPEN || PAGE_CHAT) return; const cur = sizeOf(OPEN); setSize(OPEN, SIZES[(SIZES.indexOf(cur) + 1) % SIZES.length]); }
 const chatUrl = k => k === "archmage" || k === "owl" ? "/chat/" + k : k && k.startsWith("adv:") ? "/chat/" + k.slice(4) + (advSt(k.slice(4)).tid ? "/" + advSt(k.slice(4)).tid : "") : null;
 function applySize() {
@@ -664,7 +663,7 @@ else try { const h = decodeURIComponent(location.hash.slice(1)), qs0 = new URLSe
   const av = /^adv:([a-z]+)(?::([a-z0-9]+))?$/.exec(h); if (av && isTalker(av[1]) && av[2]) advSt(av[1]).tid = av[2];
   const d = av && isTalker(av[1]) ? "adv:" + av[1] : ["work", "owl", "archmage", "news", "needs"].includes(h) ? h : machines().some(m => m.name === h) ? mKey(h) : (saved && saved.startsWith("m:") && !mOf(saved) ? null : saved && saved.startsWith("adv:") && !isTalker(saved.slice(4)) ? null : saved);
   const qz = new URLSearchParams(location.search).get("size");   // ?size=narrow|half|full with a drawer in the address: the size it opens at (the Painter's pictures of the drawers use it)
-  if (d && SIZES.includes(qz)) { const z = objGet("nb-size"); z[sizeKey(d)] = qz; objPut("nb-size", z); }
+  if (d && SIZES.includes(qz)) { const z = objGet("nb-size"); z.all = qz; objPut("nb-size", z); }
   if (d) openDrawer(d); } catch (e) {}
 if (new URLSearchParams(location.search).has("shot")) addEventListener("load", () => setTimeout(() => { document.body.dataset.shotH = Math.max(document.documentElement.scrollHeight, document.body.scrollHeight); }, 300));   // the height of the page, for the Painter's picture
 load(false);

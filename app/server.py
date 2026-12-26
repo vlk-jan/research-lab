@@ -1139,7 +1139,7 @@ if(s==="closed")document.documentElement.setAttribute("data-side","closed");})()
 # Before the page is drawn: the groups of the panel as the reader left them folded, and the size of the drawer that
 # will open, so that nothing jumps when the script of the app has loaded.
 PANEL_JS = """<script>(function(){try{var f=JSON.parse(localStorage.getItem("nb-fold")||"{}");document.querySelectorAll("#side details[data-k]").forEach(function(d){if(!d.hasAttribute("data-cur")&&d.dataset.k in f)d.open=!!f[d.dataset.k];});
-var qs=new URLSearchParams(location.search),o=document.body.dataset.chat?document.body.dataset.chat:qs.has("shot")||qs.get("chat")==="closed"?null:JSON.parse(localStorage.getItem("nb-chat")||"{}").open||null,z=JSON.parse(localStorage.getItem("nb-size")||"{}"),s=document.body.dataset.chat?"full":o?(z[o]||(o==="adv:proof"?"half":"narrow")):"";
+var qs=new URLSearchParams(location.search),o=document.body.dataset.chat?document.body.dataset.chat:qs.has("shot")||qs.get("chat")==="closed"?null:JSON.parse(localStorage.getItem("nb-chat")||"{}").open||null,z=JSON.parse(localStorage.getItem("nb-size")||"{}"),s=document.body.dataset.chat?"full":o?(z.all||"narrow"):"";
 if(o){document.body.classList.add("drawer-open","dw-"+s);}}catch(e){}
 var sf=document.querySelector("#side .side-full");if(sf){window.nbTab=function(k,keep){var bs=sf.querySelectorAll(".pv-tabs [data-tab]"),ok=false,i;for(i=0;i<bs.length;i++)if(bs[i].getAttribute("data-tab")===k)ok=true;if(!ok)return false;
 for(i=0;i<bs.length;i++){var on=bs[i].getAttribute("data-tab")===k;bs[i].setAttribute("aria-selected",on?"true":"false");bs[i].tabIndex=on?0:-1;if(on)sf.setAttribute("data-tab-i",i);}
