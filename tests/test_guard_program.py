@@ -208,6 +208,24 @@ class Program(unittest.TestCase):
         for line in ("d=out; cp y $d/x", "cd sub && echo x > z", "(cd sub && ls); echo x > z", "eval 'echo hi; ls'"):
             self.passes("Bash", {"command": line})
 
+    def test_a_cd_the_check_cannot_follow_then_bash_c(self):   # no crash: the line is read, so harmless code passes and a write is refused by name
+        put(os.path.join(ROOT, "batch.sh"), "cd \"$1\"\nls | xargs -n1 bash -c 'echo $0'\n")
+        put(os.path.join(ROOT, "batch_w.sh"), "cd \"$1\"\nbash -c \"echo x > tools/work.py\"\n")
+        for line in ("bash -n batch.sh", "bash batch.sh", "cd \"$X\"; bash -c 'echo hi'"):
+            self.passes("Bash", {"command": line})
+        for line in ("cd \"$X\"; bash -c 'echo x > tools/work.py'", "cd \"$X\"; bash -c 'echo x > lab/tools/work.py'", "bash batch_w.sh lab"):
+            code, err = run_guard("Bash", {"command": line})
+            self.assertEqual(code, 2, line)
+            self.assertIn("Lab's own code", err)
+            self.assertNotIn("failed (", err)
+        # a script named after such a cd is read from each folder the cd may have reached, the project first
+        put(os.path.join(ROOT, "batch_e.sh"), "cd \"$1\"\nsh evil.sh\n")
+        for line in ("cd \"$X\"; bash -c 'sh evil.sh'", "cd \"$X\"; sh evil.sh", "cd $X && ./evil.sh", "cd -; bash evil.sh", "cd \"$X\"; python3 evil.py",
+                     "cd \"$X\"; bash -c 'python3 evil.py'", "cd \"$(pwd)\" && bash -c \"bash -c 'sh evil.sh'\"", "bash batch_e.sh ."):
+            self.refused("Bash", {"command": line})
+        for line in ("cd \"$X\"; sh ok.sh", "cd \"$X\"; bash -c 'sh ok.sh'", "cd \"$X\"; sh nothere.sh"):
+            self.passes("Bash", {"command": line})
+
     def test_a_module_is_read_as_its_file(self):   # python3 -m NAME runs NAME.py or NAME/__main__.py, and each package's __init__.py on the way
         w, g = "open('lab/tools/work.py', 'w')\n", "import os\nos.system('git push')\n"
         for rel, text in (("mw.py", w), ("pw/__main__.py", w), ("pw/deep/tool.py", w), ("iw/__init__.py", w), ("iw/ok.py", "print(1)\n"), ("mg.py", g), ("pg/__main__.py", g), ("mok.py", "open('out.txt', 'w')\n")):
@@ -246,6 +264,15 @@ class Program(unittest.TestCase):
         for line in ("PYTHONPATH=mp python3 -m okm", "PYTHONPATH=\"src${PYTHONPATH:+:$PYTHONPATH}\" python3 -m pytest", "D=src; PYTHONPATH=$D python3 -m pytest", "python3 -m cProfile -o out.prof mfine.py a",
                      "python3 -m coverage run -m pytest", "uv run -m mfine", "uv run mfine.py --epochs 3", "uv run pytest -m \"not slow\"", "uv run --no-sync pytest tests", "uv pip install numpy"):
             self.passes("Bash", {"command": line})
+
+    def test_a_check_that_crashes_refuses(self):
+        with open(GUARD, encoding="utf-8") as f:
+            text = f.read()
+        broken = os.path.join(TMP.name, "run", "guard_broken.py")
+        put(broken, text.replace("\nif __name__ == \"__main__\":", "\ndef line_writes(*a, **k):\n    raise RuntimeError('broken')\n\n\nif __name__ == \"__main__\":"))
+        code, err = run_guard("Bash", {"command": "echo hi"}, guard=broken)
+        self.assertEqual(code, 2)
+        self.assertIn("the Lab's check of its own code failed (RuntimeError('broken'))", err)
 
     def test_ordinary_work_passes(self):   # a cd the check cannot follow, a value known only at run time, text that names a file, reading
         for profile, extra in (("open", {}), ("archmage", dict(agent_id="a1", agent_type="hand"))):

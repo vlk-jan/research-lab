@@ -1266,13 +1266,13 @@ def line_writes(raw, cwd, guarded, names, tools, root, depth=0, filled=False, pa
     relative word is read from the project and from each folder of it above a guarded path, and so is a folder above a
     guarded path given to mv, rm, rmdir or ln. The words of echo and printf, and a here-document (heredocs), are text
     unless the line pipes them into a program that takes names from its input; the sources of cp are read, not written.
-    A script that a shell or an interpreter runs, or one run by its path, is read when it exists (python3 -m NAME
-    as the files module_files names), and code given to an interpreter (-c, -e, a pipe, a here-document) is refused when it names a guarded path, also as a relative literal,
-    and holds a way to write (an open for writing, a delete, a rename, a copy, a program it runs). Running one of the
-    Lab's tools writes nothing here: the script is not a path it may write, also after NAME=value words, a wrapper
-    (`env`, `timeout`, `uv run`; the program after it is found by wrapped) and the interpreter's flags, and what such a
-    tool is handed in a sentence (a brief, a note, a question) or as commit.py's --include is not read as a path. A
-    program that builds a path at run time gets past this."""
+    A script that a shell or an interpreter runs, or one run by its path, is read when it exists (after such a cd, from
+    each of those folders; python3 -m NAME as the files module_files names), and code given to an interpreter (-c, -e, a pipe, a here-document) is refused when it names
+    a guarded path, also as a relative literal, and holds a way to write (an open for writing, a delete, a rename, a
+    copy, a program it runs). Running one of the Lab's tools writes nothing here: the script is not a path it may write,
+    also after NAME=value words, a wrapper (`env`, `timeout`, `uv run`; the program after it is found by wrapped) and the
+    interpreter's flags, and what such a tool is handed in a sentence (a brief, a note, a question) or as commit.py's
+    --include is not read as a path. A program that builds a path at run time gets past this."""
     if depth > 6:
         return "it nests commands too deeply to be read"
     ways = [raw] if filled or read else hashes(raw)
@@ -1301,6 +1301,8 @@ def line_writes(raw, cwd, guarded, names, tools, root, depth=0, filled=False, pa
         bases |= set() if any(fold(up) == x or fold(up).startswith(x + os.sep) for x, _ in real) else {up}
 
     def hit(full):   # may_be(full, g) for every guarded g at once: one realpath and one stat for each folder above, where a long line has thousands of words
+        if full is None:   # after a cd the check cannot follow: uses() reads a relative word from every folder in bases
+            return False
         rp = os.path.realpath(full)
         f = fold(rp)
         if any(f == g or f.startswith(g + os.sep) for g, _ in real):
@@ -1455,8 +1457,8 @@ def line_writes(raw, cwd, guarded, names, tools, root, depth=0, filled=False, pa
                 why = line_writes(code, at, guarded, names, tools, root, depth + 1)
                 if why:
                     return why
-            if run and not tool:   # a script that is there now is read
-                files, froms = module_files(module, args[script:]) if module else [run], [at] if at is not None else sorted(bases) if module else ["/"]
+            if run and not tool:   # a script that is there now is read; after a cd the check cannot follow, from each folder in bases
+                files, froms = module_files(module, args[script:]) if module else [run], [at] if at is not None else sorted(bases)
                 if prog.startswith(("python", "pypy", "ipython")):   # the folders of PYTHONPATH, which Python searches too, and what it runs from them at every start
                     if module and (None in PYPATH or any(p and os.path.isfile(os.path.join(b, os.path.expanduser(p))) for v in PYPATH for p in v or () for b in froms)):
                         return "python -m may take its module from a part of PYTHONPATH (or from PYTHONHOME, PYTHONUSERBASE) that the check cannot read: write its folders out"
