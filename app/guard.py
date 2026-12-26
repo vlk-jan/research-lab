@@ -537,14 +537,43 @@ GH_WRITE = {("pr", "create"), ("pr", "merge"), ("repo", "sync"), ("repo", "delet
 
 
 def tokens(cmd):
-    """The words and operators of a shell line (shlex, with operators apart); raises ValueError on an open quote."""
+    """The words and operators of a shell line (shlex, with operators apart); raises ValueError on an open quote. A
+    command that runs inside a word ($(...), `...`, <(...), >(...), also one in quotes) is put before the pipeline of the
+    command that holds it, in parentheses of its own; the word keeps its $, and <(...) or >(...) becomes the word \\0,
+    which names no file. So the words after it stay the outer command's, and a redirection does not take it as its target."""
     import shlex
-    lx = shlex.shlex(cmd.replace("`", " ; ").replace("\n", "\n;\n"), posix=True, punctuation_chars=";&|()<>")
+    ticks = iter(("$(", ")") * cmd.count("`"))
+    lx = shlex.shlex(re.sub("`", lambda m: next(ticks), cmd).replace("\n", "\n;\n"), posix=True, punctuation_chars=";&|()<>")
     lx.whitespace_split = True
-    out = []
-    for t in lx:
-        out.append(t)
-    return out
+    lx.whitespace = " \t\n"   # as bash splits words: a \r is part of one
+    toks = []
+    for t in lx:   # a run of operators apart into its parentheses: ")<(" is ")" and "<(", ">>(" is ">" and ">("
+        m = re.fullmatch(r"(\)*)(.*?)([<>]\(|\(*)", t) if t and set(t) <= set(";&|()<>") and set(t) & set("()") else None
+        toks += [t] if not m else list(m.group(1)) + [m.group(2)] * bool(m.group(2)) + ([m.group(3)] if m.group(3)[:1] in ("<", ">") else list(m.group(3)))
+
+    def level(i, top):   # the tokens from i to the ")" that ends this level, with what runs inside a word lifted out; and the index after that ")"
+        out, start, depth = [], 0, 0
+        while i < len(toks):
+            t = toks[i]
+            if t == ")" and not depth and not top:
+                return out, i + 1
+            inner = []
+            if t in ("<(", ">(") or (t == "(" and out and out[-1].endswith("$")):
+                inner, i = level(i + 1, False)
+                inner = [inner]
+                if t != "(":
+                    out.append("\0")
+            else:
+                inner = [tokens(x) for x in substitutions(t)]   # a word in quotes keeps its $(...): it runs all the same
+                depth += t.count("(") - t.count(")")
+                out.append(t); i += 1
+                if (t in SPLIT or t and set(t) <= set(";&|()")) and t not in ("|", "|&"):
+                    start = len(out)
+            for x in inner:
+                out[start:start] = ["("] + x + [")", ";"]
+                start += len(x) + 3
+        return out, i
+    return level(0, True)[0]
 
 
 def substitutions(text):
@@ -1346,13 +1375,14 @@ def standing_refusal(d, root, labrel):
 # ------------------------------------------------------------------ the Lab's own code is not its agents' to change
 # programs that only read whatever path they are given, apart from the options named here, which run a program or write a
 # file. Not READ_PROGS: that is the list for a line that names .git, where a pattern of its own catches what cd, find and echo can write
-CODE_READ = {"cat", "head", "tail", "ls", "grep", "rg", "wc", "stat", "file", "less", "more", "du", "realpath", "readlink", "test", "[", "find", "sed", "diff"}
+CODE_READ = {"cat", "head", "tail", "ls", "grep", "rg", "wc", "stat", "file", "less", "more", "du", "realpath", "readlink", "test", "[", "find", "sed", "diff",
+             "cmp", "cut", "sort", "uniq", "[[", "case"}
 CODE_READ_BAD = {"rg": ("--pre", "--pre-glob", "--hostname-bin"), "find": SEARCH_BAD["find"], "file": ("-C", "--compile"), "less": ("-o", "-O", "--log-file", "--LOG-FILE"),
-                 "sed": ("-i", "-f", "--in-place", "--file")}
+                 "sed": ("-i", "-f", "--in-place", "--file"), "sort": ("-o", "--output", "-T", "--temporary-directory", "--compress-program")}
 # a way for code to write a file it names: an open for writing, a delete, a rename, a copy, a program it runs (other code only reads);
 # not a shell's 2>&1, 2>&- or >/dev/null, each up to the end of its word (>&1x and >/dev/null/x name a file)
 WRITES = re.compile(r"""write|append|unlink|remove|rename|replace|rmtree|rmdir|\brm|truncate|link|touch|chmod|shutil|copy|move|system|subprocess|popen|spawn|exec|>(?!(?:&[ \t]*(?:\d+-?|-)|>?[ \t]*/dev/null)(?:[ \t\n;&|)]|\Z))|['"][rbtU]*[wax+][<>rbtU+]*['"]""", re.I)
-GIT_READS = GIT_READ | {"blame", "ls-files", "ls-tree", "shortlog", "rev-parse", "cat-file"}   # the verbs of git that only read; git_verb has its say on the rest of the line too
+GIT_READS = GIT_READ | {"blame", "ls-files", "ls-tree", "shortlog", "rev-parse", "cat-file", "check-ignore"}   # the verbs of git that only read; git_verb has its say on the rest of the line too
 # a wrapper's options that take the next word as their value (env -u NAME): that word is not the program it runs.
 # Not env -C or sudo -D, which change the folder, nor sudo -h, whose value is only glued (-hHOST); an option not named here, just before the program, refuses (line_writes)
 TRACE_VALUE = ("-o", "-e", "-p", "-s", "-u", "-E", "-O", "-P")
@@ -1364,12 +1394,25 @@ WRAP_VALUE = {"env": ("-u", "--unset", "-P"), "timeout": ("-s", "--signal", "-k"
 
 def reads_only(prog, args, cwd):
     """Whether a program on a shell line only reads the paths it is given."""
+    if any("$(" in a or " ; " in a or a[:2] in ("<(", ">(") for a in args):   # a command substitution in quotes stays in its word (tokens turns `...` into $(...)), and runs: its words are given, not only read
+        return False
     if prog == "git":
         i = 0
         while i < len(args) and args[i].startswith("-"):   # git's own options before the verb, as git_verb reads them
             i += 2 if args[i] in ("-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--super-prefix", "--exec-path") else 1
         return i < len(args) and args[i] in GIT_READS and git_verb(args, cwd or "/") is None and not any(a.startswith(("--ou", "--ext")) for a in args)
     if prog not in CODE_READ:
+        return False
+    names, k = [], 0
+    while prog == "uniq" and k < len(args):   # uniq writes its second name; -f, -s and -w take the next word as their value (-f 1), a long option unless it has = (--skip-fields 1)
+        a, k = args[k], k + 1
+        if a == "--":
+            names += args[k:]; break
+        if a[:2] == "--" and "=" not in a and any(o.startswith(a) for o in ("--skip-fields", "--skip-chars", "--check-chars")) or re.fullmatch(r"-[^-fsw]*[fsw]", a):
+            k += 1
+        elif a == "-" or a[:1] != "-":
+            names.append(a)
+    if len(names) > 1:
         return False
     for a in args:   # a long option may be cut short (sed --in); a short one may stand in a group (sed -ni) or carry its value (less -ofile)
         key, short = a.split("=")[0], re.match(r"-([A-Za-z]+)", a) if a[:2] != "--" else None

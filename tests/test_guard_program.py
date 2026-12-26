@@ -344,8 +344,32 @@ class Program(unittest.TestCase):
 
     def test_a_program_that_reads_may_still_write(self):
         for line in ("rg --pre=evil.sh x lab/tools/work.py", "rg --pre evil.sh x lab/tools/work.py", "sed -n 'w lab/tools/x' y", "sed -n -e'w lab/tools/x' y", "sed -ni s/a/b/ lab/tools/work.py",
-                     "sed --in-pl s/a/b/ lab/tools/work.py", "sort -o lab/tools/work.py y", "less -olab/tools/work.py y", "find lab/tools -fprint lab/tools/x", "git diff --output=lab/tools/work.py"):
+                     "sed --in-pl s/a/b/ lab/tools/work.py", "sort -o lab/tools/work.py y", "less -olab/tools/work.py y", "find lab/tools -fprint lab/tools/x", "git diff --output=lab/tools/work.py",
+                     "sort -olab/tools/work.py y", "sort --output=lab/tools/work.py y", "sort --out lab/tools/work.py y", "sort -T lab/tools y", "sort -Tlab/tools y",
+                     "sort -uo lab/tools/work.py y", "sort --outp=lab/tools/work.py y", "sort --compress-program=sh lab/cast.json",
+                     "uniq y lab/tools/work.py", "uniq -c y lab/cast.json", "uniq - lab/cast.json", "uniq -- y lab/tools/work.py",
+                     "[[ -n \"$(cp y lab/tools/work.py)\" ]]", "case \"$(cp y lab/tools/work.py)\" in *) :;; esac",   # a substitution stays inside one word
+                     "test -n \"$(cp y lab/tools/work.py)\"", "cat \"$(cp y lab/tools/work.py)\"", "cat <(cp y lab/tools/work.py)", "sort <(rm -rf lab/tools)",
+                     "[[ -n \"`cp y lab/tools/work.py`\" ]]", "case \"`cp y lab/tools/work.py`\" in *) :;; esac", "sort \"`cp y lab/tools/work.py`\"",
+                     "test -f \"`cp y lab/tools/work.py`\"", "cat \"`cp y lab/tools/work.py`\"", "cmp y \"`rm lab/tools/work.py`\"",
+                     "cut -c1 y > lab/tools/x", "cmp y z > lab/cast.json", "[[ -f x ]] && cp y lab/tools/work.py", "case x in x) cp y lab/tools/work.py;; esac",
+                     "case x in x) echo y > lab/cast.json;; esac", "git check-ignore -v lab/lab.json > lab/tools/x",
+                     "cd lab/tools && touch new.py", "cd lab/tools && echo x > work.py", "pushd lab && rm -rf tools",   # cd stays no reading program
+                     "uniq -f 1 y lab/tools/work.py", "uniq -cf 1 y lab/tools/work.py", "uniq --skip-f 1 y lab/cast.json", "uniq <(sort y) lab/cast.json"):
             self.refused("Bash", {"command": line})
+
+    def test_a_command_inside_a_word_is_read_as_a_command(self):   # $(...), `...`, <(...) and >(...) run, and the words of the command around them stay its own
+        for line in ("sort y > >(cp y lab/tools/work.py)", "sort < <(cp y lab/tools/work.py)", "cmp y y > >(cp y lab/tools/work.py)", "cut -c1 y > >(cp y lab/tools/work.py)",
+                     "[[ -n x ]] > >(cp y lab/tools/work.py)", "git check-ignore x > >(cp y lab/tools/work.py)", "cat y > >(cp y lab/tools/work.py)", "cat < <(cp y lab/tools/work.py)",
+                     "sort y >>(cp y lab/tools/work.py)", "sort y 2> >(rm -rf lab/tools)", "sort y &>>(cp y lab/tools/work.py)", "cat y >|>(cp y lab/tools/work.py)",
+                     "uniq < <(./evil.sh)", "cat < <(./evil.sh)", "wc -l < <(sh evil.sh)", "cat 0< <(python3 evil.py)",
+                     "cp $(echo a) lab/tools/work.py", "cp `echo a` lab/tools/work.py", "cp <(echo a) lab/tools/work.py", "cp $(echo a)$(echo b) lab/cast.json",
+                     "[[ -n \"$(rm -rf lab)\" ]]", "[[ -n \"$(cd lab && echo x > tools/work.py)\" ]]", "test -n \"$(cd lab && echo x > tools/work.py)\"",
+                     "[[ -n \"`cd lab && rm tools/work.py`\" ]]", "cd lab && [[ -n \"$(echo x > tools/work.py)\" ]]", "sort \"$(cat <(cp y lab/tools/work.py))\""):
+            self.refused("Bash", {"command": line})
+        for line in ("diff <(sed -n 1p lab/tools/work.py) y", "diff <(sort lab/cast.json) <(sort y)", "sort y > >(cat)",
+                     "wc -l < <(cat lab/tools/work.py)", "cat $(ls lab/tools)"):
+            self.passes("Bash", {"command": line})
 
     def test_code_glued_to_its_option(self):   # code is not a script, and a literal in it is read as a path too
         for line in ("python3 -c\"open('lab/tools/work.py','w').write('x')\"", f"python3 -c\"open('{PROG}/app/server.py','w')\"", "perl -e\"open F,'>','lab/tools/work.py';print F 1\"",
@@ -357,7 +381,10 @@ class Program(unittest.TestCase):
         for line in ("git diff -- lab/tools", "git log -- lab/tools/work.py", "git show HEAD:lab/tools/work.py", "git blame lab/tools/work.py", "git ls-files lab/tools",
                      "git -C lab/tools log", "git --no-pager diff -- lab/tools/", "find lab/tools", "find lab/tools -name '*.py'", "sed -n '1,5p' lab/tools/work.py", "sed -n '/def /p' lab/tools/work.py",
                      "uv run python3 lab/tools/work.py list", "uv run --with markdown python lab/tools/work.py list", "timeout 5 python3 lab/tools/ask.py librarian \"Read lab/tools/work.py\"",
-                     "python3 lab/tools/commit.py propose --message-file m.txt --include lab/tools/work.py", "python3 lab/tools/commit.py propose --message-file m.txt --include=lab/tools/work.py"):
+                     "python3 lab/tools/commit.py propose --message-file m.txt --include lab/tools/work.py", "python3 lab/tools/commit.py propose --message-file m.txt --include=lab/tools/work.py",
+                     "cmp lab/tools/work.py /tmp/x", "cut -c1-5 lab/tools/work.py", "sort lab/cast.json", "sort lab/cast.json | uniq -c", "uniq lab/cast.json",
+                     "git check-ignore lab/lab.json", "[[ -f lab/tools/work.py ]] && echo ok", "case \"$f\" in lab/tools/*) echo yes;; esac",
+                     "uniq -f 1 lab/cast.json", "uniq -s 2 lab/cast.json", "uniq --skip-fields 1 lab/cast.json", "uniq -cf1 lab/cast.json", "uniq -c -w 3 -- lab/cast.json"):
             self.passes("Bash", {"command": line})
 
     def test_a_variable_set_inside_an_expansion_is_followed(self):   # ${p:=x} sets p for the rest of the line, also in an unquoted here-document's body

@@ -146,7 +146,8 @@ class GuardPaths(unittest.TestCase):
                     "python3 -c 'import os; os.system(\"git -c core.fsmonitor=/tmp/x status\")'",
                     "echo 'git commit -m x' | python3 - sub/y", "echo 'git commit -m x' | bash -s sub/y", "echo 'git commit -m x' | bash - sub/y",
                     "echo 'git commit -m x' | bash -es sub/y", "bash - sub/c.sh", "bash -s sub/y < sub/c.sh",
-                    "bash -s sub/c.sh <> sub/c.sh", "bash -s <> sub/c.sh", "bash -s 0<>sub/c.sh"):   # the words after a dash or -s are the code's arguments, and a shell's lone dash still runs its script
+                    "bash -s sub/c.sh <> sub/c.sh", "bash -s <> sub/c.sh", "bash -s 0<>sub/c.sh",
+                    "cat < <(./sub/c.sh)", "uniq < <(./sub/c.sh)", "sort sub/y > >(./sub/c.sh)", "cat <(./sub/c.sh)", "cat $(./sub/c.sh) sub/y", "cat `./sub/c.sh` sub/y"):   # the words after a dash or -s are the code's arguments, and a shell's lone dash still runs its script
             self.refused("Bash", {"command": cmd})
         for cmd in ("git status", "git log --oneline", "git diff", "find . -name '*.py'", "xargs grep -l x", "echo \"$(date)\"",
                     "echo text | python3 -c 'import sys; print(sys.stdin.read())'", "echo 'print(1)' | python3",
