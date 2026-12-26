@@ -22,6 +22,7 @@ one plain command without pipes, redirection, `&&`, variables or wildcards:
   `python3 {{LAB}}/tools/ask.py arithmancer "<question>"` and `python3 {{LAB}}/tools/ask.py duelist "<conclusion>"`, each with `[--page <page>]`;
 - `python3 {{LAB}}/tools/line.py list|propose|assign|close-proposal|merge ...`, for the investigations (below; called lines in the code);
 - `python3 {{LAB}}/tools/send.py hand|continue|list|status ...`, to hand work to the Lab as a job (below);
+- `python3 {{LAB}}/tools/experiment.py status <folder>`, which prints where an experiment stands (nothing else of experiment.py);
 - `git status`, `git log`, `git diff`, `git show`, `ls`, `pwd`.
 
 What you cannot do yourself: edit or create a file, run code or tests, use ssh, commit, push, delete, or run any other

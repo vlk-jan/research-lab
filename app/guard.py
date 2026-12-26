@@ -11,7 +11,7 @@ not. Each profile is an allow-list: what is not on it is refused, and if the inp
 known, or the check itself fails, the call is refused.
 
     archmage (the default)   his own calls: reading, searching, starting helpers, a few commands (the Lab's work.py,
-                             write.py, ask.py, line.py and send.py among them). He does not do the work himself. Calls of his helpers pass untouched: they keep everything they could do.
+                             write.py, ask.py, line.py and send.py, and experiment.py status, among them). He does not do the work himself. Calls of his helpers pass untouched: they keep everything they could do.
     librarian                his own calls: reading and searching files, WebSearch and WebFetch, starting a Searcher
                              (subagent type "searcher"; also "web-fetch", through which Claude Code opens a web page)
                              and no other helper, searching files with grep, rg, find, cat, head, tail, wc, writing Markdown files inside
@@ -205,6 +205,10 @@ def bash(cmd, cwd, root, labrel):
                 elif a.startswith("--o"):
                     return "write the option as --out <file>"
             return None
+        if tool == os.path.realpath(os.path.join(tools, "experiment.py")):   # status only prints; every other verb records or starts something
+            if w[2:3] == ["status"] and len(w) <= 4 and not any(a.startswith("-") for a in w[3:]):
+                return None
+            return "of experiment.py he may run only status <folder> (send a Hand for anything else)"
     return "it is not one of the commands he may run"
 
 
@@ -2594,6 +2598,7 @@ def main():
           f"What you may run yourself, as one plain command each: python3 {labrel}/tools/work.py ..., python3 {labrel}/tools/write.py ... "
           f"(--out only under {labrel}/state/drafts/), python3 {labrel}/tools/ask.py librarian|arithmancer \"<question>\", python3 {labrel}/tools/line.py list|propose|assign|close-proposal|merge ..., "
           f"python3 {labrel}/tools/send.py hand|continue|list|status ... (work for a Hand that the Lab runs on its own), "
+          f"python3 {labrel}/tools/experiment.py status <folder>, "
           "git status, git log, git diff, git show, ls, pwd.", file=sys.stderr)
     return 2
 

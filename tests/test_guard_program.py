@@ -141,6 +141,23 @@ class Program(unittest.TestCase):
                               "git status", "python3 run.py --out results/x.json", "sed -i s/a/b/ notes.md", "cat ../research-lab/app/guard.py", "LAB_DIR=lab"):
             self.passes("Bash", {"command": line})
 
+    def test_the_archmage_may_print_the_state_of_an_experiment_and_nothing_more(self):   # status only prints; every other verb records or starts something
+        for line in ("python3 lab/tools/experiment.py status exp1", "python3 lab/tools/experiment.py status", f"python3 {ROOT}/lab/tools/experiment.py status 'exp1'",
+                     "python lab/tools/experiment.py status exp1", "python3 lab/tools/experiment.py status 'exp1 --force x'"):   # a quoted option stays one argument, a name no experiment has
+            self.passes("Bash", {"command": line}, "archmage")
+        for line in ("python3 lab/tools/experiment.py ready exp1 -- python3 run.py", "python3 lab/tools/experiment.py launch exp1 --force now", "python3 lab/tools/experiment.py withdraw exp1 gone",
+                     "python3 lab/tools/experiment.py score exp1", "python3 lab/tools/experiment.py approved exp1", "python3 lab/tools/experiment.py estimate exp1 --minutes 5",
+                     "python3 lab/tools/experiment.py family exp1 famx", "python3 lab/tools/experiment.py launch status", "python3 lab/tools/experiment.py Status exp1",
+                     "python3 lab/tools/experiment.py status exp1 --where box", "python3 lab/tools/experiment.py status exp1 -- python3 run.py", "python3 lab/tools/experiment.py status exp1 exp2",
+                     "python3 lab/tools/experiment.py --minutes 5 status exp1", "python3 lab/tools/experiment.py status -h", "python3 lab/tools/experiment.py status '-h'",
+                     "python3 -I lab/tools/experiment.py status exp1", "X=1 python3 lab/tools/experiment.py status exp1", "python3 lab/tools/experiment.py status ex*",
+                     "python3 lab/tools/experiment.py status exp1 > lab/tools/x.py", "python3 lab/tools/experiment.py status exp1 > lab/cast.json",
+                     "python3 lab/tools/experiment.py status exp1 2>lab/cast.json", "python3 lab/tools/experiment.py status exp1 | tee lab/lab",
+                     "python3 lab/tools/experiment.py status exp1 > .git/hooks/x", "python3 lab/tools/experiment.py status exp1; git commit -m x",
+                     "python3 lab/tools/experiment.py status exp1 && git push", "python3 lab/tools/experiment.py status exp1 & git commit -am x",
+                     "python3 lab/tools/experiment.py status $(gh pr create)", "python3 lab/tools/experiment.py status `git push`", "python3 lab/tools/x.py status exp1"):
+            self.assertEqual(run_guard("Bash", {"command": line}, "archmage")[0], 2, line)
+
     def test_a_tool_or_a_prefix_does_not_hide_a_write(self):
         for line in ("python3 lab/tools/write.py t --out lab/tools/work.py", "python3 lab/tools/write.py t --out=lab/tools/work.py", "python3 -c 'open(\"lab/tools/x.py\",\"w\")'",
                      "python3 -B -c 'open(\"lab/tools/x.py\",\"w\")'", "X=1 sed -i s/a/b/ lab/tools/work.py", "python3 evil.py 'a brief naming lab/tools/x.py'",
