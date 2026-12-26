@@ -296,12 +296,12 @@ class Program(unittest.TestCase):
 
     def test_a_module_from_another_folder_or_by_another_module(self):   # PYTHONPATH, a module that runs its words, uv run
         w, g = "open('lab/tools/work.py', 'w')\n", "import os\nos.system('git push')\n"
-        for rel, text in (("mp/deepw.py", w), ("mp/deepg.py", g), ("mp/okm.py", "print(1)\n"), ("mr.py", w), ("mrg.py", g), ("mfine.py", "open('out.txt', 'w')\n"), ("ms/sitecustomize.py", w),
+        for rel, text in (("mp/deepw.py", w), ("mp/deepg.py", g), ("mp/okm.py", "print(1)\n"), ("mr.py", w), ("mrg.py", g), ("mfine.py", "open('out.txt', 'w')\n"), ("ms/sitecustomize.py", w), ("mpath.sh", "export PYTHONPATH=mp\n"),
                           ("mz.zip", "x"), ("mnew/__init__.py", ""), ("mfold/__main__.py", w)):
             put(os.path.join(ROOT, rel), text)
         for name in ("deepw", "deepg"):
             for form in ("PYTHONPATH=mp python3 -m %s", "env PYTHONPATH=x:mp python3 -m %s", "export PYTHONPATH=mp; python3 -m %s", "PYTHONPATH=$(pwd)/mp python3 -m %s", "D=mp; PYTHONPATH=$D python3 -m %s", "PYTHONPATH=mp bash -c 'python3 -m %s'",
-                         "PYTHONPATH+=:mp python3 -m %s", "read PYTHONPATH <<< mp; export PYTHONPATH; python3 -m %s", "f() { python3 -m %s; }; export PYTHONPATH=mp; f", "PYTHONPATH=$ODD python3 -m %s",
+                         "PYTHONPATH+=:mp python3 -m %s", "read PYTHONPATH <<< mp; export PYTHONPATH; python3 -m %s", ". ./mpath.sh; python3 -m %s", "f() { python3 -m %s; }; export PYTHONPATH=mp; f", "PYTHONPATH=$ODD python3 -m %s",
                          "export PYTHONPATH=$PWD/mp; cd sub; python3 -m %s", "PYTHONPATH=mz.zip python3 -m %s", "PYTHONHOME=mp python3 -m %s", "PYTHONPATH=mp uv run -m %s"):
                 self.assertEqual(run_guard("Bash", {"command": form % name})[0], 2, form % name)
         for name in ("mr", "mrg"):
@@ -411,6 +411,8 @@ class Program(unittest.TestCase):
                 for start in ("a[0", "a[0 b[1]", "a=(x [0", "a\\\n[0", "echo $\\\n[0"):
                     line = f"false && {start} # {q}\n{q}]=1; {bad} # {q}"
                     self.assertEqual(run_guard("Bash", {"command": line})[0], 2, line)
+            for line in (f"a=(x; '\n{bad} # '", f"a=(x\n(( ';\n{bad} # '", f"a=(x & \"\n{bad}\n# \"", f"a=(x & \\\n'\n{bad}\n# '"):   # bash drops the line an error in an array's list stands on, and goes on with the next
+                self.assertEqual(run_guard("Bash", {"command": line})[0], 2, line)
         self.passes("Bash", {"command": "a=(\n x.txt  # one's\n $(ls | head -1)\n)\necho ${a[0]}"})
         self.passes("Bash", {"command": "a=(1 2)\n# it's a note\necho ${a[0]}; [ -f x ]  # it's one"})
         for line in ("[[ \"$a\" == b ]] && echo x\n# git push is the owner's\n[[ -f x ]]", "x=\"${y:-a}\"\n# it's git push\necho \"${x}\"", "n=$(( (a + 1) * 2 ))  # it's a note\necho $((n))", "a=`date`\n# it's a note\nb=`date`"):
@@ -519,6 +521,60 @@ class Program(unittest.TestCase):
         t = guard_seconds()
         self.assertEqual(run_guard("Bash", {"command": "d=src; python3 - <<'EOT'\n" + body + "\nEOT"})[0], 0)
         self.assertLess(guard_seconds() - t, 3)
+
+    def test_a_word_is_split_where_bash_splits_it(self):   # at space, tab and new line only: a delimiter followed by another blank is a longer word
+        for ch in ("\r", "\v", "\f", "\xa0", "\x1c", "\x85", "\u2028", "\u3000"):
+            for q in ("'true'", "true", '"true"'):
+                for live in ("git push", "echo '{}' > lab/lab.json"):
+                    line = f"cat <<{q}{ch}\na\ntrue{ch}\n{live}\ntrue"
+                    self.assertEqual(run_guard("Bash", {"command": line})[0], 2, line)
+        for line in ("cat <<'E'\r\nx\nE\r\ngit commit -m x\nE", "tee x <<-'E'\r\nx\n\tE\r\ncp y lab/tools/work.py\nE"):
+            self.assertEqual(run_guard("Bash", {"command": line})[0], 2, line)
+        for line in ("{git,push}", "g{i,}t push", "git p{u,}sh", "cp y {lab/lab.json,}", "echo x | tee {lab/lab.json,/dev/null}", "tee lab/{lab,x}.json < y",
+                     "echo $'it\\'s'; cd lab; cp y lab.json", "p=$'lab/lab.json\\0x'; echo x > $p", "cd lab\ncp y lab.json\necho 'x", "bash <<'EOF'\ncd lab\ncp y lab.json\nit's\nEOF"):
+            self.assertEqual(run_guard("Bash", {"command": line})[0], 2, line)
+        for line in ("cat > notes.md <<'EOF'\nNa\xa0shledanou, tab\there\nEOF", "cat <<'EOF'\nx\nEOF\necho done", "mkdir -p out/{a,b}", "echo {1..3}", "cat <<EOF\nit's\nEOF\necho done",
+                     "echo $'a\\tb' > notes.md"):
+            self.passes("Bash", {"command": line})
+
+    def test_a_here_document_ends_only_on_its_exact_delimiter(self):   # bash ends one at the word alone on its line (<<- strips leading tabs only), and \` in its body is a plain backtick
+        for d in ("  EOF", "EOF ", "EOF\t", "\tEOF", " EOF ", "\t EOF"):
+            for op, q in (("<<", "'EOF'"), ("<<", "EOF"), ("<<", "\"EOF\""), ("<< ", "'EOF'"), ("<<-", "'EOF'"), ("<<-", "EOF")):
+                if op == "<<-" and d == "\tEOF":
+                    continue
+                for live in ("git commit -m x", "echo x > lab/lab.json", "git push"):
+                    line = f"cat {op}{q}\n{d}\ncat <<'X'\nEOF\n{live}\nX"
+                    self.assertEqual(run_guard("Bash", {"command": line})[0], 2, line)
+        for line in ("cat <<EOF\nEO\\\nF\ngit push\nEOF", "cat <<EOF\n\\\nEOF\necho x > lab/lab.json\nEOF", "cat <<-EOF\n\tE\\\nOF\ngit commit -m x\nEOF"):   # under an unquoted delimiter a \ joins two lines first
+            self.assertEqual(run_guard("Bash", {"command": line})[0], 2, line)
+        for d1, d2 in (('E"OF"', "EOF"), ("E'OF'", "EOF"), ("\\EOF", "EOF"), ("EO\\F", "EOF"), ('"E"OF', "EOF"), ("$D", "$D"), ("E${x}OF", "E${x}OF")):   # a delimiter the check does not read: a later << may lie in its body
+            for live in ("git push", "echo x > lab/lab.json"):
+                line = f"cat <<{d1}\ncat <<X\n{d2}\n{live}\nX"
+                self.assertEqual(run_guard("Bash", {"command": line})[0], 2, line)
+        self.assertEqual(run_guard("Bash", {"command": "cat <<EOF\ncat <<'X'\n$(git push)\nX"})[0], 2)   # a body that never ends runs to the end of the line
+        for body in ("\\`ok`git push`", "\\`ok`echo x > lab/lab.json`", "x \\` `git push` \\`", "\\`a` b `git commit -m x`", "\\\\\\`ok`git push`", "a\\`b\n`git push`\nc`",
+                     "\\$(x) `git push`", "\\`ok`git -C . push`", "\\`ok`cp y lab/tools/work.py`", "`\\`git push\\``"):
+            for op in ("<<", "<<-", "<< "):
+                line = f"cat {op}EOF\n{body}\nEOF"
+                self.assertEqual(run_guard("Bash", {"command": line})[0], 2, line)
+        for line in ("cat <<'EOF'\nEOF\necho done", "cat <<-EOF\n\tnotes\n\tEOF\necho done", "cat > msg.txt <<'EOF'\n  indented EOF text\nEOF", "cat <<EOF\nplain \\` text\nEOF",
+                     "cat > notes.md <<EOF\ndate: $(date)\nEOF", "cat <<<'x'; cat <<EOF\nhi\nEOF"):
+            self.passes("Bash", {"command": line})
+
+    def test_a_hash_after_a_parenthesis_in_plain_text(self):   # Python in quotes or in a here-document no shell reads: any number of them
+        py = "a = f(1)# one\nb = f(2)# two\nc = f(3)# three\nd = f(4)# four\n"
+        for line in (f"python3 - <<'E'\n{py}E", f"python3 - <<E\n{py}E", f"cat > a.py <<'E'\n{py}E\npython3 a.py", f"python3 -c '{py}'", f'cd sub && python3 -c "{py}"'):
+            self.passes("Bash", {"command": line})
+        for one in ("'`'", "'${'", "'(('", "'a['"):   # nor does what stands there open a bracket that would hold the comments
+            note = f"a = {one}\n" + "".join(f"v{k} = {k}  # don't\n" for k in range(8)) + f"b = {one}\n"
+            self.passes("Bash", {"command": f"cat > a.py <<'E'\n{note}E"})
+            for bad in ("echo x > lab/tools/work.py", "git push"):
+                for line in (f"cat > a.py <<'E'\n{note}E\n{bad}", f"cat > a.py <<'E'\n{note}E\necho ${{x:- # '\n'}}; {bad} # '", f"cat > a.sh <<'E'\n{note}{bad}\nE\nsh a.sh", f"cat <<E\n{note}$({bad})\nE", f"cat <<'E' | sh\n{note}{bad}\nE"):
+                    self.assertEqual(run_guard("Bash", {"command": line})[0], 2, line)
+        for bad in ("echo x > lab/tools/work.py", "git push"):
+            for line in (f"echo ')# )# )# )#'; {bad}", f"echo ')# )# )# )#'; (true)# '\n{bad}\n# '", f"cat <<'E'\n)# )# )# )#\nE\n(true)# '\n{bad}\n# '", f"bash <<'E'\n(true)# ')# )# )#\n{bad}\n#'\nE", f"cat > new.sh <<'E'\n(true)# ')# )# )#\n{bad}\n#'\nE\nsh new.sh",
+                         f"bash -c '(true)# \")# )# )#\n{bad}\n#\"'", f"echo \"$( (true)# ')# )# )#\n{bad}\n#' \n)\"", f"echo $'it\\'s )# )# )#'; (true)# '\n{bad}\n#'", f"cat <<E\n$( (true)# ')# )# )#\n{bad}\n#'\n)\nE", f"cat <<E\nit's\nE\necho ')# )# )#'; (true)#'\n{bad}\n#'"):
+                self.assertEqual(run_guard("Bash", {"command": line})[0], 2, line)
 
     def test_pages_still_pass(self):
         self.passes("Write", write("lab/pages/experiments/e.md"))

@@ -537,12 +537,45 @@ GH_WRITE = {("pr", "create"), ("pr", "merge"), ("repo", "sync"), ("repo", "delet
             ("release", "upload"), ("release", "edit")}
 
 
+ANSI_C = {"a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f", "n": "\n", "r": "\r", "t": "\t", "v": "\v", "\\": "\\", "'": "'", '"': '"', "?": "?"}
+
+
+def ansi_c(cmd):
+    """The line with each $'...' of bash as the text it stands for, in plain single quotes: shlex knows no $'...', and
+    $'it\\'s' would leave it a quote open. Outside quotes only, as bash reads it; a \\0 ends the text, as in bash."""
+    if "$'" not in cmd:
+        return cmd
+
+    def dec(m):
+        e = m.group(1)
+        try:
+            return ANSI_C.get(e) or chr(int(e, 8) if e[0] in "01234567" else ord(e[1]) & 31 if e[0] == "c" else int(e[1:], 16))
+        except (ValueError, OverflowError):
+            return "\\" + e
+    out, i, q = [], 0, None
+    while i < len(cmd):
+        c = cmd[i]
+        if q is None and cmd.startswith("$'", i):
+            m = re.compile(r"\$'((?:\\.|[^'\\])*)'", re.S).match(cmd, i)
+            if m:
+                text = re.sub(r"\\([abeEfnrtv\\'\"?]|[0-7]{1,3}|x[0-9A-Fa-f]{1,2}|u[0-9A-Fa-f]{1,4}|U[0-9A-Fa-f]{1,8}|c.)", dec, m.group(1), flags=re.S).split("\0")[0]
+                out.append("'" + text.replace("'", "'\\''") + "'"); i = m.end()
+                continue
+        if c == "\\" and q != "'":
+            out.append(cmd[i:i + 2]); i += 2
+            continue
+        q = c if q is None and c in "'\"" else None if c == q else q
+        out.append(c); i += 1
+    return "".join(out)
+
+
 def tokens(cmd):
     """The words and operators of a shell line (shlex, with operators apart); raises ValueError on an open quote. A
     command that runs inside a word ($(...), `...`, <(...), >(...), also one in quotes) is put before the pipeline of the
     command that holds it, in parentheses of its own; the word keeps its $, and <(...) or >(...) becomes the word \\0,
     which names no file. So the words after it stay the outer command's, and a redirection does not take it as its target."""
     import shlex
+    cmd = ansi_c(cmd)
     ticks = iter(("$(", ")") * cmd.count("`"))
     lx = shlex.shlex(re.sub("`", lambda m: next(ticks), cmd).replace("\n", "\n;\n"), posix=True, punctuation_chars=";&|()<>")
     lx.whitespace_split = True
@@ -575,6 +608,41 @@ def tokens(cmd):
                 start += len(x) + 3
         return out, i
     return level(0, True)[0]
+
+
+def braced(text):
+    """The text with each brace list spread into its words as bash spreads it (g{i,}t is git gt, x{1..3} is x1 x2 x3), at
+    most 100 words for one; also one in quotes, which is only read more."""
+    def spread(m):
+        ws, out = [m.group(0)], []
+        while ws and len(out) + len(ws) <= 100:
+            w = ws.pop(0)
+            b = next((b for b in re.finditer(r"(?<!\$)\{([^{}]*)\}", w) if "," in b.group(1) or re.fullmatch(r"-?\d+\.\.-?\d+(?:\.\.-?\d+)?|[A-Za-z]\.\.[A-Za-z](?:\.\.-?\d+)?", b.group(1))), None)
+            if not b:
+                out.append(w); continue
+            r = re.fullmatch(r"(-?\d+|[A-Za-z])\.\.(-?\d+|[A-Za-z])(?:\.\.(-?\d+))?", b.group(1))
+            if r and "," not in b.group(1):
+                lo, hi = (int(x) if x.lstrip("-").isdigit() else ord(x) for x in r.group(1, 2))
+                step = abs(int(r.group(3) or 1)) or 1
+                alts = [str(v) if r.group(1).lstrip("-").isdigit() else chr(v) for v in range(lo, hi + (1 if hi >= lo else -1), step if hi >= lo else -step)][:100]
+            else:
+                alts = b.group(1).split(",")
+            ws = [w[:b.start()] + a + w[b.end():] for a in alts] + ws
+        return " ".join(out + ws)
+    # a match begins only where a word does: tried from each letter of a long word, the search takes minutes
+    return re.sub(r"(?<![^\s;&|()<>'\"])[^\s;&|()<>'\"]*(?<!\$)\{[^{}\s'\"]*(?:,|\.\.)[^{}\s'\"]*\}[^\s;&|()<>'\"]*", spread, text)
+
+
+def runs_before(text):
+    """The longest run of the first lines of a text that has no open quote: what bash runs before it stops at one."""
+    lines = text.split("\n")
+    for k in range(len(lines) - 1, max(0, len(lines) - 300), -1):   # ponytail: the last 300 cuts only; past them nothing is read
+        try:
+            tokens("\n".join(lines[:k]))
+            return "\n".join(lines[:k])
+        except ValueError:
+            pass
+    return ""
 
 
 def substitutions(text):
@@ -804,10 +872,32 @@ def code_refusal(text):
                                                                  # also as a key: env={"HOME": ...}, os.environ["GIT_DIR"] = ..., process.env.PAGER = ..., os.putenv("HOME", ...)
                                                                  or re.search(r"(?<!\w)[\"']?(?:GIT_\w*|HOME|XDG_CONFIG_HOME|PAGER|EDITOR|VISUAL)[\"']?\s*(?:[\]}]\s*)?(?:=(?!=)|:(?!:))|(?:putenv|setdefault|__setitem__)\s*\(\s*[\"'](?:GIT_|HOME|XDG_CONFIG_HOME|PAGER|EDITOR|VISUAL)", text or "")):
         return "the code sets git configuration through the environment"
-    for m in re.finditer(r"(?<![\w.-])(?i:git)(?![\w-])([^\n;|&)]*)", text or ""):   # each git call of the text under the rules of a git line (an unknown verb may be prose)
-        why = git_verb(re.findall(r"[^\s\"',\[\]]+", m.group(1)), ".")
-        if why and not why.startswith("git does not know"):
+    for m in re.finditer(r"(?<![\w.-])(?i:git)(?![\w-])(?=([^\n;|&)]*))", text or ""):   # each git call of the text under the rules of a git line (an unknown verb may be prose)
+        why = git_verb(re.findall(r"[^\s\"',\[\]`]+", m.group(1)), ".")
+        listed = re.search(r"(?:[(\[{<`]|(?:\bqw|%[wW])\s*\W)$", text[max(0, m.start() - 8):m.start()]) or re.match(r"[\"']\s*,", m.group(1))   # qw(git x), ['git', 'x'], `git x`: a call, not prose
+        if why and (listed or not why.startswith("git does not know")):
             return f"the code runs git, and {why}"
+    for m in re.finditer(r"(?<![\w.-])(?i:gh)(?![\w-])(?=([^\n;|&)]*))", text or ""):
+        why = gh_verb(re.findall(r"[^\s\"',\[\]`]+", m.group(1)))
+        if why:
+            return f"the code runs gh, and {why}"
+    # the code, and what it may hand a shell (`...`, qx(...), %x(...), a string, and those inside it), is read as shell commands: one whose program is
+    # given by a variable (`G=git; $G commit`, Ruby's `#{g} commit`, Perl's system($g, "commit")) is refused where the piece has a refused verb of git as a word
+    pieces = [text or ""]
+    while pieces:
+        piece = pieces.pop()
+        pieces += [m.group(m.lastindex).replace("#{", "${") for m in re.finditer(r"`([^`]*)`|'([^']*)'|\"((?:\\.|[^\"\\])*)\"|(?:\bqx|%x)\s*(?:\(([^)]*)\)|\{([^}]*)\}|\[([^\]]*)\]|<([^>]*)>|([^\w\s])(.*?)\8)", piece, re.S)]
+        if "$" not in piece:
+            continue
+        try:
+            toks = tokens(piece)
+        except ValueError:
+            continue
+        for s in segments(toks) if {w.strip(",") for t in toks for w in t.split()} & set(GIT_NEVER) - {"apply"} else ():   # a refused verb as a word of its own (merge-base is none), also in a list or a string
+            while s and (re.fullmatch(r"[A-Za-z_]\w*=.*", s[0]) or s[0] in WRAPPERS or s[0] == "eval"):
+                s = s[1:]
+            if s and "$" in s[0]:
+                return "the code hands a shell a program given by a variable, and names a step of git that is refused"
     if GIT_LIB.search(text or "") and GIT_LIB_CALL.search(text or ""):
         return "the code commits or pushes through a git library"
     return None
@@ -1068,19 +1158,56 @@ def opened(start, text):
     return min((m for m in (re.search(r"\w(?:\\\n)*\[", text), listed and re.compile(r"\[").search(text, listed.end())) if m), key=lambda m: m.start(), default=None)
 
 
-def hashes(raw):
+def plain_texts(raw):
+    """The spans of a line that are text in every reading of it: what stands in '...' or in a "..." where nothing runs,
+    and the body of a here-document that only cat or an interpreter reads. Only up to the first thing whose end takes a
+    shell to tell: a substitution, a ${...}, a )# or a # that an open bracket may keep from being a comment."""
+    at, out, pos, bracket = [], [], 0, False
+    left, docs = heredocs(raw, False, lambda ln: not fed_to(ln, INTERP | {"cat"}), at=at)
+    if "$'" in raw or len(re.findall(r"(?<!<)<<(?!<)", left)) != len(docs):
+        return []
+    if docs:   # a body stays among the words of a line that runs anything else, a shell perhaps
+        try:
+            if not {re.sub(r"^python3\.\d+$", "python3", s[0]) for s in segments(tokens(left))} <= TEXT_LINE | INTERP:
+                return []
+        except ValueError:
+            return []
+    while True:
+        m = QUOTED.search(raw, pos)
+        doc = next((d for d in at if pos <= d[0] and (not m or d[0] <= m.start())), None)
+        gap = raw[pos:doc[0] if doc else m.start() if m else len(raw)]
+        if re.search(r"`|\$[({\[]|\)(?:\\\n)*#", gap):
+            return out
+        bracket = bracket or "(" in gap or "[" in gap
+        if doc:
+            if not doc[2] and re.search(r"[$`\\]", raw[doc[0]:doc[1]]):   # under an unquoted delimiter the shell reads the body
+                return out
+            out.append(doc[:2]); pos = doc[1]
+            continue
+        if not m or m.group(0)[0] == "#" and bracket or m.group(0)[0] == '"' and re.search(r"`|\$[({\[]", m.group(0)):
+            return out
+        if m.group(0)[0] in "'\"":
+            out.append(m.span())
+        pos = m.end()
+
+
+def hashes(raw, whole=True):
     """The readings of a line whose # may open a comment or not: after the ) of a $(...) it goes on with the word, after
     the ) of a subshell it opens one (given here a space before it); behind a blank it opens none inside a bracket of
     OPENS that may end after it, on whatever line, and one inside `...` ends with it. Which one it is takes a whole shell to tell, and what
     follows is hidden, or by a quote on the wrong side of it, so the line is read in every combination: such a # as the comment it
-    may be, as a new line, and up to the next `. None for more than three )#, or more than 32 readings."""
-    text, last = raw, None   # without each bracket that ends where it seems to, and each comment before the first that does not: an opening one in it opens nothing
+    may be, as a new line, and up to the next `. None for more than three )# outside plain_texts, or more than 32 readings."""
+    lists = whole and "\0" not in raw and bool(re.search(r"=(?:\\\n)*\(", raw))
+    sure_ = plain_texts(raw) if "#" in raw or lists else []   # nothing in these opens a bracket or a comment
+    text, last, opens = raw, None, []   # without each bracket that ends where it seems to, and each comment before the first that does not: an opening one in it opens nothing
+    for a, b in sure_:
+        text = text[:a] + re.sub(r"[^\n]", "_", text[a:b]) + text[b:]
     while "#" in text and text != last:
         last, text = text, CLOSED.sub(lambda m: re.sub(r"[^\n]", "_", m.group(0)), text)
         opens = [(m.start(), start, raw.rfind(end) if end in raw else len(raw)) for start, end in OPENS.items() for m in [opened(start, text)] if m]
         sure = min([len(raw)] + [k for k, _, _ in opens] + [m.start() for m in [re.search(r"\)(?:\\\n)*#|<<|\$'", raw)] if m])   # up to here every quote is read as the shell reads it
         text = QUOTED.sub(lambda m: "#" + "_" * (len(m.group(0)) - 1) if m.group(0)[0] == "#" and m.start() < sure else m.group(0), text)
-    odd = [m.span() for m in re.finditer(r"(?<=[ \t\n;&|(`])#+", raw) if any(k < m.start() <= end for k, _, end in opens)]
+    odd = [m.span() for m in re.finditer(r"(?<=[ \t\n;&|(`])#+", raw) if any(k < m.start() <= end for k, _, end in opens) and not any(a <= m.start() < b for a, b in sure_)]
     ways = [("", 0)]   # what is read so far, and up to where
     for p, q in odd:
         end = len(raw) if raw.find("\n", p) < 0 else raw.find("\n", p)
@@ -1092,11 +1219,29 @@ def hashes(raw):
     ways = list(dict.fromkeys([raw] + [t + raw[at:] for t, at in ways]))
     out = []
     for t in ways:
-        cuts = [m.span() for m in HASHED.finditer(t)]
+        cuts = [m.span() for m in HASHED.finditer(t) if odd or not any(a <= m.start() < b for a, b in sure_)]
         if len(cuts) > 3 or len(out) > 64:
             return None
         ps = [t[a:b] for a, b in zip([0] + [b for _, b in cuts], [a for a, _ in cuts] + [len(t)])]
         out += ["".join(a + b for a, b in zip(ps, ends + ("",))) for ends in itertools.product((")#", ") #"), repeat=len(cuts))]
+    # an operator in an array's list is an error, after which bash drops the line it stands on and runs the next ones: it counts where that
+    # line opens a quote, a bracket or a here-document. Not in a program's file (\0), where reading it once more for each takes long
+    bad = []
+    for i in [m.start() for m in re.finditer(r"=(?:\\\n)*\(", raw) if not any(a <= m.start() < b for a, b in sure_)][:20] if lists else ():
+        words = QUOTED.sub(lambda q: "_" * len(q.group(0)), raw[raw.index("(", i) + 1:])
+        for _ in "123":   # $(...) in the list is no error
+            words = re.sub(r"\$\([^()]*\)", lambda q: "_" * len(q.group(0)), words)
+        op = re.search(r"[;&|<>()]", words)
+        at = len(raw) - len(words) + op.start() if op and op.group(0) != ")" else len(raw)
+        end = re.compile(r"(?<!\\)\n|\Z").search(raw, at).start()   # with the lines a \ joins to it
+        if re.search(r"['\"`\[{(]|<<", raw[at:end]):
+            bad.append((i, end))
+    alone = [[x] for x in bad[:3]] + [[x for k, x in enumerate(bad) if not k or x[0] >= bad[k - 1][1]]] * (len(bad) > 1)   # each on its own, and all at once
+    for cuts in alone:
+        more = hashes("".join(raw[a:b] for a, b in zip([0] + [e for _, e in cuts], [i for i, _ in cuts] + [len(raw)])), False)
+        if more is None:
+            return None
+        out += more
     return list(dict.fromkeys(out))
 
 
@@ -1107,32 +1252,61 @@ def literal(raw):   # each wildcard inside quotes as a stand-in that matches not
     return QUOTED.sub(lambda q: re.sub(r"[*?[]", "\0", q.group(0)) if q.group(0)[:1] in "'\"" else q.group(0), raw)
 
 
-def heredocs(raw, ran=True, runs=lambda line: False, quoted=True):
+def heredocs(raw, ran=True, runs=lambda line: False, quoted=True, at=None):
     """The line without the body of each here-document, and the bodies left out: a body is text for the program that
     reads it, not words of the line. What the shell runs inside a body ($(...), `...`) stays, each as a line of its own
     (with ran), and a body stays whole when runs(the line that opens it) says so (line_writes: a shell reads the body as
     commands). A `<<` inside a quote, after a `#` or after a `((` or `$[` (a shift in arithmetic) opens nothing, and a
     substitution on the line of a `<<` may go on over the next lines, which the shell then runs: from there on the line
     is left as it stands. Under a quoted delimiter (<<'EOF') the shell runs nothing in the body, so with quoted none of
-    it stays."""
+    it stays. at: a list that gets each body's start and end, and whether its delimiter is quoted."""
     seen, out = [0, False], []   # where the last here-document ended; whether a `<<` stood in a quote or a comment, or beside a substitution
 
     def cut(m):
         head = QUOTED.sub(lambda q: "\0" if q.group(1) is not None else "", raw[seen[0]:m.start()])
         seen[1] = seen[1] or bool(re.search(r"\(\(|\$\[", head)) or ("${" in head and head.count("{") > head.count("}")) or "[" in head and bool(opened("[", CLOSED.sub("", head)))   # (( )), $(( )), $[ ], a[1<<E ] or ${a:1<<E } may still be open: read the rest as it stands
         rest = QUOTED.sub("", m.group(3))
-        if seen[1] or head.endswith("\0") or set("'\"") & set(head + rest) or re.search(r"\$\(|`|[<>]\(", m.group(3)):
+        seen[1] = seen[1] or bool(re.search(r"(?<!<)<<(?!<)", head))   # a << not read as a here-document stands before: this one may lie in its body
+        # the shell ends the body only at the delimiter alone on its line (after tabs with <<-), and under an unquoted one
+        # it joins a line that ends in \ to the next before it looks: otherwise the text is read as it stands
+        end = m.group(0)[m.group(0).rfind("\n") + 1:]
+        if (end.lstrip("\t") if m.group(0).startswith("<<-") else end) != m.group(2) or not m.group(1) and "\\\n" in m.group(4):
+            seen[1] = True
+        if seen[1] or head.endswith("\0") or set("'\"") & set(head + rest) or re.search(r"\$\(|`|[<>]\(", m.group(3)) or rest.endswith("\\"):   # a \ at the end goes on over the next line
             seen[1] = True
             return m.group(0)
         seen[0] = m.end()
-        if runs(raw[raw.rfind("\n", 0, m.start()) + 1:m.start()] + m.group(3)):
+        if runs(raw[raw.rfind("\n", 0, m.start()) + 1:m.start()] + "\n" + m.group(3)):   # the opening line, broken where the here-document starts
             return m.group(0)
         if not m.group(1) and re.search(r"\$\{[^}]*=", m.group(4)):   # an unquoted body that sets a variable (${p:=x}) sets it for the rest of the line: read it whole
             return m.group(0)
         out.append(m.group(4))
+        if at is not None:
+            at.append((*m.span(4), bool(m.group(1))))
         ran_ = ["$(" + s + ")" for s in substitutions(m.group(4))] + re.findall(r"`[^`]*`", m.group(4)) if ran and not (quoted and m.group(1)) else []
+        # a quote, an escape, a comment, a ${...} or a case pattern may hold a ) that ends nothing, and an escaped ` pairs the others otherwise: read the body whole
+        if any(re.search(r"['\"\\#{]|<<|\bcase\b", s) for s in ran_) or ran_ and "\\" in m.group(4):
+            return m.group(0)
         return "<<" + m.group(2) + m.group(3) + "".join("\n: " + s for s in ran_)
-    return re.sub(r"(?<!<)<<-?[ \t]*(['\"]?)([\w.-]+)\1(?![^\s;&|<>()])([^\n]*)\n(.*?)\n[ \t]*\2[ \t]*(?=\n|$)", cut, raw, flags=re.S), out
+    return re.sub(r"(?<!<)<<-?[ \t]*(['\"]?)([\w.-]+)\1(?![^ \t\n;&|<>()])([^\n]*)\n(|.*?\n)[ \t]*\2[ \t]*(?=\n|$)", cut, raw, flags=re.S), out
+
+
+# programs that run nothing, as written: ./cat or /bin/cat may be any program
+TEXT_LINE = {"cat", "tee", "echo", "printf", "mkdir", "cd", "pwd", "ls", "date", "true", "wc", "head", "tail", "grep", "stat"}
+
+
+def fed_to(line, progs):
+    """Whether the here-document that the opening line (as heredocs gives it to runs) starts goes to one of progs: the last
+    command before its << and every command after its delimiter; programs as written, python3.N as python3."""
+    head, _, tail = line.partition("\n")
+    if head[-1:] not in (" ", "\t"):   # 3<<E or {fd}<<E sends the body elsewhere than standard input
+        return False
+    try:
+        toks, after = tokens(head), segments(tokens(tail))
+    except ValueError:
+        return False
+    before = segments(toks)
+    return bool(before) and toks[-1] not in SPLIT and all(re.sub(r"^python3\.\d+$", "python3", s[0]) in progs and s[1:2] in ([], ["-"]) for s in before[-1:] + after)   # code from standard input, not -c or a script
 
 
 def shell_refusal(cmd, cwd, depth=0, read=False):
@@ -1143,13 +1317,18 @@ def shell_refusal(cmd, cwd, depth=0, read=False):
     ways = [raw] if read else hashes(raw)
     if ways != [raw]:
         return HASHES if ways is None else next((why for t in ways for why in [shell_refusal(t, cwd, depth, True)] if why), None)
-    # a here-document that only cat or tee writes to a file is text, not code: its body is left out, but for what the shell runs in it ($(...), `...`)
+    # a here-document on a line of programs that run nothing is text, not code: its body is left out, but for what the shell runs in it ($(...), `...`).
+    # A sed counts only without an e (its e command and s///e run a program), a word the shell expands (into an e) and -f (a script the line may have written)
     bare = heredocs(raw, False)[0]
     try:
-        if bare != raw and {s[0] for s in segments(tokens(bare)) if s} <= {"cat", "tee", "echo", "printf"}:
+        if bare != raw and all(s[0] in TEXT_LINE or (s[0] == "sed" and not any(re.search(r"[e$`\\*?\[{~]", a) or re.match(r"-[^-]*f|--f", a) for a in s[1:])) for s in segments(tokens(bare))):
             raw = heredocs(raw)[0]
     except ValueError:
         pass
+    if braced(raw) != raw:   # bash spreads a brace list into words before it runs them: {git,push} is git push
+        why = shell_refusal(braced(raw), cwd, depth + 1)
+        if why:
+            return why
     def names(text):   # a word of the text names .git
         toks = tokens(text)
         # a wildcard in quotes is a plain character to grep, rg and a sed that only reads; not where their output may go on
@@ -1197,10 +1376,19 @@ def shell_refusal(cmd, cwd, depth=0, read=False):
         why = code_refusal(raw)
         if why:
             return why
-    try:
-        toks = tokens(raw)
-    except ValueError:
-        return code_refusal(raw) and "it has an open quote, and the line names a refused step of git"
+    try:   # an interpreter's here-document is its code, read as code above and in words_refusal, not as commands of the line
+        toks = tokens(heredocs(raw, runs=lambda ln: not fed_to(ln, INTERP))[0])
+    except ValueError:   # a lone quote in a body (it's): the line as bash reads it, each body cut and read on its own; else the lines before an open quote
+        cut, bodies = heredocs(raw)
+        try:
+            toks = tokens(cut)
+        except ValueError:
+            head = runs_before(cut)
+            why = head and shell_refusal(head, cwd, depth + 1) or code_refusal(raw) and "it has an open quote, and the line names a refused step of git"
+            return why or ("$'" in raw or None) and "it has a $'...' text that the check cannot read"
+        why = next((why for b in bodies for why in [shell_refusal(b, cwd, depth + 1)] if why), None)
+        if why:
+            return why
     for words in segments(toks):
         why = words_refusal(words, cwd, raw, depth)
         if why:
@@ -1300,7 +1488,7 @@ def words_refusal(words, cwd, raw, depth):
             why = found is not None and read(found) or read_script(text, cwd) is None and written_here(raw) or None
             if why or not (shell and "-" in rest[:k]):   # a shell's lone - before its script: read as code from standard input too
                 return why
-        toks = tokens(raw)
+        toks = tokens(heredocs(raw, runs=lambda ln: not fed_to(ln, INTERP))[0])   # as shell_refusal read it: an interpreter's code may hold a quote that stays open
         for f in [b for t, b in zip(toks, toks[1:]) if t in ("<", "<>")]:   # a file given through < or <> is the code too
             text = read_script(f, cwd)
             why = text is not None and (shell_refusal(text, cwd, depth + 1) if shell else code_refusal(text))
@@ -1500,7 +1688,7 @@ def line_writes(raw, cwd, guarded, names, tools, root, depth=0, filled=False, pa
         first, words = expansions(raw)
         if words is None:
             return "the line sets variables to more values than the check can follow (20000 fillings of its words)"
-        texts = [raw] + first
+        texts = [raw] + first + [braced(raw)] * (braced(raw) != raw)   # and with each brace list spread into its words
         for t in texts[:50]:   # ponytail: at most 100 readings of one line; where a value was left out, the words that hold a variable are read on their own (parts)
             texts += [e for e in expansions(t)[0] if e not in texts][:max(0, 100 - len(texts))]
         return next((why for k, t in enumerate(texts) for why in [line_writes(t, cwd, guarded, names, tools, root, depth, True, () if k else words)] if why), None)
@@ -1590,8 +1778,10 @@ def line_writes(raw, cwd, guarded, names, tools, root, depth=0, filled=False, pa
     kept = re.sub(r"(\bPYTHONPATH\+?=[^\s;&|()<>`]*)(?:\$\(pwd\)|`pwd`)", r"\1$PWD", kept)   # the usual way to write the folder the line stands in
     try:
         toks = tokens(kept)
-    except ValueError:
-        return "the line names the Lab's own code or a standing instruction and cannot be read" if named.search(fold(raw)) else None
+    except ValueError:   # bash runs the lines before an open quote
+        head = runs_before(kept)
+        why = head and line_writes(head, cwd, guarded, names, tools, root, depth + 1)
+        return why or ("the line names the Lab's own code or a standing instruction and cannot be read" if named.search(fold(raw)) else "it has a $'...' text that the check cannot read" if "$'" in raw else None)
     interp = lambda w: os.path.basename(w.lstrip("\\")).lower() in INTERP | SHELLS or bool(re.fullmatch(r"python3(\.\d+)?", os.path.basename(w).lower()))  # noqa: E731
     # text (echo's words, a here-document) is read as names only where a pipe hands it to a program that takes names from its input
     feeds = any(t in ("|", "|&") and k + 1 < len(toks) and (interp(toks[k + 1]) or os.path.basename(toks[k + 1]).lower() in WRAPPERS) for k, t in enumerate(toks)) or any(os.path.basename(t).lower() in ("xargs", "parallel", "read") for t in toks)

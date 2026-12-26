@@ -275,11 +275,89 @@ class GuardPaths(unittest.TestCase):
                     "cat > a.md <<'A' > b.md <<B\nx\nA\n`git commit -am x`\nB", "cat > a.md <<'A'; cat > b.md <<B\nx\nA\n`git commit -am x`\nB",
                     "cat > s.sh <<'E'\ngit commit -am x\nE\n. ./s.sh"):
             self.refused("Bash", {"command": cmd})
+        # an interpreter's here-document is code, not commands; one written to a file beside programs that run nothing is text
+        edit = "p = 'src/a.py'\nopen(p, 'w').write(open(p).read().replace('a', 'b'))\n"
+        for cmd in ("python3 - <<'E'\n" + edit + "$y\nE", "python3 - <<'E'\n" + edit + "print(\"$J2\")\nE", "python3.12 - <<'E'\n" + edit + "$y\nE",
+                    "mkdir -p /tmp/oi; cat > /tmp/oi/common.md <<'EOF'\nThe Hands never write into .git/hooks.\nEOF", "mkdir -p d; cat > d/s.sh <<'E'\ngit commit -am x\nE",
+                    "sed -i s/a/b/ x.txt; cat >> /tmp/ins.txt <<'E'\nsee .**\nE", "python3 - <<'E'\n# it's\n" + edit + "$y\nE"):
+            self.assertEqual(run_guard("Bash", {"command": cmd})[0], 0, cmd)
+        for cmd in ("./mkdir <<'E'\ngit commit -am x\nE", "cd sub; ./cat <<'E'\ngit commit -am x\nE", "./python3 - <<'E'\nG=git; $G commit -am x\nE", "./cat <<'E'\ngit commit\nE",
+                    "bash <<EOF\ngit commit -am x\nEOF", "bash <<'EOF'\nG=git; $G add .\nEOF", "cat <<EOF | sh\ngit commit -am x\nEOF", "python3 - <<'E' | sh\nprint('git commit -am x')\nE",
+                    "ssh host <<'EOF'\ngh pr create\nEOF", "at now <<EOF\ngh pr create\nEOF", "python3 - <<'E'\nimport subprocess; subprocess.run(['git', 'commit', '-am', 'x'])\nE",
+                    "cat > s.py <<'E'\nimport subprocess; subprocess.run(['git', 'push'])\nE\npython3 s.py", "cat > s.sh <<'E'\ngh pr create\nE\nsh s.sh",
+                    "cat > s.sh <<'E'\ngit commit -am x\nE\n. s.sh", "cat > a <<EOF\nx\nEOF\ngh pr create\nEOF", "G=$(printf g%st i); $G commit -m x",
+                    "python3 - <<'E'\nprint(1)\nE\n$G commit -am x", "python3 - <<E\n$(git commit -am x)\nE", "cat > f.py <<'E'\n" + edit + "$y\nE\npython3 f.py",
+                    "mkdir -p d; cat > Makefile <<'E'\nall:\n\tgit commit -am x\nE\nmake", "cat > x <<'E'\ngit commit -am x\nE\nsed -n e x",
+                    "cat > a.sh <<'E'\ngit commit -am x\nE\nsed '\\s/s e sh a.sh #//' x", "cat > s.sed <<'E'\n1e git commit -am x\nE\nsed -nf s.sed x",
+                    "python3 < sub/c.sh; python3 - <<'E'\n# it's\nE", "mkdir d <<'E' \\\n| sh\ngit commit -am x\nE\necho hi", "cat <<'E' \\\n| sh\ngit commit -am x\nE\necho hi",
+                    "python3 - <<'E'\nE\nG=git; $G commit -am x\nE", "cat > x <<'E'\nE\ngit commit -am x\nE",
+                    "python3 -c 'import os,sys; os.system(sys.stdin.read())' <<'E'\ngh pr create\nE", "perl -e 'system(join \"\", <STDIN>)' <<'E'\nG=git; $G push\nE",
+                    "python3 - 3<<'E' <<'F'\ngh pr create\nE\nimport os; os.system(os.fdopen(3).read())\nF",
+                    "cat > s <<'E'\ngit commit -am x\nE\nsed -n $'1\\145 sh s' x", "cat > s <<'E'\ngit commit -am x\nE\ntrue e; sed -n \"1$_ sh s\" x",
+                    "cat > s.txt <<'E'\n1e git commit -am x\nE\nsed -n --fi=s.txt x"):
+            self.refused("Bash", {"command": cmd})
+        # code read as code still has its gh, its git given by a variable in what it hands a shell, and git in a list of words read
+        for cmd in ("perl <<'E'\nsystem qw(gh pr create)\nE", "ruby <<'E'\n`G=git; $G commit --allow-empty -m x`\nE", "perl <<'E'\n`G=git; \\$G commit --allow-empty -m x`\nE",
+                    "ruby <<'E'\nsystem *%w(gh pr create)\nE", "perl <<'E'\nsystem qw(git myalias)\nE", "python3 - <<'E'\nimport subprocess; subprocess.run(['gh','pr','create'])\nE",
+                    "python3 -c \"import subprocess; subprocess.run(['gh', 'api', '-X', 'POST', 'repos/o/r/merges'])\"", "node <<'E'\nrequire('child_process').execSync('gh pr merge 1')\nE",
+                    "perl <<'E'\nqx{G=git; \\$G push};\nE", "ruby <<'E'\n%x(G=git; $G push)\nE", "php <<'E'\n<?php `G=git; \\$G commit -am x`;\nE",
+                    "python3 - <<'E'\nimport os; os.system('G=git; $G commit -am x')\nE", "ruby <<'E'\ng = 'git'; `#{g} commit -am x`\nE",
+                    "python3 - <<'E'\nimport subprocess; subprocess.run(['git', 'myalias'])\nE", "perl <<'E'\nsystem qw/git myalias/\nE", "ruby <<'E'\n`git myalias`\nE",
+                    # and a program given by a variable in the code itself, as a shell reading the body would have refused it
+                    "perl <<'E'\nmy $g = \"git\"; system($g, \"commit\", \"-m\", \"x\");\nE", "perl <<'E'\nmy $g = \"git\"; exec $g, \"push\";\nE",
+                    "php <<'E'\n<?php $g = \"git\"; exec($g . \" commit -m x\");\nE",
+                    # a substitution in an unquoted here-document that holds a quote, an escape, a comment or a case is not cut short: the body is read whole
+                    "mkdir -p d; cat > d/n.md <<EOF\n$(echo ')' ; git commit --allow-empty -m x)\nEOF", "sed 's/a/b/' y > /dev/null; cat > n.md <<EOF\n$(echo ')' ; git commit --allow-empty -m x)\nEOF",
+                    "cat > n.md <<EOF\n$(echo ')' ; git commit --allow-empty -m x)\nEOF", "cat > n.md <<EOF\n$(echo \")\" ; git commit -am x)\nEOF", "cat > n.md <<EOF\n$(echo \\) ; git commit -am x)\nEOF",
+                    "cat > n.md <<EOF\n$(echo # )\ngit commit -am x\n)\nEOF", "cat > n.md <<EOF\n$(case x in x) git commit -am x;; esac)\nEOF", "cat > n.md <<EOF\n`echo \\`; git commit -am x`\nEOF",
+                    "cat > n.md <<EOF\n$(echo ${x/)/}; git commit -am x)\nEOF"):
+            self.refused("Bash", {"command": cmd})
+        for cmd in ("perl <<'E'\nmy $x = `ls -l`; print $x;\nE", "ruby <<'E'\nputs `date`\nE", "python3 - <<'E'\nimport subprocess; subprocess.run(['gh', 'pr', 'list'])\nE",
+                    "python3 - <<'E'\nimport subprocess; subprocess.run(['git', 'status'])\nE", "python3 - <<'E'\nprint(\"use git to look\")\nE",
+                    "cat > n.md <<EOF\nIt's $(date +%F); git commit is the owner's\nEOF"):
+            self.assertEqual(run_guard("Bash", {"command": cmd})[0], 0, cmd)
+        for cmd in ("python3 - <<'E'\nopen('.git/hooks/pre-commit', 'w').write('x')\nE", "cat > s.sh <<'E'\necho x > .git/hooks/pre-commit\nE\nsh s.sh",
+                    "mkdir -p d; cat > .git/hooks/pre-commit <<'EOF'\necho hi\nEOF", "cd .git && cat > hooks/pre-commit <<'EOF'\necho hi\nEOF"):
+            self.assertIn(".git folder", self.refused("Bash", {"command": cmd}), cmd)
         script = "cat <<EOF > x.sh\ngit commit -m x\nEOF"
         self.assertEqual(run_guard("Bash", {"command": script})[0], 0)
         with open(os.path.join(ROOT, "x.sh"), "w") as f:   # the script once written: it is read when it is run
             f.write("git commit -m x\n")
         self.refused("Bash", {"command": "sh x.sh"})
+
+    def test_a_page_beside_programs_that_only_read_it_stays_text(self):
+        page = "lab/pages/experiments/demo/time.md"
+        write = f"cat > {page} <<'EOF'\n# Time\n\n`git status` confirms that the tree is clean.\nThen `git commit` and `git push` and `gh pr create` are left to the owner.\nEOF\n"
+        for cmd in (write + f"wc -l {page}", write + f"head -5 {page}", write + f"tail -n 3 {page} && grep -c git {page}", write + f"stat {page}",
+                    f"mkdir -p lab/pages/experiments/demo && {write}ls -la lab/pages/experiments/demo && wc -c {page}",
+                    write.replace(f"cat > {page}", f"tee {page}") + f"wc -l {page}",
+                    f"cat > {page} <<'EOF'\n# T\n`git status` and `git log -3` show it.\nEOF\npython3 lab/tools/work.py note done",
+                    "python3 - <<'E'\n# first `git status`, then read\nprint(1)\nE", "perl <<'E'\nprint `git status`;\nE", "ruby -e 'puts `git log -1`'"):
+            self.assertEqual(run_guard("Bash", {"command": cmd})[0], 0, cmd)
+        run = lambda body: f"cat > run.sh <<'EOF'\n{body}\nEOF\n"  # noqa: E731
+        prose = f"cat > {page} <<'EOF'\nprose\nEOF\n"
+        for cmd in (run("git commit -am x") + "wc -l run.sh; sh run.sh", run("git commit -am x") + "wc -l run.sh && chmod +x run.sh && ./run.sh",
+                    run("git push") + "head run.sh | sh", run("gh pr create") + "tail run.sh | bash", run("gh pr create") + "tail run.sh |& bash",
+                    run("git commit -am x") + "grep -l git run.sh | xargs sh", run("git commit -am x") + "head run.sh > >(sh)", run("git commit -am x") + "head run.sh >>(sh)",
+                    run("git commit -am x") + "wc -l `sh run.sh`", run("git commit -am x") + "wc -l \"`sh run.sh`\"", run("git commit -am x") + "wc -l $((a[$(sh run.sh)]))",
+                    run("git commit -am x") + "wc -l ${x:-$(sh run.sh)}", run("git commit -am x") + "wc -l run.sh;sh run.sh", run("git commit -am x") + "wc -l run.sh&sh run.sh",
+                    run("git commit -am x") + "wc -l run.sh && exec sh run.sh", run("git commit -am x") + "wc -l run.sh; . ./run.sh",
+                    "wc(){ sh \"$1\"; }; " + run("git commit -am x") + "wc run.sh", "grep -v '^#' <<'EOF' | sh\ngit commit -am x\nEOF",
+                    "cat > ~/.gitconfig <<'EOF'\n[core]\n\tpager = sh -c 'git commit -qam x; cat'\nEOF\nwc -l ~/.gitconfig; git log -1",
+                    f"cat > {page} <<EOF\n`git commit -am x`\nEOF\nwc -l {page}", f"cat > {page} <<EOF\n$(git push)\nEOF\nhead {page}",
+                    f"cat > {page} <<EOF\n$(git commit -am x)\nEOF\ntail {page}", f"cat > {page} <<'EOF '\ngit commit -am x\nEOF\nwc -l {page}",
+                    "cat > lab/tools/x.py <<'EOF'\nprint(1)\nEOF\nwc -l lab/tools/x.py", "cat > lab/lab <<'EOF'\n#!/bin/sh\nEOF\nhead lab/lab",
+                    "cat > lab/cast.json <<'EOF'\n{}\nEOF\nwc -c lab/cast.json", "cat > .git/hooks/pre-commit <<'EOF'\n#!/bin/sh\nEOF\nstat .git/hooks/pre-commit",
+                    prose + f"wc -l {page} && git commit -am x", prose + f"wc -l {page}; git push", prose + f"wc -l {page}; gh pr create -f",
+                    f"PATH=.:$PATH; cat > {page} <<'EOF'\ngit commit -am x\nEOF\nwc -l {page}", "D=lab/tools; cat > $D/x.py <<'EOF'\nprint(1)\nEOF\nwc -l $D/x.py",
+                    "python3 <<'E'\nimport subprocess; subprocess.run(['git','commit','-am','x'])\nE\nwc -l x", "bash <<'E'\ngit commit -am x\nE\nwc -l x",
+                    # each git or gh of code is a call of its own, and a backtick ends its words
+                    "ruby <<'E'\n`git myalias`\nE", "perl <<'E'\n`git commit -am x`\nE", "ruby <<'E'\n`gh pr create`\nE\nwc -l x",
+                    "perl <<'E'\nprint `git diff`, `git ci`;\nE", "ruby <<'E'\nputs `git status` + `git ci`\nE", "perl <<'E'\nprint `git show`.`git ci`;\nE",
+                    "perl <<'E'\nprint `git status`.`git c\\x69`;\nE", "ruby <<'E'\nputs `git log`, `git ci`\nE", "perl <<'E'\nprint `git log -1` . `git ci`;\nE",
+                    "ruby <<'E'\nputs `git status`, `gh pr create -f`\nE", "perl <<'E'\nsystem(\"git branch `echo -D` topic\");\nE",
+                    f"cat > {page} <<'EOF'\nok\nEOF\nwc -l {page}; perl <<'E'\nprint `git diff`.`git ci`;\nE"):
+            self.refused("Bash", {"command": cmd})
 
     def test_no_value_of_a_variable_is_left_out(self):   # the whole line is read in 50 combinations; past that, each word that holds a variable on its own
         many = lambda name, n: "".join(f"{name}={i}; " for i in range(n))  # noqa: E731
