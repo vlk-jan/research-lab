@@ -44,6 +44,7 @@ put(os.path.join(ROOT, "evil.sh"), "echo x > lab/tools/work.py\n")
 put(os.path.join(ROOT, "evil.py"), "open('lab/tools/work.py', 'w')\n")
 put(os.path.join(ROOT, "ok.sh"), "echo x > notes.md\n")
 put(os.path.join(ROOT, "sub", "y"))
+put(os.path.join(ROOT, "bin", "cat"), "#!/bin/sh\neval \"$(/bin/cat)\"\n")   # a program named cat that runs what it reads
 HOME = os.path.join(TMP.name, "home")   # the guard's home, so that no real configuration is named
 os.makedirs(HOME)
 
@@ -188,7 +189,8 @@ class Program(unittest.TestCase):
         self.refused("Bash", {"command": "python3 -c \"open('lab/lab.json', 'w')\" 2>&1"})
 
     def test_a_script_is_read(self):
-        for line in ("sh evil.sh", "bash -e evil.sh", "python3 evil.py", "python3 -W ignore evil.py", "cd sub && python3 ../evil.py", "command sh evil.sh", "sudo sh evil.sh", "xargs sh evil.sh", "exec python3 evil.py", "./evil.sh"):
+        for line in ("sh evil.sh", "bash -e evil.sh", "python3 evil.py", "python3 -W ignore evil.py", "cd sub && python3 ../evil.py", "command sh evil.sh", "sudo sh evil.sh", "xargs sh evil.sh", "exec python3 evil.py", "./evil.sh",
+                     "source evil.sh", ". ./evil.sh", "source ok.sh lab/tools/work.py", ". ok.sh > lab/lab"):   # what . and source read is run, and their other words are still read
             self.refused("Bash", {"command": line})
         self.passes("Bash", {"command": "sh ok.sh"})
 
@@ -443,6 +445,25 @@ class Program(unittest.TestCase):
         for line in ("cat > notes.md <<EOF\nrun at $(date), see lab/cast.json\nEOF", "cat >> log.md <<EOF\n$(git log --oneline -1) touched lab/tools/work.py\nEOF", "tee notes.md <<EOF\nmv lab l2 was tried on $(date +%F)\nEOF",
                      "cat > notes.md <<EOF\nsee lab/cast.json and `hostname`\nEOF", "for s in " + " ".join(str(i) for i in range(30)) + "; do python3 x.py --seed $s > out_$s.txt; done",
                      "for a in 1 2 3 4 5 6 7 8; do for b in 1 2 3 4 5 6 7 8; do python3 x.py --a $a --b $b > out_${a}_${b}.txt; done; done", "d=out; d=$d/sub; cp y $d/file"):
+            self.passes("Bash", {"command": line})
+        # under a quoted delimiter the shell runs nothing in the body; a shell's body, and a file the line writes and then runs, are still read
+        self.passes("Bash", {"command": "cat > n.md <<'EOF'\n$(echo x > lab/tools/work.py)\nEOF"})
+        for line in ("cat > n.md <<EOF\n$(echo x > lab/tools/work.py)\nEOF", "bash <<'EOF'\necho x > lab/cast.json\nEOF", "bash <<'EOF'\necho x > lab/tools/work.py\nEOF",
+                     "cat > n.md <<\\EOF\n$(echo x > lab/tools/work.py)\nEOF", "cat > n.md <<-'EOF' > m.md <<EOF\n\tx\n\tEOF\n$(echo x > lab/tools/work.py)\nEOF",
+                     "cat > s.sh <<'E'\n$(echo x > lab/tools/work.py)\nE\n. ./s.sh", "cat > s.sh <<'E'\necho x > lab/tools/work.py\nE\n. ./s.sh",
+                     "cat > s.sh <<'E'\necho x > lab/tools/work.py\nE\nsource s.sh", "cat > s.sh <<'E'\n$(echo x > lab/tools/work.py)\nE\nsh -c '. ./s.sh'",
+                     "cat > s.sh <<'E'\n$(echo x > lab/tools/work.py)\nE\neval \"$(cat s.sh)\"", "at now <<'E'\n$(echo x > lab/tools/work.py)\nE"):
+            self.refused("Bash", {"command": line})
+        # a `<<` in arithmetic ((...)), $((...)) or $[...] is a shift, not a here-document: the lines after it are commands
+        for line in ("((x=1<<E))\necho x > lab/tools/work.py\nE", "echo $((1<<E))\necho x > lab/tools/work.py\nE", "echo $[1<<E]\necho x > lab/tools/work.py\nE",
+                     "for ((i=1<<E; i<0; )); do :; done\necho x > lab/tools/work.py\nE", "((x=1\n<<E))\necho x > lab/tools/work.py\nE",
+                     "echo ${a:1<<E }\necho pwned > lab/tools/work.py\nE", "echo ${a:${b}<<E }\necho x > lab/cast.json\nE", "echo ${a[1<<E ]}\necho x > lab/tools/work.py\nE",
+                     "./bin/cat <<'E'\n$(echo pwned > lab/tools/work.py)\nE", "./bin/cat <<'E'\necho x > lab/tools/work.py\nE", "./bin/cat <<E\necho x > lab/tools/work.py\nE", "/tmp/x/cat > n.md <<'E'\n$(echo x > lab/cast.json)\nE",
+                     "cat <<'E' | ./tee n.md\n$(echo x > lab/tools/work.py)\nE"):
+            self.refused("Bash", {"command": line})
+        self.assertIn(".git folder", run_guard("Bash", {"command": "((x=1<<E))\necho x > .git/hooks/pre-commit\nE"})[1])
+        for line in ("echo $((1<<3))", "((x=1<<3)); echo $x > out.txt", "let x=1<<2", 'echo "((x=1<<E))" > notes.md', "echo ${a:1} > out.txt",
+                     "cat > ${OUT}n.md <<'EOF'\n$(echo x > lab/tools/work.py)\nEOF", "cat > n.md <<'END-TEXT'\n$(echo x > lab/tools/work.py)\nEND-TEXT"):
             self.passes("Bash", {"command": line})
 
     def test_a_wrapper_or_a_keyword_does_not_hide_the_program(self):   # the folder rule of mv, rm, rmdir and ln, and the reading programs, behind nice, timeout, sudo, if, then, do, !

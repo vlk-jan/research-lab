@@ -259,6 +259,22 @@ class GuardPaths(unittest.TestCase):
         for cmd in ("cat > notes.md <<EOF\nrun at $(date): then git commit it on the commit page\nEOF", "cat >> log.md <<EOF\n`hostname`: git push is the owner's\nEOF",
                     'echo "it starts" && cat > notes.md <<EOF\ngit commit is the owner\'s\nEOF', "cat > notes.md <<EOF # a note\ngit commit is the owner's\nEOF"):
             self.assertEqual(run_guard("Bash", {"command": cmd})[0], 0, cmd)
+        # under a quoted delimiter the shell runs nothing in the body; a shell's body, and an unquoted one, are still read
+        for cmd in ("cat > notes.md <<'EOF'\nrun `git commit` by hand\nEOF", "cat > notes.md <<'EOF'\nsee $(git log -1) and `git push`\nEOF",
+                    "cat > notes.md <<\"EOF\"\nrun `git commit` by hand\nEOF", "cat > notes.md <<-'EOF'\n\trun `git commit` by hand\n\tEOF",
+                    "cat > notes.md <<'END-TEXT'\nrun `git commit` by hand\nEND-TEXT", "cat > notes.md <<\"END.TEXT\"\nrun $(git push) by hand\nEND.TEXT", "cat > notes.md <<END-TEXT\ngit commit is the owner's\nEND-TEXT"):
+            self.assertEqual(run_guard("Bash", {"command": cmd})[0], 0, cmd)
+        # a program run by its path, and a `<<` inside ${...} (a shift in arithmetic), may run what looks like a body
+        for cmd in ("./cat <<'E'\n$(git commit --allow-empty -m x)\nE", "./cat <<'E'\ngit commit --allow-empty -m x\nE", "/tmp/x/cat > n.md <<'E'\n`git push`\nE",
+                    "cat <<'E' | ./tee n.md\n$(git commit -am x)\nE", "cat > notes.md <<END-TEXT\nrun `git commit -am x` now\nEND-TEXT",
+                    "true ${a:1<<E }\ngit commit --allow-empty -m x\nE", "echo ${a:1<<E }\necho x > .git/hooks/a\nE", "echo ${a:${b}<<E }\ngit commit -am x\nE",
+                    "echo ${a[1<<E ]}\ngit commit -am x\nE", "echo ${a: 1<<E }\ngit push\nE"):
+            self.refused("Bash", {"command": cmd})
+        for cmd in ("cat > notes.md <<EOF\nrun `git commit -am x` now\nEOF", "bash <<'EOF'\ngit commit -am x\nEOF", "cat <<'EOF' | sh\ngit commit -am x\nEOF",
+                    "cat > notes.md <<\\EOF\nrun `git commit -am x` now\nEOF", "cat > notes.md <<E\"OF\"\nrun `git commit -am x` now\nEOF", "cat > notes.md <<'E'OF\nrun `git commit -am x` now\nEOF",
+                    "cat > a.md <<'A' > b.md <<B\nx\nA\n`git commit -am x`\nB", "cat > a.md <<'A'; cat > b.md <<B\nx\nA\n`git commit -am x`\nB",
+                    "cat > s.sh <<'E'\ngit commit -am x\nE\n. ./s.sh"):
+            self.refused("Bash", {"command": cmd})
         script = "cat <<EOF > x.sh\ngit commit -m x\nEOF"
         self.assertEqual(run_guard("Bash", {"command": script})[0], 0)
         with open(os.path.join(ROOT, "x.sh"), "w") as f:   # the script once written: it is read when it is run

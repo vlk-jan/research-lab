@@ -1107,16 +1107,19 @@ def literal(raw):   # each wildcard inside quotes as a stand-in that matches not
     return QUOTED.sub(lambda q: re.sub(r"[*?[]", "\0", q.group(0)) if q.group(0)[:1] in "'\"" else q.group(0), raw)
 
 
-def heredocs(raw, ran=True, runs=lambda line: False):
+def heredocs(raw, ran=True, runs=lambda line: False, quoted=True):
     """The line without the body of each here-document, and the bodies left out: a body is text for the program that
     reads it, not words of the line. What the shell runs inside a body ($(...), `...`) stays, each as a line of its own
     (with ran), and a body stays whole when runs(the line that opens it) says so (line_writes: a shell reads the body as
-    commands). A `<<` inside a quote or after a `#` opens nothing, and a substitution on the line of a `<<` may go on
-    over the next lines, which the shell then runs: from there on the line is left as it stands."""
+    commands). A `<<` inside a quote, after a `#` or after a `((` or `$[` (a shift in arithmetic) opens nothing, and a
+    substitution on the line of a `<<` may go on over the next lines, which the shell then runs: from there on the line
+    is left as it stands. Under a quoted delimiter (<<'EOF') the shell runs nothing in the body, so with quoted none of
+    it stays."""
     seen, out = [0, False], []   # where the last here-document ended; whether a `<<` stood in a quote or a comment, or beside a substitution
 
     def cut(m):
         head = QUOTED.sub(lambda q: "\0" if q.group(1) is not None else "", raw[seen[0]:m.start()])
+        seen[1] = seen[1] or bool(re.search(r"\(\(|\$\[", head)) or ("${" in head and head.count("{") > head.count("}")) or "[" in head and bool(opened("[", CLOSED.sub("", head)))   # (( )), $(( )), $[ ], a[1<<E ] or ${a:1<<E } may still be open: read the rest as it stands
         rest = QUOTED.sub("", m.group(3))
         if seen[1] or head.endswith("\0") or set("'\"") & set(head + rest) or re.search(r"\$\(|`|[<>]\(", m.group(3)):
             seen[1] = True
@@ -1127,9 +1130,9 @@ def heredocs(raw, ran=True, runs=lambda line: False):
         if not m.group(1) and re.search(r"\$\{[^}]*=", m.group(4)):   # an unquoted body that sets a variable (${p:=x}) sets it for the rest of the line: read it whole
             return m.group(0)
         out.append(m.group(4))
-        ran_ = ["$(" + s + ")" for s in substitutions(m.group(4))] + re.findall(r"`[^`]*`", m.group(4)) if ran else []
+        ran_ = ["$(" + s + ")" for s in substitutions(m.group(4))] + re.findall(r"`[^`]*`", m.group(4)) if ran and not (quoted and m.group(1)) else []
         return "<<" + m.group(2) + m.group(3) + "".join("\n: " + s for s in ran_)
-    return re.sub(r"(?<!<)<<-?[ \t]*(['\"]?)(\w+)\1(?![^\s;&|<>()])([^\n]*)\n(.*?)\n[ \t]*\2[ \t]*(?=\n|$)", cut, raw, flags=re.S), out
+    return re.sub(r"(?<!<)<<-?[ \t]*(['\"]?)([\w.-]+)\1(?![^\s;&|<>()])([^\n]*)\n(.*?)\n[ \t]*\2[ \t]*(?=\n|$)", cut, raw, flags=re.S), out
 
 
 def shell_refusal(cmd, cwd, depth=0, read=False):
@@ -1143,7 +1146,7 @@ def shell_refusal(cmd, cwd, depth=0, read=False):
     # a here-document that only cat or tee writes to a file is text, not code: its body is left out, but for what the shell runs in it ($(...), `...`)
     bare = heredocs(raw, False)[0]
     try:
-        if bare != raw and {os.path.basename(s[0]).lower() for s in segments(tokens(bare)) if s} <= {"cat", "tee", "echo", "printf"}:
+        if bare != raw and {s[0] for s in segments(tokens(bare)) if s} <= {"cat", "tee", "echo", "printf"}:
             raw = heredocs(raw)[0]
     except ValueError:
         pass
@@ -1577,7 +1580,13 @@ def line_writes(raw, cwd, guarded, names, tools, root, depth=0, filled=False, pa
         return (shell or WRITES.search(text)) and (named.search(fold(text)) or any(uses(lit, at, here) for lit in re.findall(r"""['"]([^'"\s]+)['"]""", text)))
 
     # the body of a here-document for a program that is no shell is text, not commands (an interpreter's is read whole below)
-    kept, body = heredocs(raw, runs=lambda ln: any(os.path.basename(w).lower() in SHELLS for w in re.split(r"[\s;&|()]+", ln)))
+    try:   # a quoted delimiter runs nothing only where no program of the line may run the body or a file it wrote
+        progs = {s[0] for s in segments(tokens(heredocs(raw, False)[0])) if s}
+    except ValueError:
+        progs = {"sh"}
+    quoted = progs <= {"cat", "tee", "echo", "printf"}
+    path = any(p.startswith(("./", "/", "~/")) for p in progs)   # a program run by its path (./cat) may run what it reads
+    kept, body = heredocs(raw, runs=lambda ln: path or any(os.path.basename(w).lower() in SHELLS for w in re.split(r"[\s;&|()]+", ln)), quoted=quoted)
     kept = re.sub(r"(\bPYTHONPATH\+?=[^\s;&|()<>`]*)(?:\$\(pwd\)|`pwd`)", r"\1$PWD", kept)   # the usual way to write the folder the line stands in
     try:
         toks = tokens(kept)
@@ -1672,6 +1681,7 @@ def line_writes(raw, cwd, guarded, names, tools, root, depth=0, filled=False, pa
                     if src and script is None:
                         args.append(src); script = len(args) - 1   # code given through <: read its file as the script
             direct = not interp(s[0]) and (s[0].endswith((".sh", ".bash")) or s[0].startswith(("./", "/", "~/")))   # a script run by its path, as words_refusal reads it
+            script = 0 if prog in (".", "source") and args else script   # . and source run the file's commands in this shell: it is read below, not written
             run = args[script] if script is not None else s[0] if direct else ""
             # one of the Lab's tools: what it is handed in a sentence is a brief, a note or a question, not a path
             tool = at is not None and bool(re.fullmatch(r"[\w-]+\.py", os.path.basename(run))) and fold(os.path.realpath(os.path.dirname(os.path.normpath(os.path.join(at, run))))) == fold(os.path.realpath(tools))
@@ -1704,7 +1714,7 @@ def line_writes(raw, cwd, guarded, names, tools, root, depth=0, filled=False, pa
                     why = module and code_refusal(text)   # the git rule reads a module from the folder of the call only
                     if why:
                         return f"{run} is a module, and {why}"
-                    sh = prog in SHELLS or (direct and (not text.startswith("#!") or "sh" in text.split("\n", 1)[0]))
+                    sh = prog in SHELLS or prog in (".", "source") or (direct and (not text.startswith("#!") or "sh" in text.split("\n", 1)[0]))
                     if line_writes(text, at, guarded, names, tools, root, depth + 1) if sh else code_names(text, at, here):
                         return f"the script {run} writes the Lab's own code, its check, a standing instruction, or the files that name which copy of it runs"
             if prog in ("cd", "pushd", "popd"):   # later relative paths are read from where it goes
