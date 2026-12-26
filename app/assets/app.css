@@ -350,6 +350,7 @@ body.dw-narrow .dw-b kbd, body.dw-narrow .dw-b .w { display: none; }
 .flt input { flex: 1; min-width: 0; border: 0; background: none; color: var(--fg); font: inherit; font-size: calc(.82 * var(--r)); padding: calc(.05 * var(--r)) 0; outline: none; } .flt input::-webkit-search-cancel-button { filter: grayscale(1); }
 .flt:focus-within { border-color: var(--fg3); } .flt kbd, .dw-b kbd { font: 500 calc(.66 * var(--r)) var(--mono); border: 1px solid var(--rule); border-radius: 4px; padding: 0 calc(.3 * var(--r)); color: var(--fg3); }
 .dw-b kbd { line-height: 1; }   /* the size button is as tall as its neighbours */
+.dw-b .nc-view button { padding: .25rem .55rem; }   /* the size buttons are as tall as their neighbours */
 .ng { display: flex; flex-direction: column; gap: 1px; }
 .gh { display: flex; align-items: center; gap: calc(.45 * var(--r)); font: 600 calc(.66 * var(--r))/1 var(--body); letter-spacing: .08em; text-transform: uppercase; color: var(--fg3); padding: calc(.95 * var(--r)) calc(.5 * var(--r)) calc(.45 * var(--r)); }
 .gh i { font-style: normal; font-weight: 500; letter-spacing: 0; text-transform: none; font-size: calc(.72 * var(--r)); margin-left: auto; font-variant-numeric: tabular-nums; } .gh a { color: inherit; }

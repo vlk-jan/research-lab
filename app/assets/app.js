@@ -473,7 +473,7 @@ function renderDrawer() {
   if ($("refresh2")) $("refresh2").addEventListener("click", () => load(true));
 }
 // ---- the drawer in three sizes: narrow, half the window (the page stays beside it), full. Each drawer remembers its own.
-const SIZES = ["narrow", "half", "full"], SIZE_WORDS = {narrow: "Narrow", half: "Half", full: "Full"}, PREV_SIZE = {};
+const SIZES = ["narrow", "half", "full"], PREV_SIZE = {};
 const PAGE_CHAT = document.body.dataset.chat || null;   // a chat shown as a page of its own (/chat/<id>)
 const objGet = k => { try { const v = JSON.parse(localStorage.getItem(k) || "{}"); return v && typeof v === "object" && !Array.isArray(v) ? v : {}; } catch (e) { return {}; } };
 const objPut = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
@@ -485,7 +485,7 @@ const chatUrl = k => k === "archmage" || k === "owl" ? "/chat/" + k : k && k.sta
 function applySize() {
   const s = OPEN ? sizeOf(OPEN) : null, b = document.body;
   SIZES.forEach(x => b.classList.toggle("dw-" + x, s === x));
-  const sb = $("drawer-size"); if (sb) { const nx = s ? SIZES[(SIZES.indexOf(s) + 1) % SIZES.length] : "half"; sb.hidden = !!PAGE_CHAT; sb.innerHTML = `${SIZE_WORDS[nx]}<kbd>Alt W</kbd>`; sb.title = `Size: ${s || "narrow"}. Press for ${nx} (Alt+W steps through narrow, half and full; Escape leaves full).`; }
+  const sb = $("drawer-size"); if (sb) { sb.hidden = !!PAGE_CHAT; sb.title = "Alt+W steps through narrow, half and full; Escape leaves full."; sb.querySelectorAll("[data-size]").forEach(x => x.setAttribute("aria-pressed", String(x.dataset.size === s))); }
   const tb = $("drawer-tab"), u = chatUrl(OPEN); if (tb) { tb.hidden = !u || !!PAGE_CHAT; if (u) tb.href = u; }
   const ct = $("chat-tog"); if (ct) { ct.hidden = !!PAGE_CHAT; ct.title = OPEN ? "Hide the chat (])" : "Show the chat (])"; ct.setAttribute("aria-label", OPEN ? "Hide the chat" : "Show the chat"); ct.setAttribute("aria-expanded", OPEN ? "true" : "false"); }
 }
@@ -643,7 +643,7 @@ let LOAD_T = null;
 async function load(force) { try { const r = await fetch("/api/status" + (force ? "?refresh=1" : "")); S = await r.json(); render(); } catch (e) {} }
 all(".bar [data-open]").forEach(b => b.addEventListener("click", () => openDrawer(b.dataset.open)));
 document.addEventListener("click", e => { const g = e.target.closest("[data-goto]"); if (g && mine(g)) { e.preventDefault(); if (OPEN !== g.dataset.goto) openDrawer(g.dataset.goto); } });
-$("drawer-size").addEventListener("click", stepSize);
+$("drawer-size").addEventListener("click", e => { const b = e.target.closest("[data-size]"); if (b && OPEN) setSize(OPEN, b.dataset.size); });
 if ($("refresh")) $("refresh").addEventListener("click", () => load(true));
 if (PAGE_CHAT) { const cp = $("chat-page"); if (PAGE_CHAT.startsWith("adv:") && cp && cp.dataset.thread) advSt(PAGE_CHAT.slice(4)).tid = cp.dataset.thread; else if (PAGE_CHAT.startsWith("adv:")) advSt(PAGE_CHAT.slice(4)).tid = null; openDrawer(PAGE_CHAT); }
 else try { const h = decodeURIComponent(location.hash.slice(1)), qs0 = new URLSearchParams(location.search), saved = qs0.has("shot") || qs0.get("chat") === "closed" ? null : objGet("nb-chat").open || null;
