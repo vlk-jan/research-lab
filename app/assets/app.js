@@ -78,8 +78,9 @@ function boxDetail(name, h) {
 function slurmDetail(h, cap) {
   if (!h) return '<p class="muted">Not checked yet.</p>';
   if (!h.ok) return `<p><span class="pill bad">not reachable</span></p><p class="muted small">${esc(h.error || "")}</p>`;
-  return `<p class="say"><i class="dot ${h.dot}"></i>${esc(h.say)}</p><div class="gpu">` + Object.entries(h.parts).map(([p, d]) =>
-    `<div class="row"><span>${esc(p)}</span>${bar(d.total ? 1 - d.free / d.total : 0)}<span class="num">${d.free} of ${d.total} free</span></div>`).join("")
+  return `<p class="say"><i class="dot ${h.dot}"></i>${esc(h.say)}</p><div class="gpu">` + Object.entries(h.pools).map(([p, d]) => { const [free, total] = d.gpu ? [d.free, d.total] : [d.cores_free, d.cores];
+    return `<div class="row"><span>${esc(p)}</span>${bar(total ? 1 - free / total : 0)}<span class="num">${esc(free)} of ${esc(total)} ${d.gpu ? "GPUs" : "cores"} free</span></div>
+    <div class="muted small">${d.parts.map(esc).join(", ")}${d.out ? " · " + esc(plural(d.out, "node")) + " out of service" : ""}</div>`; }).join("")
     + (cap ? `<div class="row"><span>my GPUs</span>${bar(h.gpus_in_use / cap, h.gpus_in_use >= cap ? "full" : "")}<span class="num">${h.gpus_in_use} of ${cap} allowed</span></div>`
       : `<div class="row"><span>my GPUs</span>${bar(0)}<span class="num">${h.gpus_in_use} in use</span></div>`) + `</div>${h.skipped ? `<p class="muted small">${plural(h.skipped, "line")} not understood</p>` : ""}<p class="muted small">checked ${ago(h.checked)}${h.fallback ? ", through " + esc(h.via) : ""}</p>`;
 }

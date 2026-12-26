@@ -131,8 +131,11 @@ def check_config(raw):
         ign = m.get("ignore_gpus", [])   # cards of a box that the Lab leaves out, by nvidia-smi's number
         if not isinstance(ign, list) or not all(isinstance(x, int) and not isinstance(x, bool) and 0 <= x <= 63 for x in ign):
             problems.append(f"machine {name}: ignore_gpus must be a list of GPU numbers from 0 to 63; none is left out"); ign = []
+        pools = m.get("pools", {})
+        if not isinstance(pools, dict) or not all(isinstance(k, str) and NAME.fullmatch(k) and isinstance(v, str) and re.fullmatch(r"[A-Za-z0-9 ._()-]{1,24}", v) for k, v in pools.items()):
+            problems.append(f"machine {name}: pools must map GRES models or partition names to short labels (letters, digits, spaces, . _ ( ) -)"); pools = {}
         seen.add(name)
-        machines.append(dict(name=name, label=str(m.get("label") or name)[:24], kind=kind, ssh=aliases, partitions=parts, gpu_cap=cap, ignore_gpus=ign))
+        machines.append(dict(name=name, label=str(m.get("label") or name)[:24], kind=kind, ssh=aliases, partitions=parts, gpu_cap=cap, ignore_gpus=ign, pools=pools))
     words = raw.get("private_words", [])   # only a missing key means no words: false, null or "" may be a list gone wrong
     if not isinstance(words, list) or not all(isinstance(w, str) and w.strip() for w in words):
         problems.append("private_words must be a list of words; until it is, no web search of an advisor is let through"); words = []

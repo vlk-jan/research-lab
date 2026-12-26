@@ -1,6 +1,7 @@
 """Tests of what a machine's card counts. A box: a display card and the cards named in lab.json are left out, and a line of the
 machine's answer that cannot be read is counted instead of making the box unreachable. A Slurm cluster: nodes are read in a
-delimited format, and the lines that cannot be read are counted. The answers are recorded text.
+delimited format, the lines that cannot be read are counted, and nodes are grouped into hardware pools, each counted
+once. The answers are recorded text.
 
     python3 -m unittest discover -s tests        (from the top of the app; no machine is asked)
 """
@@ -97,6 +98,11 @@ class BoxCard(unittest.TestCase):
 
 NODE = "poolx|nx01|mix|3/5/0/8|gpu:vendor_modelz_longname:8(S:0-1)|gpu:vendor_modelz_longname:3(IDX:0-2)|"
 
+SUFFIXES = ("", "fast", "long", "extralong")
+POOLS = [f"poolx{s}|nx01|mix|3/5/0/8|gpu:vendor_modelz_longname:8(S:0-1)|gpu:vendor_modelz_longname:3(IDX:0-2)|" for s in SUFFIXES] + \
+    [f"poolx{s}|nx02|drng|0/0/8/8|gpu:vendor_modelz_longname:8(S:0-1)|gpu:vendor_modelz_longname:0|" for s in SUFFIXES] + \
+    [f"cpuy{s}|cy01|alloc|128/0/0/128|(null)|gpu:0|" for s in SUFFIXES] + [f"cpuy{s}|cy02|idle|0/128/0/128|(null)|gpu:0|" for s in SUFFIXES]
+
 
 def sample(nodes=(NODE,), jobs=(), done=()):
     return "\n".join(["#jobs", *jobs, "#nodes", *nodes, "#done", *done, "#end"])
@@ -105,14 +111,14 @@ def sample(nodes=(NODE,), jobs=(), done=()):
 class MachinesReport(unittest.TestCase):
     def test_long_gres_name_keeps_its_partition(self):
         r = server.probe_slurm(sample())
-        self.assertEqual((r["parts"]["poolx"]["total"], r["parts"]["poolx"]["free"]), (8, 5))
+        self.assertEqual((r["pools"]["vendor_modelz_longname"]["total"], r["pools"]["vendor_modelz_longname"]["free"]), (8, 5))
         self.assertEqual(r["skipped"], 0)
 
     def test_lines_not_read_are_counted(self):
         r = server.probe_slurm(sample((NODE, "garbage"), jobs=("12|name|RUNNING",), done=("12|name|COMPLETED",)))
         self.assertTrue(r["ok"])
         self.assertEqual(r["skipped"], 3)
-        self.assertEqual(r["parts"]["poolx"]["free"], 5)
+        self.assertEqual(r["pools"]["vendor_modelz_longname"]["free"], 5)
 
     def test_command_asks_for_cpus_state(self):
         self.assertIn("CPUsState", server.SLURM_CMD)
@@ -121,7 +127,60 @@ class MachinesReport(unittest.TestCase):
     def test_control_character_is_not_understood(self):
         r = server.probe_slurm(sample((NODE.replace("nx01", "nx\x1b[31m01"),)))
         self.assertEqual(r["skipped"], 1)
-        self.assertEqual(r["parts"], {})
+        self.assertEqual(r["pools"], {})
+
+    def test_overlapping_partitions_count_each_node_once(self):
+        r = server.probe_slurm(sample(POOLS))
+        self.assertEqual([k for k, d in r["pools"].items() if d["gpu"]], ["vendor_modelz_longname"])
+        d = r["pools"]["vendor_modelz_longname"]
+        self.assertEqual((d["total"], d["free"], d["nodes"], d["out"]), (8, 5, 2, 1))
+        self.assertEqual(d["parts"], sorted("poolx" + s for s in SUFFIXES))
+        self.assertEqual(r["say"], "5 GPUs free")
+
+    def test_cpu_pool_counts_cores(self):
+        d = server.probe_slurm(sample(POOLS))["pools"]["cpuy"]
+        self.assertEqual((d["gpu"], d["cores"], d["cores_free"], d["nodes"], d["out"]), (False, 256, 128, 2, 0))
+
+    def test_names_rename_and_merge_pools(self):
+        other = "poolw|nw01|idle|0/16/0/16|gpu:vendor_modelz_80g:2|gpu:vendor_modelz_80g:0|"
+        r = server.probe_slurm(sample((NODE, other)), {"vendor_modelz_longname": "Z9", "vendor_modelz_80g": "Z9"})
+        self.assertEqual(list(r["pools"]), ["Z9"])
+        self.assertEqual((r["pools"]["Z9"]["total"], r["pools"]["Z9"]["free"], r["pools"]["Z9"]["parts"]), (10, 7, ["poolw", "poolx"]))
+
+    def test_gres_without_model_stays_gpu(self):
+        r = server.probe_slurm(sample(("plain|np01|idle|0/16/0/16|gpu:4(S:0-1)|gpu:0|",)))
+        self.assertTrue(r["pools"]["plain"]["gpu"])
+        self.assertEqual(r["say"], "4 GPUs free")
+        r = server.probe_slurm(sample(("plain|np02|idle|0/16/0/16|gpu:1080ti:4(S:0-1)|gpu:1080ti:0|",)))
+        self.assertEqual(r["pools"]["1080ti"]["total"], 4)
+
+    def test_bad_pools_is_named_and_machine_kept(self):
+        for bad in (["a", "b"], {"vendor_modelz_longname": "<b>x</b>"}):
+            cfg, problems = project.check_config(dict(machines=[dict(name="clu", kind="slurm", pools=bad)]))
+            self.assertEqual(len([p for p in problems if "pools" in p]), 1)
+            self.assertEqual([(m["name"], m["pools"]) for m in cfg["machines"]], [("clu", {})])
+
+    def test_empty_list_of_pools_is_named(self):
+        cfg, problems = project.check_config(dict(machines=[dict(name="clu", kind="slurm", pools=[])]))
+        self.assertEqual(len([p for p in problems if "pools" in p]), 1)
+
+    def test_unreadable_gpu_usage_adds_no_free_gpus(self):
+        for model in ("modelz", "3g.20gb"):   # a model name may start with digits
+            r = server.probe_slurm(sample((f"plain|np02|idle|0/16/0/16|gpu:{model}:8(S:0-1)|gpu:{model}:N/A|",)))
+            self.assertEqual(r["pools"].get(model, dict(free=0))["free"], 0)
+            self.assertEqual(r["skipped"], 1)
+        r = server.probe_slurm(sample(("plain|np02|idle|0/16/0/16|gpu:3g.20gb:8(S:0-1)|gpu:3g.20gb:2(IDX:0-1)|",)))
+        self.assertEqual((r["pools"]["3g.20gb"]["total"], r["pools"]["3g.20gb"]["free"]), (8, 6))
+
+    def test_poll_keys_status_by_label(self):
+        m = project.check_config(dict(machines=[dict(name="clu", kind="slurm", pools={"vendor_modelz_longname": "Z9"})]))[0]["machines"]
+        old = dict(server.STATUS["hosts"])
+        try:
+            with mock.patch.object(server, "machines_cfg", return_value=m), mock.patch.object(server, "ssh", return_value=sample(POOLS)):
+                server.poll_once()
+            self.assertEqual(sorted(server.STATUS["hosts"]["clu"]["pools"]), ["Z9", "cpuy"])
+        finally:
+            server.STATUS["hosts"].clear(); server.STATUS["hosts"].update(old); server.PREV.pop("clu", None)
 
     def test_accounting_row_of_a_wrong_shape_is_counted(self):
         ok = "13|other|COMPLETED|00:10:00|01:00:00|4G||2|00:05:00|poolx"
@@ -134,15 +193,16 @@ class MachinesReport(unittest.TestCase):
     def test_unreadable_gpu_count_is_counted(self):
         for gres, used in (("gpu:modelz:8(S:0-1)", "gpu:modelz:N/A"), ("gpu:modelz:8(S:0-1)", "(null)"), ("gpu:modelz:" + "9" * 4500, "gpu:modelz:0(IDX:N/A)")):
             r = server.probe_slurm(sample((NODE, f"poolx|nx02|idle|0/8/0/8|{gres}|{used}|")))
-            self.assertEqual((r["skipped"], r["parts"]["poolx"]["free"], r["parts"]["poolx"]["nodes"]), (1, 5, 1), used)
+            self.assertEqual((r["skipped"], r["pools"]["vendor_modelz_longname"]["free"], r["pools"]["vendor_modelz_longname"]["nodes"]), (1, 5, 1), used)
+            self.assertNotIn("modelz", r["pools"], used)
 
     def test_idle_gpu_node_is_all_free(self):
         r = server.probe_slurm(sample(("poolx|nx02|idle|0/8/0/8|gpu:modelz:8(S:0-1)|gpu:modelz:0(IDX:N/A)|",)))
-        self.assertEqual((r["skipped"], r["parts"]["poolx"]["free"]), (0, 8))
+        self.assertEqual((r["skipped"], r["pools"]["modelz"]["free"]), (0, 8))
 
     def test_node_without_gpus_is_read(self):
         r = server.probe_slurm(sample((NODE, "poolx|cx01|idle|0/64/0/64|(null)|gpu:0|")))
-        self.assertEqual((r["skipped"], r["parts"]["poolx"]["nodes"], r["parts"]["poolx"]["free"]), (0, 2, 5))
+        self.assertEqual((r["skipped"], r["pools"]["poolx"]["nodes"], r["pools"]["poolx"]["gpu"], r["pools"]["vendor_modelz_longname"]["free"]), (0, 1, False, 5))
 
 
 if __name__ == "__main__":

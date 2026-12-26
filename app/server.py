@@ -252,7 +252,8 @@ def probe_box(out, ignore=()):
     return dict(ok=True, gpus=gpus, load=load1, cores=cores, mem_total=float(mem[1]), mem_used=float(mem[2]), mine=mine, state=state, dot=dot, say=say, free_gpus=len(free), pids=[x.strip() for x in b.get("pids", [])], skipped=skipped)
 
 
-def probe_slurm(out):
+def probe_slurm(out, names=None):
+    """names: lab.json's pools, a GRES model or partition name to a label; keys with the same label are one pool."""
     b = blocks(out)
     jobs, skipped = [], 0   # skipped: lines of the answer that could not be read
     for ln in b.get("jobs", []):
@@ -260,20 +261,32 @@ def probe_slurm(out):
         if len(p) != 10:
             skipped += 1; continue
         jobs.append(dict(id=p[0], name=p[1], state=p[2].lower(), elapsed=p[3], limit=p[4], partition=p[5], gres=p[6].replace("gres/", ""), cpus=p[7], mem=p[8], where=p[9]))
-    parts = {}
+    nodes = {}   # one line per node and partition: a node listed by several partitions is one node
     for ln in b.get("nodes", []):
         p = [x.strip() for x in ln.rstrip().removesuffix("|").split("|")]   # each field ends with the "|"
         if len(p) != 6 or not re.fullmatch(r"\d{1,9}/\d{1,9}/\d{1,9}/\d{1,9}", p[3]) or not ln.isprintable():
             skipped += 1; continue
-        part, node, st, gres, used = p[0].rstrip("*"), p[1], p[2], p[4], p[5]
         # a GPU count that is not a number (N/A) or usage missing for a node with GPUs is not read as all free
-        if ("gpu:" in gres and "gpu:" not in used) or not all(re.fullmatch(r"gpu:(?:[^:]*:)?\d{1,9}", e) for e in re.findall(r"gpu:[^,(]*", gres + "," + used)):
+        if ("gpu:" in p[4] and "gpu:" not in p[5]) or not all(re.fullmatch(r"gpu:(?:[^:]*:)?\d{1,9}", e) for e in re.findall(r"gpu:[^,(]*", p[4] + "," + p[5])):
             skipped += 1; continue
-        tot = sum(int(x) for x in re.findall(r"gpu:[^:,(]*:?(\d+)", gres)); us = sum(int(x) for x in re.findall(r"gpu:[^:,(]*:?(\d+)", used))
-        d = parts.setdefault(part, dict(total=0, free=0, nodes=0))
-        d["nodes"] += 1
-        if not any(s in st for s in ("down", "drain", "maint", "resv")):
-            d["total"] += tot; d["free"] += max(tot - us, 0)
+        nodes.setdefault(p[1], dict(st=p[2], cpus=p[3], gres=p[4], used=p[5], parts=set()))["parts"].add(p[0].rstrip("*"))
+    gpu_re, pools = r"gpu(?::([\w.-]+))?:(\d+)(?![\w.-])", {}   # a count, not the digits a model name starts with
+    for n in nodes.values():
+        g = re.findall(gpu_re, n["gres"])
+        tot, u = sum(int(c) for _, c in g), re.findall(gpu_re, n["used"])
+        us = sum(int(c) for _, c in u)
+        if tot and len(u) != len(g):   # usage the Lab cannot read: no free GPUs are claimed for the node
+            skipped += 1; continue
+        # ponytail: a node with two GPU models goes into the pool of the first
+        key = next((m for m, _ in g if m), "") if tot else ""
+        key = key or min(n["parts"], key=lambda x: (len(x), x))
+        d = pools.setdefault((names or {}).get(key, key), dict(gpu=False, nodes=0, out=0, parts=set(), total=0, free=0, cores=0, cores_free=0))
+        d["gpu"] |= tot > 0; d["nodes"] += 1; d["parts"] |= n["parts"]
+        if any(s in n["st"] for s in ("down", "drain", "drng", "fail", "maint", "resv", "inval")):
+            d["out"] += 1; continue
+        _, i, _, t = (int(x) for x in n["cpus"].split("/"))   # cores allocated/idle/other/total
+        d["total"] += tot; d["free"] += max(tot - us, 0); d["cores"] += t; d["cores_free"] += i
+    pools = {k: dict(d, parts=sorted(d["parts"])) for k, d in sorted(pools.items(), key=lambda kd: (not kd[1]["gpu"], kd[0]))}   # GPU pools first
     done, cur = [], None
     for ln in b.get("done", []):
         p = ln.split("|")
@@ -304,10 +317,10 @@ def probe_slurm(out):
                 j["flags"].append(f"{j['cpus']} cores asked, {j['cpu_frac'] * j['cpus']:.1f} used")
     done = done[::-1]   # newest first; app/labjobs.py keeps the ended ones and the 14 shown
     run = sum(j["state"] == "running" for j in jobs)
-    free_g = sum(d["free"] for d in parts.values())
+    free_g = sum(d["free"] for d in pools.values())
     dot = "mine" if jobs else ("free" if free_g else "other")
     say = (f"{run} of my jobs running" + (f", {len(jobs) - run} waiting" if len(jobs) > run else "")) if jobs else (f"{free_g} GPUs free" if free_g else "no GPU free")
-    return dict(ok=True, jobs=jobs, parts=parts, done=done, skipped=skipped, dot=dot, say=say, state=f"{run} of my jobs running" if run else "no jobs of mine", gpus_in_use=sum(int(re.search(r"(\d+)$", j["gres"]).group(1)) if re.search(r"(\d+)$", j["gres"]) else 0 for j in jobs if j["state"] == "running"))
+    return dict(ok=True, jobs=jobs, pools=pools, done=done, skipped=skipped, dot=dot, say=say, state=f"{run} of my jobs running" if run else "no jobs of mine", gpus_in_use=sum(int(re.search(r"(\d+)$", j["gres"]).group(1)) if re.search(r"(\d+)$", j["gres"]) else 0 for j in jobs if j["state"] == "running"))
 
 
 NUM, TEXT = (int, float), (str, type(None))
@@ -400,7 +413,7 @@ def poll_once():
         for alias in h["ssh"]:
             try:
                 out = ssh(alias, probe_cmd(h))
-                r = probe_box(out, h.get("ignore_gpus") or ()) if h["kind"] == "box" else probe_slurm(out)
+                r = probe_box(out, h.get("ignore_gpus") or ()) if h["kind"] == "box" else probe_slurm(out, h.get("pools") or {})
                 r.update(kind=h["kind"], via=alias, fallback=alias != h["ssh"][0], checked=time.time())
                 labjobs.mark(r, h, out)   # the jobs the Lab launched, the only ones that are news
                 with LOCK:
