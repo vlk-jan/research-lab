@@ -659,6 +659,25 @@ def substitutions(text):
         out.append(text[i + 2:j - 1]); i = j
 
 
+def syntax_checks_only(cmd):
+    """True when the whole line only asks shells to check scripts for their syntax (bash -n FILE; also sh, zsh, dash and
+    ksh, with -x beside -n) and at most echoes plain words or $?, joined by && || ; or new lines. Such a shell runs none of
+    the script, so the script is not read as commands. Anything more on the line (a pipe, a redirect, a quote, a variable,
+    a wildcard, a definition, a path to the shell, -v which prints the script) reads the line as before: text cannot tell
+    then what will run."""
+    if not re.fullmatch(r"[A-Za-z0-9_ \t\n./:;&|-]*", re.sub(r"&&|\|\||\$\?", " ", cmd)) or re.search(r"[&|]", re.sub(r"&&|\|\|", " ", cmd)):
+        return False
+    checks = 0
+    for part in re.split(r"&&|\|\||;|\n", cmd):
+        w = part.split()
+        if w[:1] and w[0] in ("bash", "sh", "zsh", "dash", "ksh", "/bin/bash", "/bin/sh", "/bin/zsh", "/bin/dash", "/bin/ksh") and len(w) >= 3 \
+                and all(re.fullmatch(r"-[nx]+", a) for a in w[1:-1]) and any("n" in a for a in w[1:-1]) and re.fullmatch(r"[A-Za-z0-9_.][A-Za-z0-9_./-]*", w[-1]):
+            checks += 1
+        elif w[:1] and w[0] not in ("echo", "true", "false", ":"):
+            return False
+    return checks > 0
+
+
 def read_script(path, cwd):
     """The text of a script file that a command runs, when it exists now (at most 256 KB), else None."""
     full = os.path.join(cwd, os.path.expanduser(path))
@@ -1537,7 +1556,7 @@ def git_refusal(d, root):
     name, inp = d.get("tool_name"), d.get("tool_input")
     inp = inp if isinstance(inp, dict) else {}
     if name == "Bash":
-        return shell_refusal(str(inp.get("command") or ""), str(d.get("cwd") or root))
+        return None if syntax_checks_only(str(inp.get("command") or "")) else shell_refusal(str(inp.get("command") or ""), str(d.get("cwd") or root))
     if name in WRITE:
         for _, full in targets(d, root):
             # as written and after links, in any case (a Mac volume ignores it); a link to the project's .git is caught by the file system
@@ -1780,6 +1799,8 @@ def program_refusal(d, root, labrel, app, notes):
         names = [os.path.join(labrel, "lab"), os.path.join(labrel, "tools"), os.path.join(labrel, "state", "lab_home")] + standing \
             + [x for g in own + [mine] + ([app] if app in code else []) for x in (g, os.path.realpath(g))]
         guarded = code + own + [os.path.join(root, p) for p in standing] + [mine]
+        if syntax_checks_only(str(inp.get("command") or "")):
+            return None
         PYPATH[:] = []
         reads = lambda: line_writes(str(inp.get("command") or ""), str(d.get("cwd") or root), guarded, names, os.path.join(root, labrel, "tools"), root)  # noqa: E731
         return reads() or (PYPATH or None) and reads()   # once more where the line sets PYTHONPATH: a function may run before the words that set it are read

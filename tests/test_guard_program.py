@@ -467,6 +467,35 @@ class Program(unittest.TestCase):
                      "python3 -m coverage run -m pytest", "uv run -m mfine", "uv run mfine.py --epochs 3", "uv run pytest -m \"not slow\"", "uv run --no-sync pytest tests", "uv pip install numpy"):
             self.passes("Bash", {"command": line})
 
+    def test_a_line_that_only_checks_syntax(self):   # bash -n FILE runs none of the file; only a whole line of such checks and plain echoes is let through unread
+        put(os.path.join(ROOT, "jobs", "run.batch"), "#!/bin/bash\npython3 jobs/collect.py\n")
+        put(os.path.join(ROOT, "jobs", "collect.py"), "import subprocess\ndef git(*a):\n    return subprocess.run([\"git\", *a])\n")
+        put(os.path.join(ROOT, "jobs", "commit.batch"), "git commit --allow-empty -m x\n")
+        put(os.path.join(ROOT, "jobs", "tools.batch"), "echo x > lab/tools/work.py\n")
+        put(os.path.join(ROOT, "jobs", "hook.batch"), "echo x > .git/hooks/pre-commit\n")
+        for line in ("bash -n jobs/run.batch && echo ok", "sh -n jobs/run.batch", "zsh -n jobs/run.batch", "dash -nx jobs/run.batch", "ksh -n -x jobs/run.batch",
+                     "/bin/bash -n jobs/run.batch", "bash -n jobs/run.batch; echo $?", "bash -n jobs/run.batch || echo bad", "bash -n jobs/run.batch\nsh -n jobs/commit.batch\necho done",
+                     "bash -n jobs/run.batch\t&& echo ok", "bash -n jobs/commit.batch; true; : ; false || echo bad"):
+            self.passes("Bash", {"command": line})
+        for line in ("bash -n jobs/commit.batch && bash jobs/commit.batch", "bash -n jobs/commit.batch; sh jobs/commit.batch", "bash -n jobs/commit.batch\nbash jobs/commit.batch",
+                     "bash -n jobs/commit.batch; sh jobs/commit.ba?ch", "bash -n jobs/tools.batch && sh jobs/tools.batc*", "bash -n jobs/commit.batch;\nsh jobs/commit.batc[h]",
+                     "bash -n jobs/commit.batch && $SHELL jobs/commit.batch", "bash -n jobs/commit.batch && $SHELL $_", "bash -n jobs/commit.batch && cp jobs/commit.batch o.sh && sh o.sh",
+                     "bash -n jobs/hook.batch && echo sh jobs/hook.batch | sh", "chmod +x jobs/*; bash -n jobs/commit.batch && jobs/commit.batch",
+                     "bash -nv jobs/commit.batch 2>&1 | bash", "bash -nv jobs/commit.batch 2>&1 >/dev/null | sh", "sh -nv jobs/tools.batch 2>o.sh; sh o.sh",
+                     "bash -nv jobs/hook.batch 2>x; . ./x", "zsh -nv jobs/tools.batch 2>&1 | zsh", "dash -nv jobs/tools.batch 2>s; dash s", "bash -nv jobs/commit.batch 2> >(bash)",
+                     "bash -nv jobs/commit.batch 2>&1 | bash -s", "bash -nv jobs/commit.batch |& bash",
+                     "bash() { sh \"$2\"; }; bash -n jobs/commit.batch", "function bash { sh \"$2\"; }; bash -n jobs/commit.batch",
+                     "printf '#!/bin/sh\\nsh \"$2\"\\n' > bash; chmod +x bash; ./bash -n jobs/commit.batch", "PATH=.:$PATH bash -n jobs/commit.batch",
+                     "shopt -s expand_aliases\nalias bash='sh -c \"sh \\$2\" x'\nbash -n jobs/tools.batch", "X=1 bash -n jobs/commit.batch", "command bash -n jobs/commit.batch",
+                     "exec bash -n jobs/commit.batch", "bash -n jobs/commit.batch | bash", "bash -n jobs/commit.batch & echo",
+                     "bash -n +n jobs/commit.batch", "bash -n -i jobs/commit.batch", "bash -ni jobs/commit.batch", "bash -n -o noexec jobs/commit.batch", "bash -n -- jobs/commit.batch",
+                     "bash -n - jobs/commit.batch", "bash -n -s < jobs/commit.batch", "bash -nc 'echo x > lab/tools/work.py'", "bash -n -c 'git commit --allow-empty -m x'",
+                     "bash jobs/commit.batch -n", "bash -n jobs/run.batch > lab/cast.json", "bash -n jobs/run.batch; echo x > lab/lab", "sh -n jobs/run.batch; cp jobs/run.batch lab/lab",
+                     "bash -n jobs/run.batch; echo x > .git/hooks/pre-commit", "bash -n jobs/run.batch && git push", "bash -n jobs/run.batch && git commit -m x",
+                     "bash -n jobs/run.batch\ngit commit -m x", "bash -n jobs/run.batch && gh pr create -f", "GIT_DIR=. bash -n jobs/run.batch"):
+            code, _ = run_guard("Bash", {"command": line})
+            self.assertEqual(code, 2, line)
+
     def test_a_check_that_crashes_refuses(self):
         with open(GUARD, encoding="utf-8") as f:
             text = f.read()
