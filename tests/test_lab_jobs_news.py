@@ -1,0 +1,179 @@
+"""Tests of the Herald's news of jobs: only the launches the Lab recorded are announced, once each, while every job of
+the owner still counts for capacity. The machines answer with recorded text; no machine is asked.
+
+    python3 -m unittest discover -s tests        (from the top of the app; no server, no model is called)
+"""
+import atexit
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+import warnings
+from unittest import mock
+
+warnings.simplefilter("ignore", ResourceWarning)
+APP = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(APP, "tools")); sys.path.insert(0, os.path.join(APP, "app"))
+TMP = tempfile.mkdtemp(prefix="lab-test-jobs-news-")
+atexit.register(shutil.rmtree, TMP, True)
+if "project" not in sys.modules:   # the tools read LAB_DIR once: with the other tests in one process, their Lab is used
+    os.makedirs(os.path.join(TMP, "proj"))
+    subprocess.run(["git", "init", "-q", os.path.join(TMP, "proj")], check=True)
+    subprocess.run([sys.executable, os.path.join(APP, "lab.py"), "init", os.path.join(TMP, "proj"), "--name", "Test"], check=True, capture_output=True)
+    os.environ["LAB_DIR"] = os.path.join(TMP, "proj", "lab")
+    os.environ["XDG_STATE_HOME"] = os.path.join(TMP, "state")   # the guard's folder of the owner: never the real home
+
+import server  # noqa: E402
+
+BOX = dict(name="boxa", label="Box A", kind="box", ssh=["boxa"], partitions=[], gpu_cap=None)
+CLUSTER = dict(name="clusta", label="Clust A", kind="slurm", ssh=["clusta"], partitions=[], gpu_cap=None)
+NOW = time.time()
+
+
+def box_text(busy, pids):
+    """A box's answer: the busy processes listed under #mine (the busiest 12), every process id under #pids."""
+    mine = "".join(f"{p} 01:00:00 95.0 2097152 /usr/bin/python3 -u train.py --part {p}\n" for p in busy)
+    return ("#me\nowner\n#gpu\n0, GPU-a, NVIDIA A100, 30000, 50000, 90\n1, GPU-b, NVIDIA A100, 0, 50000, 0\n#apps\nowner,1000,30000,GPU-a\n"
+            "#load\n9.0 9.0 9.0 1 1 1\n32\nMem: 256 40 200\n#mine\n" + mine + "#pids\n" + "".join(f"  {p}\n" for p in pids) + "#end\n")
+
+
+def slurm_text(running, done):
+    jobs = "".join(f"{i}|train|RUNNING|10:00|1:00:00|gpu|gres/gpu:1|4|16G|node01\n" for i in running)
+    acct = "".join(f"{i}|train|{st}|10:00|1:00:00|16G||4|00:10:00|gpu\n" for i, st in done)
+    return "#jobs\n" + jobs + "#nodes\ngpu* node01 mix gpu:a100:4 gpu:a100:2\n#done\n" + acct + "#end\n"
+
+
+def launch(job, where, pid=None):
+    return {"launch": {"t": NOW - 3600, "where": where, "job": job, "pid": pid}}
+
+
+class LabJobsNews(unittest.TestCase):
+    def setUp(self):
+        path = mock.patch.dict(os.environ, {"PATH": "/usr/bin:/bin"}); path.start(); self.addCleanup(path.stop)   # no real claude
+        for p in (mock.patch.dict(server.STATUS, {"hosts": {}, "updated": 0}), mock.patch.dict(server.PREV, clear=True), mock.patch.object(server.labjobs, "ANNOUNCED", set())):
+            p.start(); self.addCleanup(p.stop)
+
+    def polls(self, machine, answers, exps):
+        """Run poll_once once per answer of the machine; the sentences of the Herald for each poll. A list of records is one per poll;
+        an answer that is an exception is the machine not answering."""
+        got, real, it = [], server.news_update, iter(answers)
+
+        def ssh(alias, cmd):
+            a = next(it)
+            if isinstance(a, Exception):
+                raise a
+            return a
+
+        def news(prev, hosts):
+            r = real(prev, hosts); got.append([t for _, t in r]); return r
+        with mock.patch.object(server, "machines_cfg", return_value=[machine]), mock.patch.object(server, "ssh", side_effect=ssh), \
+                mock.patch.object(server.experiment, "load", side_effect=exps if isinstance(exps, list) else lambda: exps), mock.patch.object(server, "news_update", side_effect=news), \
+                mock.patch.object(server.castlib, "write_atomic"):
+            for _ in answers:
+                server.poll_once()
+        return got
+
+    def two_scripts(self):
+        """Two scripts of a main process and 8 workers each; the busiest 12 change from poll to poll; then all end."""
+        a, b = [1000 + k for k in range(9)], [2000 + k for k in range(9)]
+        every = a + b + [1, 77]
+        running = [box_text([every[(k + s) % 18] for k in range(12)], every) for s in range(10)]
+        return running + [box_text([], [1, 77])] * 2
+
+    def test_box_one_message_per_launch(self):
+        got = self.polls(BOX, self.two_scripts(), {"alpha": launch("1000", "box a", pid=2000)})
+        self.assertEqual(sum(len(g) for g in got[:10]), 0, got)
+        self.assertEqual(len(got[10]), 1, got)
+        self.assertIn("alpha", got[10][0]); self.assertIn("Box A", got[10][0])
+        self.assertEqual(got[11], [])
+
+    def test_box_without_record_is_silent(self):
+        self.assertEqual(sum(len(g) for g in self.polls(BOX, self.two_scripts(), {})), 0)
+
+    def test_cluster_array_one_message(self):
+        answers = [slurm_text(["101", "202_0", "202_1"], []),
+                   slurm_text(["202_1"], [("101", "FAILED"), ("202_0", "COMPLETED")]),
+                   slurm_text([], [("101", "FAILED"), ("202_0", "COMPLETED"), ("202_1", "FAILED")])]
+        got = self.polls(CLUSTER, answers, {"beta": launch("202", "clusta")})
+        self.assertEqual(got[1], [], got)
+        self.assertEqual(len(got[2]), 1, got)
+        self.assertIn("beta", got[2][0]); self.assertIn("completed", got[2][0]); self.assertIn("failed", got[2][0])
+        done = {j["id"]: j for j in server.STATUS["hosts"]["clusta"]["done"]}
+        self.assertFalse(done["101"].get("lab"))
+        self.assertEqual((done["202_0"].get("lab"), done["202_1"].get("lab")), ("beta", "beta"))
+
+    def test_box_announced_launch_not_again(self):
+        """Once its end was announced, a later process with the same id is not the launch."""
+        run, gone = box_text([1000], [1000, 1]), box_text([], [1])
+        got = self.polls(BOX, [run, gone, run, gone], {"alpha": launch("1000", "box a")})
+        self.assertEqual([len(g) for g in got], [0, 1, 0, 0], got)
+
+    def test_box_old_or_ended_launch_is_silent(self):
+        old = {"alpha": {"launch": {"t": NOW - 15 * 86400, "where": "boxa", "job": "1000"}}}
+        ended = {"alpha": dict(launch("1000", "boxa"), ended=NOW - 60)}
+        for exps in (old, ended):
+            self.assertEqual(sum(len(g) for g in self.polls(BOX, [box_text([1000], [1000]), box_text([], [1])], exps)), 0, exps)
+
+    def test_cluster_array_counts_every_task(self):
+        """The Herald reads the whole accounting answer, not the 14 rows shown."""
+        tasks = [f"202_{k}" for k in range(15)]
+        answers = [slurm_text(tasks, []), slurm_text([], [("202_0", "FAILED")] + [(t, "COMPLETED") for t in tasks[1:]])]
+        got = self.polls(CLUSTER, answers, {"beta": launch("202", "clusta")})
+        self.assertEqual(len(got[1]), 1, got)
+        self.assertIn("failed", got[1][0]); self.assertIn("14 completed", got[1][0])
+        self.assertEqual(len(server.STATUS["hosts"]["clusta"]["done"]), 14)
+
+    def test_cluster_unreadable_queue_row_one_message(self):
+        """A queue answer that misses the job while its accounting says it runs is not its end."""
+        bad = slurm_text(["x"], [("202", "RUNNING")])
+        answers = [slurm_text(["202"], []), bad, slurm_text(["202"], []), slurm_text([], [("202", "FAILED")])]
+        got = self.polls(CLUSTER, answers, {"beta": launch("202", "clusta")})
+        self.assertEqual([len(g) for g in got], [0, 0, 0, 1], got)
+
+    def test_cluster_unreadable_queue_row_task_running(self):
+        """An array task the accounting has running keeps the job from ending, though another task ended."""
+        part = slurm_text(["x"], [("202_0", "COMPLETED"), ("202_1", "RUNNING")])
+        got = self.polls(CLUSTER, [slurm_text(["202_0", "202_1"], []), part], {"gamma": launch("202", "clusta")})
+        self.assertEqual(got, [[], []], got)
+
+    def test_cluster_end_while_not_answering(self):
+        answers = [slurm_text(["202"], []), OSError("no route"), slurm_text([], [("202", "COMPLETED")])]
+        got = self.polls(CLUSTER, answers, {"beta": launch("202", "clusta")})
+        self.assertEqual(len(got[2]), 2, got)
+        self.assertIn("answers again", got[2][0]); self.assertIn("beta", got[2][1]); self.assertIn("completed", got[2][1])
+
+    def test_box_end_while_not_answering(self):
+        got = self.polls(BOX, [box_text([1000], [1000]), OSError("no route"), box_text([], [1])], {"alpha": launch("1000", "boxa")})
+        self.assertEqual(len(got[2]), 2, got); self.assertIn("alpha", got[2][1])
+
+    def test_cluster_end_only_in_accounting(self):
+        """A job that ended between two checks, never seen in the queue, is announced; one that had ended before the first check is not."""
+        answers = [slurm_text([], [("101", "COMPLETED")]), slurm_text([], [("101", "COMPLETED"), ("202", "FAILED")]),
+                   slurm_text([], [("101", "COMPLETED"), ("202", "FAILED")])]
+        got = self.polls(CLUSTER, answers, {"beta": launch("202", "clusta"), "alpha": launch("101", "clusta")})
+        self.assertEqual([len(g) for g in got], [0, 1, 0], got)
+        self.assertIn("beta", got[1][0]); self.assertIn("failed", got[1][0])
+
+    def test_relaunch_while_running_is_silent(self):
+        answers = [slurm_text(["202"], []), slurm_text(["202"], [])]
+        first, again = {"beta": launch("202", "clusta")}, {"beta": {"launch": {"t": NOW, "where": "clusta", "job": ""}}}
+        got = self.polls(CLUSTER, answers, [first, again])
+        self.assertEqual(got, [[], []], got)
+
+    def test_other_machine_or_no_job_is_silent(self):
+        exps = {"alpha": launch("1000", "elsewhere"), "gamma": launch("", "boxa"), "delta": launch(None, "boxa")}
+        self.assertEqual(sum(len(g) for g in self.polls(BOX, self.two_scripts(), exps)), 0)
+
+    def test_capacity_unchanged(self):
+        h = server.probe_box(box_text([1000, 1001], [1000, 1001, 5]))
+        self.assertEqual(([p["pid"] for p in h["mine"]], h["dot"], h["free_gpus"], h["state"], h["say"]), (["1000", "1001"], "mine", 1, "partly free", "running my work"))
+        s = server.probe_slurm(slurm_text(["101", "202_0"], [("99", "FAILED")]))
+        self.assertEqual(([j["id"] for j in s["jobs"]], [j["id"] for j in s["done"]], s["dot"], s["say"], s["parts"], s["gpus_in_use"]),
+                         (["101", "202_0"], ["99"], "mine", "2 of my jobs running", {"gpu": dict(total=4, free=2, nodes=1)}, 2))
+
+
+if __name__ == "__main__":
+    unittest.main()

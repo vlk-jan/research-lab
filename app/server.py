@@ -47,6 +47,7 @@ from project import LABREL, PAGES, ROOT, STATE  # noqa: E402
 import ownernote  # noqa: E402  the note for the owner that closes a review: verdict, effect, todo, level (tools/ownernote.py)
 import notation_web  # noqa: E402  the change sets of the notation page: their pages, the log, the owner's buttons (app/notation_web.py, tools/notation.py)
 import findings_web  # noqa: E402  the findings: a page per finding, their list, the owner's confirmation of a level (app/findings_web.py)
+import labjobs  # noqa: E402  the jobs the Lab launched, the only ones that are news (app/labjobs.py)
 
 ASSETS = os.path.join(HERE, "assets")
 WORK_TOOL = os.path.join(APP, "tools", "work.py")
@@ -58,6 +59,7 @@ echo "#gpu"; nvidia-smi --query-gpu=index,uuid,name,memory.used,memory.total,uti
 echo "#apps"; nvidia-smi --query-compute-apps=pid,used_memory,gpu_uuid --format=csv,noheader,nounits | while IFS=, read p m u; do echo "$(ps -o user= -p $p 2>/dev/null),$p,$m,$u"; done
 echo "#load"; cat /proc/loadavg; nproc; free -g | sed -n 2p
 echo "#mine"; ps -u "$USER" -o pid=,etime=,pcpu=,rss=,args= --sort=-pcpu | grep -v "ps -u\|sshd\|bash -c\|sed -n\|grep\|/usr/bin/pro " | grep "python\|\.sh" | head -n 12
+echo "#pids"; ps -u "$USER" -o pid=
 echo "#end"'''
 SLURM_CMD = r'''echo "#jobs"; squeue -u "$USER" -h -o "%i|%j|%T|%M|%l|%P|%b|%C|%m|%R"
 echo "#nodes"; sinfo -h -N PARTS -O "Partition:14,NodeList:10,StateCompact:10,Gres:24,GresUsed:40"
@@ -223,7 +225,7 @@ def probe_box(out):
     state = "free" if all_free else ("partly free" if free else "busy")
     dot = "mine" if my_work else ("free" if all_free else "other")
     say = "running my work" if my_work else ("free" if all_free else ("partly free: " + f"{len(free)} of {len(gpus)} GPUs" if free else "busy with other people's work"))
-    return dict(ok=True, gpus=gpus, load=load1, cores=cores, mem_total=float(mem[1]), mem_used=float(mem[2]), mine=mine, state=state, dot=dot, say=say, free_gpus=len(free))
+    return dict(ok=True, gpus=gpus, load=load1, cores=cores, mem_total=float(mem[1]), mem_used=float(mem[2]), mine=mine, state=state, dot=dot, say=say, free_gpus=len(free), pids=[x.strip() for x in b.get("pids", [])])
 
 
 def probe_slurm(out):
@@ -266,7 +268,7 @@ def probe_slurm(out):
                 j["flags"].append(f"asked {j['limit']}, ran {j['elapsed']}")
             if j["cpu_frac"] is not None and j["cpus"] > 1 and j["cpu_frac"] < 0.35:
                 j["flags"].append(f"{j['cpus']} cores asked, {j['cpu_frac'] * j['cpus']:.1f} used")
-    done = [j for j in done if j["state"] not in ("running", "pending")][-14:][::-1]
+    done = done[::-1]   # newest first; app/labjobs.py keeps the ended ones and the 14 shown
     run = sum(j["state"] == "running" for j in jobs)
     free_g = sum(d["free"] for d in parts.values())
     dot = "mine" if jobs else ("free" if free_g else "other")
@@ -338,9 +340,7 @@ def news_today():
 def snapshot(h):
     if not h.get("ok"):
         return dict(ok=False)
-    if h.get("kind") == "slurm":
-        return dict(ok=True, kind="slurm", jobs={j["id"]: j["name"] for j in h["jobs"]})
-    return dict(ok=True, kind="box", busy={p["pid"]: (p["cmd"], p["elapsed"]) for p in h["mine"] if p["cpu"] >= 10}, pids={p["pid"] for p in h["mine"]})
+    return dict(ok=True, kind=h.get("kind"), lab=h.get("lab") or {})   # only the launches the Lab recorded are news (app/labjobs.py)
 
 
 def news_update(prev, hosts):
@@ -348,29 +348,13 @@ def news_update(prev, hosts):
     out = []
     for name, h in hosts.items():
         p, c = prev.get(name), snapshot(h)
-        if p is None:
-            continue
-        if p["ok"] and not c["ok"]:
+        if p is not None and p["ok"] and not c["ok"]:
             out.append((name, f"{name} does not answer since {time.strftime('%H:%M')}."))
-        elif not p["ok"] and c["ok"]:
+        elif p is not None and not p["ok"] and c["ok"]:
             out.append((name, f"{name} answers again."))
-        elif c["ok"] and c.get("kind") == "slurm":
-            gone = [i for i in p.get("jobs", {}) if i not in c["jobs"]]
-            done = {j["id"]: j for j in h.get("done", [])}
-            if len(gone) == 1:
-                j = done.get(gone[0])
-                t = f"The job {p['jobs'][gone[0]]} on {name} has ended" + (f": {j['state']}, after {j['elapsed']}." if j else ".")
-                if j and j.get("flags"):
-                    t += " It asked for more than it used (" + "; ".join(j["flags"]) + "). The Vaultwarden has the details."
-                out.append((name, t))
-            elif gone:
-                st = [done[i]["state"] for i in gone if i in done]
-                bad = sum(x != "completed" for x in st)
-                out.append((name, f"{len(gone)} jobs on {name} have ended: {len(st) - bad} completed" + (f", {bad} did not" if bad else "") + "."))
-        elif c["ok"]:
-            for pid, (cmd, el) in p.get("busy", {}).items():
-                if pid not in c["pids"] and secs(el) >= 120:
-                    out.append((name, f"A job on {name} has ended after {el}: {cmd[:70]}"))
+        if c["ok"]:   # what ended before the first answer is not news; what ended while the machine did not answer is
+            said = labjobs.ended(p or {}, c, h)
+            out += [(name, t) for t in said if "lab" in (p or {})]
     return out
 
 
@@ -384,6 +368,7 @@ def poll_once():
                 out = ssh(alias, probe_cmd(h))
                 r = probe_box(out) if h["kind"] == "box" else probe_slurm(out)
                 r.update(kind=h["kind"], via=alias, fallback=alias != h["ssh"][0], checked=time.time())
+                labjobs.mark(r, h)   # the jobs the Lab launched, the only ones that are news
                 with LOCK:
                     STATUS["hosts"][h["name"]] = r
                 return
@@ -401,7 +386,7 @@ def poll_once():
         hosts = dict(STATUS["hosts"])
     try:
         events = news_update(PREV, hosts)
-        PREV.update({n: snapshot(h) for n, h in hosts.items()})
+        PREV.update({n: snapshot(h) if h.get("ok") else dict(PREV.get(n) or {}, ok=False) for n, h in hosts.items()})   # the launches of the last answer stay
         if events:
             now = time.time()
             items = news_today() + [dict(name="News", kind="news", who="herald", where=w, status="done", started=now + k * 0.001, ended=now, say=t) for k, (w, t) in enumerate(events)]

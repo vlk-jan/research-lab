@@ -558,7 +558,7 @@ const store = (k, v) => { try { if (v === undefined) { const l = JSON.parse(loca
 function needs() {
   const handed = new Set((S.handed || []).map(h => h.key)), ack = store("nb-ack").concat([...handed]), out = (S.needs || []).map(x => Object.assign({why: x.title ? x.title + (x.what ? ": " + x.what : "") : x.what}, x));
   for (const m of slurms()) for (const j of S.hosts[m.name].done) { const key = "job|" + m.name + "|" + j.id;
-    if (!/completed|cancel/.test(j.state) && !ack.includes(key)) out.push({who: "herald", title: `${j.name} on ${m.label}`, what: j.state.replace(/_/g, " "), why: `${j.name} on ${m.label}: ${j.state.replace(/_/g, " ")}`, level: "bad", open: "work", key, local: true, t: S.now, job: {name: j.name, state: j.state}}); }
+    if (j.lab && !/completed|cancel/.test(j.state) && !ack.includes(key)) out.push({who: "herald", title: `${j.name} on ${m.label}`, what: j.state.replace(/_/g, " "), why: `${j.name} on ${m.label}: ${j.state.replace(/_/g, " ")}`, level: "bad", open: "work", key, local: true, t: S.now, job: {name: j.name, state: j.state}}); }
   return out.sort((x, y) => (x.old ? 1 : 0) - (y.old ? 1 : 0) || (x.level === "bad" ? 0 : 1) - (y.level === "bad" ? 0 : 1) || (y.t || 0) - (x.t || 0));
 }
 const whenWords = t => { if (!t) return ""; const d = new Date(t * 1000), n = new Date(); return d.toDateString() === n.toDateString() ? "today " + d.toTimeString().slice(0, 5) : euWhen(d, d.getFullYear() !== n.getFullYear()); };
