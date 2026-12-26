@@ -2414,6 +2414,12 @@ def line_writes(raw, cwd, guarded, names, tools, root, depth=0, filled=False, pa
             given = pre + (args if alt else [] if text_ or reads_only(prog, args, at) else [w for k, w in enumerate(args) if k not in (script, cw) and not said(k, w)])
             above = lambda w: any(g.startswith(fold(os.path.realpath(os.path.join(b, os.path.expanduser(w)))).rstrip(os.sep) + os.sep) for g, _ in real for b in ([at] if at else bases))  # noqa: E731
             if any(uses(w, at, here) for w in given) or ((prog in ("mv", "rm", "rmdir", "ln") or (led and prog != "find" and not text_ and not reads_only(prog, args, at))) and any(above(w) for w in pre + args)) or (interp(s[0]) and prog not in SHELLS and any(code_names(w, at, here) for k, w in enumerate(args) if k != script and not said(k, w))):
+                if prog in ("cd", "pushd"):   # after it a new file written by a bare name cannot be told from reading: the refusal names the reading forms
+                    d_ = next((a for a in args if a[:1] != "-"), names[1])
+                    d_ = os.path.relpath(os.path.realpath(os.path.join(at, os.path.expanduser(d_))), os.path.realpath(cwd)) if at is not None and cwd else d_.rstrip("/")
+                    return (f"{prog} goes into a folder of the Lab's own code, its check or a standing instruction, where what a later command writes by a bare name cannot be seen. "
+                            f"Reading needs no {prog}: name the file from where you are (cat {d_}/x.py), or import from there "
+                            f"(python3 -B -c \"import sys; sys.path.insert(0, '{d_}'); import x\")")
                 return f"{prog} is given a path of the Lab's own code, its check, a standing instruction, or the files that name which copy of it runs"
             if code and prog in SHELLS:
                 why = line_writes(code, at, guarded, names, tools, root, depth + 1)
@@ -2520,7 +2526,7 @@ def main():
         note(notes, blocked=str(d.get("tool_name")), what=str(inp.get("command") or inp.get("file_path") or inp.get("notebook_path") or "")[:300], why=pwhy[:300],
              **(dict(agent=str(d.get("agent_type") or "helper")) if d.get("agent_id") else {}))
         print(f"Refused by the Lab: {pwhy}. The Lab's own code, {labrel}/lab, {labrel}/tools/, {labrel}/state/lab_home, the Lab's check and the standing instructions are changed by the owner only "
-              f"(where the project is the Lab itself, lab.json says \"lab_is_project\": true). Do not try another way; say in your report what ought to change and why.", file=sys.stderr)
+              f"(where the project is the Lab itself, lab.json says \"lab_is_project\": true). Do not try another way to write them; say in your report what ought to change and why.", file=sys.stderr)
         return 2
     if profile == "open":   # a run that may do anything else: a reviewer started by a rule, the Archmage with "May do the work himself" on
         return 0

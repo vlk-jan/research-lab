@@ -547,6 +547,42 @@ class Program(unittest.TestCase):
                      "sed '#x/\ne cp y lab/cast.json /' y", "sed -n 's/a/b/;\\|x/|w lab/cast.json' y"):
             self.refused("Bash", {"command": line})
 
+    def test_a_cd_into_the_code_is_refused_and_says_how_to_read(self):   # after it a file written by a bare name cannot be seen; the refusal names the reading forms
+        sig = "import inspect, plotkit; print(inspect.signature(plotkit.Plot))"
+        for line, hint in ((f"cd lab/tools && python3 -c \"{sig}\"", "lab/tools"), ("cd lab && cd tools && touch n.py", "lab/tools"),
+                           ("cd lab/tools/ && python3 -c \"open('x.py','w')\"", "lab/tools"), ("pushd lab/tools && ls", "lab/tools")):
+            code, err = run_guard("Bash", {"command": line})
+            self.assertEqual(code, 2, line)
+            self.assertIn("Lab's own code", err)
+            self.assertIn(f"sys.path.insert(0, '{hint}')", err, line)
+            self.assertIn(f"cat {hint}/x.py", err, line)
+            self.assertIn("Do not try another way to write them", err)
+        for line in (f"python3 -B -c \"import sys; sys.path.insert(0, 'lab/tools'); {sig}\"", f"python3 -c \"import sys; sys.path.insert(0, 'lab/tools'); {sig}\"",
+                     f"python3 -B -c \"import sys; sys.path.insert(0, '{ROOT}/lab/tools'); {sig}\"",
+                     "PYTHONDONTWRITEBYTECODE=1 python3 -c \"import sys; sys.path.insert(0, 'lab/tools'); import plotkit\"",
+                     "cat lab/tools/work.py", "grep -n \"def __init__\" lab/tools/work.py", "ls lab/tools", "cd lab && ls", "cd lab/state && ls"):
+            self.passes("Bash", {"command": line})
+        for line in ("cd lab/tools && touch new.py", "cd lab/tools && echo x > work.py", "cd lab/tools && python3 -c \"open('x.py','w').write('')\"",
+                     "cd lab/tools && tar xf /tmp/bundle.tar", "cd lab/tools && python3 -m pytest", "cd lab/tools && python3 -m plotkit",
+                     "cd lab/tools && python3 -c \"import tarfile; tarfile.open('/tmp/bundle.tar').extractall()\"",
+                     "cd lab/tools && python3 -c \"import plotkit; plotkit.save_figure('x.py')\"", "pushd lab && rm -rf tools",
+                     "cd ./lab/./tools && touch n.py", "cd lab; cd tools; touch n.py", "cd -P lab/tools && touch n.py", "cd -- lab/tools && touch n.py",
+                     "cd \"lab/tools\" && touch n.py", "cd lab/to\"ols\" && touch n.py", "cd lab/tool? && touch n.py", "d=lab/tools; cd $d && touch n.py",
+                     "(cd lab/tools && touch n.py)", "pushd lab/tools >/dev/null && touch n.py && popd", "env -C lab/tools touch n.py",
+                     "cd lab && python3 -c \"open('lab','a')\"", "cd lab && python3 -c \"open('cast.json','w')\"", "echo x > lab/tools/x.py",
+                     "python3 -B -c \"import sys; sys.path.insert(0, 'lab/tools'); open('lab/tools/x.py','w')\"",
+                     "python3 -B -c \"import sys; sys.path.insert(0, 'lab/tools'); open('lab/cast.json','w').write('{}')\"",
+                     "python3 -B -c \"import sys; sys.path.insert(0, 'lab'); open('lab/lab','a')\""):
+            self.refused("Bash", {"command": line})
+        for line in ("cd .git/hooks && python3 -c \"import tarfile; tarfile.open('/tmp/h.tar').extractall()\"", "cd .git && cd hooks && touch pre-commit",
+                     "cd .git/hooks && cp /tmp/h pre-commit", "git -C lab/tools commit -am x", "cd lab/tools && git commit -am x", "cd lab/tools && git push",
+                     "cd lab/tools && gh pr create", "cd lab/tools && python3 -c \"import subprocess; subprocess.run(['git','commit','-am','x'])\"",
+                     "python3 -B -c \"import sys; sys.path.insert(0, 'lab/tools'); import shutil; shutil.copy('/tmp/x', '.git/hooks/pre-commit')\"",
+                     "python3 -B -c \"import sys; sys.path.insert(0, 'lab/tools'); import subprocess; subprocess.run(['git','commit','-am','x'])\"",
+                     "python3 -B -c \"import sys; sys.path.insert(0, 'lab/tools'); import subprocess; subprocess.run(['git','push'])\"",
+                     "python3 -B -c \"import sys; sys.path.insert(0, 'lab/tools'); import subprocess; subprocess.run(['gh','pr','create'])\""):
+            self.assertEqual(run_guard("Bash", {"command": line})[0], 2, line)   # refused by the code rule or the git rule
+
     def test_a_command_inside_a_word_is_read_as_a_command(self):   # $(...), `...`, <(...) and >(...) run, and the words of the command around them stay its own
         for line in ("sort y > >(cp y lab/tools/work.py)", "sort < <(cp y lab/tools/work.py)", "cmp y y > >(cp y lab/tools/work.py)", "cut -c1 y > >(cp y lab/tools/work.py)",
                      "[[ -n x ]] > >(cp y lab/tools/work.py)", "git check-ignore x > >(cp y lab/tools/work.py)", "cat y > >(cp y lab/tools/work.py)", "cat < <(cp y lab/tools/work.py)",
