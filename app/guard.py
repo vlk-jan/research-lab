@@ -917,7 +917,7 @@ def code_refusal(text):
             while s and (re.fullmatch(r"[A-Za-z_]\w*=.*", s[0]) or s[0] in WRAPPERS or s[0] == "eval"):
                 s = s[1:]
             if s and "$" in s[0]:
-                return "the code hands a shell a program given by a variable, and names a step of git that is refused"
+                return "the code hands a shell a program given by a variable, and names a step of git that is refused; write the program out in full instead of a variable"
     if GIT_LIB.search(text or "") and GIT_LIB_CALL.search(text or ""):
         return "the code commits or pushes through a git library"
     return None
@@ -1753,7 +1753,7 @@ def words_refusal(words, cwd, raw, depth):
     if prog in SETS_ENV and any(re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", a) and a.upper().startswith(env) for a in rest):   # env NAME=value git, export NAME=value
         return "it sets git configuration through the environment"
     if "$" in words[0] or "`" in words[0]:
-        return "the program is given by a variable, and the line names a step of git that is refused" if GIT_VERB_WORD.search(unquoted(raw)) else None
+        return "the program is given by a variable, and the line names a step of git that is refused; write the program out in full instead of a variable" if GIT_VERB_WORD.search(unquoted(raw)) else None
     if prog == "git":
         return git_verb(rest, cwd)
     if prog == "gh":

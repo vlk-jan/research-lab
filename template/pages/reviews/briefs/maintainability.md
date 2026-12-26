@@ -57,6 +57,8 @@ Besides the report, record each finding with one command, so that the commit pag
 
     python3 {{LAB}}/tools/commit.py finding "<title>" --where <file:line> --size <hour|halfday|large> --results <yes|no> --what "<what is there and why it matters>" --fix "<the suggested change>" [--copies]
 
+Write each command out in full, one per finding; do not put a Lab tool command in a shell variable (`C=...; $C ...`): the
+Lab refuses a program given by a variable on a line that names a step of git, and the name commit.py counts as one.
 `--copies` marks a finding about copies of the same code. The findings and the report give the same findings in the
 same order.
 

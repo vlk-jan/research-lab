@@ -78,7 +78,8 @@ no co-author line or other trailer), and run:
 
     python3 {{LAB}}/tools/commit.py propose --message-file <file> [--group "<how you grouped the files>"] [--include <the files or folders it is about>]
 
-The owner then sees "A commit is ready to look at" and commits on the Lab's commit page; the Builder reads the code of
+Write the command out in full; do not put a Lab tool command in a shell variable: the Lab refuses a program given by a
+variable on a line that names a step of git. The owner then sees "A commit is ready to look at" and commits on the Lab's commit page; the Builder reads the code of
 the proposal beside it. Several commits are proposed in order, each with `--include` naming its files and each after the
 first with `--after`, so that the owner commits them one after another. Report the subject line and what you left out, and finish without waiting. You may still run
 `git status`, `log`, `diff`, `show`, `blame`, `stash list`, `mv` and `rm --cached`.

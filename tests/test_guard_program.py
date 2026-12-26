@@ -547,6 +547,20 @@ class Program(unittest.TestCase):
                      "sed '#x/\ne cp y lab/cast.json /' y", "sed -n 's/a/b/;\\|x/|w lab/cast.json' y"):
             self.refused("Bash", {"command": line})
 
+    def test_a_program_in_a_variable_is_refused_and_says_to_write_it_out(self):   # the tool's name commit.py names a step of git; the variable cannot be proved harmless
+        for line in ('C="python3 lab/tools/commit.py finding"; $C "One" --where a.py:3 --what "x"', "G=git; $G commit -m x", 'C=git; C+=" commit"; $C -m x',
+                     "C=(git commit); ${C[@]} -m x", "IFS=/; C=git/commit; $C -m x", "false && C=python3; $C commit -m x", "printf -v C git; C=python3; $C commit -m x",
+                     "read C <<< git; $C commit -m x", 'C="python3 lab/tools/work.py note"; $C "git commit later"', 'C="python3 lab/tools/work.py note"; $C "x"; git commit -m y',
+                     "python3 -c \"import os; os.system('$G commit -m x')\""):
+            code, err = run_guard("Bash", {"command": line})
+            self.assertEqual(code, 2, line)
+        for line in ('C="python3 lab/tools/commit.py finding"; $C "One" --where a.py:3 --what "x"', "python3 -c \"import os; os.system('$G commit -m x')\""):
+            self.assertIn("write the program out in full instead of a variable", run_guard("Bash", {"command": line})[1], line)
+        for line in ('python3 lab/tools/work.py note "the review says git commit is the owner\'s step"',
+                     'python3 lab/tools/work.py note "One" && python3 lab/tools/work.py note "git commit and git push are named here"',
+                     'for f in a b; do python3 lab/tools/work.py note "$f commit msg check"; done', 'C="python3 lab/tools/work.py note"; $C "a note"'):
+            self.passes("Bash", {"command": line})
+
     def test_a_cd_into_the_code_is_refused_and_says_how_to_read(self):   # after it a file written by a bare name cannot be seen; the refusal names the reading forms
         sig = "import inspect, plotkit; print(inspect.signature(plotkit.Plot))"
         for line, hint in ((f"cd lab/tools && python3 -c \"{sig}\"", "lab/tools"), ("cd lab && cd tools && touch n.py", "lab/tools"),
