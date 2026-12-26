@@ -147,7 +147,7 @@ details { margin-top: .6rem; } summary { cursor: pointer; color: var(--fg2); fon
 .owl-f { display: flex; justify-content: space-between; }
 /* the Archmage's chat: the jobs he handed to the Lab (one line each, above the input), and messages that wait for the end of his turn */
 .arch-jobs { flex: none; display: flex; flex-direction: column; gap: .3rem; max-height: 34vh; overflow-y: auto; border: 1px solid var(--rule); border-radius: 8px; background: var(--panel); padding: .4rem .55rem; font-size: .82rem; }
-.arch-jobs .jobs-h { color: var(--fg2); font-size: .74rem; }
+.arch-jobs summary { font-size: .74rem; } .arch-jobs details { margin-top: 0; } .arch-jobs .job + .job { margin-top: .3rem; }
 .arch-jobs .job { display: grid; grid-template-columns: 24px minmax(0, 1fr) auto; gap: .5rem; align-items: start; }
 .arch-jobs .job img { width: 24px; height: 24px; border-radius: 6px; object-fit: cover; display: block; }
 .arch-jobs .job-t { min-width: 0; overflow-wrap: anywhere; } .arch-jobs .job-t .muted { color: var(--fg2); font-size: .76rem; white-space: nowrap; }

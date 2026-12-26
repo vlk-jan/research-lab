@@ -287,17 +287,20 @@ function traceLive() {   // the step he is on, for how long, and how long the tu
   const now = `<li><span class="k">now</span><span class="ico"><i class="ring on"></i></span><span class="t">${esc(ARCH.activity || "Thinking")}${long ? ` · for <span data-since="${at}">${mins(at)}</span>` : ""} · turn <span id="arch-since" data-since="${ARCH.since}">${mins(ARCH.since)}</span></span></li>`;
   return `<details class="trace live" data-tk="live"${LIVE_SHUT ? "" : " open"}><summary><i class="ring on"></i> ${rows.length ? traceSum(rows) : "working"}</summary><ul class="steps">${rows.map(r => traceRow(r)).join("")}${now}</ul></details>`;
 }
+document.addEventListener("toggle", e => { const d = e.target; if (!d.matches || !d.matches("details.jobs-fold") || !mine(d)) return; const f = objGet("nb-fold"); f["arch-jobs"] = d.open; objPut("nb-fold", f); }, true);
 document.addEventListener("toggle", e => { const d = e.target; if (!d.matches || !d.matches("details.trace") || !mine(d)) return; if (d.dataset.tk === "live") LIVE_SHUT = !d.open; else d.open ? TRACE_OPEN.add(d.dataset.tk) : TRACE_OPEN.delete(d.dataset.tk); }, true);
 // The jobs he handed to the Lab (tools/send.py), one line each under the conversation: name, how long, the step it is on.
 const JOB_SURE = new Set();
 function jobsHtml() {
   const J = ARCH.jobs || []; if (!J.length) return "";
-  return `<div class="jobs-h">${J.length === 1 ? "A job he sent is running" : plural(J.length, "job") + " he sent"} · he is woken when ${J.length === 1 ? "it ends" : "each ends"}</div>` + J.map(j => {
+  const row = j => {
     const run = j.status === "running", face = pic(faceOf({who: "worker", task: j.task}), 24, 'alt=""');
     const st = run ? `running <span data-since="${Number(j.started) || 0}">${mins(Number(j.started) || 0)}</span>` : `waiting to start · <span data-since="${Number(j.queued) || 0}">${mins(Number(j.queued) || 0)}</span>`;
     const step = j.stopping ? "stopping…" : run && j.step ? `${esc(j.step)}${j.step_t ? ` · <span data-since="${Number(j.step_t) || 0}">${mins(Number(j.step_t) || 0)}</span>` : ""}` : "";
     return `<div class="job" data-job="${esc(j.id)}">${face}<div class="job-t"><b>${esc(j.name || j.id)}</b> <span class="muted">${st}</span>${step ? `<div class="job-s"><i class="ring on"></i> ${step}</div>` : ""}</div>`
-      + (j.stopping ? "" : `<button type="button" class="quiet job-stop" data-stop="${esc(j.id)}" title="Stop this job; the Archmage is told that you stopped it">${JOB_SURE.has(j.id) ? "Stop it? Press again" : "Stop"}</button>`) + `</div>`; }).join("");
+      + (j.stopping ? "" : `<button type="button" class="quiet job-stop" data-stop="${esc(j.id)}" title="Stop this job; the Archmage is told that you stopped it">${JOB_SURE.has(j.id) ? "Stop it? Press again" : "Stop"}</button>`) + `</div>`;
+  }, T = Math.min(...J.map(j => Number(j.started) || Number(j.queued) || 0).filter(Boolean), Infinity);
+  return `<details class="jobs-fold"${objGet("nb-fold")["arch-jobs"] ? " open" : ""}><summary title="He is woken when ${J.length === 1 ? "it ends" : "each ends"}">${plural(J.length, "job")} he sent${T < Infinity ? ` · longest <span data-since="${T}">${mins(T)}</span>` : ""}</summary>${J.filter(j => !j.stopping).map(row).join("")}</details>` + J.filter(j => j.stopping).map(row).join("");
 }
 function sinceTick(root) { (root || document).querySelectorAll("[data-since]").forEach(x => { x.textContent = mins(+x.dataset.since); }); }
 // Your message, written by the app when you clicked "Have it finished" on the list of what needs you.
