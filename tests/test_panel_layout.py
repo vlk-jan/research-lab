@@ -107,6 +107,11 @@ class PanelLayout(unittest.TestCase):
             if r["chat"] == "dw-half" and not r["closed"]:
                 self.assertAlmostEqual(r["width"], 456, delta=1, msg=r)
 
+    def test_the_search_mark_opens_the_search_over_the_page_and_does_not_show_the_panel(self):
+        with open(os.path.join(HERE, "..", "app", "assets", "app.js"), encoding="utf-8") as f:
+            js = f.read()
+        self.assertIn('b.dataset.strip !== "nav-q") setSide(true)', js)
+
     def test_the_buttons_in_the_head_of_a_panel_stand_on_one_line(self):
         exe = os.environ.get("LAB_CHROMIUM")
         if not exe or not os.path.isfile(exe):
