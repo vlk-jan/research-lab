@@ -467,7 +467,7 @@ document.addEventListener("click", async e => {
   if (t) return advOpen("writer", t.id);
   const d = await advPost("writer", "new", {page, title: "About: " + (b.dataset.title || page)}, by); if (d.thread) advOpen("writer", d.thread); else if (d.error) alert(d.error);
 });
-let NEWS_BACK = false;   // ponytail: only News links machines, so this is the one place a machine view has to come back to
+let NEWS_BACK = "";   // ponytail: the view opened from News (a machine, Needs, Work), which shows "‹ News"; ceiling: one stale case, the bar's button opens it with the old flag
 function renderDrawer() {
   if (OPEN === "owl") { if (!$("owl-form")) owlBuild(); return; }
   if (OPEN === "archmage") { if (!$("arch-form")) archBuild(); return; }
@@ -476,7 +476,7 @@ function renderDrawer() {
   const H = S.hosts, m = mOf(OPEN);
   if (OPEN !== "work" && OPEN !== "news" && OPEN !== "needs" && !m) return openDrawer(OPEN);   // a machine that is no longer in lab.json: close
   $("drawer-t").textContent = OPEN === "work" ? "Background work" : OPEN === "news" ? "News" : OPEN === "needs" ? "Needs you" : m.label;
-  $("drawer-b").innerHTML = (m && NEWS_BACK ? '<p><button type="button" id="drawer-back" class="quiet">‹ News</button></p>' : "") + (OPEN === "news" ? newsDetail() : OPEN === "needs" ? needsDetail() : OPEN === "work" ? workDetail() : m.kind === "slurm" ? slurmDetail(H[m.name], m.gpu_cap) : boxDetail(m.name, H[m.name]))
+  $("drawer-b").innerHTML = (NEWS_BACK === OPEN ? '<p><button type="button" id="drawer-back" class="quiet">‹ News</button></p>' : "") + (OPEN === "news" ? newsDetail() : OPEN === "needs" ? needsDetail() : OPEN === "work" ? workDetail() : m.kind === "slurm" ? slurmDetail(H[m.name], m.gpu_cap) : boxDetail(m.name, H[m.name]))
     + (machines().length ? `<p class="drawer-f"><button id="refresh2" type="button">Check now</button> <a href="/machines">All machines on one page</a></p>` : "");
   if ($("refresh2")) $("refresh2").addEventListener("click", () => load(true));
 }
@@ -606,7 +606,7 @@ function newsDetail() {
   const nUnread = g => g.items.filter(m => !read.includes(sayKey(m))).length;
   const grp = g => { const n = nUnread(g); return `<details class="news-g" data-g="${esc(g.key)}"${NEWS_OPEN.has(g.key) ? " open" : ""}><summary><b>${esc(g.label)}</b> <span class="muted small">${plural(g.items.length, "message")}, latest ${new Date(g.items[0].ended * 1000).toTimeString().slice(0, 5)}</span>${n ? ` <span class="pill warn">${n} new</span>` : ""}${g.items.some(m => m.needs_you) ? ' <span class="pill warn">needs you</span>' : ""}</summary>${body(g)}</details>`; };
   const unread = items.filter(m => !read.includes(sayKey(m))).length;
-  return (machines().length ? `<h3>Machines</h3><div class="mrow">${machines().map(m => { const h = H[m.name]; return `<button type="button" class="st" data-goto="${esc(mKey(m.name))}"><i class="dot ${dotOf(h)}"></i>${esc(m.label)}<span class="muted small">${esc(h && h.ok ? h.say : WORDS[dotOf(h)])}</span></button>`; }).join("")}</div>` : "") + `
+  return '<p class="news-links"><button type="button" class="quiet" data-goto="needs">Needs you</button> <button type="button" class="quiet" data-goto="work">Background work</button></p>' + (machines().length ? `<h3>Machines</h3><div class="mrow">${machines().map(m => { const h = H[m.name]; return `<button type="button" class="st" data-goto="${esc(mKey(m.name))}"><i class="dot ${dotOf(h)}"></i>${esc(m.label)}<span class="muted small">${esc(h && h.ok ? h.say : WORDS[dotOf(h)])}</span></button>`; }).join("")}</div>` : "") + `
     <div class="news-top"><h3>Today</h3>${unread ? `<button type="button" id="news-all" class="quiet">Mark all read (${unread})</button>` : ""}</div>${gl.length ? gl.map(grp).join("") : '<p class="muted">The Herald has nothing for you today.</p>'}
     ${minor.length ? `<details><summary>${minor.length} left out as minor</summary><ul class="work">${minor.map(row).join("")}</ul></details>` : ""}
     <p class="muted small">She decides by <a href="/guide/what-matters.md">what matters to me</a>.</p>`;
@@ -655,7 +655,7 @@ function render() {
 let LOAD_T = null;
 async function load(force) { try { const r = await fetch("/api/status" + (force ? "?refresh=1" : "")); S = await r.json(); render(); } catch (e) {} }
 all(".bar [data-open]").forEach(b => b.addEventListener("click", () => openDrawer(b.dataset.open)));
-document.addEventListener("click", e => { const g = e.target.closest("[data-goto]"); if (g && mine(g)) { e.preventDefault(); if (OPEN !== g.dataset.goto) { NEWS_BACK = OPEN === "news"; openDrawer(g.dataset.goto); } } });
+document.addEventListener("click", e => { const g = e.target.closest("[data-goto]"); if (g && mine(g)) { e.preventDefault(); if (OPEN !== g.dataset.goto) { NEWS_BACK = OPEN === "news" ? g.dataset.goto : ""; openDrawer(g.dataset.goto); } } });
 document.addEventListener("click", e => { const b = e.target.closest("#drawer-back"); if (b && mine(b)) openDrawer("news"); });
 $("drawer-size").addEventListener("click", e => { const b = e.target.closest("[data-size]"); if (b && OPEN) setSize(OPEN, b.dataset.size); });
 if ($("refresh")) $("refresh").addEventListener("click", () => load(true));
