@@ -4633,6 +4633,12 @@ def lab_launch(name, click=None, hand=None):
     return True
 
 
+def flat(text):
+    """Text a machine or a program wrote, on one line: control and format characters (newlines, escapes, bidi marks) become spaces."""
+    import unicodedata
+    return " ".join("".join(" " if unicodedata.category(c) in ("Cc", "Cf", "Zl", "Zp") else c for c in str(text)).split())
+
+
 def exp_exited(name, code, t=None):
     """The start command has ended. For a job on another machine that says little; when the page was declared ready
     with --until-exit, it is the end of the run. A code other than 0 waits for the Archmage's attention. t: the time
@@ -4666,7 +4672,8 @@ def exp_exited(name, code, t=None):
     news_add(ln.get("where") or "local", f"The start command of the experiment {name} ended after {took}" + (f" with code {code}." if code is not None else "; the Lab was not running then, so its code is not known.")
              + (" The run is recorded as ended." if ln.get("ended") else ""))
     if code not in (0, None):
-        last = " ".join(read_text(experiment.run_log(name))[-600:].splitlines()[-3:])
+        raw = read_inside(os.path.realpath(experiment.run_log(name)), STATE, 600) or b""   # only the end, whatever bytes it holds
+        last = json.dumps(flat(" ".join(raw.decode("utf-8", "replace").splitlines()[-3:])), ensure_ascii=False)   # a program's output: quoted, on one line
         experiment.item_wait(experiment.item_name(name, "Start command"), "main", f"experiments/{name}/index.md", "the start command of an experiment failed",
                              f"For the Archmage: the start command of {name} ended with code {code} after {took}. The last lines of its output: {last}")
 

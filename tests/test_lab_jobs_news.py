@@ -6,6 +6,7 @@ the owner still counts for capacity. The machines answer with recorded text; no 
 import atexit
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -207,6 +208,31 @@ class LabJobsNews(unittest.TestCase):
     def test_log_not_in_utf8_still_ends(self):
         self.assertIsNone(self.exited("caf\udce9\n4711\n"))
         self.assertTrue(server.experiment.load()[self.NAME]["launch"].get("exit_t"))
+
+    def test_failed_start_log_not_in_utf8_keeps_its_tail(self):   # the item for the Archmage still ends with the last lines
+        name = self.NAME
+        server.experiment.change(lambda d: d.update({name: {"launch": {"t": NOW - 60, "where": "clusta", "by": "lab"}}}))
+        self.addCleanup(server.experiment.change, lambda d: d.pop(name, None))
+        os.makedirs(server.experiment.state_dir(name), exist_ok=True)
+        with open(server.experiment.run_log(name), "w", encoding="utf-8", errors="surrogateescape") as f:
+            f.write(f"# {time.strftime('%Y-%m-%d %H:%M:%S')} the Lab starts: rci submit train.sh\ncaf\udce9 boom\n")
+        with mock.patch.object(server, "news_add") as news, mock.patch.object(server.experiment, "item_wait") as item:
+            server.exp_exited(name, 1)
+        self.assertEqual((news.call_count, item.call_count), (1, 1))
+        self.assertIn("boom", item.call_args[0][4])
+
+    def test_failed_start_log_tail_is_quoted_on_one_line(self):   # the program's output reaches the Archmage as a quotation, not as lines of the note
+        name = self.NAME
+        server.experiment.change(lambda d: d.update({name: {"launch": {"t": NOW - 60, "where": "clusta", "by": "lab"}}}))
+        self.addCleanup(server.experiment.change, lambda d: d.pop(name, None))
+        os.makedirs(server.experiment.state_dir(name), exist_ok=True)
+        with open(server.experiment.run_log(name), "w", encoding="utf-8") as f:
+            f.write('# 2026-01-01 10:00:00 the Lab starts: train.sh\nboom "here"\x1b[2J\n\u202enext\nlast\x07 line\n')
+        with mock.patch.object(server, "news_add"), mock.patch.object(server.experiment, "item_wait") as item:
+            server.exp_exited(name, 1)
+        note = item.call_args[0][4]
+        self.assertTrue(note.endswith(': "boom \\"here\\" [2J next last line"'), note)
+        self.assertFalse(re.search(r"[\x00-\x1f\x7f-\x9f\u2028\u2029\u202e]", note), note)
 
     def test_job_already_set_stays(self):
         self.assertEqual(self.exited("4711\n", job="99"), "99")
