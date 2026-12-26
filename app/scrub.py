@@ -84,13 +84,13 @@ MAX_DEPTH = 200   # deeper than this a browser may hang elements elsewhere; thei
 PREFIX = "pg-"
 # ids the server writes (app/*.py; tests/test_scrub.py finds any new one) and the prefixes of those it numbers
 SERVER_IDS = {
-    "all-experiments", "approve-box", "arch-s", "arch-shield", "attention", "attention-live", "bar-more", "bar-mt", "cast", "chat-tog",
+    "all-experiments", "appearance", "approve-box", "arch-s", "arch-shield", "attention", "attention-live", "bar-more", "bar-mt", "cast", "chat-tog",
     "chat-page", "checks", "chk-msg", "claude-models", "cm-builder", "cm-commit", "cm-count", "cm-done", "cm-form", "cm-msg", "cm-push",
     "cm-push-b", "cm-staged", "confirm", "consultations", "cost", "decide", "discuss", "done", "drawer", "drawer-b", "drawer-size",
     "drawer-t", "drawer-tab", "earlier", "exp-approve", "findings", "fl-reason", "guide", "history", "hosts", "instruction",
     "inv-flags", "lesson-form", "lesson-in", "lessons", "lib-n", "lib-none", "lib-q", "links", "listed", "missing", "narrowing-down",
     "nav-all", "nav-exps", "nav-finds", "nav-lib", "nav-lines", "nav-now", "nav-papers", "nav-q", "nc-table", "nc-text", "need", "news-n", "news-s",
-    "next-end", "not-in-one", "notes", "now", "oi-look", "open", "other", "overturn", "owl-sel", "pages", "paper", "pictures", "pp-arch",
+    "not-in-one", "notes", "now", "oi-look", "open", "other", "overturn", "owl-sel", "pages", "paper", "pictures", "pp-arch",
     "refresh", "rests", "reviews", "run-record", "settings", "settings-form", "short-status", "side", "summon", "summon-form", "table",
     "taken-back", "taken-by", "text", "threads", "to-confirm", "upd", "where", "who", "working", "ah", "ahv", "full-record", "why",
     "going-on", "how-it-went", "still-open", "what-next", "mains", "advisors", "workers", "reviewers", "voices", "claim", "limit",

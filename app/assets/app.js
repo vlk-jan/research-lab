@@ -624,17 +624,17 @@ function render() {
   const nall = needs(), nd = nall.filter(x => !x.old), n0 = nd[0] || nall[0], nb = $("need");
   if (nb) nb.innerHTML = n0 ? `<button type="button" class="quest ${n0.level}${nd.length ? "" : " folded"}" data-need="0" title="${esc(nall.length > 1 ? plural(nall.length, "item") + " wait for you: open the list" : n0.why)}">${pic((CAST[n0.who] || CAST.herald).img, 44)}<i class="mark">!</i><span class="pp-t">${esc((CAST[n0.who] || CAST.herald).name)}<small>${esc((n0.why || "").slice(0, 44))}</small></span>${nd.length > 1 ? `<span class="more">+${nd.length - 1}</span>` : ""}</button>` : "";
   if (n0) nb.querySelector(".quest").onclick = () => { if (nall.length > 1) { if (OPEN !== "needs") openDrawer("needs"); return; } if (n0.open.startsWith("page:")) { if (onSite(n0.open.slice(5))) location.href = n0.open.slice(5); return; } if (OPEN !== n0.open) openDrawer(n0.open); render(); };
-  // who is working: faces with a thin bar (time run against the usual time), and a count of jobs on the machines
+  // who is working: one counter (a ring and a number of one width); its hover lists who, and when the next thing ends
   const ag = live.filter(w => w.kind === "agent" && CAST[w.who] && w.who !== "main" && /running|working/.test(w.status)), jobs = live.filter(w => w.kind === "job"), wk = $("working");
-  if (wk) { wk.hidden = !(ag.length || jobs.length);
-    wk.innerHTML = ag.map(w => `<span class="mini${CAST[w.who].gpt ? " gpt" : ""}" title="${esc(CAST[w.who].name)}: ${esc(w.note || w.name)}${sentWords(w) ? " (" + esc(sentWords(w)) + ")" : ""}">${pic(faceOf(w), 30)}${sentMark(w)}<i><b style="width:${Math.min(100, 100 * (now - w.started) / (w.typical || 300)).toFixed(0)}%"></b></i></span>`).join("") + (jobs.length ? `<span class="chip"><i class="ring on"></i>${jobs.length} job${jobs.length > 1 ? "s" : ""}</span>` : ""); }
   // when the next thing ends: cluster jobs by their time limit (the latest it can end), agents by their usual time
   const ends = [];
   for (const m of slurms()) for (const j of H[m.name].jobs) if (j.state === "running") { const r = hms(j.limit) - hms(j.elapsed); if (r > 0) ends.push([r, "within"]); }
   for (const w of ag) { const r = (w.typical || 300) - (now - w.started); if (r > 0) ends.push([r, "in about"]); }
   for (const x of (S.experiments || [])) if (x.ends && x.ends > now) ends.push([x.ends - now, "in about"]);   // an experiment, by the Clockwright's estimate or the length given at its launch
-  ends.sort((x, y) => x[0] - y[0]); const ne = $("next-end");
-  if (ne) { ne.hidden = !ends.length; if (ends.length) ne.innerHTML = `next ends ${ends[0][1]} <b>${span(ends[0][0])}</b>`; }
+  ends.sort((x, y) => x[0] - y[0]);
+  if (wk) { const n = ag.length + jobs.length;
+    wk.innerHTML = `<span class="chip"><i class="ring${n ? " on" : ""}"></i><b>${n}</b></span>`;
+    wk.title = [n ? "Running: " + ag.map(w => CAST[w.who].name + ": " + (w.note || w.name)).concat(jobs.length ? plural(jobs.length, "job") : []).join("; ") : "Nothing runs", ends.length ? `next ends ${ends[0][1]} ${span(ends[0][0])}` : ""].filter(Boolean).join(". "); }
   // news on the Herald, the state of the Archmage
   const read = store("nb-read"), unread = inbox().filter(m => m.importance !== "skip" && !read.includes(sayKey(m))).length;
   if ($("news-n")) { $("news-n").hidden = !unread; $("news-n").textContent = unread; $("news-s").textContent = unread ? unread + " new" : "no news"; }
@@ -645,6 +645,7 @@ function render() {
     b.classList.toggle("busy", !!v.busy); b.querySelector("small").textContent = v.busy ? (v.activity || "thinking").slice(0, 26) : v.discuss ? v.discuss + " to discuss" : "idle";
     b.classList.toggle("wants", !!v.discuss && !v.busy); const n = b.querySelector(".count"); n.hidden = !v.discuss; n.textContent = v.discuss || ""; n.title = v.discuss ? plural(v.discuss, "thing") + " to discuss, on the list in the chat" : "";
     const sh = b.querySelector(".shield"); sh.hidden = !v.refused; sh.textContent = v.refused || ""; sh.title = v.refused ? `The Lab refused ${plural(v.refused, "step")} in ${v.busy ? "this run" : "the latest reply"}. Open the thread to see which.` : ""; }
+  for (const p of all(".bar .pp")) { const t = p.querySelector(".pp-t"), sm = t && t.querySelector("small"); if (t) p.title = t.firstChild.textContent + (sm ? ": " + sm.textContent : ""); }   // pictures only: name and status on hover
   renderDrawer(); newMessages(); castNow();
   if ($("hosts")) {   // the page with all machines
     $("upd").textContent = S.updated ? "checked " + ago(S.updated) : "";
@@ -658,6 +659,12 @@ function render() {
 let LOAD_T = null;
 async function load(force) { try { const r = await fetch("/api/status" + (force ? "?refresh=1" : "")); S = await r.json(); render(); } catch (e) {} }
 all(".bar [data-open]").forEach(b => b.addEventListener("click", () => openDrawer(b.dataset.open)));
+// /settings, Appearance: the top bar's look, kept in this browser (nb-bar); read before the first paint by the head's script
+all("[name=bar-mode]").forEach(r => { r.checked = r.value === (document.documentElement.dataset.bar || "pics"); });
+document.addEventListener("change", e => { const r = e.target; if (r.name !== "bar-mode" || !mine(r)) return;
+  try { localStorage.setItem("nb-bar", r.value); } catch (x) {}
+  if (r.value === "auto") document.documentElement.dataset.bar = "auto"; else delete document.documentElement.dataset.bar;
+  dispatchEvent(new Event("resize")); });
 document.addEventListener("click", e => { const g = e.target.closest("[data-goto]"); if (g && mine(g)) { e.preventDefault(); if (OPEN !== g.dataset.goto) { NEWS_BACK = OPEN === "news" ? g.dataset.goto : ""; openDrawer(g.dataset.goto); } } });
 document.addEventListener("click", e => { const b = e.target.closest("#drawer-back"); if (b && mine(b)) openDrawer("news"); });
 $("drawer-size").addEventListener("click", e => { const b = e.target.closest("[data-size]"); if (b && OPEN) setSize(OPEN, b.dataset.size); });

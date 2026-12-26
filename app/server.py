@@ -1177,6 +1177,7 @@ def shell(title, cur, body, toc=(), extra="", chat=None):
                 f'{pic(reg[WRITER]["portrait"], 22, FACE18)}Talk with the Writer about this page</button></div>') + body
     tocs = (f'<nav class="toc" aria-label="On this page"><div class="toc-h">On this page</div>' + "".join(f'<a href="#{E(i)}">{html.escape(toc_name(n))}</a>' for i, n in toc) + "</nav>") if toc else ""
     return f"""<!doctype html><html lang="en" data-theme="dark" data-colors="{E(project.config()["colors"])}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<script nonce="{n}">try {{ if (localStorage.getItem("nb-bar") === "auto") document.documentElement.dataset.bar = "auto"; }} catch (e) {{}}</script>
 <script nonce="{n}">(() => {{ const m = /^#owner=([A-Za-z0-9_-]+)$/.exec(location.hash); if (!m) return; window.LAB_OWNER = m[1]; try {{ localStorage.setItem("lab-owner", m[1]); }} catch (e) {{}} history.replaceState(null, "", location.pathname + location.search); }})();</script>
 <title>{html.escape(title)}{" · " + html.escape(pname) if pname else ""} · Research Lab</title>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;600&family=JetBrains+Mono:wght@400;500&display=swap">
@@ -1187,7 +1188,7 @@ def shell(title, cur, body, toc=(), extra="", chat=None):
 </head>
 <body{f' class="chat-page" data-chat="{E(chat)}"' if chat else ""}><header class="bar"><button type="button" class="side-tog" data-side-tog title="Hide the panel ([)" aria-label="Hide the panel" aria-expanded="true" aria-controls="side">{mark("pane-l")}</button><a class="brand" href="/">Research <span>Lab</span></a>{'<span class="proj">' + html.escape(pname) + "</span>" if pname else ""}
 <span class="grow"></span><span id="need"></span>
-<button class="pb" id="working" data-open="work" type="button" title="Background work" hidden></button><span id="next-end" class="chip" hidden></span><i class="sep"></i>
+<button class="pb" id="working" data-open="work" type="button" title="Background work"></button><i class="sep"></i>
 <button class="pp round" data-open="news" type="button" style="--c:#7cc4ee" title="News and messages">{pic(face_of("herald", "herald"), 44)}<span class="badge" id="news-n" hidden></span><span class="pp-t">Herald<small id="news-s">no news</small></span></button>
 <button class="pp" id="pp-arch" data-open="archmage" type="button" style="--c:#8fb4ff" title="Talk with the Archmage, the main agent">{pic(face_of("main", "archmage"), 44)}<span class="shield" id="arch-shield" hidden></span><span class="pp-t">Archmage<small id="arch-s">talk</small></span></button>
 <button class="bar-mt" id="bar-mt" type="button" aria-expanded="false" aria-controls="bar-more" title="The advisors and the owl" aria-label="More: the advisors and the owl" hidden><span aria-hidden="true">•••</span></button><span class="bar-more" id="bar-more">{advisors_bar}<button class="pp round" data-open="owl" type="button" title="Ask the owl to explain something">{pic(face_of("owl", "owl"), 44)}<span class="pp-t">Owl<small>ask</small></span></button></span><button type="button" id="chat-tog" class="chat-tog" title="Show the chat (])" aria-label="Show the chat" aria-expanded="false" aria-controls="drawer">{mark("pane-r")}</button></header>
@@ -9049,7 +9050,9 @@ def settings_page():
     cast += sorted(((f"/cast/{cid}", c["name"], "") for cid, c in reg.items()), key=lambda x: x[1].lower())
     guide = ([("/guide/index.md", title_of(os.path.join(PAGES, "guide/index.md")), "the front page of the guide")] if ex("guide/index.md") else []) + md_in("guide")
     o = ['<h1>Lab settings and manual</h1><p class="lead muted">The pages of the Lab itself: who works here, the rules they follow, what the reviewers wrote. The panel on the left keeps to the research.</p>']
-    o.append('<div class="set-grid"><section><h2 id="cast">The cast</h2>' + items(cast) + "</section>")
+    pick = lambda v, t: f'<label><input type="radio" name="bar-mode" value="{v}"> {t}</label>'  # noqa: E731
+    o.append('<div class="set-grid"><section><h2 id="appearance">Appearance</h2><p class="muted small">The top bar, kept in this browser.</p>' + pick("pics", "Pictures only (name and status on hover)") + "<br>" + pick("auto", "Auto (text when it fits)") + "</section>")
+    o.append('<section><h2 id="cast">The cast</h2>' + items(cast) + "</section>")
     o.append('<section><h2 id="guide">Rules and guide</h2>' + items(guide) + "".join(f"<h3>{head}</h3>" + items(md_in(sub)) for sub, head in (("guide/briefs", "Briefs"), ("guide/lessons", "Lessons")) if md_in(sub)) + "</section>")
     rv = ([("/reviews/index.md", "Reviews", "the front page")] if ex("reviews/index.md") else []) + [(u, t, "") for u, t in section_pages("reviews")]
     cd = ([("/cards/index.md", "Cards", "the front page")] if ex("cards/index.md") else []) + [(u, t, "") for u, t in section_pages("cards")]
