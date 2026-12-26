@@ -349,6 +349,18 @@ class CommandBound(Base):
         self.assertTrue(self.server.lab_launch(NAME))
         self.assertEqual(self.starts(), [["echo", "run"]] * 2)
 
+    def test_relaunch_header_starts_its_own_line(self):
+        import labjobs
+        self.approved()
+        self.assertTrue(self.server.lab_launch(NAME))
+        with open(X.run_log(NAME), "a", encoding="utf-8") as f:
+            f.write("Submitted batch job 11\nall sent")   # the first command's output ends without a newline
+        self.relaunch("echo", "run")
+        self.assertTrue(self.server.lab_launch(NAME))
+        with open(X.run_log(NAME), "a", encoding="utf-8") as f:
+            f.write("Submitted batch job 13\n")
+        self.assertEqual(labjobs.job_in_log(open(X.run_log(NAME), encoding="utf-8").read()), "13")
+
     def test_cheaper_with_the_same_command_keeps_it(self):
         write_page(setup=CHEAP_SETUP)
         ready("rci", 70)

@@ -210,6 +210,49 @@ class LabJobsNews(unittest.TestCase):
         self.assertEqual(self.exited("Submitted batch job 812\n"), "812")
         self.assertEqual(self.exited("3\nSubmitted batch job 812\n4711\n"), "812")   # before a bare number printed earlier or later
 
+    def test_tool_submit_lines(self):
+        self.assertEqual(self.exited("rci: job 123456  commit abc\njob 123456\n"), "123456")
+        self.assertEqual(self.exited("job 812\n"), "812")
+        self.assertEqual(self.exited("Submitted batch job 812 on cluster c1\n"), "812")
+        self.assertEqual(self.exited("3\nrci: job 812  commit x\n"), "812")
+        for out in ("Job ID: 5\n", "job 3 of 5\n", "copied 12 files\n"):
+            self.assertIsNone(self.exited(out), out)
+
+    def running(self, out):
+        """A launch by the Lab whose start command still runs, with `out` after the header of its run log; one look."""
+        name = self.NAME
+        server.experiment.change(lambda d: d.update({name: {"launch": {"t": NOW - 60, "where": "clusta", "by": "lab", "pid": 4242}}}))
+        self.addCleanup(server.experiment.change, lambda d: d.pop(name, None))
+        server.EXP_PROCS[name] = object(); self.addCleanup(server.EXP_PROCS.pop, name, None)
+        os.makedirs(server.experiment.state_dir(name), exist_ok=True)
+        with open(server.experiment.run_log(name), "w", encoding="utf-8") as f:
+            f.write(f"# {time.strftime('%Y-%m-%d %H:%M:%S')} the Lab starts: rci submit train.sh\n" + out)
+        with mock.patch.object(server, "pid_alive", return_value=True):
+            server.exp_tick()
+        return server.experiment.load()[name]["launch"]
+
+    def test_job_recorded_while_the_command_runs(self):
+        self.assertIsNone(self.running("rci: job 47").get("job"))   # a line not yet ended
+        ln = self.running("rci: job 4711  commit abc\n")
+        self.assertEqual((ln.get("job"), ln.get("exit_t")), ("4711", None))
+        got = self.polls(CLUSTER, [slurm_text(["4711"], []), slurm_text([], [("4711", "COMPLETED")])], server.experiment.load())
+        self.assertEqual([len(g) for g in got], [0, 1], got)
+        self.assertIn(self.NAME, got[1][0])
+
+    def test_bare_number_waits_for_the_exit(self):   # a count printed before the submit line is not taken for the job
+        self.assertIsNone(self.running("12\n").get("job"))
+        with open(server.experiment.run_log(self.NAME), "a", encoding="utf-8") as f:
+            f.write("rci: job 4711  commit abc\njob 4711\n")
+        with mock.patch.object(server, "news_add"), mock.patch.object(server.experiment, "item_wait"):
+            server.exp_exited(self.NAME, 0)
+        self.assertEqual(server.experiment.load()[self.NAME]["launch"].get("job"), "4711")
+
+    def test_header_far_back_waits_for_the_exit(self):   # only the end of the log is read while the command runs
+        self.assertIsNone(self.running("Submitted batch job 4711\n" + ("x" * 40000 + "\n") * 2).get("job"))
+        with mock.patch.object(server, "news_add"), mock.patch.object(server.experiment, "item_wait"):
+            server.exp_exited(self.NAME, 0)
+        self.assertEqual(server.experiment.load()[self.NAME]["launch"].get("job"), "4711")
+
     def test_other_code_or_none_records_nothing(self):
         self.assertIsNone(self.exited("4711\n", code=1))
         self.assertIsNone(self.exited("4711\n", code=None))
@@ -259,11 +302,11 @@ class LabJobsNews(unittest.TestCase):
         self.addCleanup(server.experiment.change, lambda d: d.pop(name, None))
         os.makedirs(server.experiment.state_dir(name), exist_ok=True)
         with open(server.experiment.run_log(name), "w", encoding="utf-8") as f:
-            f.write(f"# {time.strftime('%Y-%m-%d %H:%M:%S')} the Lab starts: rci submit train.sh\nSubmitted batch job 4711\n")
+            f.write(f"# {time.strftime('%Y-%m-%d %H:%M:%S')} the Lab starts: rci submit train.sh\n4711\n")
         server.EXP_PROCS[name] = object(); self.addCleanup(server.EXP_PROCS.pop, name, None)
-        read = server.labjobs.job_in_log
+        read, looked = server.labjobs.job_in_log, []
         with mock.patch.object(server, "news_add"), mock.patch.object(server.experiment, "item_wait"), mock.patch.object(server, "pid_alive", return_value=False), \
-                mock.patch.object(server.labjobs, "job_in_log", lambda text: (server.exp_tick(), read(text))[1]):
+                mock.patch.object(server.labjobs, "job_in_log", lambda *a, **k: (looked or (looked.append(1), server.exp_tick()), read(*a, **k))[1]):   # the look reads the log too: once
             server.exp_exited(name, 0, NOW - 60)
         ln = server.experiment.load()[name]["launch"]
         self.assertEqual((ln.get("exit"), ln.get("job")), (0, "4711"))

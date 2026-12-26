@@ -34,8 +34,10 @@ ready with the exact command that starts the run, from the top of the project:
 
     python3 {{LAB}}/tools/experiment.py ready <folder of its page> --where <machine> --minutes <expected length> -- <the command that starts the run>
 
-A start command that submits a job or starts a process in the background prints its id on a line of its own (`rci submit`
-and `sbatch` already do; on a box, end it with `& echo $!`); only then does the Herald report the end of that job.
+A start command that submits a job or starts a process in the background prints its id on a line of its own, as
+`Submitted batch job N` (`sbatch`), `job N` or `<tool>: job N ...`, which the Lab reads as soon as it is printed, or as
+the number alone, which it reads only when the command has ended (on a box, end it with `& echo $!`); only then does the
+Herald report the end of that job.
 
 This returns at once. The Lab calls the Judge, asks the owner for approval where it is needed, checks the open
 flags of similar scripts, and then runs the stored command itself, exactly as you gave it. Do not start the job

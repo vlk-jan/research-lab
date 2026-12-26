@@ -4609,7 +4609,7 @@ def lab_launch(name, click=None, hand=None):
             return True
         os.makedirs(experiment.state_dir(name), exist_ok=True)
         log = open(experiment.run_log(name), "ab")
-        log.write(f"# {time.strftime('%Y-%m-%d %H:%M:%S')} the Lab starts{' (launched without approval: ' + asked + ')' if released and miss else ''}: {st['command']}\n".encode()); log.flush()
+        log.write(b"\n" * bool(log.tell()) + f"# {time.strftime('%Y-%m-%d %H:%M:%S')} the Lab starts{' (launched without approval: ' + asked + ')' if released and miss else ''}: {st['command']}\n".encode()); log.flush()
         if released:
             done = experiment.launch_record(name, st, where=force.get("where"), job=force.get("job"), minutes=force.get("minutes"), force=asked, miss=miss, by="lab")
         else:
@@ -4695,6 +4695,23 @@ def exp_exited(name, code, t=None):
                              f"For the Archmage: the start command of {name} ended with code {code} after {took}. The last lines of its output: {last}")
 
 
+def exp_job_seen(name, t):
+    """The id a start command the Lab launched has printed on a submit line while it runs, recorded as its launch's job
+    at once, so the Herald follows the job before the command ends. A number alone waits for the exit (exp_exited): a
+    count printed before the submit line would be taken for good."""
+    raw = read_inside(os.path.realpath(experiment.run_log(name)), STATE, 65536)   # only the end, a regular file of the state folder
+    raw = raw and raw[:raw.rfind(b"\n") + 1]   # whole lines only: a line still being written may hold the id cut short
+    j = raw and labjobs.job_in_log(raw.decode("utf-8", "replace"), bare=False)
+    if not j:
+        return
+
+    def put(d):
+        ln = (d.get(name) or {}).get("launch") or {}
+        if ln.get("t") == t and ln.get("by") == "lab" and not ln.get("job") and not ln.get("exit_t"):
+            ln["job"] = j
+    experiment.change(put)
+
+
 def exp_tick():
     """One look at every experiment; `serve` makes the first before it answers any request, so an approval it did not record is cut
     and offered again before any tool or click can use it."""
@@ -4712,6 +4729,8 @@ def exp_tick():
                     experiment.settle(name)
                 except Exception as e:  # noqa: BLE001  the next look tries again
                     print(f"rules: settle {name}: {e!r}", flush=True)
+            if isinstance(ln, dict) and ln.get("by") == "lab" and not ln.get("job") and not ln.get("exit_t") and name in EXP_PROCS:
+                exp_job_seen(name, ln.get("t"))
             if isinstance(ln, dict) and ln.get("by") == "lab" and ln.get("pid") and not ln.get("exit_t") and name not in EXP_PROCS and not pid_alive(ln["pid"], "LAB_EXPERIMENT=" + name):
                 exp_exited(name, None, ln.get("t"))   # started by a server before this one, and gone
         except Exception as e:  # noqa: BLE001
