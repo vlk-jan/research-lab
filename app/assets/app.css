@@ -37,7 +37,7 @@
    on dark ground in every scheme, darker on the light page of the desk scheme (whose panel stays dark) */
 :root, :root[data-colors="desk"] .side { --q0: #6aa8f0; --q1: #ec9460; --q2: #5cc48c; --q3: #b691f2; --q4: #ea82b8; --q5: #45c4c4; --q6: #d6c050; --q7: #a3b0bd; }
 :root[data-colors="desk"] { --q0: #1f5fb4; --q1: #ad4f16; --q2: #1b7546; --q3: #6a43b8; --q4: #a8336f; --q5: #0f6f6d; --q6: #6f5d05; --q7: #4d5966; }
-* { box-sizing: border-box; } html { scroll-padding-top: calc(4.5 * var(--r)); }
+* { box-sizing: border-box; } html { scroll-padding-top: calc(4.5 * var(--r)); overscroll-behavior-y: none; }
 body { margin: 0; background: var(--bg); color: var(--fg); font: 1rem/1.62 var(--body); }
 /* the size of text: the bar and the left panel are measured in --r, which is 1.1875 times the browser's size (19 px) at
    every width; the page itself in rem, which is 19 px on a narrow screen and 16 px from 700 px on */

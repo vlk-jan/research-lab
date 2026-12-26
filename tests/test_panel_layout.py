@@ -68,6 +68,9 @@ class PanelLayout(unittest.TestCase):
     def test_no_hover_opens_the_strip_on_a_wide_screen(self):
         self.assertFalse(".side-strip .side:hover" in css(), "a folded panel opens on hover")
 
+    def test_the_page_does_not_bounce_past_its_top_or_bottom(self):
+        self.assertRegex(css(), r"html\s*\{[^}]*overscroll-behavior-y:\s*none")
+
     def layout(self, size):
         exe = os.environ.get("LAB_CHROMIUM")
         if not exe or not os.path.isfile(exe):
