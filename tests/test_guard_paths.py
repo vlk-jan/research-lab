@@ -157,12 +157,23 @@ class GuardPaths(unittest.TestCase):
     def test_shell_write_into_dot_git_by_any_path_is_refused(self):
         for cmd in ("ln -s .git g && echo evil > g/hooks/pre-commit", "cd .git && echo evil > hooks/pre-commit", "echo evil > .git//hooks/pre-commit",
                     "pushd sub/.git; cp /tmp/x config", "cp -s .git g", "ln -s \"$PWD/.GIT\" g", "echo x > .git",
+                    # a quoted pattern that a program or a shell expands later, a wildcard left bare, a value put in without its quotes
+                    "find . -name '.g*' -exec cp /tmp/x {}/hooks/pre-commit \\;", "find . -name '.g*' -exec sh -c 'echo x > \"$1\"/hooks/x' _ {} \\;",
+                    "echo '.g*' | xargs -I{} sh -c 'echo x > {}/hooks/x'", "echo x > $(echo '.g*')/hooks/x", "echo x > .g*/hooks/pre-commit", "cp y .gi?/config",
+                    "echo x > .[g]it/hooks/x", "p='.g*'; echo x > $p/hooks/x", "echo x > '.git'/hooks/x", "echo x > .'g'it/hooks/x", "sed -i s/a/b/ .*/config",
+                    "cp y .*/hooks/pre-commit", "grep x '.*' > .*/hooks/x", "sed 's/x/.g*/' a | xargs -I{} sh -c 'echo x > {}/hooks/x'",
+                    "cat a > $(sed -n 's/^/.g*/p' n)/hooks/x", "rg -o -r '.g*' x a | while read p; do echo x > $p/hooks/x; done",
+                    "sed 's/.*/cp a .g*\\/hooks/' a > >(sh)", "grep -h '.g*' a > >(xargs -I{} cp /tmp/x {}/hooks/pre-commit)", "grep -h '.g*' a >& >(sh)", "grep -h '.g*' a 2>>(sh)",
+                    # a sed script whose address has another delimiter, a y command, a label or a second line: its e command is still read
+                    "sed '\\#x/#!e cp y ./.g*/hooks/a' y > out", "sed '\\%x/%e cp y ./.g*/hooks/a' y", "sed 'y/a/b/;/x/e cp y ./.g*/hooks/a;/' y",
+                    "sed ':x/;e cp y ./.g*/hooks/a;/' y", "sed '#x/\ne cp y ./.g*/hooks/a /' y",
                     "ln -s '.g'it g", "ln -s .[g]it g", "find .git -delete", "find .git -exec cp /tmp/x {} \\;", "find .git -fprint /tmp/x", "printf x >> .git/config",
                     "echo x > lnk/hooks/y", "tee lnk/hooks/pre-commit", "cp /tmp/x lnk/config", "printf x >>lnk/config", "cd lnk && echo evil > hooks/pre-commit", "echo x > ~/lnk/config"):   # lnk is a link to .git that is already there
             self.assertIn(".git folder", self.refused("Bash", {"command": cmd}), cmd)
         for cmd in ("cat .git/config", "ls .git", "cd .git && ls", "cp .gitignore /tmp/x", "ln -s src dst", "rm -rf .venv", "cp .env.example /tmp/x",
                     "find . -path ./.git -prune -o -name '*.py' -print", "find . -not -path '*/.git/*' -name '*.py'", "tree -I .git",
-                    "echo \"$(git rev-parse --show-toplevel)/.git\"", "cat lnk/config", "ls lnk/hooks", "echo x > sub/y", "cp /tmp/x lab/y"):
+                    "echo \"$(git rev-parse --show-toplevel)/.git\"", "cat lnk/config", "ls lnk/hooks", "echo x > sub/y", "cp /tmp/x lab/y",
+                    "sed 's/SPEC=.*//' a > b", "diff <(sed 's/ | SPEC=.*//' a) b", "grep -o '.*' a > b", "rg -o '.*x' a > b", "sed -n '\\#a/.*#p' a > b", "sed 's#a/.*#b#g' a > b"):   # a wildcard in quotes is a plain character to grep, rg and a sed that only reads
             self.assertEqual(run_guard("Bash", {"command": cmd})[0], 0, cmd)
 
     def test_git_lets_a_reading_verb_through_only_in_its_reading_forms(self):   # no object, no moved branch or tag, nothing written into .git

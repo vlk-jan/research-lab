@@ -56,6 +56,7 @@ Ending with code 2 refuses the call, and what was written to standard error is s
 also written to the notes file, which the server counts after the run. At the start of the session the same file gets
 a line "armed": the server stops the run if that line is missing, since then Claude Code did not load the check.
 """
+import collections
 import fnmatch
 import functools
 import glob as globbing
@@ -1102,6 +1103,10 @@ def hashes(raw):
 HASHES = "it holds )# more than three times, or too many # inside an open ${...}, `...`, [[ ]] or (( )), where the check cannot tell a comment from a word: write a space before each # that opens a comment, and long text to a file first"
 
 
+def literal(raw):   # each wildcard inside quotes as a stand-in that matches nothing, and that no path holds (begins)
+    return QUOTED.sub(lambda q: re.sub(r"[*?[]", "\0", q.group(0)) if q.group(0)[:1] in "'\"" else q.group(0), raw)
+
+
 def heredocs(raw, ran=True, runs=lambda line: False):
     """The line without the body of each here-document, and the bodies left out: a body is text for the program that
     reads it, not words of the line. What the shell runs inside a body ($(...), `...`) stays, each as a line of its own
@@ -1142,11 +1147,23 @@ def shell_refusal(cmd, cwd, depth=0, read=False):
             raw = heredocs(raw)[0]
     except ValueError:
         pass
+    def names(text):   # a word of the text names .git
+        toks = tokens(text)
+        # a wildcard in quotes is a plain character to grep, rg and a sed that only reads; not where their output may go on
+        # to a program that expands it (xargs, a shell, $(...)): every program on the line must only read. Each <(...) is
+        # read as a command of its own, and the words after it as those of the command before (diff <(sed ...) b); two
+        # splits, since a redirection takes the first as its target (grep x a > >(sh)); one glued to it (>>(sh)) is one word
+        flat = lambda ts: segments([u for t in ts if t != ")" for u in (("|", "|") if re.fullmatch(r"[<>&|]*[<>]\(", t) else (t,))])
+        segs, lits = flat(toks), flat(tokens(literal(text)))
+        plain = not ("$(" in text or "`" in text or "case" in toks) and all(reads_only(os.path.basename(s[0]).lower(), s[1:], cwd) for s in segs)
+        quiet = [(s, l) for s, l in zip(segs, lits) if plain and os.path.basename(s[0]).lower() in ("grep", "rg", "sed")]
+        rest = collections.Counter(toks) - collections.Counter(w for s, _ in quiet for w in s)
+        return any(dot_git(w, cwd) for w in list(rest.elements()) + [w for _, l in quiet for w in l])
     # what stays open: this reads the text of a line and is not a wall; a run in profile open that is set on it can still reach git or .git by a program of its own (only OS-level separation stops that)
     try:
         toks = tokens(raw)
         segs = segments(toks)
-        named = any(dot_git(t, cwd) for t in toks)
+        named = names(raw)
     except (ValueError, OSError):
         toks, segs, named = None, [], False
     scan = raw
@@ -1156,7 +1173,7 @@ def shell_refusal(cmd, cwd, depth=0, read=False):
     filled, parts = expansions(raw)   # a variable the line sets itself, put in: p=.gi; echo x > ${p}t/hooks/pre-commit
     for t in filled + (parts or []):
         try:
-            named = named or bool(DOT_GIT.search(t)) or any(dot_git(w, cwd) for w in tokens(t))
+            named = named or bool(DOT_GIT.search(t)) or names(t)
         except (ValueError, OSError):
             named = named or bool(DOT_GIT.search(t))
     progs = {os.path.basename(s[0]).lower() for s in segs if s} if toks is not None else {"?"}
@@ -1418,8 +1435,9 @@ def reads_only(prog, args, cwd):
         key, short = a.split("=")[0], re.match(r"-([A-Za-z]+)", a) if a[:2] != "--" else None
         if any(key == b or (b[:2] == key[:2] == "--" and len(key) > 2 and b.startswith(key)) or (short and len(b) == 2 and b[1] in short.group(1)) for b in CODE_READ_BAD.get(prog, ())):
             return False
-    # sed: a w or W command writes a file and e runs one; a word that is no file here may be its script
-    return prog != "sed" or (cwd is not None and not any(re.search(r"[wWe]", re.sub(r"s(.)(?:\\.|(?!\1).)*\1(?:\\.|(?!\1).)*\1|/(?:\\.|[^/])*/", "", a)) and not os.path.lexists(os.path.join(cwd, os.path.expanduser(a))) for a in args))
+    # sed: a w or W command writes a file and e runs one; a word that is no file here may be its script. Its regular expressions
+    # are left out (/re/, \#re#, s and y); a label (:x) or a second line may hold a / that no expression opens, so they refuse
+    return prog != "sed" or (cwd is not None and not any("\n" in a or re.search(r"[wWe:]", re.sub(r"[sy](.)(?:\\.|(?!\1).)*\1(?:\\.|(?!\1).)*\1|\\([^\n])(?:\\.|(?!\2).)*\2|/(?:\\.|[^/])*/", "", a)) and not os.path.lexists(os.path.join(cwd, os.path.expanduser(a))) for a in args))
 
 
 def program_refusal(d, root, labrel, app, notes):

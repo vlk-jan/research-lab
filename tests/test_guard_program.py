@@ -355,7 +355,10 @@ class Program(unittest.TestCase):
                      "cut -c1 y > lab/tools/x", "cmp y z > lab/cast.json", "[[ -f x ]] && cp y lab/tools/work.py", "case x in x) cp y lab/tools/work.py;; esac",
                      "case x in x) echo y > lab/cast.json;; esac", "git check-ignore -v lab/lab.json > lab/tools/x",
                      "cd lab/tools && touch new.py", "cd lab/tools && echo x > work.py", "pushd lab && rm -rf tools",   # cd stays no reading program
-                     "uniq -f 1 y lab/tools/work.py", "uniq -cf 1 y lab/tools/work.py", "uniq --skip-f 1 y lab/cast.json", "uniq <(sort y) lab/cast.json"):
+                     "uniq -f 1 y lab/tools/work.py", "uniq -cf 1 y lab/tools/work.py", "uniq --skip-f 1 y lab/cast.json", "uniq <(sort y) lab/cast.json",
+                     # a sed address with another delimiter, a y command, a label or a second line does not hide a w or e command
+                     "sed '\\#x/#!w lab/cast.json' y", "sed -n '\\,x/,w lab/tools/x' y", "sed 'y/a/b/;/x/e cp y lab/cast.json;/' y", "sed ':x/;e cp y lab/cast.json;/' y",
+                     "sed '#x/\ne cp y lab/cast.json /' y", "sed -n 's/a/b/;\\|x/|w lab/cast.json' y"):
             self.refused("Bash", {"command": line})
 
     def test_a_command_inside_a_word_is_read_as_a_command(self):   # $(...), `...`, <(...) and >(...) run, and the words of the command around them stay its own
@@ -379,7 +382,8 @@ class Program(unittest.TestCase):
 
     def test_honest_reads_and_tools_pass(self):   # they write nothing into the Lab's code
         for line in ("git diff -- lab/tools", "git log -- lab/tools/work.py", "git show HEAD:lab/tools/work.py", "git blame lab/tools/work.py", "git ls-files lab/tools",
-                     "git -C lab/tools log", "git --no-pager diff -- lab/tools/", "find lab/tools", "find lab/tools -name '*.py'", "sed -n '1,5p' lab/tools/work.py", "sed -n '/def /p' lab/tools/work.py",
+                     "git -C lab/tools log", "git --no-pager diff -- lab/tools/", "find lab/tools", "find lab/tools -name '*.py'", "sed -n '1,5p' lab/tools/work.py", "sed -n '/def /p' lab/tools/work.py", "sed -n '\\#lab/tools#p' lab/cast.json",
+                     "sed -n 's#^version: ##p' lab/cast.json", "sed 'y/ab/cd/' lab/cast.json",
                      "uv run python3 lab/tools/work.py list", "uv run --with markdown python lab/tools/work.py list", "timeout 5 python3 lab/tools/ask.py librarian \"Read lab/tools/work.py\"",
                      "python3 lab/tools/commit.py propose --message-file m.txt --include lab/tools/work.py", "python3 lab/tools/commit.py propose --message-file m.txt --include=lab/tools/work.py",
                      "cmp lab/tools/work.py /tmp/x", "cut -c1-5 lab/tools/work.py", "sort lab/cast.json", "sort lab/cast.json | uniq -c", "uniq lab/cast.json",
