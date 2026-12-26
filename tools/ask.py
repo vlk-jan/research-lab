@@ -47,7 +47,8 @@ def call(path, body=None, timeout=30):
     try:
         return json.loads(urllib.request.urlopen(req, timeout=timeout).read())
     except (urllib.error.URLError, OSError, ValueError) as e:
-        sys.exit(f"The Lab did not answer ({e}). An advisor is asked through the running Lab: start it with `{project.LABREL}/lab serve`.")
+        sys.exit(f"The Lab did not answer ({e}). This tool asks through the running Lab" + (". An agent cannot start it: tell the owner, and go on with what does not need the answer."
+                 if os.environ.get("LAB_SENT_BY") else f": start it with `{project.LABREL}/lab serve`."))
 
 
 def asker(by):

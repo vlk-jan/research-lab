@@ -7767,7 +7767,7 @@ def chat_log(day):
 def open_items_post(handler, q):
     """The owner's choice on an old item (now, drop, keep), or asking her to look now. Refused for the Lab's agents."""
     try:
-        pid = peer_pid(handler.client_address[1], handler.server.server_address[1]) if sys.platform.startswith("linux") else None
+        pid = peer_pid(handler.client_address, handler.server.server_address) if sys.platform.startswith("linux") else None
     except Exception:  # noqa: BLE001
         pid = None
     who = agent_origin(pid) if pid else None
@@ -8212,7 +8212,7 @@ def text_writer(cid):
         if type(p["k"]) is not int or p["k"] < 0 or os.path.islink(out):   # k comes from the check file: a path in it, or a link, would lead the draft elsewhere
             checklib.change(cid, lambda dd, k=p["k"]: next(x for x in dd["passages"] if x["k"] == k).update(error="refused: the file of its rewrite would lie outside the check's folder"))
             continue
-        r = subprocess.run([sys.executable, WRITE_TOOL, task, "--from", c["target"], *src, "--out", out, "--no-mark"], capture_output=True, text=True, timeout=1000, cwd=ROOT, env=dict(child_env(), **{k: v for k, v in castlib.codex_env("metacentrum").items() if k == "METACENTRUM_API_KEY" and castlib.family_now(castlib.registry().get("writer") or {})[0] == "metacentrum"}))   # a Writer on MetaCentrum needs it; write.py keeps it from Claude
+        r = subprocess.run([sys.executable, WRITE_TOOL, task, "--from", c["target"], *src, "--out", out, "--no-mark"], capture_output=True, text=True, timeout=1000, cwd=ROOT, env=writer_env())
         text = writelib.strip_mark(read_text(out)) if r.returncode == 0 else ""   # the note on unaudited sources is never text for the page
         checklib.change(cid, lambda dd, k=p["k"], text=text, err=(r.stderr or r.stdout).strip()[-300:], src=src: next(x for x in dd["passages"] if x["k"] == k).update(
             rewrite=text or None, error=None if text else ("the Writer returned nothing: " + err), sources=src))
@@ -8221,6 +8221,64 @@ def text_writer(cid):
         check_open_round(c, 2, RULE_REWRITE, text_request(c, 2))
     else:
         text_close(cid)
+
+
+def writer_env():
+    """The environment of write.py run by the Lab: child_env, and the MetaCentrum key for a Writer on MetaCentrum only (write.py keeps it from Claude)."""
+    return dict(child_env(), **{k: v for k, v in castlib.codex_env("metacentrum").items() if k == "METACENTRUM_API_KEY" and castlib.family_now(castlib.registry().get("writer") or {})[0] == "metacentrum"})
+
+
+WRITER_ORIGIN = ("LAB_SENT_BY", "LAB_TURN", "LAB_BECAUSE", "LAB_SUMMON", "LAB_RULE_RUN", "LAB_JOB")   # they only label the Writer's log record
+WRITERS, WRITERS_LOCK = dict(n=0), threading.Lock()   # Writer calls going now through /api/writer, which is open without the session
+
+
+def writer_deny():
+    """The deny rules of the person (own_settings) and of the project's .claude/settings.json and settings.local.json, for
+    the Writer an agent asks for. A project rule's "/x" is the project's: it is written from the root, so that it means
+    the same in the Writer's own --settings. Raises ValueError when a file cannot be read."""
+    deny = list(own_settings().get("permissions", {}).get("deny", []))
+    for n in ("settings.json", "settings.local.json"):
+        perm = settings_file(os.path.join(ROOT, ".claude", n)).get("permissions")
+        rules = perm.get("deny") if isinstance(perm, dict) else None
+        deny += [re.sub(r"^(Read|Edit|Write|NotebookEdit|Glob|Grep)\(/(?!/)", lambda m: m.group(1) + "(/" + os.path.realpath(ROOT) + "/", r) for r in rules if isinstance(r, str)] if isinstance(rules, list) else []
+    return deny
+
+
+def writer_post(q):
+    """/api/writer: write.py of an agent asks, maybe from a sandbox without the sign-in or the network. The same write.py
+    runs here as the Lab's child and repeats every check of its own; only fields that pass become its options, and the
+    caller writes its --out itself. The answer is the child's code, standard output and the end of its standard error.
+    The Writer is the one cast.json names: a caller cannot pick another family (one that reads outside the project, or
+    another model) through it. It reads under the person's and the project's deny rules, also for the files it names."""
+    s = lambda v, n: isinstance(v, str) and len(v) <= n and "\0" not in v  # noqa: E731
+    task, src, words, origin = q.get("task"), q.get("src", []), q.get("words"), q.get("origin", {})
+    if not (s(task, 100000) and task.strip() and isinstance(src, list) and len(src) <= 100 and all(s(x, 1000) and not x.startswith("-") for x in src)
+            and (words is None or type(words) is int and 1 <= words <= 100000) and q.get("effort") in (None, "low", "medium", "high") and q.get("by") in (None, "chatgpt", "opus")
+            and all(type(q.get(k, False)) is bool for k in ("no_mark", "quiet")) and isinstance(origin, dict)
+            and all(k in WRITER_ORIGIN and s(v, 200) and re.fullmatch(r"[\w .:-]*", v) for k, v in origin.items())):
+        return dict(error="Not written: the request is not one that write.py sends.")
+    if q.get("by") not in (None, {"claude": "opus", "chatgpt": "chatgpt"}.get(castlib.family_now(castlib.registry().get("writer") or {})[0])):
+        return dict(error="Not written: an agent's write.py writes with the Writer of this project (its family in cast.json); leave out --by.")
+    try:
+        deny = writer_deny()
+    except ValueError as e:
+        return dict(error=f"Not written: {e}")
+    limit = project.config()["run_limit"]
+    with WRITERS_LOCK:
+        if WRITERS["n"] >= limit:
+            return dict(error=f"{limit} Writer calls are going at once, which is the most (run_limit in lab.json). Try again when one has ended.")
+        WRITERS["n"] += 1
+    opts = (["--from", *src] if src else []) + (["--words", str(words)] if words else []) + (["--effort", q["effort"]] if q.get("effort") else []) \
+        + (["--no-mark"] if q.get("no_mark") else []) + (["--quiet"] if q.get("quiet") else [])
+    try:
+        r = subprocess.run([sys.executable, WRITE_TOOL, *opts, "--", task], capture_output=True, text=True, timeout=1000, cwd=ROOT,
+                           env=dict({k: v for k, v in writer_env().items() if k not in WRITER_ORIGIN}, LAB_WRITE_DIRECT="1", LAB_WRITER_DENY=json.dumps(deny), **origin))
+    except subprocess.TimeoutExpired:
+        return dict(error="The Writer did not answer within the time limit. Nothing was written.")
+    finally:
+        with WRITERS_LOCK:
+            WRITERS["n"] -= 1
+    return dict(code=r.returncode, out=r.stdout, err=r.stderr[-4000:])
 
 
 def rewrite_problem(page, where, new):
@@ -9210,7 +9268,7 @@ def owner_refusal(handler):
     """None when this request may be the owner's own click, else the reason: the same checks as the other buttons
     only the owner presses (the Lab's own address, no agent of the Lab above the sender, a page of the Lab)."""
     try:
-        pid = peer_pid(handler.client_address[1], handler.server.server_address[1]) if sys.platform.startswith("linux") else None
+        pid = peer_pid(handler.client_address, handler.server.server_address) if sys.platform.startswith("linux") else None
     except Exception:  # noqa: BLE001
         pid = None
     who = agent_origin(pid) if pid else None
@@ -9357,18 +9415,42 @@ def token_take(tok):
         return APPROVE_TOKENS.pop(tok, None)
 
 
-def peer_pid(client_port, server_port):
-    """The process that holds the client end of a connection to this server, from /proc (Linux); None if not found."""
-    want_l, want_r, inode = f":{client_port:04X}", f":{server_port:04X}", None
-    for f in ("/proc/net/tcp", "/proc/net/tcp6"):
+NET_TCP = ("/proc/net/tcp", "/proc/net/tcp6")   # every account may read them, so another account's process is seen too
+
+
+def proc_addr(host, port):
+    """The ways /proc/net/tcp and tcp6 write an address and port: words of four bytes in the machine's order (little-endian
+    here), an IPv4 address also as IPv4-mapped IPv6."""
+    import ipaddress
+    ip = ipaddress.ip_address(host.split("%")[0])
+    ip = ip.ipv4_mapped or ip if ip.version == 6 else ip
+    words = [ip.packed[::-1]] if ip.version == 4 else [ip.packed[i:i + 4][::-1] for i in range(0, 16, 4)]
+    h = "".join(w.hex().upper() for w in words)
+    return {f"{h}:{port:04X}", f"0000000000000000FFFF0000{h}:{port:04X}"} if ip.version == 4 else {f"{h}:{port:04X}"}
+
+
+def peer_row(parts, client, server):
+    """Whether a row of /proc/net/tcp(6) is the client end of this connection: by both addresses and ports as the server
+    has them, established (01) or closing on the client's side after its request (04, 05). A row of the same ports on
+    another address, or one that has ended, is another connection."""
+    return len(parts) > 9 and parts[3] in ("01", "04", "05") and parts[1] in proc_addr(*client[:2]) and parts[2] in proc_addr(*server[:2])
+
+
+def peer_pid(client, server):
+    """The process that holds the client end of a connection to this server, from /proc (Linux); None if not found,
+    -1 if its row is there but no process holds it any more."""
+    inode = None
+    for f in NET_TCP:
         for ln in read_text(f).splitlines()[1:]:
             parts = ln.split()
-            if len(parts) > 9 and parts[1].endswith(want_l) and parts[2].endswith(want_r):
+            if peer_row(parts, client, server):
                 inode = parts[9]; break
         if inode:
             break
-    if not inode or inode == "0":
+    if not inode:
         return None
+    if inode == "0":
+        return -1   # the client let go of its end before it could be seen: nobody to clear, so agent_origin refuses
     target = f"socket:[{inode}]"
     for pid in (d for d in os.listdir("/proc") if d.isdigit()):
         try:
@@ -9380,9 +9462,26 @@ def peer_pid(client_port, server_port):
     return None
 
 
+def peer_same_user(client, server):
+    """Whether the client end of a connection to this server belongs to this server's account, from /proc (Linux); a missing row does not."""
+    for f in NET_TCP:
+        try:
+            with open(f, encoding="utf-8") as fh:
+                rows = fh.read().splitlines()[1:]
+        except OSError:
+            continue
+        for ln in rows:
+            parts = ln.split()
+            if peer_row(parts, client, server):
+                return parts[7] == str(os.getuid())
+    return False
+
+
 def agent_origin(pid):
     """Words naming the Lab's agent above this process, or None: the process or one above it carries the Lab's
     agent environment, or is a run the Lab started."""
+    if pid == -1:
+        return "a process that closed its connection before the Lab could see who it was"
     started = {ARCH_RUN["proc"].pid} if ARCH_RUN.get("proc") else set()
     started |= {i.get("pid") for i in rules.load() if i.get("status") == "running" and i.get("pid")}
     seen = 0
@@ -9403,7 +9502,7 @@ def agent_origin(pid):
 def approve_refusal(handler, name, token):
     """None when this request may approve, else the reason in words. See the comment above."""
     try:
-        pid = peer_pid(handler.client_address[1], handler.server.server_address[1]) if sys.platform.startswith("linux") else None
+        pid = peer_pid(handler.client_address, handler.server.server_address) if sys.platform.startswith("linux") else None
     except Exception:  # noqa: BLE001
         pid = None
     who = agent_origin(pid) if pid else None
@@ -9474,6 +9573,13 @@ class H(BaseHTTPRequestHandler):
         site = self.headers.get("Sec-Fetch-Site")
         if hd and (site or self.headers.get("Origin")):   # a browser sends these, the tool never: no page, of any site, launches through it
             return self.send(json.dumps(dict(error="Refused: this is asked by experiment.py, not by a page.")), "application/json", code=403)
+        if path == "/api/writer" and (self.headers.get("Content-Type") or "").split(";")[0].strip().lower() != "application/json":   # an old browser's form may send neither header below, but never JSON
+            return self.send(json.dumps(dict(error="Refused: this is asked by write.py, not by a page.")), "application/json", code=403)
+        if path == "/api/writer" and (site or self.headers.get("Origin")):   # the same for the Writer: it spends money and returns model text
+            return self.send(json.dumps(dict(error="Refused: this is asked by write.py, not by a page.")), "application/json", code=403)
+        # ponytail: no /proc on macOS, where a laptop has one user; the open routes then answer any account that reaches loopback
+        if owner.OPEN.fullmatch(path) and sys.platform.startswith("linux") and not peer_same_user(self.client_address, self.server.server_address):
+            return self.send(json.dumps(dict(error="Refused: the request comes from another account on this computer.")), "application/json", code=403)
         if owner.OPEN.fullmatch(path) and site not in (None, "none", "same-origin"):   # the other open routes: the tools and the Lab's own page, no page of another site (local() refused a foreign Origin)
             return self.send(json.dumps(dict(error="Refused: a page of another site cannot ask the Lab.")), "application/json", code=403)
         # the one reader of a body, for every route: a length that is missing, not a plain number or above the route's limit is answered before anything is read
@@ -9499,6 +9605,13 @@ class H(BaseHTTPRequestHandler):
                     r = dict(error=f"Not launched: the running Lab has no click of the owner that covers this launch. A click starts one launch of the ready record, the Setup and the ruling it was given on, "
                                    f"on that machine, with that command and for more than 0 and at most the minutes approved; a repeat, a relaunch, a page or request changed after the click (also a cheaper one) and a restart of the Lab each need a new click. "
                                    f"It waits for the owner's click on the page /experiments/{hd.group(1)}/index.md.")
+            except Exception as e:  # noqa: BLE001
+                r = dict(error=repr(e)[:300])
+            return self.send(json.dumps(r), "application/json")
+        if path == "/api/writer":   # write.py of an agent: the Writer runs here, with the owner's sign-in
+            try:
+                q = json.loads(raw)
+                r = writer_post(q if isinstance(q, dict) else {})
             except Exception as e:  # noqa: BLE001
                 r = dict(error=repr(e)[:300])
             return self.send(json.dumps(r), "application/json")
@@ -9576,7 +9689,7 @@ class H(BaseHTTPRequestHandler):
                 return self.send(json.dumps(r), "application/json", code=403 if str(r.get("error") or "").startswith("Refused") else 200)
             if path == "/api/needs/dismiss":   # the owner takes an item off the list of what needs them
                 try:
-                    pid = peer_pid(self.client_address[1], self.server.server_address[1]) if sys.platform.startswith("linux") else None
+                    pid = peer_pid(self.client_address, self.server.server_address) if sys.platform.startswith("linux") else None
                 except Exception:  # noqa: BLE001
                     pid = None
                 who = agent_origin(pid) if pid else None
@@ -9589,7 +9702,7 @@ class H(BaseHTTPRequestHandler):
                 return self.send(json.dumps(dict(ok=True)), "application/json")
             if path == "/api/needs/finish":   # the owner's "Have it finished" on an item that did not finish: to the Archmage, as their message
                 try:
-                    pid = peer_pid(self.client_address[1], self.server.server_address[1]) if sys.platform.startswith("linux") else None
+                    pid = peer_pid(self.client_address, self.server.server_address) if sys.platform.startswith("linux") else None
                 except Exception:  # noqa: BLE001
                     pid = None
                 who = agent_origin(pid) if pid else None
@@ -9661,7 +9774,7 @@ class H(BaseHTTPRequestHandler):
                 return self.send(json.dumps(dict(arch_view(), **({} if ok else dict(error="That message was already delivered.")))), "application/json")
             if js:   # the owner's Stop on a job in the chat
                 try:
-                    pid = peer_pid(self.client_address[1], self.server.server_address[1]) if sys.platform.startswith("linux") else None
+                    pid = peer_pid(self.client_address, self.server.server_address) if sys.platform.startswith("linux") else None
                 except Exception:  # noqa: BLE001
                     pid = None
                 who = agent_origin(pid) if pid else None

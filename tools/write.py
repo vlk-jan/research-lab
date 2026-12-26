@@ -9,7 +9,11 @@ Who writes: the Writer's entry in <Lab folder>/cast.json decides. Its `family` "
 the `claude` command line, in print mode, with only the tools that read (Read, Grep, Glob) and no session kept; the
 model is its `settings.model`, or the alias `opus` (the newest Opus) when that is empty. Its `family` "chatgpt" sends
 the brief to the ChatGPT model through `codex exec`, with `settings.model` when set. --by opus or --by chatgpt
-overrides the family for one call; the model setting is then used only if it belongs to that family.
+overrides the family for one call; the model setting is then used only if it belongs to that family. An agent of
+the Lab gets the family of cast.json only: the running Lab refuses another.
+
+A --from file named .env (or .env.*) is refused, and so is one that a Read deny rule of the person's or the project's
+Claude Code settings names when the running Lab runs the Writer for an agent.
 
 The Writer reads the files named with --from (and may read others in the project), follows its standing instruction
 (<Lab folder>/pages/guide/writer.md) and the writing guide (<Lab folder>/pages/guide/writing.md), and returns the
@@ -31,6 +35,7 @@ It needs the Claude Code command line, or for ChatGPT the Codex command line, si
 with a message and writes nothing. The log record names the model that wrote.
 """
 import argparse
+import json
 import os
 import re
 import subprocess
@@ -113,6 +118,59 @@ def outside(path, top=True):
     return not (real.startswith(root + os.sep) or top and real == root)
 
 
+def braces(g):
+    """The globs that {a,b} in a glob stands for, inner braces first, so {a,{b,c}} is a, b or c."""
+    m = re.search(r"\{([^{}]*)\}", g)
+    return [g] if not m else [y for x in m.group(1).split(",") for y in braces(g[:m.start()] + x + g[m.end():])]
+
+
+def glob_rx(g):
+    """A glob of a deny rule, its braces already expanded, as a regular expression: ** any folders, * and ? within a
+    name, [abc], [a-z] and [!a] one character of a set; any other character is itself."""
+    out = ""
+    for t in re.findall(r"\*\*/|\*\*|\*|\?|\[[!^]?[^\]\[/\\]+\]|.", g, re.S):
+        if t in ("**/", "**", "*", "?"):
+            out += {"**/": "(?:.*/)?", "**": ".*", "*": "[^/]*", "?": "[^/]"}[t]
+        elif t[0] == "[" and len(t) > 1:
+            neg = t[1] in "!^"
+            out += "[" + ("^/" if neg else "") + "".join(c if c == "-" else re.escape(c) for c in t[1 + neg:-1]) + "]"
+        else:
+            out += re.escape(t)
+    return out
+
+
+def denied(path, deny):
+    """Whether the Writer may not be given this file: a .env file, or one that a Read deny rule names, by its name or
+    behind a link. Rules are read as Claude Code writes them: "//" from the root, "~/" from the home folder, anything
+    else in any folder of the project (more than Claude Code may take: refused rather than read); a rule that names a
+    folder covers its files."""
+    names = {os.path.abspath(path), os.path.realpath(path)}
+    if any(re.fullmatch(r"\.env(\..*)?", os.path.basename(p), re.I) for p in names):
+        return True
+    rx = []
+    for r in deny:
+        m = re.fullmatch(r"Read(?:\((.*)\))?", r.strip()) if isinstance(r, str) else None
+        if not m:
+            continue
+        g = m.group(1) or "**"
+        if g.startswith("//"):
+            gs = [("", g[1:])]
+        elif g.startswith("~/"):
+            gs = [(os.path.expanduser("~"), g[1:])]
+        else:
+            g = re.sub(r"^\.?/", "", g)
+            gs = [(top, "/**/" + g) for top in (ROOT, os.path.realpath(ROOT))]
+        rx += [re.escape(top) + glob_rx(os.path.normpath(y)) for top, x in gs for y in braces(x)]   # the folder above the rule is a path, not a glob
+    for p in names:
+        while True:
+            if any(re.fullmatch(x, p, re.I) for x in rx):
+                return True
+            if os.path.dirname(p) == p:
+                break
+            p = os.path.dirname(p)
+    return False
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("task")
@@ -132,6 +190,29 @@ if __name__ == "__main__":
     for what, f in [("--from", os.path.join(ROOT, s)) for s in a.src] + ([("--out", os.path.abspath(a.out))] if a.out else []) + [("the Writer's instruction in cast.json", os.path.join(ROOT, str(instruction)))]:
         if outside(f, top=what != "--out"):
             sys.exit(f"The Writer cannot write: {what} names {f}, which lies outside the project. Nothing was written.")
+    deny = json.loads(os.environ.get("LAB_WRITER_DENY") or "[]")   # the person's and the project's, from the Lab that runs this Writer for an agent
+    for s in a.src:
+        if os.path.isdir(os.path.join(ROOT, s)):   # the rules are checked file by file: a folder would hand over all it holds
+            sys.exit(f"The Writer cannot write: --from names {s}, a folder; name its files. Nothing was written.")
+        if denied(os.path.join(ROOT, s), deny):
+            sys.exit(f"The Writer cannot write: --from names {s}, a .env file or one that a deny rule of the settings keeps from being read. Nothing was written.")
+    if os.environ.get("LAB_SENT_BY") and not os.environ.get("LAB_WRITE_DIRECT"):   # an agent of the Lab, maybe in a sandbox without the sign-in: the running Lab runs the Writer
+        import ask
+        origin = {k: re.sub(r"[^\w .:-]", " ", os.environ[k])[:200] for k in ("LAB_SENT_BY", "LAB_TURN", "LAB_BECAUSE", "LAB_SUMMON", "LAB_RULE_RUN", "LAB_JOB") if os.environ.get(k)}
+        d = ask.call("/api/writer", dict(task=a.task, src=a.src, words=a.words or None, effort=a.effort, by=a.by, no_mark=a.no_mark, quiet=a.quiet, origin=origin), timeout=1000)
+        if d.get("error"):
+            sys.exit("The Writer cannot write: " + d["error"])
+        print(d["err"], end="", file=sys.stderr)
+        if d["code"]:
+            sys.exit(d["code"])
+        text = d["out"].rstrip("\n")
+        if a.out:
+            os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
+            open(a.out, "w", encoding="utf-8").write(text + "\n"); print(f"written to {a.out} ({len(text.split())} words)")
+            keep_sources(a.out, a.task, a.src)
+        else:
+            print(text)
+        sys.exit(0)
     family, me["settings"] = cast.family_now(me)   # on a fallback no model setting of his own family is used
     if family not in cast.FAMILIES:   # an unknown family or fallback stops the run, an explicit --by too
         sys.exit("The Writer cannot write: " + cast.family_problem(family) + " Nothing was written.")
@@ -155,7 +236,7 @@ if __name__ == "__main__":
         if a.by == "opus":
             effort = a.effort or (me.get("settings") or {}).get("effort")
             want = setting if own and setting else "opus"
-            got = cast.claude_json(prompt, None, want, effort, read=True, timeout=900)
+            got = cast.claude_json(prompt, None, want, effort, read=True, timeout=900, deny=deny)
             text, model, tin, tout, err = got["answer"] or "", got["model"], got["tokens_in"], got["tokens_out"], got["error"]
             ok = bool(text)
             if not ok:

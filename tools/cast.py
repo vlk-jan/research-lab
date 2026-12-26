@@ -371,14 +371,14 @@ def family_now(c):
     return family, c.get("settings") or {}
 
 
-def claude_json(prompt, schema=None, model=None, effort=None, read=False, timeout=300):
+def claude_json(prompt, schema=None, model=None, effort=None, read=False, timeout=300, deny=()):
     """One call of `claude -p` that changes nothing and keeps no session. Returns a dict: answer (an object of the form of
     the schema, or the text when no schema is given; None when there is none), error (in words, or None), model (the one
     that answered), tokens_in, tokens_out. It never raises. With read, it runs at the top of the project with the tools
     that only read, under the guard's profile reader (app/guard.py), which keeps them inside the project; without, in
     an empty folder with no tools, so that it sees nothing but the prompt. --safe-mode leaves out CLAUDE.md, the hooks
     of settings files, plugins and MCP servers: the call gets the brief it is given and nothing else; the guard's hook,
-    given with --settings, must still run, or the answer is dropped."""
+    given with --settings, must still run, or the answer is dropped. deny: permission deny rules it reads under too."""
     out = dict(answer=None, error=None, model=model or CLAUDE_MODEL, tokens_in=None, tokens_out=None)
     if project.config()["private_images"]: return dict(out, error=project.IMAGES)   # asked here too, for callers that start Claude without family_problem
     try:   # Claude Code loads the person's files itself and drops one it cannot read, deny rules and all
@@ -393,7 +393,7 @@ def claude_json(prompt, schema=None, model=None, effort=None, read=False, timeou
     notes = os.path.join(empty, "guard.jsonl")
     if read:   # as server.arch_guard builds it: a hook that fails blocks the call
         hook = dict(type="command", command=" ".join(shlex.quote(x) for x in (sys.executable, os.path.join(project.APP, "app", "guard.py"), ROOT, project.LABREL, notes, "reader")) + " || exit 2", timeout=30)
-        cmd += ["--settings", json.dumps(dict(hooks=dict(PreToolUse=[dict(matcher="*", hooks=[dict(hook, onFailure="block")])], SessionStart=[dict(hooks=[hook])]))), "--strict-mcp-config"]
+        cmd += ["--settings", json.dumps(dict(hooks=dict(PreToolUse=[dict(matcher="*", hooks=[dict(hook, onFailure="block")])], SessionStart=[dict(hooks=[hook])]), **(dict(permissions=dict(deny=list(deny))) if deny else {}))), "--strict-mcp-config"]
     try:   # the prompt goes in on standard input: one argument of a command may hold 128 KB only
         r = subprocess.run(cmd, input=prompt, capture_output=True, text=True, timeout=timeout, cwd=ROOT if read else empty, env=env)
         armed = not read or os.path.exists(notes) and '{"armed": true' in open(notes, encoding="utf-8").read()
