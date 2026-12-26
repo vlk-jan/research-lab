@@ -747,18 +747,18 @@ def research_tabs(X, L, hue, cur, cur_name):
     rows = [f'<a class="r lf{" on" if cur == "/library/index.md" else ""}" href="/library/index.md" title="The front page of the Library" data-t="library front page">{mark("book")}<span class="t">Library front page</span><span class="x"></span></a>']
     rows += [f'<a class="r{" on" if u == cur else ""}" href="{E(u)}" title="{E(t)}" data-t="{E(t.lower())}">{mark("doc")}<span class="t">{E(t)}</span><span class="x"></span></a>' for u, t in notes]
     out.append(f'<section class="ng" id="nav-lib" data-sec="library"><div class="gh">{mark("book")}<span>Library</span><i>{len(notes)}</i></div>{"".join(rows)}</section>')
-    # Papers: the paper folders of the project, with a mark when the PDF is older than its sources, and the other pages under pages/papers
+    # Papers: the paper folders of the project, with a mark when the PDF is older than its sources, and their notes; a page that names no paper is not listed
     import papers_web
     pw = papers_web.papers()
-    pp = [(u, t) for u, t in section_pages("papers") if u[1:] not in {r for _, _, r in pw}]
+    tt = dict(section_pages("papers"))
     front = os.path.exists(os.path.join(PAGES, "papers", "index.md"))
-    if pp or pw or front:
+    if pw:   # pages under pages/papers without a paper make no tab, as no pages at all
         rows = [f'<a class="r lf{" on" if cur == "/papers/index.md" else ""}" href="/papers/index.md" title="The front page of the papers" data-t="papers front page">{mark("doc")}<span class="t">Papers front page</span><span class="x"></span></a>'] if front else []
-        for n, folder, r in pw:
-            t, st = title_of(os.path.join(PAGES, r)) if r else n, papers_web.stale(folder)
+        for n, folder, r, notes in pw:
+            t, st = tt.get("/" + r, n) if r else n, folder and papers_web.stale(folder)
             rows.append(f'<a class="r{" on" if cur == "/paper/" + n else ""}" href="/paper/{E(n)}" title="{E(t)}" data-t="{E(t.lower())}">{mark("doc")}<span class="t">{E(t)}</span><span class="x">{pill_raw("warn", "PDF older") if st else ""}</span></a>')
-        rows += [f'<a class="r{" on" if u == cur else ""}" href="{E(urllib.parse.quote(u))}" title="{E(t)}" data-t="{E(t.lower())}">{mark("doc")}<span class="t">{E(t)}</span><span class="x"></span></a>' for u, t in pp]
-        out.append(f'<section class="ng" id="nav-papers" data-sec="papers"><div class="gh">{mark("doc")}<span>Papers</span><i>{len(pp) + len(pw)}</i></div>{"".join(rows)}</section>')
+            rows += [f'<a class="r sub{" on" if "/" + q == cur else ""}" href="{E(urllib.parse.quote("/" + q))}" title="{E(tt.get("/" + q, q))}" data-t="{E(tt.get("/" + q, q).lower())}">{mark("doc")}<span class="t">{E(tt.get("/" + q, q))}</span><span class="x"></span></a>' for q in notes]
+        out.append(f'<section class="ng" id="nav-papers" data-sec="papers"><div class="gh">{mark("doc")}<span>Papers</span><i>{len(pw)}</i></div>{"".join(rows)}</section>')
     return out
 
 
@@ -9459,8 +9459,14 @@ class H(BaseHTTPRequestHandler):
             pm = re.fullmatch(r"/papers/([A-Za-z0-9][A-Za-z0-9_.-]*?)(?:\.md|/(?:index\.md)?)?", path)
             if pm:   # the addresses of a paper's status page lead to its page
                 import papers_web
-                if any(p[0] == pm.group(1) for p in papers_web.papers()):
-                    self.send_response(302); self.send_header("Location", f"/paper/{pm.group(1)}"); self.send_header("Content-Length", "0"); self.end_headers(); return
+                s, ps = pm.group(1), papers_web.papers()
+                at = (f"papers/{s}.md", f"papers/{s}/index.md")
+                # the status page leads to its paper, whatever its name; a folder's name only when no other page is there (a note named like it)
+                at = at if path.endswith(".md") and not path.endswith("/index.md") else at[::-1]   # the file asked for first; a bare name is its folder, as below
+                first = next((a for a in at if os.path.isfile(os.path.join(PAGES, a))), None)   # only that one decides; a note there is shown as itself
+                to = next((p[0] for p in ps if first and p[2] == first), None) or next((p[0] for p in ps if p[0] == s and p[1] and not any(os.path.isfile(os.path.join(PAGES, a)) for a in at)), None)
+                if to:
+                    self.send_response(302); self.send_header("Location", f"/paper/{to}"); self.send_header("Content-Length", "0"); self.end_headers(); return
             if path in ("/findings", "/findings/", "/findings/index.md"):   # the list of findings, once there are finding pages
                 page = findings_web.list_page()
                 if page:

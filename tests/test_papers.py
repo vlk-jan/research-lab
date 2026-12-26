@@ -1,4 +1,4 @@
-"""Tests of the Papers tab of the left panel: it shows when pages/papers has pages, and not otherwise; and of the page
+"""Tests of the Papers tab of the left panel: it shows when the project has a paper, and not otherwise; and of the page
 of a paper folder (papers/<name>/main.tex at the top of the project): its stale mark, and the names it refuses.
 
     python3 -m unittest discover -s tests        (from the top of the app; no model is called)
@@ -53,28 +53,34 @@ class Papers(unittest.TestCase):
     def get(self, path):
         return urllib.request.urlopen(f"http://127.0.0.1:{self.httpd.server_address[1]}{path}").read().decode("utf-8", "replace")
 
-    def test_tab_shows_with_pages(self):
+    def test_no_tab_without_a_paper(self):
         os.makedirs(self.dir)
-        with open(os.path.join(self.dir, "x.md"), "w", encoding="utf-8") as f:
-            f.write("# Paper <b>X</b>\n\nbody\n")
-        for url in ("/", "/papers/x.md"):
+        for n, text in (("index.md", "# Papers\n"), ("x.md", "# Paper X\n\nzqpaperword\n")):
+            with open(os.path.join(self.dir, n), "w", encoding="utf-8") as f:
+                f.write(text)
+        for url in ("/", "/papers/x.md"):   # pages that name no paper make no tab, as a project with no pages
             body = self.get(url)
-            self.assertIn('data-sec="papers"', body)
-            self.assertIn('data-tab="papers"', body)
-            self.assertIn('href="/papers/x.md"', body)
-            self.assertNotIn("Paper <b>X</b>", body.split('data-sec="papers"', 1)[1].split("</section>")[0])
-        self.assertIn('data-cur-sec="papers"', self.get("/papers/x.md"))
+            self.assertNotIn('data-sec="papers"', body)
+            self.assertNotIn('data-tab="papers"', body)
+        self.assertIn("zqpaperword", self.get("/papers/x.md"))   # the page still opens at its own address
+        self.assertIn('href="/papers/x.md"', self.get("/search?q=zqpaperword"))   # and is found by search
 
-    def test_front_page_alone_and_odd_names(self):
+    def test_tab_shows_papers_and_notes_only(self):
         os.makedirs(self.dir)
-        with open(os.path.join(self.dir, "index.md"), "w", encoding="utf-8") as f:
-            f.write("# Papers\n")
-        body = self.get("/")
-        self.assertIn('data-tab="papers"', body)
-        self.assertIn('href="/papers/index.md"', body.split('data-sec="papers"', 1)[1])
-        with open(os.path.join(self.dir, "a#1.md"), "w", encoding="utf-8") as f:
-            f.write("# Hash\n")
-        self.assertIn('href="/papers/a%231.md"', self.get("/"))
+        for n, text in (("index.md", "# Papers\n"), ("x.md", "# Paper <b>X</b>\n\nPaper: x\n"), ("a#1.md", "# Hash\n\nNote on: x\n"), ("loose.md", "# Loose\n")):
+            with open(os.path.join(self.dir, n), "w", encoding="utf-8") as f:
+                f.write(text)
+        for url in ("/", "/papers/a%231.md"):
+            body = self.get(url)
+            self.assertIn('data-tab="papers"', body)
+            tab = body.split('data-sec="papers"', 1)[1].split("</section>")[0]
+            self.assertIn('href="/papers/index.md"', tab)
+            self.assertIn('href="/paper/x"', tab)
+            self.assertIn('href="/papers/a%231.md"', tab)   # an odd name is escaped in its link
+            self.assertNotIn("loose.md", tab)
+            self.assertNotIn("Paper <b>X</b>", tab)
+            self.assertIn("<i>1</i>", tab)   # the badge counts the papers only
+        self.assertIn('data-cur-sec="papers"', self.get("/papers/a%231.md"))
 
     def test_no_tab_without_pages(self):
         body = self.get("/")
@@ -348,6 +354,108 @@ class PaperPage(unittest.TestCase):
         os.remove(os.path.join(self.a, "main.log"))
         self.assertIsNone(papers_web.log_facts(self.a))
         self.assertNotIn("main.log", self.get("/paper/a")[1])
+
+
+class PaperRows(unittest.TestCase):
+    """A `Paper:` row names the paper of a status page, a `Note on:` row puts a page under its paper, and lab.json's
+    papers list keeps only the registered folders."""
+    @classmethod
+    def setUpClass(cls):
+        cls.base, cls.dir = os.path.join(server.ROOT, "papers"), os.path.join(server.PAGES, "papers")
+        cls.httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.H)
+        threading.Thread(target=cls.httpd.serve_forever, daemon=True).start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.httpd.shutdown(); cls.httpd.server_close()
+
+    def setUp(self):
+        path = mock.patch.dict(os.environ, {"PATH": "/usr/bin:/bin"}); path.start(); self.addCleanup(path.stop)   # no real claude
+        self.addCleanup(shutil.rmtree, self.base, True)
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        for n in ("ral-support-maps", "ral-support-maps-pre-edits"):
+            os.makedirs(os.path.join(self.base, n))
+            with open(os.path.join(self.base, n, "main.tex"), "w") as f:
+                f.write("x")
+        os.makedirs(self.dir)
+        for n, text in (("support-maps.md", "# Support maps\n\nPaper: ral-support-maps\n\nDraft two.\n"), ("sm-review.md", "# Review\n\nNote on: ral-support-maps\n"),
+                        ("second.md", "# Second\n\n**Paper:** second\n\nPlanned.\n"), ("loose.md", "# Loose\n\n## Later\n\nPaper: loose\n")):
+            self.put(n, text)
+
+    def put(self, n, text):
+        with open(os.path.join(self.dir, n), "w", encoding="utf-8") as f:
+            f.write(text)
+
+    def get(self, p):
+        opener = urllib.request.build_opener(type("NoRedirect", (urllib.request.HTTPRedirectHandler,), {"redirect_request": lambda *a: None}))
+        try:
+            with opener.open(f"http://127.0.0.1:{self.httpd.server_address[1]}{p}") as r:
+                return r.status, r.read().decode("utf-8", "replace")
+        except urllib.error.HTTPError as e:
+            return e.code, e.headers.get("Location")
+
+    def test_papers(self):
+        got = {p[0]: p for p in papers_web.papers()}
+        self.assertEqual(got["ral-support-maps"][1:], (os.path.join(self.base, "ral-support-maps"), "papers/support-maps.md", ["papers/sm-review.md"]))
+        self.assertEqual(got["second"][1:], (None, "papers/second.md", []))
+        self.assertNotIn("loose", got)   # a row below a section is not a row
+
+    def test_addresses(self):
+        self.assertEqual(self.get("/papers/support-maps.md"), (302, "/paper/ral-support-maps"))
+        self.assertEqual(self.get("/papers/sm-review.md")[0], 200)
+        self.assertIn("Draft two", self.get("/paper/ral-support-maps")[1])
+        code, body = self.get("/paper/second")
+        self.assertEqual(code, 200)
+        self.assertIn("No folder papers/second yet", body)
+        self.assertIn("Planned", body)
+        self.assertEqual(self.get("/paper/second/main.pdf")[0], 404)
+
+    def test_tab(self):
+        tab = self.get("/")[1].split('data-sec="papers"', 1)[1].split("</section>")[0]
+        self.assertNotIn('href="/papers/support-maps.md"', tab)
+        self.assertLess(tab.index('href="/paper/ral-support-maps"'), tab.index('href="/papers/sm-review.md"'))
+        self.assertIn('class="r sub', tab.split('href="/papers/sm-review.md"')[0].rsplit("<a ", 1)[1])
+        self.assertNotIn('href="/papers/loose.md"', tab)   # a page that names no paper is not in the tab
+        self.assertIn("<i>3</i>", tab)   # the badge counts the papers only
+
+    def test_refused_values(self):
+        for v in ("../x", "a b", "[t](/paper/x)", "ral."):
+            self.put("bad.md", f"# Bad\n\nPaper: {v}\n")
+            self.assertEqual(sorted(p[0] for p in papers_web.papers()), ["ral-support-maps", "ral-support-maps-pre-edits", "second"], v)
+
+    def test_note_named_like_its_folder(self):
+        os.makedirs(os.path.join(self.base, "ral"))
+        with open(os.path.join(self.base, "ral", "main.tex"), "w") as f:
+            f.write("x")
+        self.put("ral.md", "# A note\n\nNote on: ral\n")
+        self.assertEqual(self.get("/papers/ral.md")[0], 200)
+
+    def test_note_beside_a_status_page_of_the_same_name(self):
+        self.put("dup.md", "# Dup\n\nPaper: dupe\n")
+        os.makedirs(os.path.join(self.dir, "dup"))
+        with open(os.path.join(self.dir, "dup", "index.md"), "w") as f:
+            f.write("# Dup note\n\nNote on: ral-support-maps\n")
+        for p in ("/papers/dup/index.md", "/papers/dup/", "/papers/dup"):   # the requested file is shown, not the paper of the other spelling
+            self.assertEqual(self.get(p)[0], 200, p)
+        self.assertEqual(self.get("/papers/dup.md"), (302, "/paper/dupe"))
+
+    def test_status_page_that_is_not_utf8(self):
+        with open(os.path.join(self.dir, "second.md"), "wb") as f:
+            f.write(b"# Second\n\nPaper: second\n\xff\n")
+        code, body = self.get("/paper/second")
+        self.assertEqual(code, 200)
+        self.assertIn("second", body)
+
+    def test_registered_only(self):
+        conf = server.project.config()
+        with mock.patch.object(server.project, "config", lambda: dict(conf, papers=["ral-support-maps", "second"])):
+            self.assertEqual([p[0] for p in papers_web.papers()], ["ral-support-maps", "second"])   # the backup copy is not a paper
+            self.assertNotIn('href="/paper/ral-support-maps-pre-edits"', self.get("/")[1])
+        self.assertIn("ral-support-maps-pre-edits", [p[0] for p in papers_web.papers()])   # with no list, every folder with a main.tex
+        self.assertIsNone(server.project.check_config({})[0]["papers"])
+        self.assertEqual(server.project.check_config({"papers": ["a"]}), (server.project.check_config({})[0] | {"papers": ["a"]}, []))
+        value, problems = server.project.check_config({"papers": ["../x"]})
+        self.assertIsNone(value["papers"]); self.assertTrue(problems)
 
 
 if __name__ == "__main__":

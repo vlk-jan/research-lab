@@ -2,7 +2,10 @@
 main.tex, and a page for each (/paper/<name>) that shows what the Lab knows about the folder, with a mark when
 main.pdf is older than its sources.
 
-    papers()        (name, folder, status page or None) of each paper folder
+    row(rel)        ("Paper" or "Note on", name) of the first such row in the head of a page under pages/papers, or None
+    folders()       (name, folder) of each folder under papers/ that holds a main.tex
+    papers()        (name, folder or None, status page or None, [notes]) of each paper: the folders and the names of `Paper:` rows,
+                    only those in lab.json's papers list when it has one
     files(folder)   (path in the folder, mtime) of its files, and whether the listing was cut at LIMIT entries
     stale(folder)   (name, mtime) of the newest source when main.pdf is older than it, else None
     log_facts(folder)  page count, error lines, undefined citations and last lines of main.log; None without one, {} when unread
@@ -12,8 +15,9 @@ main.pdf is older than its sources.
 
 Only the names and times of files are read here, and the end of main.log, which is printed as text. A name from an address is only compared
 with the names listed; a folder or file that leads out of the papers folder is left out. The status page an
-agent writes (pages/papers/<name>.md or pages/papers/<name>/index.md) is rendered like any page, below the Lab's own
-facts. The functions of the server are reached through the module `server`, which imports this one.
+agent writes is rendered like any page, below the Lab's own facts: the page whose head holds `Paper: <name>`, or else
+pages/papers/<name>.md or pages/papers/<name>/index.md; a page whose head holds `Note on: <name>` is a note of the paper.
+A `Paper:` row with no folder of its name declares a paper with no folder yet. The functions of the server are reached through the module `server`, which imports this one.
 """
 import html
 import json
@@ -29,6 +33,7 @@ NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
 LIMIT = 1000   # entries looked at in one folder: a huge or deep folder cannot stall the page
 TAIL = 200000   # bytes read from the end of main.log: a huge log cannot stall the page; the end holds the outcome
 ERROR = re.compile(r"!|\S[^:]*:\d+: ")   # "! ...", "!pdfTeX error: ..." or, under -file-line-error, "./main.tex:12: ..."
+ROW = re.compile(r"^\W*(Paper|Note on)\W*?:[ \t]*(\S.*)$", re.M)   # as the Line: row of an experiment page; bold or backticks around it are allowed
 SOURCES = (".tex", ".bib", ".sty", ".cls", ".bst", ".pdf", ".png", ".jpg", ".jpeg", ".svg", ".eps")
 
 
@@ -41,7 +46,24 @@ def base():
     return os.path.join(S().ROOT, DIR)
 
 
-def papers():
+def row(rel):
+    sv = S()
+    full = os.path.join(sv.PAGES, rel)
+    try:
+        if not sv.inside(full, sv.PAGES):
+            return None
+        with open(full, encoding="utf-8", errors="replace") as f:
+            head = f.read(20000).split("\n## ", 1)[0]   # only the head: a huge page cannot stall the panel
+    except OSError:
+        return None
+    for m in ROW.finditer(head):
+        v = m.group(2).strip().strip("*`").strip()
+        if NAME.fullmatch(v) and not v.endswith(".") and ".." not in v:   # a link, a space or a path is not a name
+            return m.group(1), v
+    return None
+
+
+def folders():
     sv, b = S(), base()
     if not sv.inside(b, sv.ROOT) or not os.path.isdir(b):
         return []
@@ -56,8 +78,27 @@ def papers():
         # the folder too: a link to a folder outside whose main.tex links back in is not a paper
         if not NAME.fullmatch(n) or not sv.inside(os.path.join(b, n), b) or not sv.inside(tex, b) or not os.path.isfile(tex):
             continue
-        rel = next((r for r in (f"{DIR}/{n}.md", f"{DIR}/{n}/index.md") if sv.inside(os.path.join(sv.PAGES, r), sv.PAGES) and os.path.isfile(os.path.join(sv.PAGES, r))), None)
-        out.append((n, os.path.join(b, n), rel))
+        out.append((n, os.path.join(b, n)))
+    return out
+
+
+def papers():
+    sv, fs = S(), dict(folders())
+    d = os.path.join(sv.PAGES, DIR)
+    try:
+        ns = sorted(os.listdir(d)) if os.path.isdir(d) else []
+    except OSError:
+        ns = []
+    rels = [f"{DIR}/{n}" if n.endswith(".md") else f"{DIR}/{n}/index.md" for n in ns[:LIMIT] if n != "index.md" and not n.startswith(".")]
+    rows = {r: row(r) for r in rels if sv.inside(os.path.join(sv.PAGES, r), sv.PAGES) and os.path.isfile(os.path.join(sv.PAGES, r))}
+    names = set(fs) | {v[1] for v in rows.values() if v and v[0] == "Paper"}   # a declared name is only compared, never made a path
+    reg = sv.project.config().get("papers")
+    out = []
+    for n in sorted(names & set(reg) if reg is not None else names):
+        own = [r for r in rows if rows[r] == ("Paper", n)]
+        # the first page whose row names the paper; only without one, a page of the folder's name that has no row of its own
+        rel = own[0] if own else next((r for r in (f"{DIR}/{n}.md", f"{DIR}/{n}/index.md") if n in fs and r in rows and not rows[r]), None)
+        out.append((n, fs.get(n), rel, own[1:] + [r for r in rows if rows[r] == ("Note on", n)]))
     return out
 
 
@@ -121,27 +162,32 @@ def page(name):
     p = next((p for p in papers() if p[0] == name), None) if NAME.fullmatch(name) else None
     if not p:
         return None
-    _, folder, rel = p
-    fs, cut = files(folder)
+    _, folder, rel, _ = p
+    fs, cut = files(folder) if folder else ([], False)
     fs = dict(fs)
     st = stale(folder, fs)
-    head = (f"main.pdf of {E(eu_when(fs['main.pdf']))}" + (" " + sv.pill_raw("warn", f"older than {st[0]}, changed {eu_when(st[1])}") if st else "") + "."
+    head = f"No folder {DIR}/{E(name)} yet." if not folder else (f"main.pdf of {E(eu_when(fs['main.pdf']))}" + (" " + sv.pill_raw("warn", f"older than {st[0]}, changed {eu_when(st[1])}") if st else "") + "."
             + (f' <a href="/paper/{name}/main.pdf" target="_blank">Open the PDF</a>' if pdf(name) else " A linked PDF is not served." if os.path.islink(os.path.join(folder, "main.pdf")) else "") if "main.pdf" in fs else "main.pdf is a link. A linked PDF is not served." if os.path.islink(os.path.join(folder, "main.pdf")) else f"No main.pdf in {DIR}/{E(name)} yet.")
     li = "".join(f"<li>{E(r)} <span class=\"muted\">{E(eu_when(t))}</span></li>" for r, t in sorted(fs.items()))
-    lf = log_facts(folder)
+    lf = log_facts(folder) if folder else None
+    det = f'<details><summary>{len(fs)} files in {DIR}/{E(name)}{f" (only the first {LIMIT} entries were looked at)" if cut else ""}</summary><ul>{li}</ul></details>' if folder else ""
     log = "" if lf is None else '<p class="muted">main.log could not be read.</p>' if not lf else (
         f'<p>main.log: pages {E(lf["pages"] or "not written")}, errors {len(lf["errors"])}, undefined citations {lf["cites"]}.</p>'
         + (f'<pre>{E(chr(10).join(lf["errors"]))}</pre>' if lf["errors"] else "")
         + f'<details><summary>The end of main.log</summary><pre>{E(chr(10).join(lf["tail"]))}</pre></details>')
-    body, toc = sv.render_md(rel)[:2] if rel else (f'<p class="muted">No status page yet: pages/{DIR}/{E(name)}.md.</p>', ())
+    try:
+        body, toc = sv.render_md(rel)[:2] if rel else (None, ())
+    except (OSError, UnicodeDecodeError):   # not text the Lab can read: the folder and the log are still shown
+        body, toc = '<p class="muted">The status page could not be read as text.</p>', ()
+    body = body if body is not None else (f'<p class="muted">No status page yet: a page under pages/{DIR} with the row <code>Paper: {E(name)}</code> in its head, such as pages/{DIR}/{E(name)}.md.</p>')
     title = sv.title_of(os.path.join(sv.PAGES, rel)) if rel else name
     md = "<script>window.NB_MD = " + json.dumps(rel).replace("<", "\\u003c") + ";</script>" if rel else ""   # the status page's own path, for the advisors (app.js owlPage)
-    return sv.shell(title, f"/paper/{name}", f'<article class="prose"><p>{head}</p><details><summary>{len(fs)} files in {DIR}/{E(name)}{f" (only the first {LIMIT} entries were looked at)" if cut else ""}</summary><ul>{li}</ul></details>{log}{body}</article>', toc, md)
+    return sv.shell(title, f"/paper/{name}", f'<article class="prose"><p>{head}</p>{det}{log}{body}</article>', toc, md)
 
 
 def pdf(name):
     p = next((p for p in papers() if p[0] == name), None) if NAME.fullmatch(name) else None
-    full = p and os.path.join(p[1], "main.pdf")
+    full = p and p[1] and os.path.join(p[1], "main.pdf")   # a paper with no folder yet has no PDF
     return full if full and S().inside(full, base()) and os.path.isfile(full) and not os.path.islink(full) else None   # the folder or main.pdf may be a link out; read() refuses a linked main.pdf
 
 

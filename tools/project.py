@@ -38,7 +38,7 @@ POLL_S = 90
 CLAUDE_MODEL = "claude-opus-5-6"   # the Claude model of the Herald and of the second model when none is named
 SCHEMES = {"current": "Current neutral", "slate": "Night slate", "oak": "Lamp and oak", "desk": "Lit desk"}   # app/assets/app.css holds their colors
 KEYS = ("project", "port", "machines", "private_words", "watch", "commit_large_file_mb", "builder_evening", "report_dir", "colors", "chatelaine_morning", "chatelaine_evening",
-        "screen_width", "second_model", "run_limit", "private", "private_images", "lab_is_project")   # every key of lab.json the Lab knows: check_config reads them, and the guard reads lab_is_project (app/guard.py)
+        "screen_width", "second_model", "run_limit", "private", "private_images", "lab_is_project", "papers")   # every key of lab.json the Lab knows: check_config reads them, and the guard reads lab_is_project (app/guard.py)
 IMAGES = "This project may hold private images (private_images in lab.json, or a lab.json that cannot be trusted): the Lab calls no model for it until OS-level separation exists."
 
 
@@ -108,7 +108,7 @@ def check_config(raw):
     problems = []
     if not isinstance(raw, dict):
         return dict(project="", port=8000, machines=[], private_words=[], watch=[], commit_large_file_mb=1, builder_evening="18:00", report_dir=None, colors="current",
-                    chatelaine_morning="07:00", chatelaine_evening="19:00", screen_width=1500, second_model=dict(family="chatgpt", model=""), run_limit=4, private=True, private_images=True), ["lab.json must hold one object"]
+                    chatelaine_morning="07:00", chatelaine_evening="19:00", screen_width=1500, second_model=dict(family="chatgpt", model=""), run_limit=4, private=True, private_images=True, papers=None), ["lab.json must hold one object"]
     port = raw.get("port", 8000)
     if not isinstance(port, int) or not 1024 <= port <= 65535:
         problems.append(f"port {port!r} is not a number from 1024 to 65535; 8000 is used"); port = 8000
@@ -186,6 +186,9 @@ def check_config(raw):
     images = raw.get("private_images", False)
     if images is not False:   # true, or a doubtful value, keeps the Lab from starting
         problems.append(f"private_images is {json.dumps(images)}: the Lab refuses a project with private images until OS-level separation exists"); images = True
+    reg = raw.get("papers")   # the registered papers: a backup copy of a folder is not one; with no list, every folder with a main.tex is a paper
+    if reg is not None and (not isinstance(reg, list) or not all(isinstance(p, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", p) for p in reg)):
+        problems.append(f"papers {reg!r} must be a list of paper names; every folder with a main.tex is shown"); reg = None
     for k in raw:
         if k not in KEYS:   # a misspelt private or private_images must not leave the project open
             near = re.search("private|image", k, re.I)
@@ -193,7 +196,7 @@ def check_config(raw):
             if near:
                 private = images = True
     return dict(project=str(raw.get("project") or "")[:80], port=port, machines=machines, private_words=[w.strip() for w in words if w.strip()], watch=watch,
-                commit_large_file_mb=big, builder_evening=eve, report_dir=rep, colors=colors, screen_width=width, second_model=second, run_limit=limit, private=private, private_images=images, **hours), problems
+                commit_large_file_mb=big, builder_evening=eve, report_dir=rep, colors=colors, screen_width=width, second_model=second, run_limit=limit, private=private, private_images=images, papers=reg, **hours), problems
 
 
 def _once(pairs):
