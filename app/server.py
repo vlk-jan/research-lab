@@ -60,6 +60,7 @@ echo "#apps"; nvidia-smi --query-compute-apps=pid,used_memory,gpu_uuid --format=
 echo "#load"; cat /proc/loadavg; nproc; free -g | sed -n 2p
 echo "#mine"; ps -u "$USER" -o pid=,etime=,pcpu=,rss=,args= --sort=-pcpu | grep -v "ps -u\|sshd\|bash -c\|sed -n\|grep\|/usr/bin/pro " | grep "python\|\.sh" | head -n 12
 echo "#pids"; ps -u "$USER" -o pid=
+echo "#marks"; grep -a -s -z -H -o '^LAB_MARK=[A-Za-z0-9._-]*$' /proc/[0-9]*/environ | tr '\0' '\n' | head -n 400
 echo "#end"'''
 SLURM_CMD = r'''echo "#jobs"; squeue -u "$USER" -h -o "%i|%j|%T|%M|%l|%P|%b|%C|%m|%R"
 echo "#nodes"; sinfo -h -N PARTS -O "Partition:14,NodeList:10,StateCompact:10,Gres:24,GresUsed:40"
@@ -368,7 +369,7 @@ def poll_once():
                 out = ssh(alias, probe_cmd(h))
                 r = probe_box(out) if h["kind"] == "box" else probe_slurm(out)
                 r.update(kind=h["kind"], via=alias, fallback=alias != h["ssh"][0], checked=time.time())
-                labjobs.mark(r, h)   # the jobs the Lab launched, the only ones that are news
+                labjobs.mark(r, h, out)   # the jobs the Lab launched, the only ones that are news
                 with LOCK:
                     STATUS["hosts"][h["name"]] = r
                 return

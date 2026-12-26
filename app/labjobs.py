@@ -1,12 +1,15 @@
-"""The jobs of a machine that the Lab launched: those its launch record (state/experiments.json) names. Only these are
-news; every job of the owner still counts for capacity and is listed (app/server.py).
+"""The jobs of a machine that the Lab launched: those its launch record (state/experiments.json) names, and those an
+agent started by itself with the Lab's mark (a cluster job named lab-<words>, a box process with LAB_MARK=<words>).
+Only these are news; every job of the owner still counts for capacity and is listed (app/server.py).
 
     base(i)        the leading digits of a Slurm job id: 123 of 123, 123_4, 123_[0-9], 123+0
     own(m)         the launches recorded for machine m: [(key, experiment, job)]
-    mark(h, m)     marks the Lab's jobs in a machine's answer and keeps the launches present in h["lab"]; on a cluster
-                   also the launches whose every task has ended, by the whole accounting answer, in h["acct"], and
-                   the newest 14 ended jobs in h["done"], the list shown
-    ended(p, c, h) one sentence per launch present at the last check (p) and gone now (c), on a cluster per launch in h["acct"]
+    marked(name)   the words of a cluster job named lab-<words>, or None
+    box_marks(out) the marks of a box's #marks block: {words: {pid, ...}}
+    mark(h, m, out) marks the Lab's jobs in a machine's answer (out, its text) and keeps the launches and marks present in h["lab"];
+                   on a cluster also the launches whose every task has ended, by the whole accounting answer, in h["acct"],
+                   and the newest 14 ended jobs in h["done"], the list shown
+    ended(p, c, h) one sentence per launch or mark present at the last check (p) and gone now (c), on a cluster per launch in h["acct"]
     job_in_log(t)  the job id the Lab's start command printed in its run log, or None
 """
 import collections
@@ -16,7 +19,10 @@ import time
 import experiment
 
 DAYS = 14
+MAX_MARKS = 20   # sentences about marks per machine and check
+WORDS = r"[A-Za-z0-9._-]{1,40}"   # a mark is text a machine answers with: only these reach the Herald
 ANNOUNCED = set()   # launches whose end was announced: on a box a later process with the same id is not one of them
+HELD = {}   # per machine, the box processes that shared a mark with a launch: the launch speaks for them, also after it ended
 
 
 def base(i):
@@ -41,19 +47,44 @@ def own(m):
     return out
 
 
-def mark(h, m):
+def marked(name):
+    m = re.fullmatch("lab-(" + WORDS + ")", str(name or ""))
+    return m.group(1) if m else None
+
+
+def box_marks(out):
+    got, inside = {}, False
+    for ln in str(out or "").splitlines():
+        if ln.startswith("#"):
+            inside = ln.strip() == "#marks"
+        elif inside and (m := re.fullmatch(r"/proc/(\d{1,9})/environ:LAB_MARK=(" + WORDS + ")", ln.strip())):
+            got.setdefault(m.group(2), set()).add(m.group(1))
+    return got
+
+
+def mark(h, m, out=""):
     launches = own(m)
     if m["kind"] == "box":
         h["lab"] = {k: [n, j, m["label"]] for k, n, j in launches if j in h.get("pids", [])}
+        marks = box_marks(out)
+        h["marks"] = sorted(marks)
+        held = HELD.setdefault(m["name"], set())
+        held.update(p for pids in marks.values() if pids & (held | {j for _, _, j in launches}) for p in pids)
+        h["lab"].update({"mark:" + w: [w, "", m["label"]] for w, pids in marks.items() if not pids & held})
         return
     by_base = {base(j): n for _, n, j in launches if base(j)}
     for j in h["jobs"] + h["done"]:
         if base(j["id"]) in by_base:
             j["lab"] = by_base[base(j["id"])]
+        elif marked(j["name"]):
+            j["lab"] = "mark:" + marked(j["name"])
     running = {base(j["id"]) for j in h["jobs"]}
     h["lab"] = {k: [n, j, m["label"]] for k, n, j in launches if base(j) in running}
     # an incomplete queue answer is no end: a job is over when neither the queue nor its accounting has it running
-    running |= {base(j["id"]) for j in h["done"] if j["state"] in ("running", "pending")}
+    live = h["jobs"] + [j for j in h["done"] if j["state"] in ("running", "pending")]
+    running |= {base(j["id"]) for j in live}
+    h["marks"] = sorted({marked(j["name"]) for j in live} - {None})
+    h["lab"].update({j["lab"]: [j["lab"][5:], "", m["label"]] for j in live if str(j.get("lab")).startswith("mark:")})
     h["done"] = [j for j in h["done"] if j["state"] not in ("running", "pending")]
     h["acct"] = {}
     for k, n, j in launches:
@@ -65,17 +96,29 @@ def mark(h, m):
 
 def ended(p, c, h):
     out = []
+    marks = sorted(k for k in p.get("lab") or {} if k.startswith("mark:") and k not in c.get("lab", {}) and k[5:] not in h.get("marks", []))
     if h.get("kind") == "slurm":   # by the accounting, not by a change of the queue: a check missed or misread hides no end and makes none
         for k, (name, job, label, st, flags) in (h.get("acct") or {}).items():
             ANNOUNCED.add(k)
             t = f"The job of the experiment {name} on {label} has ended: " + ", ".join(s if n == 1 else f"{n} {s}" for s, n in st.items())
             out.append(t + "." + (" It asked for more than it used (" + "; ".join(flags) + "). The Vaultwarden has the details." if flags else ""))
-        return out
-    for k, (name, job, label) in (p.get("lab") or {}).items():
-        if k in c.get("lab", {}) or job in h.get("pids", []):
-            continue   # left the record (a relaunch, the 14 days, recorded as ended), not the machine
-        ANNOUNCED.add(k)
-        out.append(f"The job of the experiment {name} on {label} has ended.")
+    else:
+        for k, (name, job, label) in (p.get("lab") or {}).items():
+            if k in c.get("lab", {}) or k.startswith("mark:") or job in h.get("pids", []):
+                continue   # left the record (a relaunch, the 14 days, recorded as ended), not the machine
+            ANNOUNCED.add(k)
+            out.append(f"The job of the experiment {name} on {label} has ended.")
+    # ponytail: at most MAX_MARKS sentences per machine and check, the rest counted; a mark's words, not its runs, are told apart
+    for k in marks[:MAX_MARKS]:
+        word, _, label = p["lab"][k]
+        t = f"The Lab's job {word} on {label} has ended"
+        done = [j for j in h.get("done", []) if j.get("lab") == k]
+        ok = sum(j["state"] == "completed" for j in done)
+        t += (": " + ", ".join(x for x in (f"{ok} completed" if ok else "", f"{len(done) - ok} did not" if len(done) > ok else "") if x)) if done else ""
+        flags = list(dict.fromkeys(f for j in done for f in j.get("flags") or []))
+        out.append(t + "." + (" It asked for more than it used (" + "; ".join(flags) + "). The Vaultwarden has the details." if flags else ""))
+    if len(marks) > MAX_MARKS:
+        out.append(f"{len(marks) - MAX_MARKS} more of the Lab's jobs on {p['lab'][marks[0]][2]} have ended.")
     return out
 
 

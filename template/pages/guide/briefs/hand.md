@@ -9,6 +9,10 @@ project has machines (`{{LAB}}/lab.json`), nothing heavy runs on this computer, 
 not wait on them beyond a few minutes; you do not commit (see below); an experiment has its bars
 written and shown before it is launched (`{{LAB}}/pages/guide/experiments.md`); dates in text are written 28.11.2026
 (file names keep `2026-11-28`).
+A job you start on a machine yourself is announced by the Herald when it ends only if it carries the Lab's mark: on a
+cluster name it `lab-<a few words>` (`rci submit -J lab-<words> ...`), on a box put `LAB_MARK=<words>` in front of the
+command inside the ssh command; the words are letters, digits, `.`, `_` and `-`, at most 40, different for each run,
+and never written into a batch script or put on a job you did not start.
 
 Show yourself in the Lab while you work:
 

@@ -32,3 +32,7 @@ the subagent types `review-*`. Two advisors can be asked by anyone at any time:
 **Machines.** The machines of the project are listed in `{{LAB}}/lab.json`. When there are any, nothing heavy runs
 on the computer the Lab runs on: launch the job on a machine, say what is running and when it ends, and hand back
 instead of waiting.
+A job you start on a machine yourself is announced by the Herald when it ends only if it carries the Lab's mark: on a
+cluster name it `lab-<a few words>` (`rci submit -J lab-<words> ...`), on a box put `LAB_MARK=<words>` in front of the
+command inside the ssh command; the words are letters, digits, `.`, `_` and `-`, at most 40, different for each run,
+and never written into a batch script or put on a job you did not start.

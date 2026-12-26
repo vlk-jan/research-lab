@@ -4,6 +4,7 @@ the owner still counts for capacity. The machines answer with recorded text; no 
     python3 -m unittest discover -s tests        (from the top of the app; no server, no model is called)
 """
 import atexit
+import json
 import os
 import shutil
 import subprocess
@@ -33,16 +34,18 @@ CLUSTER = dict(name="clusta", label="Clust A", kind="slurm", ssh=["clusta"], par
 NOW = time.time()
 
 
-def box_text(busy, pids):
-    """A box's answer: the busy processes listed under #mine (the busiest 12), every process id under #pids."""
+def box_text(busy, pids, marks=None):
+    """A box's answer: the busy processes listed under #mine (the busiest 12), every process id under #pids, and the
+    marks {pid: words} under #marks."""
     mine = "".join(f"{p} 01:00:00 95.0 2097152 /usr/bin/python3 -u train.py --part {p}\n" for p in busy)
     return ("#me\nowner\n#gpu\n0, GPU-a, NVIDIA A100, 30000, 50000, 90\n1, GPU-b, NVIDIA A100, 0, 50000, 0\n#apps\nowner,1000,30000,GPU-a\n"
-            "#load\n9.0 9.0 9.0 1 1 1\n32\nMem: 256 40 200\n#mine\n" + mine + "#pids\n" + "".join(f"  {p}\n" for p in pids) + "#end\n")
+            "#load\n9.0 9.0 9.0 1 1 1\n32\nMem: 256 40 200\n#mine\n" + mine + "#pids\n" + "".join(f"  {p}\n" for p in pids)
+            + ("" if marks is None else "#marks\n" + "".join(f"/proc/{p}/environ:LAB_MARK={w}\n" for p, w in marks.items())) + "#end\n")
 
 
-def slurm_text(running, done):
-    jobs = "".join(f"{i}|train|RUNNING|10:00|1:00:00|gpu|gres/gpu:1|4|16G|node01\n" for i in running)
-    acct = "".join(f"{i}|train|{st}|10:00|1:00:00|16G||4|00:10:00|gpu\n" for i, st in done)
+def slurm_text(running, done, names={}):
+    jobs = "".join(f"{i}|{names.get(i, 'train')}|RUNNING|10:00|1:00:00|gpu|gres/gpu:1|4|16G|node01\n" for i in running)
+    acct = "".join(f"{i}|{names.get(i, 'train')}|{st}|10:00|1:00:00|16G||4|00:10:00|gpu\n" for i, st in done)
     return "#jobs\n" + jobs + "#nodes\ngpu* node01 mix gpu:a100:4 gpu:a100:2\n#done\n" + acct + "#end\n"
 
 
@@ -173,6 +176,7 @@ class LabJobsNews(unittest.TestCase):
         s = server.probe_slurm(slurm_text(["101", "202_0"], [("99", "FAILED")]))
         self.assertEqual(([j["id"] for j in s["jobs"]], [j["id"] for j in s["done"]], s["dot"], s["say"], s["parts"], s["gpus_in_use"]),
                          (["101", "202_0"], ["99"], "mine", "2 of my jobs running", {"gpu": dict(total=4, free=2, nodes=1)}, 2))
+        self.assertEqual(server.probe_box(box_text([1000, 1001], [1000, 1001, 5], {1000: "a", 5: "b"})), h)   # the marks change no capacity
 
     # the Lab's own start command prints the id of the job it submitted or started; the Lab records it as the launch's job
     NAME = "printsjob"
@@ -236,6 +240,87 @@ class LabJobsNews(unittest.TestCase):
         got = self.polls(CLUSTER, answers, server.experiment.load())
         self.assertEqual([len(g) for g in got], [0, 1, 0], got)
         self.assertIn(self.NAME, got[1][0])
+
+
+    # a job an agent starts by itself carries the Lab's mark: a cluster job named lab-<words>, a box process with LAB_MARK=<words>
+    MARKED = {"301": "lab-eval-seeds", "302": "lab-eval-seeds", "303": "rci-cleanup"}
+
+    def cluster_marked(self):
+        return [slurm_text(["101", "301", "302", "303"], [], self.MARKED),
+                slurm_text(["101", "302", "303"], [("301", "COMPLETED")], self.MARKED),
+                slurm_text(["101"], [("301", "COMPLETED"), ("302", "FAILED"), ("303", "COMPLETED")], self.MARKED)]
+
+    def box_marked(self):
+        main, workers = 3000, list(range(3001, 3009))
+        left = [workers, workers[3:], workers[6:], []]
+        return [box_text([], [main, 77] + w, {p: "train-a" for p in [main] + w}) for w in left] + [box_text([], [], {})]
+
+    def test_cluster_marked_job_one_message(self):
+        got = self.polls(CLUSTER, self.cluster_marked(), {})
+        self.assertEqual(got[:2], [[], []], got)
+        self.assertEqual(len(got[2]), 1, got)
+        self.assertIn("eval-seeds", got[2][0]); self.assertIn("1 completed, 1 did not", got[2][0]); self.assertIn("Clust A", got[2][0])
+        done = {j["id"]: j.get("lab") for j in server.STATUS["hosts"]["clusta"]["done"]}
+        self.assertEqual(done, {"301": "mark:eval-seeds", "302": "mark:eval-seeds", "303": None})
+
+    def test_box_marked_job_one_message(self):
+        got = self.polls(BOX, self.box_marked(), {})
+        self.assertEqual(got[:4], [[], [], [], []], got)
+        self.assertEqual(len(got[4]), 1, got)
+        self.assertIn("train-a", got[4][0]); self.assertIn("Box A", got[4][0])
+
+    def test_marks_out_of_bounds_count_for_nothing(self):
+        import labjobs
+        for name in ("lab-" + "a" * 41, "lab-a b", "lab-x;y", "lab-", "xlab-a", "train"):
+            self.assertIsNone(labjobs.marked(name), name)
+        self.assertEqual(labjobs.marked("lab-" + "a" * 40), "a" * 40)
+        out = ("#pids\n/proc/5/environ:LAB_MARK=other\n#marks\n/proc/6/environ:LAB_MARK=\n/proc/abc/environ:LAB_MARK=x\n"
+               "/proc/7/environ:LAB_MARK=" + "b" * 41 + "\n/proc/8/environ:LAB_MARK=a;b\n/proc/9/environ:LAB_MARK=ok\n#end\n")
+        self.assertEqual(labjobs.box_marks(out), {"ok": {"9"}})
+        answers = [slurm_text(["9"], [], {"9": "lab-" + "a" * 41}), slurm_text([], [], {})]
+        self.assertEqual(self.polls(CLUSTER, answers, {}), [[], []])
+
+    def test_many_marks_end_in_few_sentences(self):
+        many = {6000 + k: f"m{k:02}" for k in range(25)}
+        got = self.polls(BOX, [box_text([], list(many), many), box_text([], [], {})], {})
+        self.assertEqual(len(got[1]), 21, got)
+        self.assertEqual(got[1][-1], "5 more of the Lab's jobs on Box A have ended.")
+
+    def test_recorded_launch_wins_over_mark(self):
+        answers = [slurm_text(["401"], [], {"401": "lab-x"}), slurm_text([], [("401", "FAILED")], {"401": "lab-x"})]
+        got = self.polls(CLUSTER, answers, {"beta": launch("401", "clusta")})
+        self.assertEqual(len(got[1]), 1, got); self.assertIn("beta", got[1][0])
+        self.assertEqual(server.STATUS["hosts"]["clusta"]["done"][0]["lab"], "beta")
+        answers = [box_text([], [5000, 5001], {5000: "grp", 5001: "grp"}), box_text([], [], {})]
+        got = self.polls(BOX, answers, {"alpha": launch("5000", "boxa")})
+        self.assertEqual(len(got[1]), 1, got); self.assertIn("alpha", got[1][0])
+        # the started process ends before its marked children: still one message, the launch's
+        answers = [box_text([], [5100, 5101], {5100: "grp2", 5101: "grp2"}), box_text([], [5101], {5101: "grp2"}),
+                   box_text([], [5101], {5101: "grp2"}), box_text([], [], {})]
+        got = self.polls(BOX, answers, {"gamma": launch("5100", "boxa")})
+        self.assertEqual(sum(got, []), [s for s in sum(got, []) if "gamma" in s], got); self.assertEqual(len(sum(got, [])), 1, got)
+
+    def test_poll_writes_the_news_of_marked_jobs(self):
+        line = next(ln for ln in server.BOX_CMD.splitlines() if ln.startswith('echo "#marks"'))
+        self.assertLess(server.BOX_CMD.index(line), server.BOX_CMD.index('echo "#end"'))
+        answers = {"boxa": iter(self.box_marked()), "clusta": iter(self.cluster_marked() + [self.cluster_marked()[-1]] * 2)}
+        news = os.path.join(server.STATE, "news-marked-test.json")   # the Lab writes only inside its project
+        self.addCleanup(lambda: os.path.exists(news) and os.remove(news))
+        with mock.patch.object(server, "machines_cfg", return_value=[BOX, CLUSTER]), mock.patch.object(server, "ssh", side_effect=lambda a, c: next(answers[a])), \
+                mock.patch.object(server.experiment, "load", return_value={}), mock.patch.object(server, "NEWS_FILE", news):
+            for _ in range(5):
+                server.poll_once()
+        says = [n["say"] for n in json.load(open(news, encoding="utf-8"))]
+        self.assertEqual(len(says), 2, says)
+        self.assertTrue(any("train-a" in t for t in says) and any("eval-seeds" in t for t in says), says)
+
+    @unittest.skipUnless(os.path.isdir("/proc/self"), "Linux only")
+    def test_marks_line_finds_a_marked_process(self):
+        import labjobs
+        line = next(ln for ln in server.BOX_CMD.splitlines() if ln.startswith('echo "#marks"'))
+        p = subprocess.Popen(["sleep", "30"], env=dict(os.environ, LAB_MARK="t-1")); self.addCleanup(p.wait); self.addCleanup(p.kill)
+        out = subprocess.run(["bash", "-c", line], capture_output=True, text=True).stdout
+        self.assertIn(str(p.pid), labjobs.box_marks(out).get("t-1", set()))
 
 
 if __name__ == "__main__":
