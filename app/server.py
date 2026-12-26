@@ -13,6 +13,7 @@ tools/project.py. This folder holds only what is the same for every project.
 import calendar
 import html
 import json
+import math
 import mimetypes
 import os
 import re
@@ -198,17 +199,39 @@ def mem_gb(s):
     return float(m.group(1)) * {"K": 1 / 1048576, "M": 1 / 1024, "G": 1, "T": 1024, "": 1 / 1073741824}[m.group(2)] if m else 0.0
 
 
-def probe_box(out):
+def probe_box(out, ignore=()):
     b = blocks(out)
-    gpus, by_uuid = [], {}
+    gpus, by_uuid, skipped = [], {}, 0   # skipped: lines of the answer that could not be read, said on the card
     for ln in b.get("gpu", []):
-        i, uuid, name, mu, mt, ut = [x.strip() for x in ln.split(",")]
-        g = dict(index=int(i), name=name.replace("NVIDIA ", "").replace("GeForce ", ""), mem_used=float(mu) / 1024, mem_total=float(mt) / 1024, util=float(ut), users=[])
+        f = [x.strip() for x in ln.split(",")]
+        if len(f) != 6:
+            skipped += 1; continue
+        i, uuid, name, mu, mt, ut = f
+        if "display" in name.lower() or (i.isascii() and i.isdigit() and int(i) in ignore):   # a display card does no work, and the owner left some out in lab.json: not drawn, not counted
+            continue
+        try:
+            if not (i + mu + mt + ut).isascii():
+                raise ValueError(ln)   # int() and float() read the digits of other scripts
+            g = dict(index=int(i), name=name.replace("NVIDIA ", "").replace("GeForce ", ""), mem_used=float(mu) / 1024, mem_total=float(mt) / 1024, util=float(ut), users=[])
+            if not all(map(math.isfinite, (g["mem_used"], g["mem_total"], g["util"]))):
+                raise ValueError(ln)   # nan and 1e400 are not JSON
+        except ValueError:
+            skipped += 1; continue
         gpus.append(g); by_uuid[uuid] = g
+    if skipped and skipped == len(b.get("gpu", [])):   # nothing readable (an error text instead of the table): not a free box
+        raise RuntimeError(b["gpu"][0].strip()[:140])
     for ln in b.get("apps", []):
-        u, pid, m, uuid = [x.strip() for x in ln.split(",")]
+        f = [x.strip() for x in ln.split(",")]
+        if len(f) != 4:
+            skipped += 1; continue
+        u, pid, m, uuid = f
         if uuid in by_uuid:
-            by_uuid[uuid]["users"].append(dict(user=u or "?", gb=float(m) / 1024))
+            try:
+                if not m.isascii() or not math.isfinite(gb := float(m) / 1024):
+                    raise ValueError(ln)
+                by_uuid[uuid]["users"].append(dict(user=u or "?", gb=gb))
+            except ValueError:
+                skipped += 1
     ld = b.get("load", ["0 0 0", "1", "Mem: 0 0 0"])
     load1 = float(ld[0].split()[0]); cores = int(ld[1]); mem = ld[2].split()
     mine = []
@@ -226,7 +249,7 @@ def probe_box(out):
     state = "free" if all_free else ("partly free" if free else "busy")
     dot = "mine" if my_work else ("free" if all_free else "other")
     say = "running my work" if my_work else ("free" if all_free else ("partly free: " + f"{len(free)} of {len(gpus)} GPUs" if free else "busy with other people's work"))
-    return dict(ok=True, gpus=gpus, load=load1, cores=cores, mem_total=float(mem[1]), mem_used=float(mem[2]), mine=mine, state=state, dot=dot, say=say, free_gpus=len(free), pids=[x.strip() for x in b.get("pids", [])])
+    return dict(ok=True, gpus=gpus, load=load1, cores=cores, mem_total=float(mem[1]), mem_used=float(mem[2]), mine=mine, state=state, dot=dot, say=say, free_gpus=len(free), pids=[x.strip() for x in b.get("pids", [])], skipped=skipped)
 
 
 def probe_slurm(out):
@@ -367,7 +390,7 @@ def poll_once():
         for alias in h["ssh"]:
             try:
                 out = ssh(alias, probe_cmd(h))
-                r = probe_box(out) if h["kind"] == "box" else probe_slurm(out)
+                r = probe_box(out, h.get("ignore_gpus") or ()) if h["kind"] == "box" else probe_slurm(out)
                 r.update(kind=h["kind"], via=alias, fallback=alias != h["ssh"][0], checked=time.time())
                 labjobs.mark(r, h, out)   # the jobs the Lab launched, the only ones that are news
                 with LOCK:

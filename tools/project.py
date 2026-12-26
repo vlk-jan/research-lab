@@ -128,8 +128,11 @@ def check_config(raw):
         cap = m.get("gpu_cap")
         if cap is not None and (not isinstance(cap, int) or cap < 1):
             problems.append(f"machine {name}: gpu_cap must be a whole number above zero, or left out"); cap = None
+        ign = m.get("ignore_gpus", [])   # cards of a box that the Lab leaves out, by nvidia-smi's number
+        if not isinstance(ign, list) or not all(isinstance(x, int) and not isinstance(x, bool) and 0 <= x <= 63 for x in ign):
+            problems.append(f"machine {name}: ignore_gpus must be a list of GPU numbers from 0 to 63; none is left out"); ign = []
         seen.add(name)
-        machines.append(dict(name=name, label=str(m.get("label") or name)[:24], kind=kind, ssh=aliases, partitions=parts, gpu_cap=cap))
+        machines.append(dict(name=name, label=str(m.get("label") or name)[:24], kind=kind, ssh=aliases, partitions=parts, gpu_cap=cap, ignore_gpus=ign))
     words = raw.get("private_words", [])   # only a missing key means no words: false, null or "" may be a list gone wrong
     if not isinstance(words, list) or not all(isinstance(w, str) and w.strip() for w in words):
         problems.append("private_words must be a list of words; until it is, no web search of an advisor is let through"); words = []
