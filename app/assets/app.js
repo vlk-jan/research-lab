@@ -499,6 +499,7 @@ function applySize() {
   SIZES.forEach(x => b.classList.toggle("dw-" + x, s === x));
   const sb = $("drawer-size"); if (sb) { sb.hidden = !!PAGE_CHAT; sb.title = "Alt+W steps through narrow, half and full; Escape leaves full."; sb.querySelectorAll("[data-size]").forEach(x => x.setAttribute("aria-pressed", String(x.dataset.size === s))); }
   const tb = $("drawer-tab"), u = chatUrl(OPEN); if (tb) { tb.hidden = !u || !!PAGE_CHAT; if (u) tb.href = u; }
+  const nt = $("drawer-note"); if (nt) nt.hidden = OPEN !== "adv:proof";   // the notation page is the Arithmancer's
   const ct = $("chat-tog"); if (ct) { ct.hidden = !!PAGE_CHAT; ct.title = OPEN ? "Hide the chat (])" : "Show the chat (])"; ct.setAttribute("aria-label", OPEN ? "Hide the chat" : "Show the chat"); ct.setAttribute("aria-expanded", OPEN ? "true" : "false"); }
 }
 function openDrawer(what) {
