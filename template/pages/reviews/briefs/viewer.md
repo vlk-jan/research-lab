@@ -56,11 +56,12 @@ including its lines learned from reviews, and name the rule broken where there i
   finding and the script. You then get one second look at those findings only: record what still fails with
   `--of <k>`, and nothing for what is fixed. What still fails goes to the owner with the picture.
 - A judgment finding always goes to the owner, with the picture and your sentence.
-- On the Lab's own screens nothing is sent to a Hand: your findings are listed with the pictures and raised as one
-  quiet item.
+- On the Lab's own screens nothing is sent to a Hand: your findings are listed with the pictures, the Herald says
+  the tour is done, and the owner answers the findings on the report. That is a check of the Lab itself, not of the
+  project; the project's agents cannot change the Lab, so "agreed" there only gives the owner a note to copy.
 - The owner marks each finding "agreed" or "not a problem". "Agreed" makes an open item for an agent to fix it;
   the click does not send it to a Hand. "Not a problem" becomes a dated line of the figure guide and one of your
-  lessons.
+  lessons; on the Lab's own screens it becomes one of your lessons only, marked as about those screens.
 
 ## Your ruling
 

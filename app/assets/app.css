@@ -915,6 +915,7 @@ mark.nc-hit { background: color-mix(in srgb, var(--warn) 22%, transparent); colo
 .lk-stat.right { border-left: 3px solid var(--warn); } .lk-stat.judgment { border-left: 3px solid var(--link); } .lk-stat.rul-warn b { color: var(--warn); } .lk-stat.rul-bad b { color: var(--bad, var(--warn)); } .lk-stat.rul-good b { color: var(--good, var(--fg)); }
 .lk-sub { color: var(--fg2); font-size: .92rem; }
 .lk-list { display: flex; flex-direction: column; gap: .8rem; }
+.lk-note { user-select: all; white-space: pre-wrap; font-size: .78rem; padding: .5rem; border: 1px solid var(--rule); border-radius: 6px; }
 .lk-card { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(15rem, 1fr); gap: 1rem; padding: .8rem; border: 1px solid var(--rule); border-left: 3px solid var(--link); border-radius: 10px; background: var(--panel); }
 .lk-card.right { border-left-color: var(--warn); }
 .lk-crop { all: unset; cursor: zoom-in; display: flex; flex-direction: column; align-items: flex-start; gap: .3rem; min-width: 0; } .lk-crop:focus-visible { outline: 2px solid var(--link); outline-offset: 3px; border-radius: 6px; }

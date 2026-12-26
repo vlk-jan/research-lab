@@ -8468,7 +8468,7 @@ def look_close(cid):
         if c["findings"]:
             n = len(c["findings"])
             tell("viewer", "The Lab's screens", f"The Painter looked at the Lab's screens after the app was changed and found {n} thing{'s' if n != 1 else ''} that cannot be read or understood. "
-                 "They are listed with the pictures on the page of the check; nothing was sent to a Hand.", link=f"/look/{cid}")
+                 "This is a check of the Lab itself, not of your project. They are listed with the pictures on the page of the check; nothing was sent to a Hand.", link=f"/look/{cid}")
         return
     if owner:
         n = len(owner)
@@ -8789,10 +8789,12 @@ def look_region(region, size):
     return (x0, y0, x1 - x0, y1 - y0) if x1 - x0 >= 2 and y1 - y0 >= 2 else None
 
 
-LOOK_AGREED = ("Agreed makes one open item asking an agent to fix it; no Hand is started. On a finding a Hand already fixed, "
-               "or on the Lab's screens, it is only kept on this check as your word.")
+LOOK_AGREED = ("Agreed makes one open item asking an agent to fix it; no Hand is started. On a finding a Hand already fixed it is only kept on this check as your word; "
+               "on the Lab's screens it gives a note to copy.")
 LOOK_NOTPROBLEM = ("Not a problem needs one line of why; that line goes into the figure guide under \u201cLearned from reviews\u201d and into the Painter's lessons, "
                    "which she reads before every run, so she should not raise it again.")
+LOOK_NOTPROBLEM_TOUR = ("Not a problem needs one line of why; on the Lab's screens it goes only into the Painter's lessons (when cast.json names her lessons file), "
+                        "marked as about those screens.")
 LOOK_MARGIN = 120   # pixels of context around a finding's region in its crop
 
 
@@ -8825,8 +8827,10 @@ def look_page(cid):
          '<div class="lk-head">' + stat("Looked at", looked, "wide") + stat("When", E(eu_when(c.get("created"), year=True)) if c.get("created") else "not recorded")
          + stat("Pictures", str(len(pics))) + stat("One right answer", str(nr), "right" if nr else "") + stat("Your judgment", str(nj), "judgment" if nj else "")
          + stat("Ruling", E(rul) if rul else "none yet", "rul-" + RULING_CLS.get(rul, "mid") if rul else "")
-         + "</div>",
-         '<p class="lk-sub">' + pill_raw("good" if st == "closed" else "bad" if st == "failed" else "mid", check_state(st, st or "state not recorded", c.get("second_by")))
+         + "</div>"
+         + ('<p class="lk-sub">This is a check of the Lab itself, not of your project. Its findings are about the Lab\'s own screens, which the project\'s agents cannot change. '
+            "To have one fixed, copy its note to whoever keeps the Lab.</p>" if c.get("look") == "tour" else "")
+         + '<p class="lk-sub">' + pill_raw("good" if st == "closed" else "bad" if st == "failed" else "mid", check_state(st, st or "state not recorded", c.get("second_by")))
          + (f' <span>{E(c.get("reason") or "")}</span>' if c.get("reason") else "") + (f' <span class="small bad">{E(c.get("note") or "")}</span>' if c.get("note") else "") + "</p>"]
     for rnd, notes in sorted((c.get("picture_notes") or {}).items()):
         if notes:
@@ -8836,7 +8840,7 @@ def look_page(cid):
     o.append(f'<h2 id="findings">Findings</h2>' + ("" if fs else '<p class="muted">None.</p>'))
     if fs:
         o.append('<p class="muted small">Each finding shows the part of the picture it is about, outlined. Click it to see the whole picture.</p>'
-                 f'<p class="muted small">{LOOK_AGREED} {LOOK_NOTPROBLEM}</p>'
+                 f'<p class="muted small">{LOOK_AGREED} {LOOK_NOTPROBLEM_TOUR if c.get("look") == "tour" else LOOK_NOTPROBLEM}</p>'
                  + ('<p class="muted small">A finding with one right answer on a figure made by a script went to a Hand once before you saw it; the Painter then looked a second time.</p>' if any(f.get("sent") for f in fs) else "")
                  + '<div class="lk-list">')
     for i, f in enumerate(fs):
@@ -8861,12 +8865,17 @@ def look_page(cid):
         stx = f.get("status") or (("the Hand did not run, or the second look did not finish" if st in ("closed", "failed") else "sent to a Hand") if f.get("sent") else "")
         own = f.get("owner")
         oi = f.get("owner_item") if re.fullmatch(r"oi-\d+", str(f.get("owner_item") or "")) else None
-        done = (f'Open item <a href="/open-items.md#{oi}">{oi}</a> asks an agent to fix it.' if oi else "Recorded on this check only; nothing was started." if own == "agreed" else "Added to the figure guide and to the Painter's lessons (when cast.json names her lessons file).")
+        done = (f'Open item <a href="/open-items.md#{oi}">{oi}</a> asks an agent to fix it.' if oi else "Recorded on this check only; nothing was started." if own == "agreed" else "Added to the Painter's lessons, marked as about the Lab's own screens (when cast.json names her lessons file)." if c.get("look") == "tour" else "Added to the figure guide and to the Painter's lessons (when cast.json names her lessons file).")
         btn = (f'<span class="pill {"good" if own == "agreed" else "warn"}">{E(own)}</span>' + (f' <span class="small">{E(f.get("owner_why") or "")}</span>' if f.get("owner_why") else "")
                + f' <span class="small muted">{E(eu_when(f["owner_t"]) + ". " if isinstance(f.get("owner_t"), (int, float)) else "")}{done if oi else E(done)}</span>' if own else
                f'<p class="small muted"><a href="#finding-{E(str(f["of"]))}">see finding #{E(str(f["of"]))}</a></p>' if f.get("of") else
                f'<span class="look-v" data-token="{E(approve_token("look:%s:%s" % (cid, f.get("k"))))}"><button type="button" class="chk-act" data-act="agreed" title="{E(LOOK_AGREED)}" data-k="{E(str(f.get("k")))}">'
-               + ("Agreed: make an open item" if c.get("look") != "tour" and f.get("status") != "fixed" else "Agreed") + '</button><input class="look-why" type="text" placeholder="why it is not a problem (one line)" aria-label="Why it is not a problem"><button type="button" class="chk-act quiet" data-act="notproblem" title="{E(LOOK_NOTPROBLEM)}" data-k="{E(str(f.get("k")))}">Not a problem</button></span>')
+               + ("Agreed: make an open item" if c.get("look") != "tour" and f.get("status") != "fixed" else "Agreed: give me a note to copy" if c.get("look") == "tour" else "Agreed") + f'</button><input class="look-why" type="text" placeholder="why it is not a problem (one line)" aria-label="Why it is not a problem"><button type="button" class="chk-act quiet" data-act="notproblem" title="{E(LOOK_NOTPROBLEM)}" data-k="{E(str(f.get("k")))}">Not a problem</button></span>')
+        note = ""   # a tour's agreed finding: plain text that one click selects whole, for whoever keeps the Lab
+        if c.get("look") == "tour" and own == "agreed":
+            note = ('<pre class="lk-note">' + E("\n".join([f"Research Lab, check of its own screens {cid} of {eu_when(c.get('created'), year=True) if c.get('created') else 'a date not recorded'}",
+                    f"Screen: {p.get('what') or ''} {p.get('url') or ''}".rstrip(), f"Kind: {kind}", f"Finding: {f.get('what') or ''}",
+                    "Region in the picture: " + (f"x {r[0]}, y {r[1]}, {r[2]} x {r[3]} pixels" if r else "none marked"), f"Picture: checks/{cid}/{n} in the Lab's state"])) + "</pre>")
         meta = [f"{E(n)}" + (f": {E(p.get('what'))}" if p.get("what") else "")]
         if (f.get("round") or 1) > 1:
             meta.append(f"round {f['round']}")
@@ -8877,7 +8886,7 @@ def look_page(cid):
                  + (f" {pill_raw('good' if stx == 'fixed' else 'bad' if stx == 'still fails' else 'mid', stx)}" if stx else "") + f'<span class="lk-k">#{E(str(f.get("k")))}</span></p>'
                  f'<p class="lk-what">{E(f.get("what") or "")}</p>'
                  + (f'<p class="lk-rule"><span>Rule</span> {E(f["rule"])}</p>' if f.get("rule") else "")
-                 + f'<p class="small muted">{" · ".join(meta)}</p>{btn}</div></article>')
+                 + f'<p class="small muted">{" · ".join(meta)}</p>{btn}{note}</div></article>')
     if fs:
         o.append("</div>")
     marks = {}
@@ -8910,8 +8919,9 @@ def look_verdict(cid, k, v, why):
     if v not in ("agreed", "not a problem"):
         return dict(error="The word is agreed or not a problem.")
     why, note = " ".join(str(why or "").split())[:300], None
+    tour = c.get("look") == "tour"   # the Lab's own screens: the lesson is the Painter's only, the figure guide is about the project's figures
 
-    def refused(c, f):   # checked before the guide is written, and again under the check's lock
+    def refused(c, f):   # checked first, and again under the check's lock before anything is written
         if f.get("owner"):
             return "You answered this finding already."
         if f.get("of"):
@@ -8921,35 +8931,51 @@ def look_verdict(cid, k, v, why):
     err = refused(c, f)
     if err:
         return dict(error=err)
-    if v == "not a problem":
-        if not why:
-            return dict(error="Say in one line why it is not a problem.")
+    if v == "not a problem" and not why:
+        return dict(error="Say in one line why it is not a problem.")
+
+    def teach(f):   # called under the check's lock, after its last refusal, with the finding read under it: a refused answer leaves no line behind
+        nonlocal note
         day = eu_date(time.localtime())
-        guide = os.path.join(PAGES, "guide", "figures.md")
-        text = read_text(guide).rstrip("\n")
-        line = f"- {day}: {why} (the Painter had flagged: {f['what'][:160].rstrip('.')})"
-        text = (text + "\n" if re.search(r"^## Learned from reviews[ \t]*$", text, re.M) else text + "\n\n## Learned from reviews\n\nWhat the owner said was not a problem in a finding of the Painter, one line each.\n\n") + line + "\n"
-        try:
-            castlib.write_atomic(guide, text)
-        except PermissionError:   # pages/guide is a link out of the pages folder
-            return dict(error="The figure guide lies outside the pages folder, so nothing was changed.")
+        what = " ".join(str(f.get("what") or "").split())[:160].rstrip(".")   # one line: a finding's own line breaks would start lines of their own
+        import standing
+        if standing.hidden(f"{what} {why}"):   # every later Painter run reads the lesson: a character the owner cannot see stays out, as in his own lessons
+            return "The finding or the reason holds a character that cannot be seen, so nothing was written."
+        if not tour:
+            guide = os.path.join(PAGES, "guide", "figures.md")
+            line = f"- {day}: {why} (the Painter had flagged: {what})"
+            try:
+                text = read_kept(guide).rstrip("\n")
+                text = (text + "\n" if re.search(r"^## Learned from reviews[ \t]*$", text, re.M) else text + "\n\n## Learned from reviews\n\nWhat the owner said was not a problem in a finding of the Painter, one line each.\n\n") + line + "\n"
+                castlib.write_atomic(guide, text)
+            except PermissionError:   # pages/guide is a link out of the pages folder
+                return "The figure guide lies outside the pages folder, so nothing was changed."
+            except OSError as e:
+                return f"{e}, so nothing was changed."
         viewer = castlib.registry().get("viewer") or {}
         if viewer.get("lessons"):
             try:
                 les = cast_path(viewer, viewer["lessons"])
-                base = read_text(les).rstrip("\n") or "# Lessons for the Painter"
-                castlib.write_atomic(les, base + ("\n" if base.splitlines()[-1].startswith("- ") else "\n\n") + f"- {day}: Not a problem: {f['what'][:160].rstrip('.')}. Why: {why}\n")
+                base = read_kept(les).rstrip("\n") or "# Lessons for the Painter"
+                castlib.write_atomic(les, base + ("\n" if base.splitlines()[-1].startswith("- ") else "\n\n") + f"- {day}: {"On the Lab's own screens: " if tour else ""}Not a problem: {what}. Why: {why}\n")
             except (TypeError, ValueError, PermissionError):
-                note = "The line was added to the figure guide; the Painter's lesson was not written, because cast.json names a file the Lab does not write."
+                note = ("The Painter's lesson was not written" if tour else "The line was added to the figure guide; the Painter's lesson was not written") + ", because cast.json names a file the Lab does not write."
+            except OSError as e:
+                note = ("The Painter's lesson was not written" if tour else "The line was added to the figure guide; the Painter's lesson was not written") + f": {e}."
     def put(d):
         x = next(x for x in d["findings"] if x["k"] == k)
         err = refused(d, x)
         if err:
             return err
-        if v == "agreed" and d.get("look") != "tour" and x.get("status") != "fixed":
+        if v == "not a problem":
+            err = teach(x)
+            if err:
+                return err
+        if v == "agreed":
             import standing
-            if standing.hidden(str(x.get("what") or "")):   # an agent reads the open item as its task
+            if standing.hidden(str(x.get("what") or "")):   # an agent reads the open item, or the tour's note to copy, as its task
                 return "The finding holds a character that cannot be seen, so nothing was written."
+        if v == "agreed" and d.get("look") != "tour" and x.get("status") != "fixed":
             # ponytail: item_add shares no lock with the flag and plan buttons, so two buttons in one instant could lose an item; a lock in item_add if that ever happens
             x["owner_item"] = chat.item_add(f"Fix a figure: {' '.join(str(x.get('what') or '').split())[:300].rstrip('.')}. The owner agreed with the Painter's finding #{k} on {d.get('page') or d.get('target')}.",
                                             f"[the Painter's check](/look/{cid}#finding-{k}), from the owner's button",

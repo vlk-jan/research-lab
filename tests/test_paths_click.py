@@ -186,23 +186,30 @@ class PathsClick(unittest.TestCase):
         """A file with a second name (a copy of the project made of hard links) reads as empty: a click that adds to it would lose the rest."""
         reg = server.castlib.registry()
         who = next(cid for cid, x in reg.items() if x.get("agent") and x["agent"] == x.get("instruction"))   # his instruction is the text below a header
-        lessons, agent = (os.path.join(project.ROOT, p) for p in (reg["viewer"]["lessons"], reg[who]["agent"]))
-        texts = {lessons: "# Lessons\n\n- a pear\n", agent: "---\nname: hand\n---\n\nThe text.\n", notation.NOTATION: "# Notation\n\nThe text.\n"}
+        lessons, agent, guide = (os.path.join(project.ROOT, p) for p in (reg["viewer"]["lessons"], reg[who]["agent"], f"{project.LABREL}/pages/guide/figures.md"))
+        texts = {lessons: "# Lessons\n\n- a pear\n", agent: "---\nname: hand\n---\n\nThe text.\n", guide: "# Figures\n\nThe text.\n", notation.NOTATION: "# Notation\n\nThe text.\n"}
         for i, (f, text) in enumerate(texts.items()):
             kept = notation.read(f)
             self.addCleanup(lambda f=f, kept=kept: server.castlib.write_atomic(f, kept) if kept is not None else os.path.exists(f) and os.remove(f))
             server.castlib.write_atomic(f, text)
             os.link(f, os.path.join(self.out, f"twin{i}"))
+        c = self.check("look", who="viewer", look="figure", page=None, target=None, because="a test", specs=[], script=None, pictures=[], state="closed", findings=[dict(k=1, what="the axis has no unit")])
         clicks = (lambda: server.cast_post("viewer", "lesson", dict(add="A plum.")), lambda: server.cast_post(who, "instruction", dict(which=0, text="Other.")),
-                  lambda: server.notation_adopt(dict(latex="x", meaning="m"), "a test"))
+                  lambda: server.look_verdict(c["id"], 1, "not a problem", "click-why"), lambda: server.notation_adopt(dict(latex="x", meaning="m"), "a test"))
         for click in clicks:
             self.assertIn("cannot be read", click().get("error") or "")
+        self.assertIsNone(C.load(c["id"])["findings"][0].get("owner"))
         for f, text in texts.items():
             with open(f, encoding="utf-8") as fh:
                 self.assertEqual(fh.read(), text)
-        for n in ("twin0", "twin1", "twin2"):
+        os.remove(os.path.join(self.out, "twin2"))   # the guide alone can be read again: the lesson still is not written over
+        r = server.look_verdict(c["id"], 1, "not a problem", "click-why")
+        self.assertTrue(r.get("ok")); self.assertIn("cannot be read", r.get("note") or "")
+        with open(lessons, encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), texts[lessons])
+        for n in ("twin0", "twin1", "twin3"):
             os.remove(os.path.join(self.out, n))
-        for click in clicks:
+        for click in (clicks[0], clicks[1], clicks[3]):
             self.assertIsNone((click() or {}).get("error"))
         for f, text in texts.items():
             with open(f, encoding="utf-8") as fh:

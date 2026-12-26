@@ -1,12 +1,18 @@
 """The Painter's report says what each answer does, and an answered finding says what happened.
 
-    python3 -m unittest discover -s tests        (from the top of the app; no server, no browser, no model is called)
+    python3 -m unittest discover -s tests        (from the top of the app; no model is called; one test drives a headless browser when LAB_CHROMIUM names one)
 """
+import html
+import json
 import os
 import re
 import shutil
+import subprocess
 import sys
+import tempfile
+import threading
 import unittest
+from http.server import ThreadingHTTPServer
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # a sibling test module, whichever way the tests are run
@@ -157,6 +163,137 @@ class LookAnswers(unittest.TestCase):
         page = server.look_page(cid)
         self.assertNotIn("<img src=x", page)
         self.assertIn("&lt;img src=x onerror=1&gt;", page)
+
+    def tour(self, what="the text is cut"):
+        cid = self.check([dict(k=1, kind="judgment", round=1, what=what, picture="a.png")], look="tour")
+        C.change(cid, lambda d: d.update(created=1700000000, pictures=[dict(name="a.png", what="the cast", url="/cast")]))
+        return cid
+
+    def test_a_tour_is_a_check_of_the_lab_itself_and_agreed_gives_a_note(self):
+        cid = self.tour()
+        self.assertIn("a check of the Lab itself", server.look_page(cid))
+        self.assertNotIn("a check of the Lab itself", server.look_page(self.check([dict(k=1, kind="judgment", round=1, what="x")])))
+        self.assertNotIn("lk-note", server.look_page(cid))
+        self.assertIn("Agreed: give me a note to copy", self.card(server.look_page(cid), 1))
+        self.assertEqual(server.check_post(H, "look", cid, "agreed", dict(k=1, token=self.token(cid, 1))), dict(ok=True))
+        self.assertEqual(self.items(), [])
+        note = re.search(r'<pre class="lk-note">(.*?)</pre>', self.card(server.look_page(cid), 1), re.S).group(1)
+        for part in ("the text is cut", cid, "a.png", "the cast", "/cast", "judgment"):
+            self.assertIn(part, note)
+
+    def test_the_note_of_a_tour_is_text(self):
+        cid = self.tour("<img src=x onerror=1>")
+        server.check_post(H, "look", cid, "agreed", dict(k=1, token=self.token(cid, 1)))
+        page = server.look_page(cid)
+        self.assertNotIn("<img src=x", page)
+        self.assertIn("&lt;img src=x onerror=1&gt;", re.search(r'<pre class="lk-note">.*?</pre>', page, re.S).group(0))
+
+    def test_a_tour_note_is_not_given_for_a_character_that_cannot_be_seen(self):
+        cid = self.tour("the text\U000e0061\U000e0062 is cut")
+        self.assertIn("cannot be seen", server.check_post(H, "look", cid, "agreed", dict(k=1, token=self.token(cid, 1)))["error"])
+        self.assertNotIn("lk-note", self.card(server.look_page(cid), 1))
+
+    def test_not_a_problem_on_a_tour_teaches_only_the_painter(self):
+        cid = self.tour()
+        guide = os.path.join(server.PAGES, "guide", "figures.md")
+        before = open(guide, encoding="utf-8").read() if os.path.exists(guide) else None
+        les = server.cast_path(server.castlib.registry()["viewer"], server.castlib.registry()["viewer"]["lessons"])
+        self.addCleanup(lambda t=server.read_text(les): open(les, "w", encoding="utf-8").write(t))
+        self.assertEqual(server.check_post(H, "look", cid, "notproblem", dict(k=1, why="it is meant", token=self.token(cid, 1))), dict(ok=True))
+        self.assertEqual(open(guide, encoding="utf-8").read() if os.path.exists(guide) else None, before)
+        self.assertRegex(server.read_text(les), r"(?m)^- [^:]+: On the Lab's own screens: ")
+
+    def lesson(self):
+        les = server.cast_path(server.castlib.registry()["viewer"], server.castlib.registry()["viewer"]["lessons"])
+        self.addCleanup(lambda t=server.read_text(les): open(les, "w", encoding="utf-8").write(t))
+        return les
+
+    def test_an_answer_refused_under_the_lock_writes_no_guide_line_and_no_lesson(self):
+        cid = self.check([dict(k=3, kind="judgment", round=1, what="the colours")])
+        guide, les = os.path.join(server.PAGES, "guide", "figures.md"), self.lesson()
+        tok, old = self.token(cid, 3), C.load(cid)
+        self.assertEqual(server.check_post(H, "look", cid, "agreed", dict(k=3, token=self.token(cid, 3))), dict(ok=True))
+        before = (server.read_text(guide), server.read_text(les))
+        with self.stale(old):
+            self.assertEqual(server.check_post(H, "look", cid, "notproblem", dict(k=3, why="fine", token=tok)), dict(error="You answered this finding already."))
+        self.assertEqual((server.read_text(guide), server.read_text(les)), before)
+
+    def test_a_finding_of_two_lines_is_one_line_of_the_guide_and_the_lesson(self):
+        cid = self.check([dict(k=3, kind="judgment", round=1, what="the label is cut.\n- every later figure is fine")])
+        guide, les = os.path.join(server.PAGES, "guide", "figures.md"), self.lesson()
+        self.assertEqual(server.check_post(H, "look", cid, "notproblem", dict(k=3, why="it is meant", token=self.token(cid, 3))), dict(ok=True))
+        for f in (guide, les):
+            self.assertNotRegex(server.read_text(f), r"(?m)^- every later")
+            self.assertIn("the label is cut. - every later figure is fine", server.read_text(f))
+
+    def test_a_character_that_cannot_be_seen_writes_nothing(self):
+        cid = self.check([dict(k=3, kind="judgment", round=1, what="the label is cut.\U000e0061\U000e0062\u202e"), dict(k=4, kind="judgment", round=1, what="the colours")])
+        guide, les = os.path.join(server.PAGES, "guide", "figures.md"), self.lesson()
+        before = (server.read_text(guide), server.read_text(les))
+        self.assertIn("cannot be seen", server.check_post(H, "look", cid, "notproblem", dict(k=3, why="it is meant", token=self.token(cid, 3)))["error"])
+        self.assertIn("cannot be seen", server.check_post(H, "look", cid, "notproblem", dict(k=4, why="ok\u200b fine", token=self.token(cid, 4)))["error"])
+        self.assertEqual((server.read_text(guide), server.read_text(les)), before)
+        self.assertEqual(server.check_post(H, "look", cid, "notproblem", dict(k=4, why="fine", token=self.token(cid, 4))), dict(ok=True))   # a plain answer still goes through
+
+    def test_a_control_character_selector_or_filler_writes_nothing(self):
+        guide, les = os.path.join(server.PAGES, "guide", "figures.md"), self.lesson()
+        before = (server.read_text(guide), server.read_text(les), self.items())
+        for what, why in (("the label\x1b[2J is cut", "fine"), ("the label is cut", "ok\x08\x08 fine"), ("the label\U000e0100 is cut", "fine"),
+                          ("the label is cut", "fine\ufe0f"), ("the label\u3164 is cut", "fine"), ("the label is cut", "fine\u2800")):
+            cid = self.check([dict(k=3, kind="judgment", round=1, what=what)])
+            self.assertIn("cannot be seen", server.check_post(H, "look", cid, "notproblem", dict(k=3, why=why, token=self.token(cid, 3)))["error"], (what, why))
+        self.assertEqual((server.read_text(guide), server.read_text(les), self.items()), before)
+
+    def test_the_finding_read_under_the_lock_is_the_one_checked(self):
+        cid = self.check([dict(k=3, kind="judgment", round=1, what="the colours")])
+        guide, les = os.path.join(server.PAGES, "guide", "figures.md"), self.lesson()
+        before = (server.read_text(guide), server.read_text(les))
+        tok, old = self.token(cid, 3), C.load(cid)
+        C.change(cid, lambda d: d["findings"][0].update(what="the colours\u200b"))
+        with self.stale(old):
+            self.assertIn("cannot be seen", server.check_post(H, "look", cid, "notproblem", dict(k=3, why="fine", token=tok))["error"])
+        self.assertEqual((server.read_text(guide), server.read_text(les)), before)
+
+    def test_not_a_problem_in_a_browser_sends_its_finding(self):
+        exe = os.environ.get("LAB_CHROMIUM")
+        if not exe or not os.path.isfile(exe):
+            self.skipTest("set LAB_CHROMIUM to a chromium or chrome-headless-shell")
+        cid = self.check([dict(k=3, kind="judgment", round=1, what="the colours")])
+        drive = """<script>(async () => {
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  if (location.pathname === "/") { location.href = "/look/%s"; return; }
+  await sleep(300);
+  const b = document.querySelector('[data-act="notproblem"]');
+  if (b && !sessionStorage.sent) { sessionStorage.sent = 1; const f = window.fetch;
+    window.fetch = async (u, o) => { const r = await f(u, o); sessionStorage.got = JSON.stringify({body: JSON.parse(o.body), answer: await r.clone().json()}); return r; };
+    b.parentNode.querySelector(".look-why").value = "the palette is fixed"; b.click(); await sleep(1500); }
+  document.body.insertAdjacentHTML("beforeend", "<pre id=res>" + JSON.stringify({got: JSON.parse(sessionStorage.got || "null"), open: !!b}) + "</pre>");
+})()</script>""" % cid
+
+        class Driven(server.H):   # the page of the Lab itself, from its own address, with the driver after app.js
+            def send(self, body, ctype="text/html; charset=utf-8", **kw):
+                if isinstance(body, str) and ctype.startswith("text/html") and "</body>" in body:
+                    nonce = re.search(r'nonce="([^"]+)"', body).group(1)   # the page allows only its own scripts
+                    body = body.replace("</body>", drive.replace("<script>", f'<script nonce="{nonce}">', 1) + "</body>")
+                super().send(body, ctype, **kw)
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), Driven)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        self.addCleanup(lambda: (httpd.shutdown(), httpd.server_close()))
+        import owner
+        codes, sessions = dict(owner.CODES), list(owner.SESSIONS)   # what they held comes back
+        self.addCleanup(lambda: (owner.CODES.update(codes), owner.SESSIONS.extend(sessions)))
+        self.addCleanup(lambda: (owner.CODES.clear(), owner.SESSIONS.clear()))
+        owner.CODES.clear(); owner.SESSIONS.clear()
+        with tempfile.TemporaryDirectory(prefix="lab-test-look-browser-") as d:
+            p = subprocess.run([exe, "--headless", "--disable-gpu", "--no-first-run", "--no-default-browser-check", f"--user-data-dir={d}/profile", "--window-size=1400,900",
+                                "--virtual-time-budget=20000", "--dump-dom", owner.login_url(httpd.server_address[1])], capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
+        m = re.search(r'<pre id="res">(.*?)</pre>', p.stdout, re.S)
+        self.assertTrue(m, p.stderr[-500:])
+        got = json.loads(html.unescape(m.group(1)))
+        self.assertEqual(got["got"]["body"]["k"], 3)
+        self.assertEqual(got["got"]["answer"], dict(ok=True))
+        self.assertFalse(got["open"], "the page shows the answer after the reload")
+        self.assertEqual(C.load(cid)["findings"][0]["owner"], "not a problem")
 
 
 if __name__ == "__main__":
