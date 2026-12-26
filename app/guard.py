@@ -784,6 +784,9 @@ def code_refusal(text):
 
 
 # the only keys of git configuration that `git -c` may set: none of them runs a program or loads a file (section and key ignore case)
+GIT_OPTS = {"-C", "--git-dir", "--work-tree", "--namespace", "--config-env", "--super-prefix", "--exec-path", "--list-cmds", "-p", "--paginate", "-P", "--no-pager", "--bare",
+            "--no-replace-objects", "--no-lazy-fetch", "--no-optional-locks", "--no-advice", "--literal-pathspecs", "--glob-pathspecs", "--noglob-pathspecs", "--icase-pathspecs",
+            "--attr-source", "-v", "--version", "-h", "--help", "--html-path", "--man-path", "--info-path"}   # git's own options before the verb
 GIT_KEYS_OK = re.compile(r"color\..+|core\.(?:quotepath|abbrev)|log\.date|diff\.(?:renames|noprefix)|user\.(?:name|email)|advice\..+|i18n\..+", re.I)
 GIT_VERB_WORD = re.compile(r"\b(?:" + GIT_WORDS + r")\b")
 
@@ -810,6 +813,8 @@ def git_verb(args, cwd):
             i += 2; continue
         if a.startswith("--exec-path="):
             return "it runs git programs from another folder"
+        if not (a.startswith("-c") or a.split("=", 1)[0] in GIT_OPTS):   # git refuses it, so the word before it may have been a wrapper's option and its value (env -u git -u diff)
+            return "it gives git an option before its verb that git does not know"
         i += 1
     if i >= len(args):
         return None
@@ -1174,7 +1179,12 @@ def wrapped(prog, rest, var=True):
     """Where in rest, the words after the wrapper prog, the program it runs begins, when that is one the check reads (git,
     gh, eval, a shell, an interpreter, another wrapper; with var, a word that holds a variable), else None: the first such
     word after the wrapper's own options. After xargs and parallel only the program word decides."""
+    opts, j = WRAP_VALUE.get(prog, ()), 0
     for k, a in enumerate(rest):
+        if k < j:
+            continue
+        if a in opts:   # an option of the table and its value (env -u git): the value is no program
+            j = k + 2; continue
         b = os.path.basename(a.lstrip("\\")).lower()
         if b in ("git", "gh", "eval") or b in SHELLS or b in INTERP or re.fullmatch(r"python3(\.\d+)?", b) or b in WRAPPERS - {"time", "then", "do", "else", "if", "while", "until", "!"} or (var and "$" in a):
             return k
@@ -1342,6 +1352,13 @@ CODE_READ_BAD = {"rg": ("--pre", "--pre-glob", "--hostname-bin"), "find": SEARCH
 # not a shell's 2>&1, 2>&- or >/dev/null, each up to the end of its word (>&1x and >/dev/null/x name a file)
 WRITES = re.compile(r"""write|append|unlink|remove|rename|replace|rmtree|rmdir|\brm|truncate|link|touch|chmod|shutil|copy|move|system|subprocess|popen|spawn|exec|>(?!(?:&[ \t]*(?:\d+-?|-)|>?[ \t]*/dev/null)(?:[ \t\n;&|)]|\Z))|['"][rbtU]*[wax+][<>rbtU+]*['"]""", re.I)
 GIT_READS = GIT_READ | {"blame", "ls-files", "ls-tree", "shortlog", "rev-parse", "cat-file"}   # the verbs of git that only read; git_verb has its say on the rest of the line too
+# a wrapper's options that take the next word as their value (env -u NAME): that word is not the program it runs.
+# Not env -C or sudo -D, which change the folder, nor sudo -h, whose value is only glued (-hHOST); an option not named here, just before the program, refuses (line_writes)
+TRACE_VALUE = ("-o", "-e", "-p", "-s", "-u", "-E", "-O", "-P")
+WRAP_VALUE = {"env": ("-u", "--unset", "-P"), "timeout": ("-s", "--signal", "-k", "--kill-after"), "nice": ("-n", "--adjustment"),
+              "ionice": ("-c", "--class", "-n", "--classdata"), "stdbuf": ("-i", "--input", "-o", "--output", "-e", "--error"),
+              "sudo": ("-u", "--user", "-g", "--group", "-p", "--prompt", "--host", "-r", "--role", "-t", "--type", "-U", "--other-user", "-C", "--close-from"),
+              "doas": ("-u",), "xargs": ("-a", "-d", "-E", "-I", "-L", "-n", "-P", "-s", "--arg-file"), "strace": TRACE_VALUE, "ltrace": TRACE_VALUE}
 
 
 def reads_only(prog, args, cwd):
@@ -1510,6 +1527,7 @@ def line_writes(raw, cwd, guarded, names, tools, root, depth=0, filled=False, pa
     if feeds and body and code_names("\n".join(body), cwd, hit(cwd), True):
         return "a here-document piped to a program that takes names from it names the Lab's own code, its check, or a standing instruction"
     vals, at, was, stack, fed, cur, skip = {}, cwd, None, [], set(), [], False
+    alt = bool(re.search(r"(?<![\w$-])PATH\+?=", raw))   # a PATH the line sets may name another program by the name of one that reads: its words are all read
     sub = lambda w: re.sub(r"\$\{?([A-Za-z_]\w*)\}?", lambda m: vals.get(m.group(1), m.group(0)), w) if vals and "$" in w else w  # noqa: E731  $NAME of an assignment earlier on the line, as the shell has it there
     here = hit(at)   # the call stands in a guarded folder: a new file there has no part that exists yet
     for w in parts:   # a word that holds a variable, filled in on its own: read from here and, since a cd may stand before it, from the project
@@ -1535,7 +1553,7 @@ def line_writes(raw, cwd, guarded, names, tools, root, depth=0, filled=False, pa
                 cur.append(t)
             continue
         s, cur, src, red = cur, [], red, None
-        pre, led = [], False   # led: a wrapper leads to mv, rm, rmdir or ln among its words (find -exec rm stays find's, as without the wrapper)
+        pre, led, back = [], False, None   # led: a wrapper leads to mv, rm, rmdir or ln among its words (find -exec rm stays find's, as without the wrapper)
         while s and ASSIGN.fullmatch(s[0]):   # NAME=value before the program, or alone: read as words, and a later $NAME is its value
             name, val = s[0].split("=", 1)
             pre.append(sub(s[0])); vals[name.rstrip("+")] = (vals.get(name[:-1], "") if name[-1:] == "+" else "") + sub(val); s = s[1:]
@@ -1544,19 +1562,33 @@ def line_writes(raw, cwd, guarded, names, tools, root, depth=0, filled=False, pa
         if s and s[0] in ("export", "declare", "typeset", "readonly", "local"):   # NAME=value through a builtin
             vals.update(w.split("=", 1) for w in s[1:] if ASSIGN.fullmatch(w))
         while s and os.path.basename(s[0].lstrip("\\")).lower() in WRAPPERS | {"eval"}:   # a wrapper and its words, then the line of the program it runs
-            s = uv_run(s)
-            k = wrapped(os.path.basename(s[0].lstrip("\\")).lower(), s[1:], False)   # not a word that holds a variable: it stays a word to read
-            if k is not None:
+            w0, s = os.path.basename(s[0].lstrip("\\")).lower(), uv_run(s)
+            k = found = wrapped(w0, s[1:], False)   # not a word that holds a variable: it stays a word to read
+            if k is None:   # a program the check does not read as code (mv, cat): the first word that is not the wrapper's option, a number or NAME=value
+                opts, j = WRAP_VALUE.get(w0, ()), 1
+                while j < len(s) and k is None:   # an option of the table skips its value too (env -u NAME, timeout -s KILL)
+                    if s[j] in opts:
+                        j += 2
+                    elif re.fullmatch(r"-.*|[\d.]+[smhd]?|[A-Za-z_]\w*=.*", s[j], re.S):
+                        j += 1
+                    else:
+                        k = j - 1
+            own = s[1:k + 1] if k is not None else s[1:]
+            alt = alt or (w0 == "env" and any(re.fullmatch(r"-[^-]*P.*", a) for a in own))   # env -P DIR takes the program from DIR: no program the check knows
+            ch = {"env": "C", "sudo": "D", "nsenter": "w", "unshare": "w"}.get(w0)   # the program runs in another folder: its words are read as after a cd the check cannot follow
+            if back is None and any(re.fullmatch(r"--(?:ch|wd|wo|dir|cwd).*", a) or (ch and re.fullmatch(r"-[^-]*" + ch + ".*", a)) for a in own):
+                back, at, was, here = (at, was, here), None, None, False
+            if found is not None:
                 pre += s[1:k + 1]; s = s[k + 1:]
                 continue
-            # a program the check does not read as code (mv, cat): the first word that is not the wrapper's option, a number or NAME=value
-            k = next((j for j, a in enumerate(s[1:]) if not re.fullmatch(r"-.*|[\d.]+[smhd]?|[A-Za-z_]\w*=.*", a, re.S)), None)
+            led = led or any(os.path.basename(a).lower() in ("mv", "rm", "rmdir", "ln") for a in s[1:])
             if k is None or re.search(r"\s", s[1 + k]):   # a line in one word (env -S '...', eval '...') stays words to read
                 why = k is not None and line_writes(s[1 + k], at, guarded, names, tools, root, depth + 1)   # and is read as a line too
                 if why:
                     return why
                 break
-            led = led or any(os.path.basename(a).lower() in ("mv", "rm", "rmdir", "ln") for a in s[1:])
+            if any(p[:1] == "-" and not (p[:2] in opts if p[1:2] != "-" else p.split("=", 1)[0] in opts) for p in s[1:k + 1]):   # an option not in the table may take the next word as its value, so the line stays the wrapper's words, all read
+                break
             pre += s[1:k + 2]; s = s[k + 1:]   # the program's own word stays a word to read: the first plain word of `script FILE` or `strace -o FILE` is a file it writes
         if s:
             prog = os.path.basename(s[0].lstrip("\\")).lower()   # as words_refusal: a volume that ignores letter case finds SED as sed
@@ -1587,7 +1619,7 @@ def line_writes(raw, cwd, guarded, names, tools, root, depth=0, filled=False, pa
                 t_ = any(re.fullmatch(r"-[A-Za-z]*t.*", a) or a.startswith("--target-directory") for a in args)
                 args = [w for k, w in enumerate(args) if w[:1] == "-" or (k and re.fullmatch(r"-[A-Za-z]*t|--target-directory", args[k - 1])) or (not t_ and k == max((j for j, a in enumerate(args) if a[:1] != "-"), default=-1))]
             text_ = prog in ("echo", "printf") and not (feeds or "$(" in raw or "`" in raw)   # words to print, not names, unless a program or a substitution takes them as names
-            given = pre + ([] if text_ or reads_only(prog, args, at) else [w for k, w in enumerate(args) if k not in (script, cw) and not said(k, w)])
+            given = pre + (args if alt else [] if text_ or reads_only(prog, args, at) else [w for k, w in enumerate(args) if k not in (script, cw) and not said(k, w)])
             above = lambda w: any(g.startswith(fold(os.path.realpath(os.path.join(b, os.path.expanduser(w)))).rstrip(os.sep) + os.sep) for g, _ in real for b in ([at] if at else bases))  # noqa: E731
             if any(uses(w, at, here) for w in given) or ((prog in ("mv", "rm", "rmdir", "ln") or (led and prog != "find" and not text_ and not reads_only(prog, args, at))) and any(above(w) for w in pre + args)) or (interp(s[0]) and prog not in SHELLS and any(code_names(w, at, here) for k, w in enumerate(args) if k != script and not said(k, w))):
                 return f"{prog} is given a path of the Lab's own code, its check, a standing instruction, or the files that name which copy of it runs"
@@ -1620,6 +1652,8 @@ def line_writes(raw, cwd, guarded, names, tools, root, depth=0, filled=False, pa
                 was = None if to is None or os.path.isdir(to) else at
                 at = to and (os.path.realpath(to) if os.path.isdir(to) else to)
                 here = at is not None and (hit(at) or bool(was and hit(was)))
+        if back:   # env -C ends with its program
+            at, was, here = back
         for ch in t:   # a subshell's cd ends with it
             if ch == "(":
                 stack.append((at, was, here))

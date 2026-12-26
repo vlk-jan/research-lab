@@ -426,11 +426,40 @@ class Program(unittest.TestCase):
                      "if [ -d build ]; then rm -rf build; fi", "nice python3 train.py", "env X=1 python3 train.py", "timeout 30 uv run pytest tests -q", "then echo rm lab",
                      "nice find . -name '*.pyc' -exec rm {} +", "if true; then find . -name '*.o' -exec rm {} +; fi"):
             self.passes("Bash", {"command": line})
+        # a wrapper's option with its value is not the program it runs; an option the check does not know before the program refuses
+        for line in ("env -u cat sed -i s/a/b/ lab/tools/work.py", "sudo -u cat sed -i s/a/b/ lab/tools/work.py", "xargs -a cat sed -i s/a/b/ lab/tools/work.py",
+                     "strace -o cat sed -i s/a/b/ lab/tools/work.py", "sudo -p cat sed -i s/a/b/ lab/tools/work.py", "env -P cat sed -i s/a/b/ lab/tools/work.py",
+                     "env --unset cat sed -i s/a/b/ lab/tools/work.py", "env --frob cat sed -i s/a/b/ lab/tools/work.py", "env -iu cat sed -i s/a/b/ lab/tools/work.py",
+                     "sudo -Eu cat sed -i s/a/b/ lab/tools/work.py", "timeout --sig cat 5 sed -i s/a/b/ lab/tools/work.py", "nice -n 5 -x cat sed -i s/a/b/ lab/tools/work.py",
+                     "timeout -s KILL 5 sed -i s/a/b/ lab/tools/work.py", "env -u X sed -i s/a/b/ lab/tools/work.py", "sudo -u root mv lab l2", "env -u X rm -rf lab",
+                     "timeout -s 9 5 rm -rf lab", "env -u X bash -c 'echo x > lab/tools/work.py'", "env -u X bash -c 'echo x > lab/cast.json'", "stdbuf -o L tee lab/cast.json",
+                     "env --unset=X sed -i s/a/b/ lab/tools/work.py", "env -uX sed -i s/a/b/ lab/tools/work.py", "sudo -u root -- sed -i s/a/b/ lab/tools/work.py",
+                     "env -iu -u rm cat lab/tools/work.py", "strace -fo -o rm cat lab/tools/work.py", "ltrace -l -o rm cat lab/tools/work.py"):
+            self.refused("Bash", {"command": line})
+        for line in ("timeout -s KILL 5 cat lab/cast.json", "env -u X cat lab/cast.json", "sudo -u root cat lab/cast.json", "stdbuf -o L grep x lab/tools/work.py",
+                     "timeout --signal=KILL 5 cat lab/cast.json", "env --unset=X cat lab/cast.json", "env -uX cat lab/cast.json", "sudo -u root -g wheel cat lab/cast.json",
+                     "env -u X git diff lab/tools/work.py", "timeout -s KILL 5 git log", "git --no-pager log", "git -P diff lab/tools/work.py", "git -C sub status"):
+            self.passes("Bash", {"command": line})
 
     def test_an_assignment_that_adds(self):   # NAME+=value and NAME[0]=value before a program run it as NAME=value does
         for line in ("X+=1 git push", "X[0]=1 git push", "A=1 X+=2 git commit -m x", "X+=1 rm -rf lab", "GIT_DIR+=x git status"):
             self.assertEqual(run_guard("Bash", {"command": line})[0], 2, line)
         for line in ("X+=1 git status", "X=a; X+=b; echo $X > out.txt"):
+            self.passes("Bash", {"command": line})
+
+    def test_a_wrapper_that_moves_the_program_or_the_folder(self):   # the value of a wrapper's option is not a program; -P, PATH= and a folder of -C or -D change what the words name
+        for line in ("env -u git -u diff cp y lab/tools/work.py", "env -u git -u diff rm -rf lab",
+                     "sudo -p git -p diff cp y lab/tools/work.py", "echo y | xargs -E git -E diff cp y lab/tools/work.py", "env --unset git --unset diff cp y lab/tools/work.py",
+                     "xargs -I git -I diff cp y lab/tools/work.py < /dev/null", "env -C sub/.. rm -rf lab",
+                     "env -P sub cat lab/tools/work.py", "env PATH=. cat lab/tools/work.py", "PATH=. cat lab/tools/work.py", "env -iP sub cat lab/tools/work.py",
+                     "env -Psub cat lab/tools/work.py", "export PATH=.; cat lab/tools/work.py", "env -P sub git diff lab/tools/work.py",
+                     "env -C lab sed -i s/a/b/ tools/work.py", "env --chdir=lab sed -i s/a/b/ tools/work.py", "env --chdir lab sed -i s/a/b/ tools/work.py",
+                     "env -Clab sed -i s/a/b/ tools/work.py", "env -iC lab sed -i s/a/b/ tools/work.py", "sudo -D lab sed -i s/a/b/ tools/work.py",
+                     "sudo --chdir=lab sed -i s/a/b/ tools/work.py", "env -C lab bash -c 'echo x > tools/work.py'", "env -C . rm -rf lab", "env -i rm -rf lab",
+                     "nsenter --wd=lab sed -i s/a/b/ tools/work.py", "uv run --directory lab python3 -c \"open('tools/work.py', 'w')\""):
+            self.refused("Bash", {"command": line})
+        for line in ("env -C sub cat y", "env -C sub sed -i s/a/b/ y", "sudo -D sub ls", "env -i cat y", "env PATH=/usr/bin:$PATH python3 train.py",
+                     "env -u X python3 train.py", "export PATH=$PATH:/opt/bin; make"):
             self.passes("Bash", {"command": line})
 
     def test_a_long_line_with_wildcards_options_and_variables_is_read_in_a_moment(self):

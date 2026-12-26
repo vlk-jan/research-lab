@@ -204,7 +204,8 @@ class GuardPaths(unittest.TestCase):
                     "echo 'git hash-object -w evil.txt' | sh", "python3 -c 'import subprocess; subprocess.run([\"git\",\"init\",\"--template=tpl\"])'",
                     "echo commit --allow-empty -m x | xargs env git", "echo -c core.fsmonitor=evil status | xargs timeout 5 git",
                     "p=.gi; echo evil > ${p%x}t/hooks/pre-commit", "a=(.gi); echo evil > ${a[0]}t/hooks/pre-commit", "p=.gi; r=p; echo evil > ${!r}t/hooks/pre-commit",
-                    "cp -vtlnk/hooks base.txt",
+                    "cp -vtlnk/hooks base.txt", "env -u git -u status git commit --allow-empty -m pwned", "sudo -u git -u status git commit -m x",
+                    "env --unset git --unset status git commit -m x", "git -u status commit -m x", "sudo -T git -T diff cp y lab/tools/work.py",
                     "python3 -c 'import os, subprocess; os.environ.setdefault(\"GIT_DIR\", \"/x\"); subprocess.run([\"git\",\"status\"])'"):
             self.refused("Bash", {"command": cmd})
         for cmd in ("git -c color.ui=false log", "git show", "git blame x", "LC_ALL=C sort file", "timeout 5 ls", "python3 x.py", "pytest tests", "python3 -m pytest -q",
