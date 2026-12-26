@@ -24,6 +24,9 @@ Whoever wrote the page declares it ready, from the top of the project, with the 
 
     python3 {{LAB}}/tools/experiment.py ready <folder of the page> --where <machine> --minutes <expected length> -- <the command that starts the run>
 
+A start command that submits a job or starts a process in the background prints its id on a line of its own (`rci submit`
+and `sbatch` already do; on a box, end it with `& echo $!`); only then does the Herald report the end of that job.
+
 The command returns at once, and nobody waits. From there the Lab does the rest by rules:
 
 1. **The Judge rules first**, "may launch" or "not yet", on the **Bars** and **Setup** sections. The Lab starts him

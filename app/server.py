@@ -4564,7 +4564,10 @@ def exp_exited(name, code, t=None):
     with --until-exit, it is the end of the run. A code other than 0 waits for the Archmage's attention. t: the time
     of the launch it was started for; once another launch was recorded since, its exit changes nothing of that one."""
     now = time.time()
-    EXP_PROCS.pop(name, None)
+    try:   # the id the command printed, read before the lock is taken: a long log is not read under it, one not in UTF-8 gives none
+        j = labjobs.job_in_log(read_text(experiment.run_log(name))) if code == 0 else None
+    except ValueError:
+        j = None
 
     def put(d):
         rec = d.get(name) or {}
@@ -4572,10 +4575,15 @@ def exp_exited(name, code, t=None):
         if not ln or ln.get("exit_t") or t is not None and ln.get("t") != t:
             return None
         ln.update(exit=code, exit_t=now)
+        if j and ln.get("by") == "lab" and not ln.get("job"):   # the Herald then follows that job
+            ln["job"] = j
         if (ln["until_exit"] if "until_exit" in ln else (rec.get("ready") or {}).get("until_exit")) and not rec.get("ended"):   # a launch recorded before it kept its own
             rec["ended"] = now
         return dict(ln, ended=rec.get("ended"))
-    ln = experiment.change(put)
+    try:
+        ln = experiment.change(put)
+    finally:   # only now: until the exit is recorded, exp_tick takes the process for alive and records no exit of its own
+        EXP_PROCS.pop(name, None)
     if not ln:
         return
     if ln.get("ended"):   # the rule "a run has ended": a Hand scores the page, or reports what the log says after an error
@@ -4607,7 +4615,7 @@ def exp_tick():
                 except Exception as e:  # noqa: BLE001  the next look tries again
                     print(f"rules: settle {name}: {e!r}", flush=True)
             if isinstance(ln, dict) and ln.get("by") == "lab" and ln.get("pid") and not ln.get("exit_t") and name not in EXP_PROCS and not pid_alive(ln["pid"], "LAB_EXPERIMENT=" + name):
-                exp_exited(name, None)   # started by a server before this one, and gone
+                exp_exited(name, None, ln.get("t"))   # started by a server before this one, and gone
         except Exception as e:  # noqa: BLE001
             print(f"rules: experiment {name}: {e!r}", flush=True)
 

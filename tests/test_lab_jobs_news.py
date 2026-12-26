@@ -174,6 +174,69 @@ class LabJobsNews(unittest.TestCase):
         self.assertEqual(([j["id"] for j in s["jobs"]], [j["id"] for j in s["done"]], s["dot"], s["say"], s["parts"], s["gpus_in_use"]),
                          (["101", "202_0"], ["99"], "mine", "2 of my jobs running", {"gpu": dict(total=4, free=2, nodes=1)}, 2))
 
+    # the Lab's own start command prints the id of the job it submitted or started; the Lab records it as the launch's job
+    NAME = "printsjob"
+
+    def exited(self, out, code=0, job=None, before=""):
+        """Write the run log (`before`, the Lab's header, `out`) and a launch by the Lab, end the start command; the launch's job."""
+        name = self.NAME
+        server.experiment.change(lambda d: d.update({name: {"launch": {"t": NOW - 60, "where": "clusta", "by": "lab", "job": job}}}))
+        self.addCleanup(server.experiment.change, lambda d: d.pop(name, None))
+        os.makedirs(server.experiment.state_dir(name), exist_ok=True)
+        with open(server.experiment.run_log(name), "w", encoding="utf-8", errors="surrogateescape") as f:   # a stray byte stays a byte
+            f.write(before + f"# {time.strftime('%Y-%m-%d %H:%M:%S')} the Lab starts: rci submit train.sh\n" + out)
+        with mock.patch.object(server, "news_add"), mock.patch.object(server.experiment, "item_wait"):
+            server.exp_exited(name, code)
+        return server.experiment.load()[name]["launch"].get("job")
+
+    def test_number_on_its_own_line(self):
+        self.assertEqual(self.exited("uploading train.sh\n\n4711\nmore output 12\n"), "4711")
+
+    def test_sbatch_line(self):
+        self.assertEqual(self.exited("Submitted batch job 812\n"), "812")
+        self.assertEqual(self.exited("3\nSubmitted batch job 812\n4711\n"), "812")   # before a bare number printed earlier or later
+
+    def test_other_code_or_none_records_nothing(self):
+        self.assertIsNone(self.exited("4711\n", code=1))
+        self.assertIsNone(self.exited("4711\n", code=None))
+
+    def test_log_not_in_utf8_still_ends(self):
+        self.assertIsNone(self.exited("caf\udce9\n4711\n"))
+        self.assertTrue(server.experiment.load()[self.NAME]["launch"].get("exit_t"))
+
+    def test_job_already_set_stays(self):
+        self.assertEqual(self.exited("4711\n", job="99"), "99")
+
+    def test_only_the_first_twenty_lines(self):
+        self.assertIsNone(self.exited("".join(f"line {k}\n" for k in range(29)) + "4711\n"))
+        self.assertEqual(self.exited("".join(f"line {k}\n" for k in range(19)) + "4711\n"), "4711")
+
+    def test_only_after_the_last_header(self):
+        self.assertIsNone(self.exited("no id here\n", before="# 2026-01-01 10:00:00 the Lab starts: old\n4711\n"))
+
+    def test_look_while_the_log_is_read(self):   # the periodic look finds the process gone before its exit is recorded
+        name = self.NAME
+        server.experiment.change(lambda d: d.update({name: {"launch": {"t": NOW - 60, "where": "clusta", "by": "lab", "pid": 4242}}}))
+        self.addCleanup(server.experiment.change, lambda d: d.pop(name, None))
+        os.makedirs(server.experiment.state_dir(name), exist_ok=True)
+        with open(server.experiment.run_log(name), "w", encoding="utf-8") as f:
+            f.write(f"# {time.strftime('%Y-%m-%d %H:%M:%S')} the Lab starts: rci submit train.sh\nSubmitted batch job 4711\n")
+        server.EXP_PROCS[name] = object(); self.addCleanup(server.EXP_PROCS.pop, name, None)
+        read = server.labjobs.job_in_log
+        with mock.patch.object(server, "news_add"), mock.patch.object(server.experiment, "item_wait"), mock.patch.object(server, "pid_alive", return_value=False), \
+                mock.patch.object(server.labjobs, "job_in_log", lambda text: (server.exp_tick(), read(text))[1]):
+            server.exp_exited(name, 0, NOW - 60)
+        ln = server.experiment.load()[name]["launch"]
+        self.assertEqual((ln.get("exit"), ln.get("job")), (0, "4711"))
+        self.assertNotIn(name, server.EXP_PROCS)
+
+    def test_recorded_job_announced_once(self):
+        self.assertEqual(self.exited("Submitted batch job 4711\n"), "4711")
+        answers = [slurm_text(["4711"], []), slurm_text([], [("4711", "COMPLETED")]), slurm_text([], [("4711", "COMPLETED")])]
+        got = self.polls(CLUSTER, answers, server.experiment.load())
+        self.assertEqual([len(g) for g in got], [0, 1, 0], got)
+        self.assertIn(self.NAME, got[1][0])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -30,6 +30,9 @@ ready with the exact command that starts the run, from the top of the project:
 
     python3 {{LAB}}/tools/experiment.py ready <folder of its page> --where <machine> --minutes <expected length> -- <the command that starts the run>
 
+A start command that submits a job or starts a process in the background prints its id on a line of its own (`rci submit`
+and `sbatch` already do; on a box, end it with `& echo $!`); only then does the Herald report the end of that job.
+
 This returns at once. The Lab calls the Judge, asks the owner for approval where it is needed, checks the open
 flags of similar scripts, and then runs the stored command itself, exactly as you gave it. Do not start the job
 yourself and do not wait for any of this: report what `ready` printed, including anything it says is missing, and

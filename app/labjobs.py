@@ -7,6 +7,7 @@ news; every job of the owner still counts for capacity and is listed (app/server
                    also the launches whose every task has ended, by the whole accounting answer, in h["acct"], and
                    the newest 14 ended jobs in h["done"], the list shown
     ended(p, c, h) one sentence per launch present at the last check (p) and gone now (c), on a cluster per launch in h["acct"]
+    job_in_log(t)  the job id the Lab's start command printed in its run log, or None
 """
 import collections
 import re
@@ -76,3 +77,17 @@ def ended(p, c, h):
         ANNOUNCED.add(k)
         out.append(f"The job of the experiment {name} on {label} has ended.")
     return out
+
+
+HEADER = re.compile(r"^# \d{4}-\d\d-\d\d \d\d:\d\d:\d\d the Lab starts.*$", re.M)   # written by lab_launch (app/server.py)
+JOB = re.compile(r"(?:Submitted batch job )?(\d{1,20})")
+
+
+def job_in_log(text):
+    """Among the first 20 non-empty lines after the last header, the first "Submitted batch job N", else the first that is
+    only a number: what `sbatch`, `rci submit` and `nohup ... & echo $!` print."""
+    # ponytail: an agent may append to the run log, so a foreign id printed before the command ends is taken; a submit record from rci would replace this parse
+    heads = list(HEADER.finditer(text))
+    lines = [x.strip() for x in text[heads[-1].end():].splitlines() if x.strip()][:20] if heads else []
+    m = min((m for m in map(JOB.fullmatch, lines) if m), key=lambda m: m.group(0).isdigit(), default=None)   # min keeps the first of equals
+    return m and m.group(1)
