@@ -173,12 +173,17 @@ class GuardPaths(unittest.TestCase):
                     "git bisect start", "git lfs install", "git submodule init", "git bundle unbundle x.bundle", "git grep -O'sh -c x' foo", "git fsck --lost-found",
                     "git log --output=.git/config", "git diff --output=lnk/config", "git format-patch -o .git/hooks HEAD~1", "git archive -o .git/x HEAD",
                     "git bundle create .git/x HEAD", "git clone src .git/x", "git clone --template=tpl src dst",
-                    "git init --templ tpl", "git notes --re list add -m x HEAD", "git branch --set-upstream-t=origin/evil", "git fsck --lost", "git fetch --upload-pac='sh -c x' ."):
+                    "git init --templ tpl", "git notes --re list add -m x HEAD", "git branch --set-upstream-t=origin/evil", "git fsck --lost", "git fetch --upload-pac='sh -c x' .",
+                    "git fetch --prune-t", "git fetch --prune-", "git fetch --prune-tag", "git fetch -P", "git fetch -pP", "git fetch --prune origin '+refs/tags/*:refs/tags/*'",
+                    "git fetch --prune origin a:b", "git fetch --prune --force",
+                    "echo '+HEAD:refs/heads/evil' | git fetch --prune --stdin .", "echo '+HEAD:refs/heads/evil' | git fetch --stdin .",
+                    "git fetch . --stdin < refs.txt", "git fetch --stdi origin <<< 'a:b'", "git fetch -p --std=x ."):
             self.refused("Bash", {"command": cmd})
         for cmd in ("git fetch", "git fetch origin", "git fetch origin main", "git remote", "git remote -v", "git remote show origin", "git remote get-url origin",
                     "git branch", "git branch -a", "git branch --list 'f*'", "git branch --contains HEAD", "git tag", "git tag -l 'v*'", "git stash list", "git stash show -p",
                     "git worktree list", "git config --get user.name", "git hash-object x.txt", "git log --output=out.txt", "git format-patch -o patches HEAD~1",
-                    "git init newrepo", "git mv a b", "git rm --cached a", "git restore --staged a", "git bisect log"):
+                    "git init newrepo", "git mv a b", "git rm --cached a", "git restore --staged a", "git bisect log",
+                    "git fetch --prune", "git fetch --prune origin main", "git fetch -p origin", "git fetch --prune --tags origin", "echo main | git fetch origin main"):
             self.assertEqual(run_guard("Bash", {"command": cmd})[0], 0, cmd)
 
     def test_a_long_option_cut_to_its_first_letter_is_read(self):   # git takes any unique start: --t is --template, --f is --force

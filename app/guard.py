@@ -838,9 +838,10 @@ def git_verb(args, cwd):
         return "it writes a file into the .git folder"
     if verb == "hash-object":
         return "it writes an object into the repository (only git hash-object without -w is allowed)" if short("w") else None
-    if verb == "fetch":   # into remote-tracking branches and FETCH_HEAD only; a refspec of our own or a force can move a branch or a tag
-        if short("f") or short("u") or short("P") or has("--force", "--update-head-ok", "--refmap", "--prune-tags", "--set-upstream") or any(":" in r or r == "tag" for r in plain[1:]):
-            return "it can move a branch or a tag (only git fetch [<remote>] [<branch>] is allowed, without -f, -u, --refmap or a refspec holding ':')"
+    if verb == "fetch":   # into remote-tracking branches and FETCH_HEAD only; a refspec of our own (also read from stdin) or a force can move a branch or a tag
+        # --prune only drops remote-tracking branches; --prune-tags (any start of it past "--prune-") deletes local tags
+        if short("f") or short("u") or short("P") or has("--force", "--update-head-ok", "--refmap", "--set-upstream", "--stdin") or any(r.split("=", 1)[0].startswith("--prune-") for r in opts) or any(":" in r or r == "tag" for r in plain[1:]):
+            return "it can move a branch or a tag (only git fetch [<remote>] [<branch>] is allowed, without -f, -u, --refmap, --stdin or a refspec holding ':')"
         return None
     if verb == "init":   # a new repository only: in one that is there, --template copies hooks into .git
         branch = ("-b", "--initial-branch", "--object-format", "--ref-format")
