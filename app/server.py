@@ -3536,8 +3536,10 @@ def cast_page(cid, page=0):
         link = f' <a href="/{E(rel[len(LABREL) + 7:])}">Read it as a page</a>.' if rel.startswith(LABREL + "/pages/") else ""
         extra = " Only the text under the header of the file is shown and changed." if body_only else ""
         extra += " This is the brief the reviewer is told to read first, together with the rules for every reviewer." if c.get("kind") == "reviewer" else ""
-        instr.append((f"<h3>{E(label)}</h3>" if len(cast_files(c)) > 1 else "") + f'<form class="cform instr-form" data-which="{k}"><textarea rows="{min(26, max(8, text.count(chr(10)) + 2))}" spellcheck="false">{E(text)}</textarea>'
-                     f'<div class="cform-f"><button type="submit">Save</button><span class="form-msg muted small"></span></div></form><p class="muted small">File: <code>{E(rel)}</code>. A change is used from the next run.{extra}{link}</p>')
+        import scrub   # shown as a page is: raw HTML that an agent wrote is scrubbed, and the text sits in the agent box
+        view = agent_box(scrub.scrub(with_math(text, lambda t: markdown.markdown(t, extensions=["tables", "fenced_code", "attr_list"])), base=rel[len(LABREL) + 7:] if rel.startswith(LABREL + "/pages/") else None))
+        instr.append((f"<h3>{E(label)}</h3>" if len(cast_files(c)) > 1 else "") + view + f'<details class="instr-edit"><summary>Edit</summary><form class="cform instr-form" data-which="{k}"><textarea rows="{min(26, max(8, text.count(chr(10)) + 2))}" spellcheck="false">{E(text)}</textarea>'
+                     f'<div class="cform-f"><button type="submit">Save</button><span class="form-msg muted small"></span></div></form></details><p class="muted small">File: <code>{E(rel)}</code>. A change is used from the next run.{extra}{link}</p>')
     instr.append("</section>")
     settings = f'<section><h2 id="settings">Settings</h2>{settings_html(c)}</section>'
     summon, toc = "", [("now", "Now"), ("cost", "Cost"), ("history", "History"), ("lessons", "Lessons"), ("instruction", "Instruction"), ("settings", "Settings")]

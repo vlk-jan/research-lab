@@ -690,7 +690,7 @@ if (CP) {
   CP.addEventListener("submit", async e => {
     if (!mine(e.target)) return; e.preventDefault(); const f = e.target;
     if (f.id === "lesson-form") { if (tell(f, await post("lesson", {add: $("lesson-in").value}), "Added.")) location.reload(); }
-    else if (f.classList.contains("instr-form")) tell(f, await post("instruction", {which: +f.dataset.which, text: f.querySelector("textarea").value}), "Saved at " + new Date().toTimeString().slice(0, 5) + ". Used from the next run.");
+    else if (f.classList.contains("instr-form")) { if (tell(f, await post("instruction", {which: +f.dataset.which, text: f.querySelector("textarea").value}), "Saved at " + new Date().toTimeString().slice(0, 5) + ". Used from the next run.")) location.reload(); }
     else if (f.id === "settings-form") { const b = {}; f.querySelectorAll("[name]").forEach(i => { b[i.name] = i.type === "checkbox" ? i.checked : i.value.trim(); }); if (tell(f, await post("settings", b), "Saved.")) setTimeout(() => location.reload(), 600); }
     else if (f.id === "summon-form") { const t = f.querySelector("textarea"); if (tell(f, await post("summon", {text: t.value}), "Sent to the Archmage.")) { t.value = ""; if (OPEN !== "archmage") openDrawer("archmage"); else archLoad(); } }
   });

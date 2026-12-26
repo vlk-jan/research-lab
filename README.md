@@ -243,7 +243,7 @@ Not in Git:
 
 ## Changing an instruction, a lesson, a setting
 
-You can change these from the character’s page `/cast/<id>` or by editing the files. A change is used from the next run, with no restart.
+You can change these from the character’s page `/cast/<id>` or by editing the files. A change is used from the next run, with no restart. The page shows an instruction formatted, as a page; Edit opens the Markdown box, and Save reloads the page.
 
 Only you change them. The Lab's check refuses an agent's editing tools (Write, Edit, MultiEdit, NotebookEdit) on the briefs, the lessons, `lab/cast.json`, `lab/lab.json`, `lab/pages/guide/writer.md`, `lab/CLAUDE.block.md`, the project's `CLAUDE.md`, `CLAUDE.local.md`, everything in `.claude/` (agents, rules, hooks, settings), `.mcp.json` and `.codex/` (they can hold hooks, permissions and servers to start), and `AGENTS.md`, in any letter case and through a link; the agent is told to say in its report what ought to change. A shell line that writes them is refused by the same rule as one that writes the Lab's own code (see the Archmage chat below); that rule reads the text of a line and is not a wall, so stopping an agent that hides what it runs needs separation by the operating system, which the Lab does not have yet.
 
