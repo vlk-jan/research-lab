@@ -64,7 +64,7 @@ echo "#pids"; ps -u "$USER" -o pid=
 echo "#marks"; grep -a -s -z -H -o '^LAB_MARK=[A-Za-z0-9._-]*$' /proc/[0-9]*/environ | tr '\0' '\n' | head -n 400
 echo "#end"'''
 SLURM_CMD = r'''echo "#jobs"; squeue -u "$USER" -h -o "%i|%j|%T|%M|%l|%P|%b|%C|%m|%R"
-echo "#nodes"; sinfo -h -N PARTS -O "Partition:14,NodeList:10,StateCompact:10,Gres:24,GresUsed:40"
+echo "#nodes"; sinfo -h -N PARTS -O "Partition:|,NodeList:|,StateCompact:|,CPUsState:|,Gres:|,GresUsed:|"
 echo "#done"; sacct -u "$USER" -S today -n -P -o JobID,JobName,State,Elapsed,Timelimit,ReqMem,MaxRSS,AllocCPUS,TotalCPU,Partition
 echo "#end"'''
 STATUS = {"hosts": {}, "updated": 0}
@@ -254,16 +254,21 @@ def probe_box(out, ignore=()):
 
 def probe_slurm(out):
     b = blocks(out)
-    jobs = []
+    jobs, skipped = [], 0   # skipped: lines of the answer that could not be read
     for ln in b.get("jobs", []):
         p = ln.split("|")
+        if len(p) != 10:
+            skipped += 1; continue
         jobs.append(dict(id=p[0], name=p[1], state=p[2].lower(), elapsed=p[3], limit=p[4], partition=p[5], gres=p[6].replace("gres/", ""), cpus=p[7], mem=p[8], where=p[9]))
     parts = {}
     for ln in b.get("nodes", []):
-        p = ln.split()
-        if len(p) < 5:
-            continue
-        part, node, st, gres, used = p[0].rstrip("*"), p[1], p[2], p[3], p[4]
+        p = [x.strip() for x in ln.rstrip().removesuffix("|").split("|")]   # each field ends with the "|"
+        if len(p) != 6 or not re.fullmatch(r"\d{1,9}/\d{1,9}/\d{1,9}/\d{1,9}", p[3]) or not ln.isprintable():
+            skipped += 1; continue
+        part, node, st, gres, used = p[0].rstrip("*"), p[1], p[2], p[4], p[5]
+        # a GPU count that is not a number (N/A) or usage missing for a node with GPUs is not read as all free
+        if ("gpu:" in gres and "gpu:" not in used) or not all(re.fullmatch(r"gpu:(?:[^:]*:)?\d{1,9}", e) for e in re.findall(r"gpu:[^,(]*", gres + "," + used)):
+            skipped += 1; continue
         tot = sum(int(x) for x in re.findall(r"gpu:[^:,(]*:?(\d+)", gres)); us = sum(int(x) for x in re.findall(r"gpu:[^:,(]*:?(\d+)", used))
         d = parts.setdefault(part, dict(total=0, free=0, nodes=0))
         d["nodes"] += 1
@@ -273,12 +278,17 @@ def probe_slurm(out):
     for ln in b.get("done", []):
         p = ln.split("|")
         if len(p) < 10:
-            continue
-        if "." not in p[0]:
-            cur = dict(id=p[0], name=p[1], state=p[2].split()[0].lower(), elapsed=p[3], limit=p[4], req_gb=mem_gb(p[5]), max_gb=0.0, cpus=int(p[7] or 1), cpu_s=secs(p[8]), partition=p[9])
-            done.append(cur)
-        elif cur is not None:
-            cur["max_gb"] = max(cur["max_gb"], mem_gb(p[6]))
+            skipped += 1; continue
+        try:   # each row on its own: a row of a wrong shape is counted, the others are read
+            if "." not in p[0]:
+                cur = None
+                row = dict(id=p[0], name=p[1], state=p[2].split()[0].lower(), elapsed=p[3], limit=p[4], req_gb=mem_gb(p[5]), max_gb=0.0, cpus=int(p[7] or 1), cpu_s=secs(p[8]), partition=p[9])
+                secs(p[4]) + secs(p[3]) * row["cpus"]   # the times and cores must be readable: they are read again below
+                done.append(row); cur = row
+            elif cur is not None:
+                cur["max_gb"] = max(cur["max_gb"], mem_gb(p[6]))
+        except (ValueError, IndexError, OverflowError):
+            skipped += 1
     for j in done:
         el, lim = secs(j["elapsed"]), secs(j["limit"])
         j["mem_frac"] = j["max_gb"] / j["req_gb"] if j["req_gb"] else None
@@ -297,7 +307,7 @@ def probe_slurm(out):
     free_g = sum(d["free"] for d in parts.values())
     dot = "mine" if jobs else ("free" if free_g else "other")
     say = (f"{run} of my jobs running" + (f", {len(jobs) - run} waiting" if len(jobs) > run else "")) if jobs else (f"{free_g} GPUs free" if free_g else "no GPU free")
-    return dict(ok=True, jobs=jobs, parts=parts, done=done, dot=dot, say=say, state=f"{run} of my jobs running" if run else "no jobs of mine", gpus_in_use=sum(int(re.search(r"(\d+)$", j["gres"]).group(1)) if re.search(r"(\d+)$", j["gres"]) else 0 for j in jobs if j["state"] == "running"))
+    return dict(ok=True, jobs=jobs, parts=parts, done=done, skipped=skipped, dot=dot, say=say, state=f"{run} of my jobs running" if run else "no jobs of mine", gpus_in_use=sum(int(re.search(r"(\d+)$", j["gres"]).group(1)) if re.search(r"(\d+)$", j["gres"]) else 0 for j in jobs if j["state"] == "running"))
 
 
 NUM, TEXT = (int, float), (str, type(None))

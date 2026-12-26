@@ -46,7 +46,7 @@ def box_text(busy, pids, marks=None):
 def slurm_text(running, done, names={}):
     jobs = "".join(f"{i}|{names.get(i, 'train')}|RUNNING|10:00|1:00:00|gpu|gres/gpu:1|4|16G|node01\n" for i in running)
     acct = "".join(f"{i}|{names.get(i, 'train')}|{st}|10:00|1:00:00|16G||4|00:10:00|gpu\n" for i, st in done)
-    return "#jobs\n" + jobs + "#nodes\ngpu* node01 mix gpu:a100:4 gpu:a100:2\n#done\n" + acct + "#end\n"
+    return "#jobs\n" + jobs + "#nodes\ngpu*|node01|mix|8/24/0/32|gpu:a100:4|gpu:a100:2|\n#done\n" + acct + "#end\n"
 
 
 def launch(job, where, pid=None):

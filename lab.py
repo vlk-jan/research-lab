@@ -415,7 +415,7 @@ def cmd_doctor(a):
                 out = server.ssh(alias, server.probe_cmd(m))
                 r = server.probe_box(out, m.get("ignore_gpus") or ()) if m["kind"] == "box" else server.probe_slurm(out)
                 what = (f"{len(r['gpus'])} GPUs, {r['cores']} cores" if m["kind"] == "box" else
-                        ", ".join(f"{p}: {d['free']} of {d['total']} GPUs free" for p, d in r["parts"].items()) or "no partition with GPUs reported")
+                        ", ".join(f"{p}: {d['free']} of {d['total']} GPUs free" for p, d in r["parts"].items()) or "no partition with GPUs reported") + (f"; {r['skipped']} line{'s' if r['skipped'] != 1 else ''} not understood" if r.get("skipped") else "")
                 row(True, f"{m['name']} ({m['kind']})", f"answers through {alias}: {what}"); break
             except Exception as e:  # noqa: BLE001
                 err = f"{alias}: {str(e)[:120]}"
