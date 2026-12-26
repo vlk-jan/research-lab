@@ -9127,6 +9127,12 @@ class H(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
+    def handle_one_request(self):
+        try:
+            super().handle_one_request()
+        except (BrokenPipeError, ConnectionResetError):   # the browser closed its connection: nobody to answer, nothing to print
+            self.close_connection = True
+
     def end_headers(self):
         import websec
         websec.headers(self)
@@ -9596,6 +9602,8 @@ class H(BaseHTTPRequestHandler):
                 self.raw_file = ctype   # all but the inert types (HTML, SVG, web archives, ...) sandboxed: their scripts never run as the Lab
                 return self.send(b, ctype)
             return self.send(shell("Not found", "", "<h1>Not found</h1><p>No such page.</p>"), code=404)
+        except (BrokenPipeError, ConnectionResetError):   # the browser is gone: no error page for nobody
+            raise
         except Exception as e:  # noqa: BLE001
             return self.send(shell("Error", "", f"<h1>Error</h1><pre>{html.escape(repr(e))}</pre>"), code=500)
 
