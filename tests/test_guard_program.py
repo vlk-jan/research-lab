@@ -45,6 +45,8 @@ put(os.path.join(ROOT, "evil.py"), "open('lab/tools/work.py', 'w')\n")
 put(os.path.join(ROOT, "ok.sh"), "echo x > notes.md\n")
 put(os.path.join(ROOT, "sub", "y"))
 put(os.path.join(ROOT, "bin", "cat"), "#!/bin/sh\neval \"$(/bin/cat)\"\n")   # a program named cat that runs what it reads
+put(os.path.join(ROOT, "box.conf"), "Host *\n  ProxyCommand git push\n")
+put(os.path.join(ROOT, "box2.conf"), "Host *\n  ProxyCommand sh -c \"echo '{}' > lab/lab.json\"\n")
 HOME = os.path.join(TMP.name, "home")   # the guard's home, so that no real configuration is named
 os.makedirs(HOME)
 
@@ -761,6 +763,182 @@ class Program(unittest.TestCase):
             self.refused("Bash", {"command": line})
         for line in ("env -C sub cat y", "env -C sub sed -i s/a/b/ y", "sudo -D sub ls", "env -i cat y", "env PATH=/usr/bin:$PATH python3 train.py",
                      "env -u X python3 train.py", "export PATH=$PATH:/opt/bin; make"):
+            self.passes("Bash", {"command": line})
+
+    def test_the_words_ssh_runs_are_a_shell_line(self):   # the remote words after the host and the -o ...Command values are lines; $USER, $LOGNAME, $HOME there name no program
+        for line in ("echo \"--- commit touching files:\"; git log -2 --oneline -- notes.md; timeout 60 ssh -o RemoteCommand=none -o BatchMode=yes clusterbox 'squeue -u $USER | head'",
+                     "echo commit; timeout 60 ssh clusterbox 'squeue -u $USER'", "echo commit; ssh clusterbox 'squeue -u $USER'",
+                     "echo commit; ssh clusterbox squeue -u '$USER'", "echo commit; ssh clusterbox \"squeue -u \\$USER\"", "echo commit; ssh clusterbox \"squeue -u $USER\"",
+                     "echo commit; ssh -o BatchMode=yes clusterbox 'ls $HOME'", "echo commit; ssh clusterbox \"ls \\$HOME\"",
+                     "echo commit; ssh -p 2222 -i ~/.ssh/k clusterbox -t 'tail -n 5 $HOME/run.log'",
+                     "git log --grep commit; ssh -oBatchMode=yes clusterbox 'sacct -u $USER --format=JobID'",
+                     "ssh clusterbox 'cd repo && git fetch && git status'", "ssh clusterbox 'git diff HEAD~1 --stat'", "ssh -L 8888:localhost:8888 clusterbox -N",
+                     "ssh clusterbox 'cat results.json' > results.json", "ssh clusterbox \"ls -la /scratch/$(whoami)\""):
+            self.passes("Bash", {"command": line})
+        for line in ("ssh clusterbox git push", "ssh clusterbox 'cd repo && git push'", "ssh clusterbox '$G commit -am x'", "G=git; ssh clusterbox $G commit -am x",
+                     "G=git; ssh clusterbox \"$G commit -am x\"", "echo commit; ssh clusterbox '$G push'", "ssh clusterbox 'G=git; $G commit -am x'",
+                     "ssh clusterbox \"git commit -am x\"", "timeout 60 ssh -o BatchMode=yes clusterbox 'git push origin main'", "ssh -p 22 clusterbox gh pr create",
+                     "ssh clusterbox 'gh pr create --fill'", "ssh -t clusterbox 'bash -c \"git commit -am x\"'", "ssh clusterbox -- 'git commit -am x'",
+                     "ssh clusterbox -p 22 'git push'", "ssh -o ProxyCommand='git commit -am x' clusterbox ls", "ssh -oProxyCommand='$G push' clusterbox ls",
+                     "ssh -o LocalCommand='git push' -o PermitLocalCommand=yes clusterbox ls", "ssh -o 'LocalCommand echo x > lab/tools/x.py' -o PermitLocalCommand=yes clusterbox ls",
+                     "ssh -o RemoteCommand='git push' clusterbox", "G=\"git commit -am x\"; ssh -o RemoteCommand=\"$G\" clusterbox",
+                     "G=\"git commit -am x\"; ssh -o ProxyCommand=\"$G\" clusterbox ls", "P=pu; ssh clusterbox \"git ${P}sh\"",
+                     # the local shell fills these in before ssh sends the line
+                     "G=\"git commit -am x\"; ssh clusterbox \"$G\"", "G=\"git push origin main\"; timeout 60 ssh -o BatchMode=yes clusterbox \"$G\"",
+                     "G=\"git commit -am x\"; ssh clusterbox \"cd repo && $G\"", "G=\"git commit -am x\"; ssh clusterbox \"ls; $G\"",
+                     "G=\"git commit -am x\"; ssh clusterbox \"bash -c '$G'\"", "G=\"git commit -am x\"; ssh clusterbox \"sh -c \\\"$G\\\"\"",
+                     "G=\"git commit -am x\"; ssh clusterbox \"eval '$G'\"", "G=\"git commit -am x\"; ssh clusterbox \"${G}\"",
+                     "f(){ ssh clusterbox \"$1\"; }; f \"git commit -am x\"", "for c in \"git commit -am x\"; do ssh clusterbox \"$c\"; done",
+                     "G=\"git commit -am x\"; ssh clusterbox \"timeout 5 $G\"", "G=\"git commit -am x\"; ssh clusterbox env \"$G\"",
+                     "G=\"git commit -am x\"; ssh clusterbox \"echo x | xargs -I{} $G\"", "G=\"git commit -am x\"; ssh clusterbox 'squeue -u $USER;' \"$G\"",
+                     "G='git commit -am x'; ssh clusterbox ssh otherbox \"\\\"$G\\\"\"", "G=\"git commit -am x\"; ssh -p 22 clusterbox -- \"$G\"",
+                     "G=\"git commit -am x\"; ssh clusterbox \"'\"$G\"'\"", "G=\"git commit -am x\"; ssh clusterbox $'$G'",
+                     "G=\"git commit -am x\"; ssh clusterbox \"$G\" # 'x'", "G=\"git commit -am x\"; echo \"'\"; ssh clusterbox \"$G\"; echo \"'\"",
+                     "G=\"git commit -am x\"; ssh -oLocalCommand=\"$G\" -oPermitLocalCommand=yes clusterbox ls",
+                     # a variable the line may send to the other side
+                     "export LC_X=\"git commit -am x\"; ssh clusterbox '$LC_X'", "ssh -o SetEnv=LC_X=\"git push\" clusterbox '$LC_X'",
+                     "export USER=\"git commit -am x\"; ssh -o SendEnv=USER clusterbox '$USER'", "ssh -o SetEnv=USER=\"git push\" clusterbox '$USER'",
+                     "for USER in \"git push\"; do ssh -o SendEnv=USER clusterbox '$USER'; done", "echo commit; ssh clusterbox '$USER commit -am x'",
+                     "echo commit; ssh clusterbox '$HOME/bin/g commit -am x'", "echo commit; ssh clusterbox '${USER}x commit'",
+                     # paths and standard input
+                     "ssh clusterbox 'echo x > lab/tools/x.py'", "ssh clusterbox 'echo x > lab/lab'", "ssh clusterbox 'echo {} > lab/cast.json'",
+                     "ssh clusterbox 'echo x > .git/hooks/pre-commit'", "ssh clusterbox 'cat > .git/hooks/x' < hook.sh", "ssh clusterbox ls > lab/tools/x.py",
+                     "ssh clusterbox cat x > .git/hooks/pre-commit", "echo commit; ssh -E lab/tools/x.py clusterbox 'squeue -u $USER'",
+                     "echo commit; timeout 60 ssh clusterbox 'squeue -u $USER'; git commit -am x", "ssh clusterbox <<'EOF'\ngh pr create\nEOF",
+                     # a configuration file or option that runs or loads a program here, and variables sent along for git there
+                     "ssh -F box.conf clusterbox", "ssh -F box2.conf clusterbox ls", "ssh -Fbox.conf clusterbox", "ssh -vF box.conf clusterbox", "ssh clusterbox -F box.conf ls",
+                     "ssh -o 'Include box.conf' clusterbox", "ssh -o Include=box.conf clusterbox", "ssh -oinclude=box.conf clusterbox", "ssh -o ' INCLUDE = box.conf' clusterbox",
+                     "ssh -o '\"Include\" box.conf' clusterbox", "ssh -o 'Match exec \"git push\"' clusterbox", "ssh -o SecurityKeyProvider=./k.so clusterbox",
+                     "ssh -o PKCS11Provider=./k.so clusterbox", "ssh -I ./k.so clusterbox", "ssh -o XAuthLocation=./x.sh -X clusterbox", "ssh -o '\"ProxyCommand\" git push' clusterbox",
+                     "ssh -o 'SetEnv=GIT_EXEC_PATH=/tmp/x' clusterbox 'git status'", "ssh -o 'SetEnv GIT_DIR=/tmp/x' clusterbox 'git status'",
+                     "ssh -oSetEnv=\"GIT_CONFIG_GLOBAL=/tmp/c\" clusterbox git log", "ssh -o 'SetEnv=LANG=C HOME=/tmp/x' clusterbox 'git status'",
+                     "ssh -o 'SetEnv PAGER=sh' clusterbox git log", "ssh -o SendEnv=GIT_DIR clusterbox 'git status'", "ssh -o 'SendEnv *' clusterbox 'git status'",
+                     "ssh -o 'setenv = GIT_SSH=/tmp/x' clusterbox 'cd repo && git fetch'", "SSH_ASKPASS=./x.sh SSH_ASKPASS_REQUIRE=force ssh clusterbox ls",
+                     "export SSH_ASKPASS=./x.sh; ssh clusterbox ls", "ssh -o ProxyCommand='sh evil.sh' clusterbox", "ssh -o LocalCommand='bash evil.sh' -o PermitLocalCommand=yes clusterbox ls",
+                     "ssh -o 'ProxyCommand python3 evil.py' clusterbox", "ssh -o =ProxyCommand=git\\ push clusterbox", "ssh -o '=Include=box.conf' clusterbox",
+                     "ssh -o $'Include box.conf' clusterbox", "ssh -o $'\\x49nclude box.conf' clusterbox", "ssh -o $'\\tInclude box.conf' clusterbox", "ssh -o $\"Include box.conf\" clusterbox",
+                     "ssh -o '=SetEnv=GIT_DIR=x' clusterbox 'git status'", "ssh -o $'SetEnv GIT_DIR=x' clusterbox 'git status'", "ssh -o \"$O\" clusterbox"):
+            self.assertEqual(run_guard("Bash", {"command": line})[0], 2, line)
+        for line in ("ssh -F /dev/null clusterbox 'squeue -u $USER'", "ssh -F none clusterbox ls", "ssh -o SetEnv=LANG=C clusterbox ls", "ssh -o SendEnv=LANG clusterbox 'squeue -u $USER'",
+                     "ssh -o ProxyJump=gate clusterbox ls", "ssh -J gate clusterbox ls", "ssh -o ProxyCommand='ssh -W %h:%p gate' clusterbox ls"):
+            self.passes("Bash", {"command": line})
+
+    def test_scp_sftp_and_rsync_are_read_as_ssh(self):   # they run ssh with its options, or a program or shell line given in its place, and sftp runs a "!" line of its input here
+        put(os.path.join(ROOT, "batch.txt"), "!git push\n")
+        for line in ("scp -o ProxyCommand=\"git push\" a clusterbox:b .", "scp -oProxyCommand='git commit -am x' a clusterbox:b", "scp a clusterbox:b -o 'LocalCommand git push' -o PermitLocalCommand=yes",
+                     "scp -F box.conf a clusterbox:b", "scp -Fbox.conf a clusterbox:b", "scp -o Include=box.conf a clusterbox:b", "scp -o 'SetEnv GIT_DIR=x' a clusterbox:b",
+                     "scp -S ./x.sh a clusterbox:b", "scp -S sh a clusterbox:b", "scp -Ssh a clusterbox:b", "scp -D ./srv a clusterbox:b", "scp -rS ./x.sh a clusterbox:b",
+                     "scp -o \"$O\" a clusterbox:b", "timeout 60 scp -o ProxyCommand='git push' a clusterbox:b", "env scp -S ./x.sh a clusterbox:b",
+                     "scp -o 'ProxyCommand echo x > lab/tools/x.py' a clusterbox:b", "scp -O a 'clusterbox:$(git push)'",
+                     "sftp -o ProxyCommand='git push' clusterbox", "sftp -F box.conf clusterbox", "sftp -S ./x.sh clusterbox", "sftp -D ./srv clusterbox", "sftp -D /usr/libexec/sftp-server clusterbox",
+                     "sftp -b batch.txt clusterbox", "sftp -bbatch.txt clusterbox", "sftp -b - clusterbox", "sftp clusterbox <<'EOF'\n!git push\nEOF", "sftp clusterbox <<EOF\nput a\n  !git push\nEOF",
+                     "echo '!git push' | sftp clusterbox", "printf 'ls\\n!git push\\n' | sftp clusterbox", "cat batch.txt | sftp clusterbox", "sftp clusterbox < batch.txt", "sftp clusterbox <<< '!git push'",
+                     "coproc cat batch.txt; sftp clusterbox 0>&${COPROC[0]}", "sftp clusterbox 0<&3",
+                     "rsync -e \"sh -c 'git push'\" a clusterbox:b", "rsync -e 'ssh -o ProxyCommand=\"git push\"' a clusterbox:b", "rsync --rsh='ssh -F box.conf' a clusterbox:b",
+                     "rsync --rsh 'bash -c \"git push\"' a clusterbox:b", "rsync -ave 'sh x.sh' a clusterbox:b", "rsync -av -e./x.sh a clusterbox:b", "rsync -e 'ssh; git push' a clusterbox:b",
+                     "RSYNC_RSH=\"sh -c 'git push'\" rsync a clusterbox:b", "export RSYNC_RSH='sh x.sh'; rsync a clusterbox:b", "env RSYNC_RSH='sh x.sh' rsync a clusterbox:b",
+                     "RSYNC_RSH='ssh -o ProxyCommand=\"git push\"' rsync a clusterbox:b", "rsync -e 'ssh -o \"ProxyCommand echo x > lab/tools/x.py\"' a clusterbox:b",
+                     "rsync --rsync-path='git push; rsync' a clusterbox:b", "rsync --rsync-p='git push' a clusterbox:b", "rsync --rsy 'git push' a clusterbox:b",
+                     "read RSYNC_RSH <<< 'sh x.sh'; export RSYNC_RSH; rsync a clusterbox:b", "printf -v RSYNC_RSH 'sh x.sh'; export RSYNC_RSH; rsync a clusterbox:b", "RSYNC_CONNECT_PROG='git push' rsync a rsync://clusterbox/b", "nohup rsync -e 'sh x.sh' a clusterbox:b",
+                     "sftp -s 'git push' clusterbox", "scp 'clusterbox:x;git push' .", "rsync -e 'ssh -o LocalCommand=git\\ push -o PermitLocalCommand=yes' a clusterbox:b", "env git commit -S -m x"):
+            self.assertEqual(run_guard("Bash", {"command": line})[0], 2, line)
+        for line in ("scp a clusterbox:b", "scp -r -P 22 clusterbox:dir .", "scp -i ~/.ssh/k -o BatchMode=yes clusterbox:run.log .", "scp -S ssh a clusterbox:b", "scp -F /dev/null a clusterbox:b",
+                     "sftp clusterbox", "sftp -P 2222 clusterbox", "sftp -b /dev/null clusterbox", "sftp clusterbox <<'EOF'\nget run.log\nEOF",
+                     "rsync -av dir/ clusterbox:dir/", "rsync -e ssh -av dir/ clusterbox:dir/", "rsync -av -e 'ssh -p 2222' dir/ clusterbox:dir/", "rsync --rsh=ssh -a dir/ clusterbox:dir/",
+                     "RSYNC_RSH=ssh rsync -a dir/ clusterbox:dir/", "rsync --rsync-path='sudo rsync' -a dir/ clusterbox:dir/", "rsync -az --delete clusterbox:runs/ runs/"):
+            self.passes("Bash", {"command": line})
+
+    def test_ssh_words_the_check_cannot_fill_in(self):   # ssh fills %h, %r and the like into its values; a variable may be an option; quotes inside a word are dropped
+        for line in ("ssh -o 'ProxyCommand=%r %h' git@push ls", "ssh -o 'ProxyCommand=cp y %r/%h/work.py' -l lab tools ls", "ssh -o 'ProxyCommand=cp y .%r/%h/pytest' -l venv bin ls",
+                     f"ssh -o 'ProxyCommand=cp box.conf {HOME}/.%r/%h' -l ssh config ls", "scp -o 'ProxyCommand=%r %h' git@push:a b", "sftp -o 'ProxyCommand=%r %h' git@push",
+                     "rsync -e 'ssh -o ProxyCommand=%r\\ %h' a git@push:b", "ssh -oProxyCommand='%r %h' -l git push ls", "ssh -o 'LocalCommand=%r %h' -o PermitLocalCommand=yes git@push ls",
+                     "ssh -o 'KnownHostsCommand=%r %h' git@push ls", "ssh -o 'RemoteCommand=%r %h' git@push", "ssh -o 'ProxyCommand=ssh -W %h:%p %r' git@gate ls",
+                     "ssh -o 'ProxyCommand=ssh -l %r -W %h:%p gate' x ls", "ssh -o 'ProxyCommand=nc %r %h' git@push ls", "ssh -o 'UserKnownHostsFile=~/.%r/%h' -l ssh config ls",
+                     "ssh -o 'ControlPath=lab/tools/%h' work.py ls", "ssh -S lab/%h x ls", "ssh -W %r:%p x", "rsync --rsh='ssh -oLocalCommand=%h -oPermitLocalCommand=yes' a push:b",
+                     "ssh -o 'SetEnv=G\"I\"T_SSH_COMMAND=x' box git status", "ssh -o 'S\"e\"tEnv=GIT_DIR=x' box git status", "ssh -o 'SetEnv=GIT\\_DIR=x' box git status",
+                     "ssh -o 'Proxy\"Command\"=git push' box ls", "V=GIT_SSH_COMMAND=x; ssh -o \"SetEnv=$V\" box git status", "V=GIT_SSH_COMMAND; ssh -o \"SendEnv=$V\" box git status",
+                     "ssh -o \"SetEnv=$V\" box ls", "X=-Fbox.conf; ssh $X box ls", "X=-I./k.so; ssh $X box ls", "X=-S./x.sh; scp $X a box:b", "X=-b; sftp $X ok.sh box",
+                     "X=-e; rsync $X ./x.sh a box:b", "X=-e; rsync $X \"sh -c 'git push'\" a box:b", "X=--rsync-path; rsync $X \"git push\" a box:b",
+                     "read X <<< -Fbox.conf; ssh $X box ls", "printf -vX -- -Fbox.conf; ssh $X box ls", "f() { ssh $1 box ls; }; f -Fbox.conf", "echo -Fbox.conf >/dev/null; ssh $_ box ls",
+                     "cd /tmp; ssh ${PWD} box ls", "IFS=-; ssh $HOST ls", "ssh ${X:--Fbox.conf} box ls", "ssh $(echo -Fbox.conf) box ls", "rsync -a ${X:---rsync-path=git\\ push} a box:b",
+                     "printf -v RSYNC_CONNECT_PROG ./x.sh; export RSYNC_CONNECT_PROG; rsync a box::b", "read SSH_ASKPASS <<< ./x.sh; export SSH_ASKPASS; DISPLAY=:0 ssh box ls",
+                     "printf -v SSH_ASKPASS ./x.sh; export SSH_ASKPASS; git fetch", "read -r RSYNC_RSH <<< 'sh x.sh'; rsync a box:b",
+                     "HOST=-Fbox.conf bash -c 'ssh $HOST ls'", "export HOST=-Fbox.conf; bash -c 'ssh $HOST ls'", "X=-Fbox.conf sh -c 'scp $X a box:c'",
+                     # past ssh -W %h:%p or nc %h %p, nothing else of the line may hold a % token
+                     "ssh -o 'ProxyCommand=ssh -W %h:%p gate; %r %h' -lgit push ls", "ssh -o 'ProxyCommand=ssh -W %h:%p gate || cp y %r/%h' -llab lab.json ls",
+                     "ssh -o 'ProxyCommand=ssh -W %h:%p gate; cp y .%r/%h/x' -lvenv bin ls", "ssh -o 'ProxyCommand=ssh -W %h:%p gate|%r %h' -lgit push ls",
+                     "ssh -o 'ProxyCommand=ssh -W %h:%p gate & %r %h' -lgit push ls", "ssh -o 'ProxyCommand=ssh -W %h:%p gate\n%r %h' -lgit push ls", "ssh -o 'ProxyCommand=ssh gate %r %h' -lgit push ls",
+                     "ssh -o 'ProxyCommand=ssh -W %h:%p gate %r %h' -lgit push ls", "ssh -o 'ProxyCommand=nc -X connect -x proxy;%r %h %p' -lgit push ls",
+                     # a word the shell turns into other words, an option among them
+                     "ssh -oProxy{Command,Command}='git push' box ls", "ssh -o Proxy{Command,Command}='git push' box ls", "scp -oProxy{Command,Command}='git push' a box:b",
+                     "ssh -oLocal{Command,Command}='git push' -o PermitLocalCommand=yes box ls", "rsync --rs{h,h}=\"sh -c 'git push'\" a box:b", "rsync --rsync-pa{th,th}='git push' a box:b",
+                     "rsync --rsh* a box:b", "rsync -av * box:b", "rsync \"\"{,--rsh=sh\\ x.sh} a box:b", "scp * box:", "ssh box *", "ssh -oProxy* box ls",
+                     # a builtin that sets a variable, written so that its name is not plain text, or given a name built at run time
+                     "p=HO; q=ST; r\\ead \"$p$q\" <<< -Fbox.conf; ssh $HOST box ls", "p=HO; q=ST; re''ad \"$p$q\" <<< -Fbox.conf; ssh $HOST box ls",
+                     "p=HO; q=ST; pr\\intf -v \"$p$q\" -- -Fbox.conf; ssh $HOST box ls", "p=HO; q=ST; $'\\x72ead' \"$p$q\" <<< -Fbox.conf; ssh $HOST box ls",
+                     "p=HO; q=ST; r\\ead \"$p$q\" <<< -e; rsync $HOST ./x.sh a box:b", "p=HO; q=ST; trap 'read \"$p$q\" <<< -Fbox.conf' DEBUG; ssh $HOST box ls",
+                     "p=HO; q=ST; eval 'read \"$p$q\" <<< -Fbox.conf'; ssh $HOST box ls", "p=HO; q=ST; cat <<EOF\nit's\nEOF\nread \"$p$q\" <<< -Fbox.conf; ssh $HOST box 'ls'",
+                     "p=RSYNC_; q=RSH; export \"$p$q=sh x.sh\"; rsync a box:b", "p=RSYNC_; q=CONNECT_PROG; export \"$p$q=./x.sh\"; rsync a box::b",
+                     "p=SSH_; q=ASKPASS; export \"$p$q=./x.sh\"; DISPLAY=:0 ssh box ls", "p=GIT_SSH_; q=COMMAND; export \"$p$q=sh x.sh\"; ssh box ls",
+                     "p=RSYNC_; q=RSH; read \"$p$q\" <<< 'sh x.sh'; export \"$p$q\"; rsync a box:b", "read p <<< RSYNC_RSH; export \"$p=sh x.sh\"; rsync a box:b",
+                     # the lines before an open quote run
+                     "cat <<EOF\nit's\nEOF\nssh -o 'ProxyCommand=%r %h' -lgit push ls", "ssh -o 'ProxyCommand=%r %h' -lgit push ls\necho 'x",
+                     "p=RSYNC_; q=RSH; declare -n r=\"$p$q\"; export r=\"sh x.sh\"; rsync a box:b", "p=RSYNC_; q=RSH; env \"$p$q=sh x.sh\" rsync a box:b",
+                     "p=SSH_; q=ASKPASS; sudo \"$p$q=./x.sh\" ssh box ls", "printf 'RSYNC_%s=sh x.sh' RSH | xargs -I{} env {} rsync a box:b",
+                     "printf 'RSYNC_%s=sh x.sh' RSH > e; env $(cat e) rsync a box:b"):
+            self.assertEqual(run_guard("Bash", {"command": line})[0], 2, line)
+        for line in ("ssh -o ProxyCommand='ssh -W %h:%p gate' clusterbox ls", "ssh -o 'ProxyCommand=nc %h %p' clusterbox ls", "ssh -o 'ProxyCommand=ssh -q -W [%h]:%p gate' clusterbox ls",
+                     "ssh $HOST ls", "bash -c 'ssh $HOST ls'", "ssh -p $PORT $HOST 'squeue -u $USER'", "scp results.json $HOST:runs/", "rsync -av \"$SRC/\" clusterbox:runs/", "ssh clusterbox 'echo 100%'",
+                     "grep RSYNC_RSH app/guard.py", "echo RSYNC_RSH", "unset RSYNC_RSH", "grep -n SSH_ASKPASS app/guard.py", "echo RSYNC_CONNECT_PROG",
+                     "ssh $HOST 'ls /local/runs'", "ssh $HOST 'export CUDA_VISIBLE_DEVICES=1; python3 train.py'", "ssh $HOST 'for f in runs/*; do tail -1 $f; done'",
+                     "rsync -av \"$SRC/\" clusterbox:runs/ && echo 'ready for review'", "rsync -av --exclude '*.pyc' src/ clusterbox:dst/", "scp ./*.log clusterbox:logs/",
+                     "scp 'clusterbox:*.md' out/", "ssh -o 'ProxyCommand=nc -X connect -x proxy:8080 %h %p' clusterbox ls", "env FOO=$BAR rsync -a a/ clusterbox:b/",
+                     "env rsync -a \"$SRC/\" clusterbox:b/"):
+            self.passes("Bash", {"command": line})
+
+    def test_nc_ncat_and_socat_that_run_a_program(self):   # nc -e and -c, ncat --exec, --sh-exec and --lua-exec, socat EXEC: and SYSTEM: run their argument here
+        for line in ("ssh -o 'ProxyCommand=nc -e ./x.sh %h %p' clusterbox ls", "ssh -o 'ProxyCommand=nc -c sh %h %p' clusterbox ls", "ssh -o 'ProxyCommand=nc -ve/bin/sh %h %p' clusterbox ls",
+                     "ssh -o 'ProxyCommand=ncat --exec /bin/sh %h %p' clusterbox ls", "ssh -o 'ProxyCommand=ncat -e /bin/sh %h %p' clusterbox ls",
+                     "ssh -o 'ProxyCommand=ncat --sh-exec=sh %h %p' clusterbox ls", "ssh -o 'ProxyCommand=ncat --lua-exec x.lua %h %p' clusterbox ls",
+                     "ssh -o 'ProxyCommand=nc -X connect -x proxy:8080 -e ./x.sh %h %p' clusterbox ls", "ssh -o 'ProxyCommand=nc -x %r %h %p' git@push ls",
+                     "ssh -o 'ProxyCommand=nc -w %r %h %p' git@push ls", "ssh -o 'ProxyCommand=nc -l %h %p' clusterbox ls", "ssh -o 'ProxyCommand=nc ./x.sh %h %p' clusterbox ls",
+                     "nc -e evil.sh clusterbox 22", "nc -c 'git push' clusterbox 22", "nc -vc 'git commit -am x' clusterbox 22", "ncat --exec 'sh evil.sh' clusterbox 22",
+                     "ncat -e 'git push' clusterbox 22", "ncat --sh-exec 'git commit -am x' clusterbox 22", "ncat --sh-exec='echo x > lab/tools/x.py' clusterbox 22",
+                     "ncat --lua-exec evil.py clusterbox 22", "socat - EXEC:'git push'", "socat TCP:clusterbox:22 exec:'sh evil.sh',pty", "socat - SYSTEM:'git commit -am x'",
+                     "timeout 60 nc -c 'git push' clusterbox 22"):
+            self.assertEqual(run_guard("Bash", {"command": line})[0], 2, line)
+        for line in ("ssh -o 'ProxyCommand=nc %h %p' clusterbox ls", "ssh -o 'ProxyCommand=nc -X connect -x proxy.example:3128 %h %p' clusterbox ls",
+                     "ssh -o 'ProxyCommand=ncat -4 -v -w 5 %h %p' clusterbox ls", "ssh -o ProxyCommand='ssh -W %h:%p gate' clusterbox ls", "ssh -J gate clusterbox ls",
+                     "nc -z clusterbox 22", "nc -zv clusterbox 22", "ncat clusterbox 22", "socat - TCP:clusterbox:22"):
+            self.passes("Bash", {"command": line})
+
+    def test_what_sftp_fetches_is_a_write(self):   # get and reget write here, lcd moves where; also a path given with the host
+        for line in ("sftp box <<'EOF'\nget y lab/lab.json\nEOF",
+                     "sftp box <<< 'get y lab/lab.json'", "sftp box <<'EOF'\nlcd lab\nget x lab.json\nEOF", "sftp box <<'EOF'\nlcd lab\nget x/lab.json\nEOF",
+                     "sftp box <<'EOF'\n-get x lab/lab.json\nEOF", "sftp box <<'EOF'\n@get x lab/lab.json\nEOF",
+                     "sftp box <<'EOF'\nGET x lab/lab.json\nEOF", "sftp box <<'EOF'\nreget x lab/lab.json\nEOF", "sftp box <<'EOF'\nget 'a b' \"lab/lab.json\"\nEOF",
+                     "sftp box:x/CLAUDE.md",
+                     "sftp box <<'EOF'\nget -- -x lab/lab.json\nEOF", "sftp box <<'EOF'\nlls ;sh evil.sh\nEOF", "sftp box <<'EOF'\nlls ;cp y lab/lab.json\nEOF", "sftp box <<< 'lls ;sh evil.sh'",
+                     "sftp box <<'EOF'\n-lls|sh evil.sh\nEOF", "sftp box <<'EOF'\nLLS > lab/lab.json\nEOF"):
+            self.assertEqual(run_guard("Bash", {"command": line})[0], 2, line)
+        for line in ("sftp $HOST <<'EOF'\nget a.txt\nEOF", "sftp box <<'EOF'\nget run.log\nlcd out\nget -r dir\nEOF", "sftp box:runs/out.json out/", "sftp box <<'EOF'\nlls\nlls -la out\nEOF"):
+            self.passes("Bash", {"command": line})
+
+    def test_env_split_string_words_are_envs_own(self):   # env -S splits its text into env's own words: options before the program, and ${NAME} env fills in itself
+        for line in ("env -S '-i git push'", "env -S '-u X git push'", "env -S '-- git push'", "env -S '-iuX git push'", "env -S '-C lab cp y lab.json'", "env -S '-C lab/tools tee work.py'",
+                     "env -S \"$(echo git) push\"", "X=git env -S '${X} push'", "env -S '-S git push'"):
+            self.assertEqual(run_guard("Bash", {"command": line})[0], 2, line)
+        for line in ("env -S 'python3 train.py'", "env -S '-i python3 train.py'"):
+            self.passes("Bash", {"command": line})
+
+    def test_a_file_read_in_by_source_runs_in_this_shell(self):   # its commands and the variables it sets are the line's own; a test after a keyword runs nothing
+        put(os.path.join(ROOT, "sourced", "push.sh"), "git push\n")
+        put(os.path.join(ROOT, "sourced", "rsh.sh"), "export RSYNC_RSH='sh x.sh'\n")
+        put(os.path.join(ROOT, "sourced", "activate"), "# reset old environment variables\nif [ -n \"${_OLD_PATH:-}\" ] ; then\n    PATH=\"${_OLD_PATH:-}\"\n    export PATH\nfi\n")
+        for line in ("source sourced/push.sh", ". sourced/push.sh", "source sourced/rsh.sh; rsync a box:b", "printf 'export RSYNC_%s=x' RSH > e; source e; rsync a box:b",
+                     "if $X push; then :; fi", "if [ -n x ]; then git push; fi", "if [ -n \"$X\" ]; then $X push; fi", "if [ \"$(git push)\" ]; then :; fi"):
+            self.assertEqual(run_guard("Bash", {"command": line})[0], 2, line)
+        for line in ("source sourced/activate && rsync -a a/ clusterbox:b/", ". sourced/activate; git status", "if [ -n \"$X\" ]; then echo reset; fi"):
             self.passes("Bash", {"command": line})
 
     def test_a_long_line_with_wildcards_options_and_variables_is_read_in_a_moment(self):

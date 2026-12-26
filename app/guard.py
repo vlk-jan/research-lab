@@ -1334,6 +1334,8 @@ def shell_refusal(cmd, cwd, depth=0, read=False):
     if depth > 6:
         return "it nests commands too deeply to be read"
     raw = str(cmd or "")
+    if not depth and not read:
+        CALL[0] = raw
     ways = [raw] if read else hashes(raw)
     if ways != [raw]:
         return HASHES if ways is None else next((why for t in ways for why in [shell_refusal(t, cwd, depth, True)] if why), None)
@@ -1435,16 +1437,18 @@ def names_git(raw):   # asked once for a line, not once for each of its commands
 
 def wrapped(prog, rest, var=True):
     """Where in rest, the words after the wrapper prog, the program it runs begins, when that is one the check reads (git,
-    gh, eval, a shell, an interpreter, another wrapper; with var, a word that holds a variable), else None: the first such
+    gh, eval, scp, sftp, rsync, nc, ncat, socat, a shell, an interpreter, another wrapper; with var, a word that holds a variable), else None: the first such
     word after the wrapper's own options. After xargs and parallel only the program word decides."""
     opts, j = WRAP_VALUE.get(prog, ()), 0
+    if prog in ("if", "elif", "while", "until", "then", "else", "do", "!") and rest[:1] in (["["], ["[["], ["test"]):   # a keyword runs the word after it: a test runs nothing ([ -n "$X" ])
+        return None
     for k, a in enumerate(rest):
         if k < j:
             continue
         if a in opts:   # an option of the table and its value (env -u git): the value is no program
             j = k + 2; continue
         b = os.path.basename(a.lstrip("\\")).lower()
-        if b in ("git", "gh", "eval") or b in SHELLS or b in INTERP or re.fullmatch(r"python3(\.\d+)?", b) or b in WRAPPERS - {"time", "then", "do", "else", "if", "while", "until", "!"} or (var and "$" in a):
+        if b in ("git", "gh", "eval", "scp", "sftp", "rsync") or b in NET or b in SHELLS or b in INTERP or re.fullmatch(r"python3(\.\d+)?", b) or b in WRAPPERS - {"time", "then", "do", "else", "elif", "if", "while", "until", "!"} or (var and "$" in a):
             return k
         if prog in ("xargs", "parallel") and not a.startswith("-") and not (k and (rest[k - 1] in ("-I", "-n", "-P", "-L", "-s", "-d", "-E", "-a", "-j", "-S", "-N", "-J", "-R", "-C", "--jobs") or rest[k - 1].startswith("--") and "=" not in rest[k - 1]
                 and rest[k - 1] not in ("--null", "--verbose", "--no-run-if-empty", "--interactive", "--open-tty", "--exit"))):   # --max-args 1: the 1 is its value
@@ -1452,11 +1456,291 @@ def wrapped(prog, rest, var=True):
     return None
 
 
+SSH_VALUE = {"ssh": "bceilmopBDEFIJLOPQRSwW", "scp": "cDFiJloPSX", "sftp": "BbcDFiJloPRSsX"}   # the options of each that take a value
+SSH_PLAIN = re.compile(r"(?:/usr(?:/local)?/bin/|/bin/|/opt/homebrew/bin/)?ssh")   # ssh itself, as scp -S and rsync -e may name it
+
+
+def ssh_words(rest, prog="ssh"):
+    """The values of ssh's -o options (with -F and -I among them) and the words of its remote command: the words after
+    the host and the options around it (ssh reads options after the host too, up to the first other word or --). scp and
+    sftp run ssh with the same -o and -F, and take options among their files; their -S and -D name a program they run
+    here (the -o line "Program ..."), sftp's -b a file of its commands ("Batch ..."); scp's remote paths are read as
+    the line `scp -f -- PATH...`, which the shell there runs in its legacy mode, and sftp's -s as a line the shell there runs.
+    Third, each word read before the remote line, as (the option it is the value of, or "", the word): the options, their
+    values, the host and the paths."""
+    opts, host, i, paths, there, seen = [], None, 0, [], [], []
+    while i < len(rest):
+        a = rest[i]
+        if a == "--":
+            i += 1
+            if prog != "ssh":
+                paths += rest[i:]; i = len(rest)
+            elif host is None and i < len(rest):
+                seen.append(("", rest[i]))
+                i += 1
+            break
+        if a.startswith("-") and len(a) > 1:
+            seen.append(("", a))
+            for n, ch in enumerate(a[1:], 2):
+                if ch in SSH_VALUE[prog]:   # takes a value: the rest of the word, or the next word
+                    v = a[n:] if a[n:] else (rest[i + 1] if i + 1 < len(rest) else "")
+                    seen[-1:] = [("", a[:n])] if a[n:] else seen[-1:]
+                    seen.append((ch, v))
+                    i += 0 if a[n:] else 1
+                    if ch in "oF" or ch == "I" and prog == "ssh":   # -F FILE and -I LIB as the -o lines that say the same
+                        opts.append({"o": "", "F": "Include ", "I": "PKCS11Provider "}[ch] + v)
+                    elif ch in "SDb" and prog != "ssh":
+                        opts.append(("Batch " if ch == "b" else "Program ") + v)
+                    elif ch == "s" and prog == "sftp":
+                        there.append(v)
+                    break
+            i += 1
+            continue
+        if prog != "ssh":
+            paths.append(a); i += 1
+            continue
+        if host is not None:
+            break
+        host, i = a, i + 1
+        seen.append(("", a))
+    if prog != "ssh":
+        remote = [p.split(":", 1)[1] for p in paths if ":" in p.split("/", 1)[0]] if prog == "scp" else []
+        return opts, ["scp", "-f", "--"] + remote if remote else there, seen + [("", p) for p in paths]
+    return opts, rest[i:], seen
+
+
+def rsync_shells(rest):
+    """The values of rsync's -e and --rsh (also glued: -essh, -ave ssh, --rsh=ssh): the line it runs here to reach the
+    other side, ssh and its words; and of --rsync-path, which the shell there runs."""
+    out, there, i = [], [], 0
+    while i < len(rest):
+        a, i = rest[i], i + 1
+        if a == "--":
+            break
+        if a.startswith("--rsy") and "--rsync-path".startswith(a.split("=", 1)[0]):   # a unique start of a long option is the option (--rsync-p)
+            a = "--rsync-path" + a[len(a.split("=", 1)[0]):]
+        if a in ("--rsh", "--rsync-path"):
+            (out if a == "--rsh" else there).append(rest[i] if i < len(rest) else ""); i += 1
+        elif a.startswith(("--rsh=", "--rsync-path=")):
+            (out if a.startswith("--rsh=") else there).append(a.split("=", 1)[1])
+        elif a[:1] == "-" and a[1:2] not in ("-", ""):
+            for n, ch in enumerate(a[1:], 2):
+                if ch in "BefTM@":   # takes a value: the rest of the word, or the next word
+                    if ch == "e":
+                        out.append(a[n:] or (rest[i] if i < len(rest) else ""))
+                    i += 0 if a[n:] else 1
+                    break
+    return out, there
+
+
+SSH_RUNS = ("proxycommand", "localcommand", "knownhostscommand", "remotecommand")   # the -o keywords whose value is a line for a shell
+
+
+def split_strings(rest):
+    """The strings env -S splits into its program and words (-S 'x y', -vS'x y', --split-string=..., a unique start of it), among
+    env's own options only: a -S after the program is the program's own (git commit -S, scp -S)."""
+    out, k = [], 0
+    while k < len(rest) and rest[k][:1] == "-" and rest[k] != "--":
+        a, k = rest[k], k + 1
+        name, eq, val = a.partition("=")
+        if a[:2] != "--" and "S" in a:
+            out.append(a[a.index("S") + 1:] or (rest[k] if k < len(rest) else "")); k += 0 if a[a.index("S") + 1:] else 1
+        elif a[:3] == "--s" and "--split-string".startswith(name):
+            out.append(val if eq else rest[k] if k < len(rest) else ""); k += 0 if eq else 1
+        elif a in ("-u", "--unset", "-P", "-C", "--chdir"):   # their value is no program
+            k += 1
+    return out
+
+
+def sftp_line(text, paths=(), r=False):
+    """sftp's commands that write here, as the shell line that writes the same, or None when they cannot be read: get and
+    reget as cp (cp -r where the other side chooses the names, with -r or a wildcard), lcd as cd, lmkdir as mkdir. A path
+    given with the host (host:path [local]) is fetched as by get."""
+    import shlex
+    lines = text.split("\n")
+    if paths and (paths[0].split("://", 1)[1].partition("/")[2] if "://" in paths[0] else paths[0].partition(":")[2]):
+        p = paths[0].split("://", 1)[1].partition("/")[2] if "://" in paths[0] else paths[0].partition(":")[2]
+        lines.insert(0, shlex.join(["get"] + ["-r"] * r + [p] + list(paths[1:2])))
+    out = []
+    for ln in lines:
+        try:   # sftp drops a leading - (go on after an error) and @ (do not echo the command)
+            w = shlex.split(ln.strip(" \t").lstrip("-@"))
+        except ValueError:
+            return None
+        c, a = (w[0].lower(), w[1:]) if w else ("", [])
+        e = next((k for k, x in enumerate(a) if x == "--" or x[:1] != "-"), len(a))   # its options end at -- or the first other word (getopt)
+        flags, a = "".join(x[1:] for x in a[:e]), a[e + (a[e:e + 1] == ["--"]):]
+        if c in ("get", "reget") and a:
+            many = r or "r" in flags or bool(set("*?[") & set(a[0]))
+            out.append(shlex.join(["cp"] + ["-r"] * many + ["--", a[0], a[1] if len(a) > 1 else "." if many else os.path.basename(a[0].rstrip("/")) or "."]))
+        elif c in ("lcd", "lchdir"):
+            out.append(shlex.join(["cd"] + a[:1]))
+        elif c == "lmkdir" and a:
+            out.append(shlex.join(["mkdir", a[0]]))
+    return "\n".join(out)
+
+
+def ssh_option(o):   # an ssh -o line as its keyword, in lower case (ssh reads it so, also in quotes), and its value after = or a space
+    m = re.match(r"[\s\"'=]*(\w+)[\"']?\s*=?\s*(.*)", o, re.S)   # ssh drops an empty first word: -o =Include=x
+    return (m.group(1).lower(), m.group(2)) if m else ("", o)
+
+
+# what bash sets itself, from what the line does (cd, read, getopts, a function), and the builtins that set a variable by a
+# name the line may build at run time (printf -v "$n", read "$n", eval) or change how words split (IFS)
+BASH_SETS = {"PWD", "OLDPWD", "REPLY", "OPTARG", "MAPFILE", "DIRSTACK", "FUNCNAME", "COPROC", "READLINE_LINE", "READLINE_ARGUMENT", "COMP_LINE", "COMP_WORDS", "COMPREPLY", "_"}
+RUN_SETS = re.compile(r"(?<![\w.-])(?:read|printf|mapfile|readarray|getopts|eval|declare|typeset|local|export|readonly|let|source|wait|select|for|coproc|trap|IFS)(?![\w-])|(?:^|[\s;&|()])\.[ \t]")
+
+
+@functools.lru_cache(maxsize=4)
+def run_sets(text):
+    """Whether the line may set a variable in a way the check cannot follow (RUN_SETS), as the shell reads its words
+    (r\\ead, re''ad), also by a name built at run time ($'\\x72ead'). Text in single quotes outside a here-document sets
+    nothing on this line (ssh $HOST 'export X=1'); a bash -c or eval line is read with its own text."""
+    left, docs = heredocs(text, False)
+    if len(re.findall(r"(?<!<)<<(?!<)", left)) == len(docs):
+        text = QUOTED.sub(lambda q: "''" if q.group(0)[:1] == "'" else q.group(0), left)
+    return "$'" in left or bool(RUN_SETS.search(unquoted(text)))
+
+
+CALL = [""]   # the line of the call: a variable it sets reaches the lines it runs (X=... bash -c '...', a script)
+
+
+def opaque(word, raw):
+    """Whether a word of ssh, scp, sftp or rsync holds an expansion the check cannot fill in: a substitution, or a variable
+    the line may set (also by read or printf -v), that bash sets, or that is more than $NAME. Unquoted, a variable splits into
+    words, so it may hold options and a host of its own; one the line leaves alone ($HOST) comes from the run's environment."""
+    if not re.search(r"[$`]|[<>]\(", word):
+        return False
+    refs = re.findall(r"\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))", word)
+    if re.search(r"[$`]|[<>]\(", re.sub(r"\$(?:\{[A-Za-z_]\w*\}|[A-Za-z_]\w*)", "", word)) or run_sets(raw) or run_sets(CALL[0]):
+        return True
+    return any(n in BASH_SETS or n.startswith("BASH") or len(re.findall(re.escape(n) + r"(?!\w)", t)) != len(re.findall(r"\$(?:\{%s\}|%s(?!\w))" % (n, n), t))
+               for n in (a or b for a, b in refs) for t in (raw, CALL[0]))
+
+
+def spreads(word, raw):
+    """Whether bash may turn a word of ssh, scp, sftp or rsync into other words, an option among them: a brace list or a
+    wildcard in an option's name (-oProxy{Command,Command}=..., --rsh*), or one that starts the word unquoted (*, {a,-e...})."""
+    if word[:1] == "-" and set("{*?[") & set(re.split(r"[=\s]", word, maxsplit=1)[0]):
+        return True
+    if word[:1] not in ("*", "?", "[", "{"):
+        return False
+    try:   # quoted, it is a plain character: rsync --exclude '*.pyc'
+        return word in tokens(QUOTED.sub(lambda q: re.sub(r"[*?[{]", "\0", q.group(0)) if q.group(0)[:1] in "'\"" else q.group(0), raw))
+    except ValueError:
+        return True
+
+
+def proxy_ok(val):   # only the plain forms, ssh ... -W %h:%p HOST or nc ... %h %p: ssh fills in only the host and port to reach (the words of ssh are read again as a line)
+    w = val.split()
+    if not w or re.search(r"[;&|<>()$`\\'\"{}*?\n\r]", val):   # a second command or a word the shell may change would carry the other tokens
+        return False
+    if SSH_PLAIN.fullmatch(w[0]):
+        return all("%" not in x for k, x in enumerate(w) if not (w[k - 1] == "-W" and re.fullmatch(r"\[?%h\]?:%p", x)))
+    # nc and ncat only with options that run nothing (nc -e, ncat --exec and the like run a program here)
+    return w[0] in ("nc", "ncat") and w[-2:] == ["%h", "%p"] and bool(re.fullmatch(r"(?: -[46v]| -[Xxw] [\w.:-]+)*", " ".join([""] + w[1:-2])))
+
+
+NET = ("nc", "ncat", "netcat", "socat")
+
+
+def net_runs(prog, rest):
+    """The lines that nc -e and -c, ncat --exec, --sh-exec and --lua-exec (a Lua file) and socat's EXEC: and SYSTEM: addresses run here."""
+    out = []
+    for k, a in enumerate(rest):
+        nxt = rest[k + 1] if k + 1 < len(rest) else ""
+        name, eq, val = a.partition("=")
+        if prog == "socat" and (m := re.match(r"(?i)(?:exec|system):(.*)", a, re.S)):
+            out += [m.group(1), m.group(1).split(",")[0]]   # with or without what may be socat's own options after a comma
+        elif prog != "socat" and len(name) > 3 and any(o.startswith(name) for o in ("--exec", "--sh-exec", "--lua-exec")):   # ncat takes a long option cut short
+            out.append(("lua " if "--lua-exec".startswith(name) else "") + (val if eq else nxt))
+        elif prog != "socat" and (m := re.fullmatch(r"-[A-Za-z0-9]*?[ec](.*)", a, re.S)):
+            out.append(m.group(1) or nxt)
+    return out
+
+
+def ssh_refusal(prog, rest, cwd, raw, depth, env):
+    """Why the options and remote words of ssh, scp or sftp are refused, or None. Its words after the host are one line
+    for the remote shell; its -o ...Command values are lines too."""
+    opts, remote, seen = ssh_words(rest, prog)
+    after = rest[rest.index("--") + 1:] if "--" in rest else []   # scp's paths after -- are no options
+    # with the first remote word where the shell may make it start with - : ssh reads options after the host up to the first other word
+    for ch, w in seen + [("r", w) for w in remote[:1] if prog == "ssh" and w[:1] in ("$", "`", "\0", "*", "?", "[", "{")]:
+        if opaque(w, raw):
+            return f"{prog} is given an option, a value or a host that holds a variable or a substitution, which the check cannot read"
+        if spreads(w, raw) and not (w in after and w not in rest[:-len(after)] or ch == "W" and re.fullmatch(r"\[%h\]:%p", w)) or ch == "o" and set("{*?[") & set(re.split(r"[=\s]", w.lstrip("\"' ="), maxsplit=1)[0]):
+            return f"{prog} is given a word that the shell may turn into options (a brace list or a wildcard); write it out, or start a wildcard with ./"
+        if ch not in ("o", "r") and "%" in w.replace("%%", "") and not (ch == "W" and re.fullmatch(r"\[?%h\]?:%p", w)):
+            return f"{prog} is given a value with a % token, which ssh fills in and the check cannot read"   # ProxyCommand=%r %h: only ssh -W %h:%p here, the -o lines below
+    for o in opts:   # ProxyCommand, LocalCommand, KnownHostsCommand run here, RemoteCommand there
+        key, val = ssh_option(o)
+        bare_key, bare = ssh_option(re.sub(r"[\"'\\]", "", o))   # ssh drops quotes and backslashes inside a word: Set"E"nv, G"I"T_DIR
+        if not key or o.lstrip("\"' =").startswith("$") or bare_key != key:   # $'...', $"..." or a variable: the keyword is not what is written
+            return f"{prog} is given an option the check cannot read"
+        if "%" in val.replace("%%", "") and not (key == "proxycommand" and proxy_ok(val)):
+            return f"{prog} is given an option with a % token, which ssh fills in and the check cannot read"
+        if key in ("include", "match", "pkcs11provider", "securitykeyprovider", "xauthlocation") and bare.strip() not in ("/dev/null", "none"):
+            return f"{prog} is given a configuration file, a program or a library to load here, which the check cannot read"
+        if key in ("setenv", "sendenv") and (re.search(r"[$`]", o) or any(x.upper().startswith(tuple(e.rstrip("=") for e in env)) or set("*?[") & set(x) for x in bare.split())):
+            return f"{prog} sends variables through which git on the other side is told to run a program or load a file"
+        if key == "program" and not SSH_PLAIN.fullmatch(val):
+            return f"{prog} is given a program to run here in place of ssh"
+        if key == "batch" and val != "/dev/null":
+            return f"{prog} is given a file of commands, where a line starting with ! runs a program here"
+        if key not in SSH_RUNS:
+            continue
+        if re.search(r"[$`]", val) and GIT_VERB_WORD.search(unquoted(raw)):
+            return f"{prog} is given a command that holds a variable, and the line names a step of git that is refused"
+        why = shell_refusal(val, cwd, depth + 1)
+        if why:
+            return why
+    return remote and shell_refusal(" ".join(remote), cwd, depth + 1) or None
+
+
+def rsh_refusal(line, cwd, raw, depth):   # rsync's remote shell (-e, --rsh, RSYNC_RSH): plain words, the first ssh, read as ssh's
+    try:
+        w = tokens(line)
+    except ValueError:
+        w = []
+    if not w or not SSH_PLAIN.fullmatch(w[0]) or any(t in SPLIT or REDIR.match(t) or set(t) <= set("<>&") for t in w):
+        return "rsync is given a remote shell other than plain ssh"
+    return words_refusal(w, cwd, raw, depth + 1)
+
+
+@functools.lru_cache(maxsize=4)
+def built_name(raw):   # a builtin that sets a variable is given its name in a variable or a substitution (export "$p$q=...", read "$n", printf -v "$n"): any name, RSYNC_RSH among them
+    try:
+        segs = segments(tokens(raw))
+    except ValueError:
+        return True
+    for s in segs:
+        for k, w in enumerate(s):
+            if w in ("read", "printf", "export", "declare", "typeset", "local", "readonly", "mapfile", "readarray", "getopts", "eval", "env", "sudo", "xargs", "parallel"):
+                after = s[k + 1:]
+                names = [a[2:] or (after[j + 1] if j + 1 < len(after) else "") for j, a in enumerate(after) if a.startswith("-v")] if w == "printf" \
+                    else [a.split("=", 1)[0] for a in itertools.takewhile(lambda a: a[:1] == "-" or re.search(r"[=$`]", a), after)] if w in ("env", "sudo") else [a.split("=", 1)[0] for a in after]
+                if any(re.fullmatch(r"-\w*n\w*", a) for a in after) and w in ("declare", "typeset", "local"):   # declare -n r="$p$q": r names a variable the line builds
+                    names = after
+                if w in ("xargs", "parallel") and any(x in ("env", "sudo", "export", "declare", "typeset", "readonly", "local") for x in after):   # names from its input
+                    return True
+                if any(re.search(r"[$`]", n) for n in names):
+                    return True
+    return False
+
+
 ASSIGN = re.compile(r"[A-Za-z_]\w*(?:\[[^]]*\])?\+?=.*", re.S)   # NAME=value, NAME+=value or NAME[0]=value: before a program the shell sets it and runs the program
 
 
 def words_refusal(words, cwd, raw, depth):
-    env = GIT_ENV if names_git(raw) else GIT_ENV[:1]
+    env = (GIT_ENV if names_git(raw) else GIT_ENV[:1]) + ("SSH_ASKPASS", "RSYNC_CONNECT_PROG")   # ssh and git run the program SSH_ASKPASS names, rsync the one RSYNC_CONNECT_PROG names
+    # set by read, printf -v and the like: a value the check cannot read, on a line that runs a program that reads it or may set it so
+    runs = re.search(r"(?<![\w.-])(?:ssh|scp|sftp|rsync|git)(?![\w-])", unquoted(raw), re.I)
+    if re.search(r"\b(?:RSYNC_RSH|RSYNC_CONNECT_PROG|SSH_ASKPASS)\b(?!=)", raw) and (runs or RUN_SETS.search(raw) or run_sets(raw)) or runs and built_name(raw):
+        return "a program that rsync or ssh runs (RSYNC_RSH, RSYNC_CONNECT_PROG, SSH_ASKPASS) is set in a way the check cannot read"
+    for a in words:   # rsync runs the line RSYNC_RSH holds, set before it or by env or export, as its -e
+        why = a.startswith("RSYNC_RSH=") and rsh_refusal(a.split("=", 1)[1], cwd, raw, depth)
+        if why:
+            return why
     while words and ASSIGN.fullmatch(words[0]):   # NAME=value before the program
         if words[0].replace("+=", "=", 1).upper().startswith(env):
             return "it sets git configuration through the environment"
@@ -1483,6 +1767,8 @@ def words_refusal(words, cwd, raw, depth):
         return None
     if prog == "eval":
         return shell_refusal(" ".join(rest), cwd, depth + 1)
+    if prog in NET:   # a program they run here is read as a wrapper's
+        return next((why for v in net_runs(prog, rest) for why in [shell_refusal(v, cwd, depth + 1)] if why), None)
     if prog in SHELLS or prog in INTERP or re.fullmatch(r"python3(\.\d+)?", prog):
         shell = prog in SHELLS
         code = (lambda a: re.fullmatch(r"-[a-zA-Z]*c[a-zA-Z]*", a)) if shell else (lambda a: a in ("-c", "-e", "-E", "--eval", "-p", "--print"))
@@ -1515,16 +1801,52 @@ def words_refusal(words, cwd, raw, depth):
             if why:
                 return why
         return code_refusal(unquoted(raw))   # the text comes from a pipe or a here-document: read the whole line as code
+    if prog in ("scp", "sftp", "rsync"):   # they run ssh: its options, a program or a line in its place, and sftp's commands are read as ssh's
+        if prog == "rsync":
+            if any(opaque(a, raw) for a in rest):   # $X may be -e or --rsync-path with its value
+                return "rsync is given a word that holds a variable or a substitution, which the check cannot read"
+            if any(spreads(a, raw) for a in (rest[:rest.index("--")] if "--" in rest else rest)):   # rsync takes options among its paths, up to --
+                return "rsync is given a word that the shell may turn into options (a brace list or a wildcard); write it out, or start a wildcard with ./"
+            shells, there = rsync_shells(rest)
+            for v in shells:
+                why = rsh_refusal(v, cwd, raw, depth)
+                if why:
+                    return why
+            return next((why for v in there for why in [shell_refusal(v, cwd, depth + 1)] if why), None)
+        why = ssh_refusal(prog, rest, cwd, raw, depth, env)
+        if why or prog == "scp":
+            return why
+        try:   # a line of sftp's input that starts with ! runs here: from a here-document it is read; from a pipe, a file or a coproc it cannot be
+            left, docs = heredocs(raw, False)
+            toks = tokens(left)
+        except ValueError:
+            return "sftp is on a line the check cannot read"
+        if any(t in ("|", "|&", "coproc") or "<" in t and t not in ("<<", "<<-", "<<<") and toks[k + 1:k + 2] != ["/dev/null"] or t == "0" and toks[k + 1:k + 2] and toks[k + 1][:1] == ">"
+               for k, t in enumerate(toks)):   # 0>&FD reads standard input from FD as 0<&FD does
+            return "sftp reads its commands from a pipe or a file, where a line starting with ! runs a program here"
+        fed = raw if len(re.findall(r"(?<!<)<<(?!<)", left)) != len(docs) else "\n".join(docs + [b for t, b in zip(toks, toks[1:]) if t == "<<<"])   # its input; a here-document left uncut: the whole line
+        if any(re.match("lls", w, re.I) and re.search(r"[^\w./,:=@+ \t-]", w[3:]) for w in (re.sub(r"[\"']|^[\s@-]*", "", ln) for ln in fed.split("\n"))):
+            return "sftp is given an lls with more than plain words, which it hands to a shell here"   # sftp runs lls ARGS as $SHELL -c "ls ARGS"
+        return "sftp is given a command starting with ! or text the shell fills in, which runs a program here" if re.search(r"[!$`\\]", fed) else None
     if prog in WRAPPERS:
         if prog == "env":
-            for k, a in enumerate(rest):
-                if a in ("-S", "--split-string") and k + 1 < len(rest):
-                    return shell_refusal(rest[k + 1], cwd, depth + 1)
+            for v in split_strings(rest):
+                if re.search(r"[\\$`]", v):   # env -S reads \_ as a space, \c, \t and the like, and ${NAME} itself
+                    return "env -S is given text with a backslash or a variable, which env reads in its own way and the check cannot"
+                why = shell_refusal("env " + v, cwd, depth + 1)   # its words are env's own: -i, -u NAME, -C DIR and -- before the program
+                if why:
+                    return why
         if prog in ("watch", "ssh", "srun", "parallel", "flock", "script", "su") and rest:   # these hand their words to a shell
             why = shell_refusal(" ".join(rest), cwd, depth + 1)
             if why:
                 return why
-        k = wrapped(prog, rest)
+        # after ssh, $USER, $LOGNAME and $HOME are the remote login's own (both shells set them) and name no program, unless the line names them elsewhere (USER=..., SendEnv=USER)
+        here = prog != "ssh" or bool(re.search(r"[$`]", re.sub(r"\$\{?(?:USER|LOGNAME|HOME)\b\}?", "", " ".join(rest)))) \
+            or any(len(re.findall(r"\b%s\b" % n, raw)) != len(re.findall(r"\$\{?%s\b" % n, raw)) for n in ("USER", "LOGNAME", "HOME"))
+        why = prog == "ssh" and ssh_refusal(prog, rest, cwd, raw, depth, env)
+        if why:
+            return why
+        k = wrapped(prog, rest, var=here)
         if k is None:
             return None
         j = k   # git may come after more wrappers: xargs env git, xargs timeout 5 git
@@ -1536,6 +1858,12 @@ def words_refusal(words, cwd, raw, depth):
         if g and git_verb(rest[j + 1:] + ["commit"], cwd) == GIT_NEVER["commit"]:   # a word put in place of the verb becomes it
             return "xargs hands git its verb from the input, which the check cannot see"
         return words_refusal(rest[k:], cwd, raw, depth + 1)
+    if prog in (".", "source") and rest:   # the file's commands run in this shell, the variables they set among them
+        text = read_script(rest[0], cwd)
+        if text is not None:
+            return shell_refusal(text, cwd, depth + 1)
+        return written_here(raw) or (re.search(r"(?<![\w.-])(?:ssh|scp|sftp|rsync|git)(?![\w-])", unquoted(raw), re.I) or None) and \
+            "it reads in a file that is not there yet, on a line that runs ssh, scp, sftp, rsync or git, which the file may tell to run a program"
     if words[0].endswith((".sh", ".bash")) or words[0].startswith(("./", "/", "~/")):   # a script run by its path
         text = read_script(words[0], cwd)
         if text:
@@ -1801,7 +2129,7 @@ def program_refusal(d, root, labrel, app, notes):
         guarded = code + own + [os.path.join(root, p) for p in standing] + [mine]
         if syntax_checks_only(str(inp.get("command") or "")):
             return None
-        PYPATH[:] = []
+        CALL[0], PYPATH[:] = str(inp.get("command") or ""), []
         reads = lambda: line_writes(str(inp.get("command") or ""), str(d.get("cwd") or root), guarded, names, os.path.join(root, labrel, "tools"), root)  # noqa: E731
         return reads() or (PYPATH or None) and reads()   # once more where the line sets PYTHONPATH: a function may run before the words that set it are read
     return None
@@ -1977,7 +2305,7 @@ def line_writes(raw, cwd, guarded, names, tools, root, depth=0, filled=False, pa
         if any(uses(x, a, a is not None and here) for x in ws for a in (at, None)):
             return "a word of the line, with the variables the line sets put in, names the Lab's own code, its check, a standing instruction, or the files that name which copy of it runs"
     toks.append(";")
-    red = None
+    red, hs = None, []
     for i, t in enumerate(toks):
         if skip:
             skip = False; continue
@@ -1987,21 +2315,35 @@ def line_writes(raw, cwd, guarded, names, tools, root, depth=0, filled=False, pa
                     return "the line writes the Lab's own code, its check, a standing instruction, or the files that name which copy of it runs"
                 if t in ("<", "<>") and i + 1 < len(toks):   # a file the command reads as its input: a shell's or an interpreter's code
                     red = sub(toks[i + 1])
+                if t == "<<<" and i + 1 < len(toks):   # a here-string: sftp's commands
+                    hs.append(sub(toks[i + 1]))
                 skip = True
             else:
                 cur.append(t)
             continue
-        s, cur, src, red = cur, [], red, None
+        s, cur, src, red, fedin, hs = cur, [], red, None, hs, []
         pre, led, back = [], False, None   # led: a wrapper leads to mv, rm, rmdir or ln among its words (find -exec rm stays find's, as without the wrapper)
         while s and ASSIGN.fullmatch(s[0]):   # NAME=value before the program, or alone: read as words, and a later $NAME is its value
             name, val = s[0].split("=", 1)
             pre.append(sub(s[0])); vals[name.rstrip("+")] = (vals.get(name[:-1], "") if name[-1:] == "+" else "") + sub(val); s = s[1:]
         s = [sub(w) for w in s]
         python_path(pre + s)
+        for v in [a.split("=", 1)[1] for a in pre + s if a.startswith("RSYNC_RSH=")]:   # rsync's remote shell, set before it, alone or by env or export: a line it runs here
+            why = line_writes(v, at, guarded, names, tools, root, depth + 1)
+            if why:
+                return why
         if s and s[0] in ("export", "declare", "typeset", "readonly", "local"):   # NAME=value through a builtin
             vals.update(w.split("=", 1) for w in s[1:] if ASSIGN.fullmatch(w))
         while s and os.path.basename(s[0].lstrip("\\")).lower() in WRAPPERS | {"eval"}:   # a wrapper and its words, then the line of the program it runs
             w0, s = os.path.basename(s[0].lstrip("\\")).lower(), uv_run(s)
+            for key, val in map(ssh_option, ssh_words(s[1:])[0] if w0 == "ssh" else ()):   # ProxyCommand and the like: a line, run here
+                why = key in SSH_RUNS and line_writes(val, at, guarded, names, tools, root, depth + 1)
+                if why:
+                    return why
+            for v in [" ".join(s[1:])] if w0 == "eval" else ["env " + v for v in split_strings(s[1:])] if w0 == "env" else ():   # eval and env -S run their words as a line, also one word with no space ('ev\\il'); env -S's are env's own
+                why = line_writes(v, at, guarded, names, tools, root, depth + 1)
+                if why:
+                    return why
             k = found = wrapped(w0, s[1:], False)   # not a word that holds a variable: it stays a word to read
             if k is None:   # a program the check does not read as code (mv, cat): the first word that is not the wrapper's option, a number or NAME=value
                 opts, j = WRAP_VALUE.get(w0, ()), 1
@@ -2032,6 +2374,16 @@ def line_writes(raw, cwd, guarded, names, tools, root, depth=0, filled=False, pa
         if s:
             prog = os.path.basename(s[0].lstrip("\\")).lower()   # as words_refusal: a volume that ignores letter case finds SED as sed
             args, script, code, cw, module = s[1:] if prog not in ("for", "select") else [], None, None, None, None   # for NAME in WORDS: the words are read where $NAME stands (expansions)
+            # the lines scp and sftp run here as ssh does (ProxyCommand and the like), rsync's remote shell (-e, --rsh), which may be ssh with such a line, and what nc, ncat and socat run
+            for v in rsync_shells(args)[0] if prog == "rsync" else [val for key, val in map(ssh_option, ssh_words(args, prog)[0]) if key in SSH_RUNS] if prog in ("scp", "sftp") else net_runs(prog, args) if prog in NET else []:
+                why = line_writes(v, at, guarded, names, tools, root, depth + 1)
+                if why:
+                    return why
+            if prog == "sftp":   # what it fetches here (its here-document, a here-string, a path given with the host), as the shell line that writes the same
+                line = sftp_line("\n".join(body + fedin), [w for c, w in ssh_words(args, "sftp")[2] if not c and w[:1] != "-"], any(re.fullmatch(r"-[A-Za-z]*r[A-Za-z]*", a) for a in args))
+                why = "sftp is given commands the check cannot read" if line is None else line_writes(line, at, guarded, names, tools, root, depth + 1)
+                if why:
+                    return why
             if interp(s[0]):   # the script it runs is not a path it may write: the first word after its options that is not code
                 kind, k, text, took = runs_what(prog, args)
                 if kind == "unread":
