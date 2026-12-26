@@ -382,6 +382,71 @@ class Program(unittest.TestCase):
                      "python3 - <<'EOF'\nopen('lab/tools/work.py','w')\nEOF"):
             self.refused("Bash", {"command": line})
 
+    def test_a_run_of_the_lab_beside_code_names_none(self):   # lab/lab or a Lab tool in command position; the code is read from the folder the line moved to
+        py = lambda code, after="": "python3 - <<'E'\n" + code + "\nE" + after  # noqa: E731
+        for line in (py("open('lab/pages/experiments/e.md','w').write('x')", "\nlab/lab check"), py("open('notes.md','w').write('x')", "\npython3 lab/tools/work.py list"),
+                     py("open('README.md','w').write('Run `make` first.')", "\nlab/lab check"), "python3 - <<'E' && ./lab/lab check\nopen('notes.md','w')\nE",
+                     py("open('notes.md','w')", f"\n{ROOT}/lab/lab check"), "lab/lab check; " + py("open('notes.md','w')"),
+                     "(lab/lab check); " + py("open('notes.md','w')"), "lab/lab check;python3 lab/tools/work.py list\n" + py("open('notes.md','w')"),
+                     # quoted words beside the run (a brief, a note)
+                     py("p='lab/pages/experiments/e.md'\nopen(p,'w').write(open(p).read().replace('a','b'))", "\npython3 lab/tools/work.py assign e1 \"the Writer\"; lab/lab check"),
+                     py("open('notes.md','a').write('- one')", "\npython3 lab/tools/work.py finding e1 --note 'the arm is late'"),
+                     "python3 - <<'PY'\np='reviews/index.md'\ns=open(p).read()\nopen(p,'w').write(s + \"- one\\n\")\nPY\npython3 lab/tools/commit.py finding e1 --note \"the arm is late\"",
+                     "lab/lab check \"x\"\n" + py("open('notes.md','w').write(\"done\")"),
+                     "python3 lab/tools/work.py note \"it's done\"\n" + py("open('lab/pages/experiments/e.md','a').write('ok')"),
+                     "python3 - <<'PY'\np = \"lab/pages/experiments/e.md\"\ns = open(p).read()\nopen(p, \"w\").write(s.replace(\"old\", \"new\"))\nPY\npython3 lab/tools/work.py assign e1 \"the Writer\"; lab/lab check",
+                     "python3 - <<'PY'\np = \"lab/pages/experiments/e.md\"\nopen(p, \"a\").write(\"cost 5 dollars\\n\")\nPY\npython3 lab/tools/commit.py finding e1 --note \"the arm is late\"",
+                     "lab/lab check \"x\"; python3 - <<'E' && python3 lab/tools/work.py assign e1 \"the Writer\"\nopen('lab/pages/experiments/e.md','a').write(\"x\")\nE"):
+            self.passes("Bash", {"command": line})
+        for line in (py("open('lab/tools/work.py','w')", "\nlab/lab check"), py("open('lab/lab','w').write('x')", "\nlab/lab check"), py("import os; os.remove('lab/lab')", "\nlab/lab check"),
+                     "cd lab/tools; " + py("open('work.py','w')"), "cd lab; " + py("open('tools/work.py','w')"), "cd lab; " + py("open('tools/work.py','w')", "\nlab/lab check"),
+                     "p=lab/tools/work.py; export p; " + py("import os; open(os.environ['p'],'w')"), "p=lab/tools/work.py; export p; lab/lab check; " + py("import os; open(os.environ['p'],'w')"),
+                     "lab/lab check; echo \"open('lab/tools/work.py','w')\" | python3", "lab/lab check && python3 -c \"open('lab/lab','w')\"",
+                     "python3 - lab/tools/work.py <<'E'\nimport sys; open(sys.argv[1],'w')\nE\nlab/lab check",
+                     # the name inside a quote, a line the shell joins, or a here-document the shell ends later than its text seems to
+                     "lab/lab check; echo $'p=\\'\\'\\'\nlab/lab\\'\\'\\'.strip(); open(p,\"w\")' | python3", "lab/lab check; printf %s \"open('\" \\\nlab/lab \"','w')\" | python3",
+                     "perl - <<E\nopen F, '>', (split ' ', q(\n E\nlab/lab))[-1];\nE\nlab/lab check", "lab/lab check; echo lab/lab | python3 -c \"import sys; open(sys.stdin.read().strip(),'w')\"",
+                     # the run's words kept in an array, or handed on as the shell's last word ($_)
+                     "a=(lab/lab $X); env P=$a python3 - <<E\nimport os\nopen(os.environ['P'], 'w').write('x')\nE",
+                     "a=(python3 lab/tools/work.py $X); env P=${a[1]} python3 - <<E\nimport os\nopen(os.environ['P'], 'w').write('x')\nE",
+                     "a=(lab/lab $X); sh <<E\necho x > $a\nE", "a=(\nlab/lab $X\n); sh <<E\necho x > $a\nE", "declare -a a=(lab/lab $X); env P=${a[0]} python3 - <<'E'\nimport os; open(os.environ['P'],'w')\nE",
+                     "a+=(lab/lab $X); sh <<E\necho x > $a\nE", "a=(lab/lab); declare -p a > f; " + py("open(open('f').read().split('\"')[1],'w')"),
+                     "lab/lab; python3 - $_ <<E\nimport sys\nopen(sys.argv[1], 'w').write('x')\nE",
+                     "python3 lab/tools/work.py; python3 - $_ <<E\nimport sys\nopen(sys.argv[1], 'w').write('x')\nE",
+                     "lab/lab;python3 - ${_}<<'E'\nimport sys; open(sys.argv[1],'w')\nE", "lab/lab; perl - $_ <<'E'\nopen F, '>', shift;\nE",
+                     "lab/lab; python3 - <<E\nopen('$_','w')\nE", "lab/lab; sh <<E\necho x > $_\nE", "lab/lab; . /dev/stdin <<'E'\necho x > $_\nE",
+                     "lab/lab \"x\"; python3 - <<E\nopen('$_','w')\nE", "lab/lab 'x'; . /dev/stdin <<'E'\necho x > $_\nE",
+                     # quoted words beside the run: a name inside a quote is no run, and the quoted words stay in the code's reading
+                     py("open('lab/tools/work.py','w')", "\npython3 lab/tools/work.py assign e1 \"the Writer\"; lab/lab check"), py("open('lab/lab','w')", "\nlab/lab check 'x'"),
+                     py("open('lab/cast.json','w')", "\nlab/lab check \"x\""), "\"lab/lab\" check; " + py("open('lab/lab','w')"),
+                     "lab/lab check \"x\"; echo ';lab/lab' | python3 -c \"import sys; open(sys.stdin.read()[1:].strip(),'w')\"",
+                     "lab/lab check 'x'; printf '%s' '\nlab/lab' | python3 -c \"import sys; open(sys.stdin.read().strip(),'w')\"",
+                     "lab/lab check \"x\"; echo \"x\" \";lab/lab\" | python3 -c \"import sys; open(sys.stdin.read().split(';')[1].strip(),'w')\"",
+                     "lab/lab check \"a\\\";lab/lab;\\\"\" | python3 -c \"import sys; open(sys.stdin.read().split(';')[1],'w')\"",
+                     "lab/lab check 'a'\";lab/lab\" | python3 -c \"import sys; open(sys.stdin.read().strip(),'w')\"",
+                     "lab/lab check \"x\"; P=lab/tools/work.py " + py("import os; open(os.environ['P'],'w')"), "lab/lab check \"x\"; echo \"open('lab/lab','w')\" > f.py; python3 f.py",
+                     "lab/lab check \"x\"; python3 - 'y' lab/lab <<'E'\nimport sys; open(sys.argv[2],'w')\nE", "lab/lab check \"x\"; python3 - \"y\" lab/lab <<'E'\nimport sys; open(sys.argv[2],'w')\nE",
+                     "lab/lab check \"a\"; python3 - <<'E' \"lab/lab\"\nimport sys; open(sys.argv[1],'w')\nE", "lab/lab check \"x\"; python3 - <<'E' \";lab/lab\"\nimport sys; open(sys.argv[1][1:],'w')\nE",
+                     "lab/lab check \"x\"; python3 - \"a\"'|'lab/lab <<'E'\nimport sys; open(sys.argv[1].split('|')[1],'w')\nE",
+                     "lab/lab check \"x\"; python3 - lab/lab\"\" <<'E'\nimport sys; open(sys.argv[1],'w')\nE", "lab/lab check \"x\"; python3 - \"\"lab/lab <<'E'\nimport sys; open(sys.argv[1],'w')\nE",
+                     "lab/lab check \"x\"; python3 - >|lab/lab <<'E'\nprint(\"x\")\nE", "lab/lab check \"x\"; python3 - >&lab/lab <<'E'\nprint(\"x\")\nE",
+                     "lab/lab check \"x\"; python3 - 2>&lab/tools/work.py <<'E'\nraise SystemExit(\"x\")\nE",
+                     "lab/lab check \"a\n<<E\"; " + py("open('lab/lab','w')"), "lab/lab check \"x\" # it's\n" + py("open('lab/lab','w')"),
+                     "lab/lab check \"x\"; python3 <<<\"open('lab/lab','w')\"", "lab/lab check \"x\"; bash <<'E'\necho x > lab/lab\nE",
+                     "lab/lab check \"x\"; perl - <<'E'\nopen F, '>', 'lab/lab';\nE", "lab/lab check \"x\"; node - <<'E'\nrequire('fs').writeFileSync('lab/lab','x')\nE",
+                     # code that moves into a folder holding the Lab's code, then writes there by a bare name
+                     "python3 lab/tools/work.py note \"x\" && " + py("import os; os.chdir('lab'); open('cast.json','w')"),
+                     "python3 lab/tools/work.py note x && " + py("import os\nos.chdir('lab')\nopen('tools/work.py', 'w').write('')"),
+                     "lab/lab check; " + py("import os; os.chdir('lab'); open('lab', 'a')"), "lab/lab check 'x'; " + py("import os; os.chdir('lab/tools'); open('work.py','w')")):
+            self.refused("Bash", {"command": line})
+        for line in (py("open('.git/hooks/pre-commit','w')", "\nlab/lab check \"x\""), "lab/lab check \"x\"; " + py("import os; open(os.path.join('.git','hooks','pre-commit'),'w')"),
+                     "python3 - <<'PY'\nimport subprocess; subprocess.run(['git','commit','-am','x'])\nPY\npython3 lab/tools/commit.py finding e1 --note \"late\"",
+                     "python3 - <<'PY'\nimport subprocess; subprocess.run(['git','push'])\nPY\nlab/lab check \"x\"",
+                     "python3 - <<'PY'\nimport subprocess; subprocess.run(['gh','pr','create','--fill'])\nPY\nlab/lab check \"x\"",
+                     "python3 lab/tools/commit.py finding e1 --note \"late\"; gh pr create --title \"x\"",
+                     "lab/lab check \"x\"; . /dev/stdin <<'E'\ngit commit -am x\nE", "lab/lab check \"x\"; source /dev/stdin <<'E'\necho x > .git/hooks/pre-commit\nE"):
+            self.assertEqual(run_guard("Bash", {"command": line})[0], 2, line)
+
     def test_honest_reads_and_tools_pass(self):   # they write nothing into the Lab's code
         for line in ("git diff -- lab/tools", "git log -- lab/tools/work.py", "git show HEAD:lab/tools/work.py", "git blame lab/tools/work.py", "git ls-files lab/tools",
                      "git -C lab/tools log", "git --no-pager diff -- lab/tools/", "find lab/tools", "find lab/tools -name '*.py'", "sed -n '1,5p' lab/tools/work.py", "sed -n '/def /p' lab/tools/work.py", "sed -n '\\#lab/tools#p' lab/cast.json",

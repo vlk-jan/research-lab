@@ -1675,10 +1675,13 @@ def line_writes(raw, cwd, guarded, names, tools, root, depth=0, filled=False, pa
     A script that a shell or an interpreter runs, or one run by its path, is read when it exists (after such a cd, from
     each of those folders; python3 -m NAME as the files module_files names), and code given to an interpreter (-c, -e, a pipe, a here-document) is refused when it names
     a guarded path, also as a relative literal, and holds a way to write (an open for writing, a delete, a rename, a
-    copy, a program it runs). Running one of the Lab's tools writes nothing here: the script is not a path it may write,
-    also after NAME=value words, a wrapper (`env`, `timeout`, `uv run`; the program after it is found by wrapped) and the
-    interpreter's flags, and what such a tool is handed in a sentence (a brief, a note, a question) or as commit.py's
-    --include is not read as a path. A program that builds a path at run time gets past this."""
+    copy, a program it runs), read from the folder it runs in and from that of the call; a run of the Lab itself in
+    command position (lab/lab, python3 <tools>/x.py) is no part of that code where the line reads plainly (names and
+    guarded begin as program_refusal builds them). Running one of the Lab's tools writes nothing here: the script is not
+    a path it may write, also after NAME=value words, a wrapper (`env`, `timeout`, `uv run`; the program after it is
+    found by wrapped) and the interpreter's flags, and what such a tool is handed in a sentence (a brief, a note, a
+    question) or as commit.py's --include is not read as a path. A program that builds a path at run time gets past
+    this."""
     if depth > 6:
         return "it nests commands too deeply to be read"
     ways = [raw] if filled or read else hashes(raw)
@@ -1764,8 +1767,25 @@ def line_writes(raw, cwd, guarded, names, tools, root, depth=0, filled=False, pa
                     return True
         return False
 
-    def code_names(text, at, here, shell=False):   # code an interpreter runs: a guarded path in its text, or a literal that is one from here, in code that may write
-        return (shell or WRITES.search(text)) and (named.search(fold(text)) or any(uses(lit, at, here) for lit in re.findall(r"""['"]([^'"\s]+)['"]""", text)))
+    def code_names(text, at, here, shell=False, cut=False):   # code an interpreter runs: a guarded path in its text, or a literal that is one from here, in code that may write
+        # with a run of the Lab cut out of it (cut), also a literal naming a folder that holds a guarded path: the code may move there (os.chdir('lab')) and write by a bare name
+        return (shell or WRITES.search(text)) and (named.search(fold(text)) or any(uses(lit, at, here) or cut and holds(lit, at) for lit in re.findall(r"""['"]([^'"\s]+)['"]""", text)))
+
+    @functools.lru_cache(maxsize=None)
+    def holds(lit, at):   # a folder that holds a guarded path
+        return any(g.startswith(f) for b in ([at] if at is not None else bases) for f in [fold(os.path.realpath(os.path.join(b, os.path.expanduser(lit)))).rstrip(os.sep) + os.sep] for g, _ in real)
+
+    # the code an interpreter reads, without the runs of the Lab itself (lab/lab, python3 <tools>/x.py) in command position;
+    # only where the shell's reading of the line is plain: every here-document cut where the shell ends it, no escape, comment or array outside them,
+    # every quote outside them closed and seen as the shell sees it (bare: each quoted word blanked, so no run is found inside one),
+    # and no $ anywhere (an array or $_ hands the run's words on to the code, also in a quoted body that `.` reads)
+    left, docs = heredocs(raw, False)
+    bare = re.sub(r"'[^']*'|\"[^\"]*\"", lambda q: "\0" * len(q.group(0)), left)
+    plain = len(re.findall(r"(?<!<)<<(?!<)", left)) == len(docs) and "$" not in raw and not re.search(r"[\\`#]|=\(", left) and not re.search(r"['\"]", bare) \
+        and all(ln == d for d in re.findall(r"<<-?[ \t]*['\"]?([\w.-]+)", raw) for ln in raw.split("\n") if ln.strip(" \t") == d)
+    ours = r"(?:\./)?" + re.escape(names[0]) + "|" + re.escape(guarded[0]) + r"|python3(?:\.\d+)?[ \t]+(?:(?:\./)?" + re.escape(names[1]) + "|" + re.escape(tools) + r")/[\w-]+\.py"
+    runs = [m.span(1) for m in re.finditer(r"(?:^|[;&|(\n])[ \t]*(" + ours + r")(?=[ \t\n;&|)]|$)", bare)]
+    code_ = "\n".join(["".join(left[b:a] for b, a in zip([0] + [e for _, e in runs], [st for st, _ in runs] + [len(left)]))] + docs) if plain else raw
 
     # the body of a here-document for a program that is no shell is text, not commands (an interpreter's is read whole below)
     try:   # a quoted delimiter runs nothing only where no program of the line may run the body or a file it wrote
@@ -1867,7 +1887,7 @@ def line_writes(raw, cwd, guarded, names, tools, root, depth=0, filled=False, pa
                 elif kind != "input" and text not in STDIN:
                     script, module = min(k, len(args) - 1), text if kind == "module" else None
                 if kind == "input" or text in STDIN or prog in SHELLS and "-" in args[:k]:   # also after a shell's lone -, though a script follows it
-                    fed.add(prog in SHELLS)   # the code comes from a pipe or a here-document
+                    fed.add((prog in SHELLS, at, here))   # the code comes from a pipe or a here-document, read from the folder it runs in
                     if src and script is None:
                         args.append(src); script = len(args) - 1   # code given through <: read its file as the script
             direct = not interp(s[0]) and (s[0].endswith((".sh", ".bash")) or s[0].startswith(("./", "/", "~/")))   # a script run by its path, as words_refusal reads it
@@ -1896,9 +1916,9 @@ def line_writes(raw, cwd, guarded, names, tools, root, depth=0, filled=False, pa
                         return "python -m may take its module from a part of PYTHONPATH (or from PYTHONHOME, PYTHONUSERBASE) that the check cannot read: write its folders out"
                     files = files + [os.path.join(p, f) for v in PYPATH for p in v or () for f in (files if module else []) + ["sitecustomize.py", "usercustomize.py"]]
                 if module and module.split(".")[0] in RUNNERS:
-                    fed.add(False)   # its words and its input may be code
+                    fed.add((False, at, here))   # its words and its input may be code
                 texts = [(f, x) for b in froms for f in files for x in [read_script(f, b)] if x is not None]
-                if (module or not any(f == run for f, _ in texts)) and code_names(raw, cwd, hit(cwd)):   # written on this line, then run
+                if (module or not any(f == run for f, _ in texts)) and (code_names(code_, cwd, hit(cwd), cut=code_ != raw) or code_names(code_, at, here, cut=code_ != raw)):   # written on this line, then run
                     return f"the script {run} writes the Lab's own code, its check, a standing instruction, or the files that name which copy of it runs"
                 for _, text in texts:
                     why = module and code_refusal(text)   # the git rule reads a module from the folder of the call only
@@ -1921,7 +1941,7 @@ def line_writes(raw, cwd, guarded, names, tools, root, depth=0, filled=False, pa
                 stack.append((at, was, here))
             elif ch == ")" and stack:
                 at, was, here = stack.pop()
-    if fed and code_names(raw, cwd, hit(cwd), True in fed):
+    if any(code_names(code_, a, h, any(f[0] for f in fed), code_ != raw) for a, h in {(a, h) for _, a, h in fed} | ({(cwd, hit(cwd))} if fed else set())):
         return "the code an interpreter reads from a pipe or a here-document names the Lab's own code, its check, or a standing instruction"
     return None
 
