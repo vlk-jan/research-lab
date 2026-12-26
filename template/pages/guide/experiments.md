@@ -27,7 +27,8 @@ Whoever wrote the page declares it ready, from the top of the project, with the 
 A start command that submits a job or starts a process in the background prints its id on a line of its own, as
 `Submitted batch job N` (`sbatch`), `job N` or `<tool>: job N ...`, which the Lab reads as soon as it is printed, or as
 the number alone, which it reads only when the command has ended (on a box, end it with `& echo $!`); only then does the
-Herald report the end of that job.
+Herald report the end of that job. The exit of the start command is the end of its run; a command that returns before the
+run is done and prints no id is given `--detaches` (add it after `--minutes`), and its end is recorded with `experiment.py end`.
 
 The command returns at once, and nobody waits. From there the Lab does the rest by rules:
 
@@ -80,9 +81,9 @@ The command returns at once, and nobody waits. From there the Lab does the rest 
    it off, only runs launched after that decision count. On the flag's page the owner chooses "Fix before the next
    run" (the next launch of these scripts then waits until the flag is marked fixed, unless it is launched with
    `--force` and a reason, and an open item asks an agent to fix it) or "Put off", with a reason.
-7. **After the run**, `experiment.py end <folder>` records its end (the Lab records it itself when `ready` was given
-   `--until-exit`, for a command that runs as long as the experiment, and once a job it follows on a machine of lab.json
-   and the start command have both ended; a job that did not complete is reported, not scored). The end starts a Hand by the rule "a run has
+7. **After the run**, `experiment.py end <folder>` records its end (the Lab records it itself when the start command exits, and, for a job it follows on a machine of lab.json,
+   once that job and the start command have both ended; give `ready` `--detaches` only for a command that returns before the run is done and prints
+   no job id, and then record the end with `end`; a job that did not complete is reported, not scored). The end starts a Hand by the rule "a run has
    ended", which scores the page by [its brief](briefs/scoring.md) and records `experiment.py score <folder>`; a run
    that ended with an error is reported, not scored. Scoring is against the bars as they were approved; `experiment.py approved <folder>`
    prints them. The Lab then starts the Judge, who checks the scoring against those bars, and the Tracker, who traces

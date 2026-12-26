@@ -274,8 +274,9 @@ class LabJobsNews(unittest.TestCase):
         self.assertIsNone(self.exited("4711\n", code=None))
 
     def test_log_not_in_utf8_still_ends(self):
-        self.assertIsNone(self.exited("caf\udce9\n4711\n"))
+        self.assertEqual(self.exited("caf\udce9\n4711\n"), "4711")
         self.assertTrue(server.experiment.load()[self.NAME]["launch"].get("exit_t"))
+        self.assertEqual(self.exited("4711\n", before="caf\udce9\n"), "4711")   # a stray byte of an earlier run hides nothing
 
     def test_failed_start_log_not_in_utf8_keeps_its_tail(self):   # the item for the Archmage still ends with the last lines
         name = self.NAME
@@ -417,6 +418,12 @@ class LabJobsNews(unittest.TestCase):
         server.experiment.change(lambda d: d[self.NAME].update(history=[d[self.NAME]["launch"]], launch={"t": NOW, "where": "clusta", "by": "lab", "job": "4717", "exit": 0, "exit_t": NOW}))
         self.polls(CLUSTER, [slurm_text(["4717"], [("4716", "COMPLETED")])], None)
         self.assertIsNone(self.rec()["launch"].get("job_ended")); self.assertIsNone(self.rec().get("ended")); self.assertEqual(self.scorings(), 0)
+
+    def test_restart_finds_the_submit_line(self):   # the command ended while no Lab ran: its code is not known
+        self.follow("Submitted batch job 4732\n", until_exit=True)
+        with mock.patch.object(server, "news_add"):
+            server.exp_exited(self.NAME, None, NOW - 60)
+        self.assertEqual((self.rec()["launch"].get("job"), self.rec().get("ended"), self.scorings()), ("4732", None, 0))
 
     def test_scoring_only_for_a_run_that_may_be_scored(self):   # whoever asks: the automatic end, `end`, `complete`
         for extra, ln in ((dict(stopped="its job did not complete"), {}), ({}, dict(owner_stop={"t": NOW, "label": "Box A"})), ({}, dict(job_states={"failed": 1})), ({"ended": None}, {})):

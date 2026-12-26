@@ -1,11 +1,11 @@
 """The state of an experiment: whether it may start, when it was launched, when it ended, when it was scored.
 Used from the project root:
 
-    python <Lab folder>/tools/experiment.py ready    <page folder> [--where <machine>] [--minutes <expected length>] [--until-exit] [--attempts] -- <the command that starts the run>
+    python <Lab folder>/tools/experiment.py ready    <page folder> [--where <machine>] [--minutes <expected length>] [--detaches] [--attempts] -- <the command that starts the run>
     python <Lab folder>/tools/experiment.py ready    <page folder> --again    the same start command, machine and minutes as the last `ready`
     python <Lab folder>/tools/experiment.py stuck    <page folder> "<one or two plain sentences for the owner>"   a point of the Judge needs a change of a bar, a higher cost or another machine
     python <Lab folder>/tools/experiment.py launch   <page folder> [--where <machine>] [--job <id>] [--minutes <expected length>] [-- <the command you start>]
-    python <Lab folder>/tools/experiment.py relaunch <page folder> [--minutes <expected length>] [--attempts] [-- <the command that starts the run>]
+    python <Lab folder>/tools/experiment.py relaunch <page folder> [--minutes <expected length>] [--detaches] [--attempts] [-- <the command that starts the run>]
     python <Lab folder>/tools/experiment.py attempts <page folder>            further attempts may follow (a repair): the end of a run queues no scoring
     python <Lab folder>/tools/experiment.py complete <page folder>            the last attempt has run (or runs now): the page is scored after it
     python <Lab folder>/tools/experiment.py withdraw <page folder> "<reason>"   take a page that was declared ready out of the queue
@@ -89,8 +89,8 @@ exit code 2 when one of the three conditions is missing, and refuses too when no
 finds no such click. `--force "<reason>"` records the launch anyway; the page then shows
 "launched without approval" with the reason. When `ready` stored a start command and no command is given after `--`,
 a forced launch has the server start that stored command once the owner clicks on the page (or at its ordinary launch, if the ruling and the approval come first), exactly as at its own launch (environment, run.log, the
-end recorded at exit under --until-exit). Only the owner's click on the page approves; the override is the only
-other route. When a run ends (`end`, or the exit of the stored command under --until-exit), the rule "a run has
+end recorded at exit unless `ready` was given --detaches). Only the owner's click on the page approves; the override is the only
+other route. When a run ends (`end`, or the exit of the stored command unless `ready` was given --detaches), the rule "a run has
 ended" queues a Hand that scores the page (pages/guide/briefs/scoring.md). `relaunch` declares a new run of the same page under the same ruling
 when its Bars and Setup are unchanged, as `ready` does: with a command after `--` it stores that command, which the Lab starts
 after the owner's new click; without one it stores a launch by hand, which a second `relaunch` records through the running
@@ -1768,8 +1768,9 @@ def main():
     ap.add_argument("--job", default=None, help="launch: the job id or process id there")
     ap.add_argument("--minutes", type=float, default=None, help="ready, launch: how long the run is expected to take; estimate: minutes from now until it ends; needs: the time a run needs")
     ap.add_argument("--force", default=None, metavar="REASON", help="launch: record the launch without the ruling, the approval or the flags, with the reason; with a stored start command, the Lab starts it after the owner's click on the page")
-    ap.add_argument("--again", action="store_true", help="ready: the same start command, machine, minutes and --until-exit as the last `ready` of this page")
-    ap.add_argument("--until-exit", action="store_true", help="ready: the start command runs for the whole experiment; the Lab records the end when it exits")
+    ap.add_argument("--again", action="store_true", help="ready: the same start command, machine, minutes and way the run ends (--until-exit or --detaches to change it) as the last `ready` of this page")
+    ap.add_argument("--until-exit", action="store_true", help="ready: the default now (the Lab records the end when the start command exits); kept for older instructions, and for --again on a page declared before the change")
+    ap.add_argument("--detaches", action="store_true", help="ready, relaunch: the start command returns before the run is done and prints no job id; its end is recorded with `end`. Without this flag its exit is the end of the run")
     ap.add_argument("--attempts", action="store_true", help="ready, relaunch: a repair that may need further attempts under the same bars; nobody scores the page until `complete`")
     ap.add_argument("--page", default=None, help="flag <id> notnow: the experiment page it is put off for")
     ap.add_argument("--surprise", action="append", default=None, metavar="BAR: EXPECTED, OUTCOME",
@@ -1900,7 +1901,7 @@ def main():
             cmd = prev.get("argv")
             a.where = a.where or prev.get("where")
             a.minutes = a.minutes if a.minutes is not None else prev.get("minutes")
-            a.until_exit = a.until_exit or bool(prev.get("until_exit"))
+            a.until_exit = a.until_exit or bool(prev.get("until_exit"))   # as stored: a page declared before the default changed keeps what it meant
         elif prev and not prev.get("done"):   # declared ready again: what is not given is kept, so that the cost does not change by an omission
             kept = []
             if a.where is None and prev.get("where"):
@@ -1916,7 +1917,7 @@ def main():
             sys.exit(f"Not ready: {name} is recorded as running since {when(rec['launch']['t'])}. Record its end first, or use `relaunch`.")
         if a.attempts:
             attempts_open(name)
-        st = make_ready(name, cmd, a.where, a.minutes, a.until_exit)
+        st = make_ready(name, cmd, a.where, a.minutes, not a.detaches and (a.until_exit if a.again else True))
         miss, need_owner = missing(st)
         if need_owner:
             item_raise(st)
@@ -1947,7 +1948,7 @@ def main():
             if cmd or not (st["pending"] and st["ready"].get("relaunch")):   # declares the new run; the current one is ended only when the Lab launches this one
                 if a.attempts:
                     attempts_open(name)
-                st = make_ready(name, cmd, ln.get("where"), a.minutes if a.minutes is not None else ln.get("minutes"), a.until_exit, sync=not cmd, relaunch=True)
+                st = make_ready(name, cmd, ln.get("where"), a.minutes if a.minutes is not None else ln.get("minutes"), not a.detaches, sync=not cmd, relaunch=True)
                 if cmd or not a.force:   # --force without a command records the owner's override below, on the run just declared
                     miss, need_owner = missing(st)
                     if need_owner:   # asked here, where the run is declared: a refused `relaunch` after it writes nothing

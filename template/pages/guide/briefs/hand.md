@@ -37,14 +37,15 @@ ready with the exact command that starts the run, from the top of the project:
 A start command that submits a job or starts a process in the background prints its id on a line of its own, as
 `Submitted batch job N` (`sbatch`), `job N` or `<tool>: job N ...`, which the Lab reads as soon as it is printed, or as
 the number alone, which it reads only when the command has ended (on a box, end it with `& echo $!`); only then does the
-Herald report the end of that job.
+Herald report the end of that job. The exit of the start command is the end of its run; a command that returns before the
+run is done and prints no id is given `--detaches` (add it after `--minutes`), and its end is recorded with `experiment.py end`.
 
 This returns at once. The Lab calls the Judge, asks the owner for approval where it is needed, checks the open
 flags of similar scripts, and then runs the stored command itself, exactly as you gave it. Do not start the job
 yourself and do not wait for any of this: report what `ready` printed, including anything it says is missing, and
 finish. If it names an open flag that holds the launch, say so in your report; a flag is fixed, or put off with
 `experiment.py flag <id> notnow "<reason>" --page <folder>`, by whoever the main agent sends. When a run has ended,
-record it with `experiment.py end <folder>` (not needed when `ready` was given `--until-exit`) and, once the page is
+record it with `experiment.py end <folder>` (not needed unless `ready` was given `--detaches`: the Lab records the end when the start command exits) and, once the page is
 scored against the bars as they were approved, `experiment.py score <folder>`. A run that was stopped and fixed is
 started again with `experiment.py relaunch <folder> -- <command>`; its bars stay. `experiment.py launch` still
 records a launch for a job you start by hand, under the same conditions.

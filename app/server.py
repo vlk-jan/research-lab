@@ -4694,10 +4694,10 @@ def exp_exited(name, code, t=None):
     of the launch it was started for; once another launch was recorded since, its exit changes nothing of that one."""
     now = time.time()
     machines = machines_cfg()
-    try:   # the id the command printed, read before the lock is taken: a long log is not read under it, one not in UTF-8 gives none
-        j = labjobs.job_in_log(read_text(experiment.run_log(name))) if code == 0 else None
-    except ValueError:
-        j = None
+    # the id the command printed, read before the lock is taken: a long log is not read under it, and a stray byte hides no id. With its code
+    # not known (it ended while no Lab ran), a whole submit line still counts, a number alone does not: it may be a count printed before one
+    raw = (read_inside(os.path.realpath(experiment.run_log(name)), STATE) or b"").decode("utf-8", "replace") if code in (0, None) else ""
+    j = labjobs.job_in_log(raw if code == 0 else raw[:raw.rfind("\n") + 1], bare=code == 0)
 
     def put(d):
         rec = d.get(name) or {}

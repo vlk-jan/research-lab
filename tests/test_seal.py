@@ -782,7 +782,7 @@ class Seal(J.Base):
         return X.load()[NAME], t
 
     def test_exit_ends_its_own_launch(self):
-        rec, t = self.exited_after_relaunch(True, "--", "echo", "again")   # the next run is declared without --until-exit
+        rec, t = self.exited_after_relaunch(True, "--detaches", "--", "echo", "again")   # the next run is declared with --detaches
         self.assertEqual((rec["launch"]["t"], rec["launch"]["exit"]), (t, 0))
         self.assertTrue(rec["ended"])
 
