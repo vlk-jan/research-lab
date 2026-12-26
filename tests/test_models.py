@@ -271,7 +271,7 @@ class Shown(unittest.TestCase):
         src = part(r"const nextModel = ", "function archLog") + part(r"function archLog", "function archBuild") + part(r"function advLog", "function ")
         code = ("const esc = s => String(s).replace(/[&<>\"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '\"': '&quot;'}[c]));\n"
                 "const els = {}, el = () => ({dataset: {}, scrollHeight: 0, scrollTop: 0, clientHeight: 0, querySelectorAll: () => []});\n"
-                "const $ = id => els[id], sinceTick = () => {};\n" + src + "\n" + call)
+                "const $ = id => els[id], sinceTick = () => {}, logEnd = () => true, logAfter = () => {};\n" + src + "\n" + call)
         return json.loads(subprocess.run([NODE, "-e", code], capture_output=True, text=True, check=True).stdout)
 
     def test_archmage_chat_label_and_link(self):

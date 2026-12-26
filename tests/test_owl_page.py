@@ -105,7 +105,7 @@ class OwlPage(unittest.TestCase):
         code = ("const run = async (pathname, md) => { let sent = null; const window = md === undefined ? {} : {NB_MD: md}, location = {pathname}, box = {value: 'why?'}, $ = () => box;\n"
                 "let OWL = [], OWL_DRAFT = '', OWL_QUOTE = '', OWL_BUSY = false; const owlQuote = () => {}, owlLog = () => {}, owlKeep = () => {}, answered = () => true;\n"
                 "const fetch = async (url, o) => { sent = JSON.parse(o.body).page; return {ok: true, json: async () => ({text: 't', html: 't'})}; };\n"
-                + part("const owlPage = ", "function owlLog()") + part("async function owlAsk()", "function owlBuild()") + "\nawait owlAsk(); return sent; };\n"
+                + part("const owlPage = ", "function owlLog(") + part("async function owlAsk()", "function owlBuild()") + "\nawait owlAsk(); return sent; };\n"
                 "(async () => { const out = []; for (const [p, md] of [['/owl%20folder/'], ['/owlm%C4%9Bsto/'], ['/findings/'], ['/experiments/e%201/index.md'], ['/'], ['/paper/p', 'papers/p.md']]) "
                 "out.push(await run(p, md)); console.log(JSON.stringify(out)); })();")
         got = json.loads(subprocess.run([node, "-e", code], capture_output=True, text=True, check=True).stdout)

@@ -169,25 +169,31 @@ function workDetail() {
 }
 // One way of judging the answer to a POST of a chat (the owl, the Archmage, an advisor): a good status, no error named, and what a success carries (has).
 const answered = (r, d, has) => r.ok && !!d && !d.error && (!has || !!d[has]);
+// A chat log follows new text only at its end or after the reader's own send; else the box keeps its place by itself and a button offers the end. A scroll event does not bubble, hence the capture.
+const logEnd = l => l.scrollHeight - l.scrollTop - l.clientHeight < 60;
+const logAfter = (l, follow) => { if (follow) l.scrollTop = l.scrollHeight; else if (!logEnd(l)) l.insertAdjacentHTML("beforeend", '<button type="button" class="quiet new-act">New activity ↓</button>'); };
+document.addEventListener("scroll", e => { const l = e.target, b = l.classList && l.classList.contains("owl-log") && l.querySelector("button.new-act"); if (b && mine(b) && logEnd(l)) b.remove(); }, true);
+document.addEventListener("click", e => { const b = e.target.closest("button.new-act"); if (b && mine(b)) { const l = b.parentNode; b.remove(); l.scrollTop = l.scrollHeight; } });
 // ---- the owl: questions answered by the model of her settings (Claude or Codex, by her family in cast.json). The conversation lives in this browser tab only and is not saved.
 let OWL = [], OWL_QUOTE = "", OWL_BUSY = false, OWL_DRAFT = "";   // what is typed in the owl's box, kept when the panel is built again
 try { const l = JSON.parse(sessionStorage.getItem("nb-owl") || "[]"); if (Array.isArray(l)) OWL = l; } catch (e) {}   // a wrong kind of value is an empty history
 const owlKeep = () => { try { sessionStorage.setItem("nb-owl", JSON.stringify(OWL.slice(-30))); } catch (e) {} };
 const owlPage = () => { if (typeof window.NB_MD === "string") return window.NB_MD;   // a page shown at another address (/paper/<name>) names its Markdown, for the advisors
   const p = decodeURIComponent(location.pathname).replace(/^\//, ""); return p.endsWith(".md") ? p : (p === "" ? "index.md" : ""); };
-function owlLog() {
+function owlLog(sent) {
   const l = $("owl-log"); if (!l) return;
+  const follow = sent || logEnd(l);
   l.innerHTML = (OWL.length ? "" : `<p class="muted small">Ask about the page you are reading, or select a passage on it and press "Ask the owl". She reads the files of the project and cannot change anything. This conversation is not saved: it is gone when you close the tab or press Forget.</p>`)
     + OWL.map(m => m.role === "you" ? `<div class="owl-q">${m.quote ? `<blockquote>${esc(m.quote)}</blockquote>` : ""}${esc(m.text)}</div>` : `<div class="owl-a${m.error ? " err" : ""}">${pic(CAST.owl ? CAST.owl.img : "owl", 30)}<div class="prose">${m.html || esc(m.text)}</div></div>`).join("")
     + (OWL_BUSY ? `<div class="owl-a">${pic(CAST.owl ? CAST.owl.img : "owl", 30)}<div class="muted">Reading…</div></div>` : "");
-  l.scrollTop = l.scrollHeight;
+  logAfter(l, follow);
   if (typeof window.renderMathInElement === "function") renderMathInElement(l, MATH_D);
 }
 function owlQuote() { const q = $("owl-quote"); if (q) { q.hidden = !OWL_QUOTE; q.innerHTML = OWL_QUOTE ? `<span>${esc(OWL_QUOTE.slice(0, 160))}${OWL_QUOTE.length > 160 ? "…" : ""}</span><button type="button" id="owl-unq" aria-label="Drop the selected passage">×</button>` : ""; if ($("owl-unq")) $("owl-unq").addEventListener("click", () => { OWL_QUOTE = ""; owlQuote(); }); } }
 async function owlAsk() {
   const t = $("owl-in"), typed = t.value, text = typed.trim(); if (OWL_BUSY || (!text && !OWL_QUOTE)) return;
   const history = OWL.filter(m => !m.error).map(m => ({role: m.role, text: m.text})), quote = OWL_QUOTE;
-  OWL.push({role: "you", text: text || "Explain this passage.", quote}); t.value = OWL_DRAFT = ""; OWL_QUOTE = ""; OWL_BUSY = true; owlQuote(); owlLog();
+  OWL.push({role: "you", text: text || "Explain this passage.", quote}); t.value = OWL_DRAFT = ""; OWL_QUOTE = ""; OWL_BUSY = true; owlQuote(); owlLog(true);
   let failed = false;
   try {
     const r = await fetch("/api/ask", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({page: decodeURIComponent(location.pathname), selection: quote, question: text, history})}), d = await r.json();
@@ -299,10 +305,10 @@ const finishQ = m => `<div class="owl-q by-button"><div class="why"><span class=
 const modelLine = (m, s) => m ? `<div class="small muted">${esc(m)}${s != null ? " · " + secs(s) : ""}</div>` : "";
 // By the input, outside what the agent wrote: the model and effort the next message gets (from the Lab's settings), linked to where they are changed.
 const nextModel = (m, id) => m ? `Model: ${esc(m.model || m.default)}; effort: ${esc(m.effort || (m.engine === "codex" ? "Codex" : "Claude Code") + "'s default")} · <a href="/cast/${esc(id)}#settings">change</a>` : "";
-function archLog() {
+function archLog(sent) {
   const l = $("arch-log"); if (!l || !ARCH) return;
   const jb = $("arch-jobs"); if (jb) { const js = JSON.stringify((ARCH.jobs || []).map(j => [j.id, j.status, j.step, j.step_t, j.stopping, j.task, JOB_SURE.has(j.id)])); if (jb.dataset.n !== js) { jb.dataset.n = js; jb.innerHTML = jobsHtml(); jb.hidden = !(ARCH.jobs || []).length; } }
-  const atEnd = l.scrollHeight - l.scrollTop - l.clientHeight < 60, n = l.dataset.n, sig = ARCH.chat.length + "|" + ARCH.busy + "|" + ARCH.activity + "|" + ARCH.activity_t + "|" + (ARCH.partial || "").length + "|" + JSON.stringify(ARCH.trace || []) + "|" + JSON.stringify(ARCH.waiting || []) + "|" + ARCH.run_model + "|" + JSON.stringify(ARCH.model);
+  const follow = sent || logEnd(l), n = l.dataset.n, sig = ARCH.chat.length + "|" + JSON.stringify(ARCH.chat[ARCH.chat.length - 1] || 0) + "|" + ARCH.busy + "|" + ARCH.activity + "|" + ARCH.activity_t + "|" + (ARCH.partial || "").length + "|" + JSON.stringify(ARCH.trace || []) + "|" + JSON.stringify(ARCH.waiting || []) + "|" + ARCH.run_model + "|" + JSON.stringify(ARCH.model);
   sinceTick(jb);
   if (n === sig) { sinceTick(l); return; }
   l.dataset.n = sig;
@@ -313,7 +319,7 @@ function archLog() {
     + ARCH.chat.map((m, i) => m.role === "you" ? (m.rule ? `<div class="owl-q by-rule"><div class="why"><span class="corner rule">§</span> Started by a rule, not written by you: <b>${esc(m.rule)}</b></div>${m.headline ? `${esc(m.headline)}<details class="rule-text"><summary>What the Lab told him</summary>${esc(m.text)}</details>` : esc(m.text)}</div>` : m.via === "finish" ? finishQ(m) : `<div class="owl-q">${esc(m.text)}</div>`) : `<div class="owl-a${m.error ? " err" : ""}">${pic(CAST.main ? CAST.main.img : "archmage", 30)}<div><div class="prose">${m.html || esc(m.text)}</div>${modelLine(m.model, m.seconds)}${traceHtml(m.trace, tk(m, i), TRACE_OPEN.has(tk(m, i)))}</div></div>`).join("")
     + (ARCH.busy ? `<div class="owl-a">${pic(CAST.main ? CAST.main.img : "archmage", 30)}<div>${ARCH.partial ? `<div class="prose muted">${ARCH.partial}</div>` : ""}${modelLine(ARCH.run_model)}${traceLive()}</div></div>` : "")
     + (ARCH.waiting || []).map(w => `<div class="owl-q waiting"><div class="why"><span class="pill warn">waiting</span> delivered when he ends ${ARCH.busy ? "this turn" : "what he is doing"} <button type="button" class="quiet" data-unwait="${esc(w.id || "")}" title="Take this message back; it has not been delivered">Remove</button></div>${w.via === "finish" ? `${esc(w.headline || "")}<details class="rule-text"><summary>The message</summary>${esc(w.text)}</details>` : esc(w.text)}</div>`).join("");
-  if (atEnd || ARCH.busy) l.scrollTop = l.scrollHeight;
+  logAfter(l, follow);
   if (typeof window.renderMathInElement === "function") renderMathInElement(l, MATH_D);
   if ($("arch-stop")) $("arch-stop").hidden = !ARCH.busy;   // the input is never locked: a message written during a turn waits and is delivered after it
   if ($("arch-in")) $("arch-in").placeholder = ARCH.busy ? "He is working; what you write now waits and is delivered when he is done…" : "Tell the Archmage what to do, or ask him…";
@@ -321,8 +327,8 @@ function archLog() {
 async function archLoad() { try { ARCH = await (await fetch("/api/archmage")).json(); archLog(); } catch (e) {} clearTimeout(ARCH_T); if (OPEN === "archmage") ARCH_T = setTimeout(archLoad, ARCH && (ARCH.busy || (ARCH.jobs || []).length || (ARCH.waiting || []).length) ? 2000 : 8000); }
 async function archPost(url, body, has) { try { const r = await fetch(url, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body || {})}), d = await r.json(); if (d.error) alert(d.error); return answered(r, d, has) ? d : null; } catch (e) {} finally { archLoad(); } }   // the answer, or nothing when it is no success
 function archSend() { const t = $("arch-in"), typed = t.value, text = typed.trim(); if (!text) return; t.value = ARCH_DRAFT = "";
-  if (ARCH && (ARCH.busy || (ARCH.waiting || []).length)) { ARCH.waiting = (ARCH.waiting || []).concat([{text}]); archLog(); }
-  else if (ARCH) { ARCH.chat.push({role: "you", text}); ARCH.busy = true; ARCH.since = ARCH.activity_t = Date.now() / 1000; ARCH.activity = ""; ARCH.partial = ""; archLog(); }
+  if (ARCH && (ARCH.busy || (ARCH.waiting || []).length)) { ARCH.waiting = (ARCH.waiting || []).concat([{text}]); archLog(true); }
+  else if (ARCH) { ARCH.chat.push({role: "you", text}); ARCH.busy = true; ARCH.since = ARCH.activity_t = Date.now() / 1000; ARCH.activity = ""; ARCH.partial = ""; archLog(true); }
   archPost("/api/archmage", {text}, "chat").then(d => { if (!d && !ARCH_DRAFT) { ARCH_DRAFT = typed; const n = $("arch-in"); if (n && !n.value) n.value = typed; } }); }   // no answer, a bad status or an answer without the chat is a failure too; back exactly as typed; newer text wins; the box in the page now
 function archBuild() {
   $("drawer-t").textContent = "The Archmage";
@@ -364,11 +370,11 @@ function advListHtml(id) {
     ${old.length ? `<details><summary>${plural(old.length, "archived thread")}</summary><ul class="adv-threads">${old.map(row).join("")}</ul></details>` : ""}
     <p class="muted small adv-foot"><a href="/cast/${id}">${esc(c.name)}'s page</a>: questions others asked, lessons, instruction, settings.</p>`;
 }
-function advLog(id) {
+function advLog(id, sent) {
   const a = advSt(id), T = a.thread, l = $("adv-log"), c = CAST[id]; if (!l || !T) return;
-  const sig = T.chat.length + "|" + T.busy + "|" + T.activity + "|" + (T.partial || "").length + "|" + JSON.stringify(T.trace || []) + "|" + l.querySelectorAll(".prop .pill.good").length + "|" + T.title + "|" + T.chat.map(m => (m.html || "").length).join(",") + "|" + T.run_model + "|" + JSON.stringify(T.model) + "|" + T.discuss;
+  const sig = T.chat.length + "|" + JSON.stringify(T.chat[T.chat.length - 1] || 0) + "|" + T.busy + "|" + T.activity + "|" + (T.partial || "").length + "|" + JSON.stringify(T.trace || []) + "|" + l.querySelectorAll(".prop .pill.good").length + "|" + T.title + "|" + T.chat.map(m => (m.html || "").length).join(",") + "|" + T.run_model + "|" + JSON.stringify(T.model) + "|" + T.discuss;
   if (l.dataset.n === sig) { const w = $("arch-since"); if (w && T.busy) w.textContent = mins(T.since); return; }
-  const atEnd = l.scrollHeight - l.scrollTop - l.clientHeight < 60; l.dataset.n = sig;
+  const follow = sent || logEnd(l); l.dataset.n = sig;
   if ($("adv-model")) $("adv-model").innerHTML = nextModel(T.model, id);
   const face = pic(c.img, 30), tk = (m, i) => T.id + ":" + (m.turn || i);
   const live = () => { const rows = T.trace || [], now = `<li><span class="k">now</span><span class="ico"><i class="ring on"></i></span><span class="t">${esc(T.activity || "Thinking")} · <span id="arch-since">${mins(T.since)}</span></span></li>`;
@@ -381,7 +387,7 @@ function advLog(id) {
     + T.chat.map((m, i) => m.role === "you" ? `<div class="owl-q">${m.quote ? `<blockquote>${esc(m.quote)}</blockquote>` : ""}${m.page ? `<span class="why">on ${esc(m.page)}</span>` : ""}${esc(m.text)}</div>`
       : `<div class="owl-a${m.error ? " err" : ""}">${face}<div><div class="prose">${m.html || esc(m.text)}</div>${modelLine(m.model, m.seconds)}${traceHtml(m.trace, tk(m, i), TRACE_ASK || TRACE_OPEN.has(tk(m, i)), id)}</div></div>`).join("")
     + (T.busy ? `<div class="owl-a">${face}<div>${T.partial ? `<div class="prose muted">${T.partial}</div>` : ""}${modelLine(T.run_model)}${live()}</div></div>` : "");
-  if (atEnd || T.busy) l.scrollTop = l.scrollHeight;
+  logAfter(l, follow);
   if (typeof window.renderMathInElement === "function") renderMathInElement(l, MATH_D);
   const q = $("adv-quote"); if (q) { q.hidden = !T.pending; q.innerHTML = T.pending ? `<span>${T.pending.quote ? esc(T.pending.quote.slice(0, 220)) + (T.pending.quote.length > 220 ? "…" : "") : ""}${T.pending.page ? `<i class="why">on ${esc(T.pending.page)}</i>` : ""}</span>` : ""; }
   if ($("adv-stop")) $("adv-stop").hidden = !T.busy; if ($("adv-send")) $("adv-send").disabled = T.busy;
@@ -399,7 +405,7 @@ async function advLoad(id) {
 }
 async function advSend(id) {
   const a = advSt(id), tid = a.tid, th = a.thread, t = $("adv-in"), typed = t.value, text = typed.trim(); if (!text || !a.thread || a.thread.busy) return;
-  t.value = ""; a.draft[a.tid] = ""; a.thread.chat.push(Object.assign({role: "you", text}, a.thread.pending || {})); a.thread.pending = null; a.thread.busy = true; a.thread.since = Date.now() / 1000; a.thread.activity = ""; a.thread.partial = ""; a.thread.trace = []; advLog(id);
+  t.value = ""; a.draft[a.tid] = ""; a.thread.chat.push(Object.assign({role: "you", text}, a.thread.pending || {})); a.thread.pending = null; a.thread.busy = true; a.thread.since = Date.now() / 1000; a.thread.activity = ""; a.thread.partial = ""; a.thread.trace = []; advLog(id, true);
   const d = await advPost(id, "send", {thread: tid, text}), here = advHere(id, tid), m = here && own("#adv-form .form-msg"); if (m) { m.textContent = d.error || ""; m.classList.toggle("bad", !!d.error); }   // beside Send, where advLoad does not wipe it
   if (d.error) {   // late: the panel may have been built again, the owner may have typed more or left; newer text wins
     th.busy = false; if (!a.draft[tid]) { a.draft[tid] = typed; const n = here && $("adv-in"); if (n && !n.value) n.value = typed; }
