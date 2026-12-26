@@ -821,8 +821,7 @@ def nav_html(cur):
         ("experiments", "flask", "Experiments, by day", 0, "nav-exps"), ("findings", "bulb", "Findings", 0, "nav-finds"), ("library", "book", "Library", 0, "nav-lib")] + (
         [("papers", "doc", "Papers", 0, "nav-papers")] if any('id="nav-papers"' in h for h in o) else [])
     # the folded panel (a wide drawer, a narrow screen): the search, the tabs and the settings as icons
-    tog = lambda: f'<button type="button" class="side-tog" data-side-tog title="Hide the panel ([)" aria-label="Hide the panel" aria-expanded="true" aria-controls="side">{mark("pane-l")}</button>'  # noqa: E731
-    strip = tog() + "".join(f'<button type="button" data-strip="{sid}" title="{tt}" aria-label="{tt}">{mark(icon)}</button>' for k, icon, tt, n, sid in [("q", "srch", "Search pages", 0, "nav-q")] + tabs)
+    strip = "".join(f'<button type="button" data-strip="{sid}" title="{tt}" aria-label="{tt}">{mark(icon)}</button>' for k, icon, tt, n, sid in [("q", "srch", "Search pages", 0, "nav-q")] + tabs)
     strip += f'<a class="strip-gear" href="/settings" title="Lab settings and manual" aria-label="Lab settings and manual">{mark("gear")}</a>'
     if cur_name in X:
         cur_sec = "@qe"   # Questions or Experiments, whichever the reader used last
@@ -841,7 +840,7 @@ def nav_html(cur):
     # the row of tabs; the chosen one and the card under it are one shape
     o.insert(1, '<div class="pv-tabrow"><div class="pv-tabs" role="tablist" aria-label="Sections of the panel">' + "".join(
         f'<button type="button" role="tab" id="tab-{k}" data-tab="{k}" aria-controls="{sid}" aria-selected="false" tabindex="-1" title="{tt}" aria-label="{tt}">{mark(icon)}'
-        + (f'<span class="tb-n" aria-hidden="true">{n}</span>' if n else "") + "</button>" for k, icon, tt, n, sid in tabs) + "</div>" + tog() + "</div>")
+        + (f'<span class="tb-n" aria-hidden="true">{n}</span>' if n else "") + "</button>" for k, icon, tt, n, sid in tabs) + "</div></div>")
     # the last row of the one search: the rows above are filtered as it is typed; this row (or Enter) searches inside every page
     o.append(f'<a class="pv-all" id="nav-all" href="/search">{mark("srch")}<span class="t">Type to filter the titles; Enter searches inside all pages</span><kbd>Enter</kbd></a>')
     # the bottom bar, in view at the foot of the panel: the Lab's settings and manual
@@ -1154,14 +1153,14 @@ def shell(title, cur, body, toc=(), extra="", chat=None):
 <link rel="stylesheet" href="/assets/app.css?v={asset_v()}">
 {nc(READ_JS)}
 </head>
-<body{f' class="chat-page" data-chat="{E(chat)}"' if chat else ""}><header class="bar"><a class="brand" href="/">Research <span>Lab</span></a>{'<span class="proj">' + html.escape(pname) + "</span>" if pname else ""}
+<body{f' class="chat-page" data-chat="{E(chat)}"' if chat else ""}><header class="bar"><button type="button" class="side-tog" data-side-tog title="Hide the panel ([)" aria-label="Hide the panel" aria-expanded="true" aria-controls="side">{mark("pane-l")}</button><a class="brand" href="/">Research <span>Lab</span></a>{'<span class="proj">' + html.escape(pname) + "</span>" if pname else ""}
 <span class="grow"></span><span id="need"></span>
 <button class="pb" id="working" data-open="work" type="button" title="Background work" hidden></button><span id="next-end" class="chip" hidden></span><i class="sep"></i>
 <button class="pp round" data-open="news" type="button" style="--c:#7cc4ee" title="News and messages">{pic(face_of("herald", "herald"), 44)}<span class="badge" id="news-n" hidden></span><span class="pp-t">Herald<small id="news-s">no news</small></span></button>
 <button class="pp" id="pp-arch" data-open="archmage" type="button" style="--c:#8fb4ff" title="Talk with the Archmage, the main agent">{pic(face_of("main", "archmage"), 44)}<span class="shield" id="arch-shield" hidden></span><span class="pp-t">Archmage<small id="arch-s">talk</small></span></button>
-<button class="bar-mt" id="bar-mt" type="button" aria-expanded="false" aria-controls="bar-more" title="The advisors and the owl" aria-label="More: the advisors and the owl" hidden><span aria-hidden="true">•••</span></button><span class="bar-more" id="bar-more">{advisors_bar}<button class="pp round" data-open="owl" type="button" title="Ask the owl to explain something">{pic(face_of("owl", "owl"), 44)}<span class="pp-t">Owl<small>ask</small></span></button></span></header>
-<aside id="drawer" class="drawer" hidden><header><h2 id="drawer-t"></h2><span class="dw-b"><a id="drawer-tab" target="_blank" rel="opener" hidden title="Open this chat in a tab of its own, for a second window or monitor"><span class="w">Own tab </span>↗</a><button id="drawer-size" type="button">Half</button><button id="drawer-x" class="chat-tog" type="button" title="Hide the chat (])" aria-label="Hide the chat" aria-expanded="true" aria-controls="drawer">{mark("pane-r")}</button></span></header><div id="drawer-b"></div></aside>
-<button id="chat-handle" class="chat-tog" type="button" title="Show the chat (])" aria-label="Show the chat" aria-expanded="false" aria-controls="drawer">{mark("pane-r")}</button><div id="owl-sel" class="sel-menu" hidden><button type="button" data-sel="owl">{pic(face_of("owl", "owl"), 18, 'class="round" alt=""')}Ask the owl</button>{sel_more}</div>
+<button class="bar-mt" id="bar-mt" type="button" aria-expanded="false" aria-controls="bar-more" title="The advisors and the owl" aria-label="More: the advisors and the owl" hidden><span aria-hidden="true">•••</span></button><span class="bar-more" id="bar-more">{advisors_bar}<button class="pp round" data-open="owl" type="button" title="Ask the owl to explain something">{pic(face_of("owl", "owl"), 44)}<span class="pp-t">Owl<small>ask</small></span></button></span><button type="button" id="chat-tog" class="chat-tog" title="Show the chat (])" aria-label="Show the chat" aria-expanded="false" aria-controls="drawer">{mark("pane-r")}</button></header>
+<aside id="drawer" class="drawer" hidden><header><h2 id="drawer-t"></h2><span class="dw-b"><a id="drawer-tab" target="_blank" rel="opener" hidden title="Open this chat in a tab of its own, for a second window or monitor"><span class="w">Own tab </span>↗</a><button id="drawer-size" type="button">Half</button></span></header><div id="drawer-b"></div></aside>
+<div id="owl-sel" class="sel-menu" hidden><button type="button" data-sel="owl">{pic(face_of("owl", "owl"), 18, 'class="round" alt=""')}Ask the owl</button>{sel_more}</div>
 <div class="frame"><aside class="side" id="side">{nav_html(cur)}</aside>{nc(PANEL_JS)}<main class="main{' wide' if not toc else ''}">{body}</main>{tocs}</div>
 <script nonce="{n}" defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
 <script nonce="{n}" defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"></script>

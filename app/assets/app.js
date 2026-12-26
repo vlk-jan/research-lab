@@ -487,7 +487,7 @@ function applySize() {
   SIZES.forEach(x => b.classList.toggle("dw-" + x, s === x));
   const sb = $("drawer-size"); if (sb) { const nx = s ? SIZES[(SIZES.indexOf(s) + 1) % SIZES.length] : "half"; sb.hidden = !!PAGE_CHAT; sb.innerHTML = `${SIZE_WORDS[nx]}<kbd>Alt W</kbd>`; sb.title = `Size: ${s || "narrow"}. Press for ${nx} (Alt+W steps through narrow, half and full; Escape leaves full).`; }
   const tb = $("drawer-tab"), u = chatUrl(OPEN); if (tb) { tb.hidden = !u || !!PAGE_CHAT; if (u) tb.href = u; }
-  if ($("drawer-x")) $("drawer-x").hidden = !!PAGE_CHAT;
+  const ct = $("chat-tog"); if (ct) { ct.hidden = !!PAGE_CHAT; ct.title = OPEN ? "Hide the chat (])" : "Show the chat (])"; ct.setAttribute("aria-label", OPEN ? "Hide the chat" : "Show the chat"); ct.setAttribute("aria-expanded", OPEN ? "true" : "false"); }
 }
 function openDrawer(what) {
   if (PAGE_CHAT && what !== PAGE_CHAT) { if (what) window.open(chatUrl(what) || "/#" + encodeURIComponent(what), "_blank"); return; }   // the chat of this page stays; another opens in its own tab
@@ -499,7 +499,7 @@ function openDrawer(what) {
   $("drawer").hidden = !OPEN; document.body.classList.toggle("drawer-open", !!OPEN);
   all(".bar [data-open]").forEach(b => b.classList.toggle("on", b.dataset.open === OPEN));
   if (!PAGE_CHAT) objPut("nb-chat", {open: OPEN, last: OPEN || prev || objGet("nb-chat").last || null});
-  if (!OPEN && KEPT_SCROLL && KEPT_SCROLL.focus && $("chat-handle")) $("chat-handle").focus({preventScroll: true});   // the focus does not stay in a hidden drawer
+  if (!OPEN && KEPT_SCROLL && KEPT_SCROLL.focus && $("chat-tog")) $("chat-tog").focus({preventScroll: true});   // the focus does not stay in a hidden drawer
   applySize(); renderDrawer();
   if (back) { const k = KEPT_SCROLL || []; k.forEach(([x, t]) => { x.scrollTop = t; }); if (k.focus && document.contains(k.focus)) k.focus.focus({preventScroll: true}); KEPT_SCROLL = null;
     if (OPEN === "archmage") archLoad(); else if (advOf()) advLoad(advOf()); }
@@ -518,7 +518,7 @@ function setSide(open) {
   if (open) document.documentElement.removeAttribute("data-side"); else document.documentElement.setAttribute("data-side", "closed");
   try { localStorage.setItem("nb-side", open ? "open" : "closed"); } catch (e) {}
   sideMarks(); applySize();
-  if (!open && inside) { const t = side.querySelector(".strip-i [data-side-tog]"); if (t) t.focus({preventScroll: true}); }
+  if (!open && inside) { const t = own("[data-side-tog]"); if (t) t.focus({preventScroll: true}); }
 }
 function toggleSide() { if (wideScreen()) setSide(sideClosed()); }
 const drawerOk = k => !!k && (k.startsWith("adv:") ? isTalker(k.slice(4)) : k.startsWith("m:") ? !!mOf(k) : ["work", "owl", "archmage", "news", "needs"].includes(k));
@@ -534,7 +534,7 @@ function reading() {
   else { const w = objGet("nb-panels"), side = w.side !== false, chat = !!w.chat; if (side) setSide(true); if (chat) showChat(true); }
 }
 document.addEventListener("click", e => { const t = e.target.closest("[data-side-tog]"); if (t && mine(t)) { e.preventDefault(); setSide(sideClosed()); } });
-if ($("chat-handle")) $("chat-handle").addEventListener("click", () => showChat(true));
+if ($("chat-tog")) $("chat-tog").addEventListener("click", () => showChat(!OPEN));
 sideMarks();
 // ---- the party bar: who needs you, who is working, when the next job ends, news, the Archmage, the owl
 const hms = s => { if (!s) return 0; let d = 0; if (s.includes("-")) { d = +s.split("-")[0]; s = s.split("-")[1]; } const p = s.split(":").map(Number); while (p.length < 3) p.unshift(0); return d * 86400 + p[0] * 3600 + p[1] * 60 + p[2]; };
@@ -643,7 +643,6 @@ let LOAD_T = null;
 async function load(force) { try { const r = await fetch("/api/status" + (force ? "?refresh=1" : "")); S = await r.json(); render(); } catch (e) {} }
 all(".bar [data-open]").forEach(b => b.addEventListener("click", () => openDrawer(b.dataset.open)));
 document.addEventListener("click", e => { const g = e.target.closest("[data-goto]"); if (g && mine(g)) { e.preventDefault(); if (OPEN !== g.dataset.goto) openDrawer(g.dataset.goto); } });
-$("drawer-x").addEventListener("click", () => openDrawer(null));
 $("drawer-size").addEventListener("click", stepSize);
 if ($("refresh")) $("refresh").addEventListener("click", () => load(true));
 if (PAGE_CHAT) { const cp = $("chat-page"); if (PAGE_CHAT.startsWith("adv:") && cp && cp.dataset.thread) advSt(PAGE_CHAT.slice(4)).tid = cp.dataset.thread; else if (PAGE_CHAT.startsWith("adv:")) advSt(PAGE_CHAT.slice(4)).tid = null; openDrawer(PAGE_CHAT); }

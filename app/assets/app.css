@@ -303,7 +303,7 @@ details.trace .no { color: var(--bad); }
 
 /* ---------------------------------------------------------------- the frame: the left panel, the page, the drawer in three sizes
    --side is the width of the left panel; it folds to a strip (--strip) when hidden. */
-:root { --side: calc(16.5 * var(--r)); --strip: calc(2.9 * var(--r)); --dw: calc(24 * var(--r)); --hw: calc(2 * var(--r)); }
+:root { --side: calc(16.5 * var(--r)); --strip: calc(2.9 * var(--r)); --dw: calc(24 * var(--r)); }
 body { --lp: var(--side); --rp: 0px; padding-left: var(--lp); padding-right: var(--rp); } body.chat-page { --lp: 0px; }
 .bar { margin-left: calc(-1 * var(--lp)); margin-right: calc(-1 * var(--rp)); }
 .frame { display: grid; grid-template-columns: minmax(0, 1fr) 13rem; gap: 2.5rem; max-width: 76rem; margin: 0 auto; padding: 0 1.5rem 0 2.25rem; }
@@ -388,14 +388,7 @@ details.sg > summary { color: var(--fg2); font-weight: 400; }
 .side-tog, .chat-tog { display: grid; place-items: center; border: 0; background: none; padding: calc(.4 * var(--r)); border-radius: 7px; color: var(--fg3); cursor: pointer; }
 .side-tog:hover, .chat-tog:hover { background: var(--panel); color: var(--fg); }
 .side-tog .m, .chat-tog .m { width: 15px; height: 15px; color: inherit; }
-.side .pv-tabrow .side-tog { width: calc(2.3 * var(--r)); height: calc(2.3 * var(--r)); box-sizing: border-box; padding: 0; margin: 0 calc(.1 * var(--r)) 0 auto; align-self: flex-end; }   /* the size and the foot of a tab */
-.side .strip-i .side-tog { margin-bottom: calc(.35 * var(--r)); padding: calc(.45 * var(--r)); }
-.drawer .dw-b .chat-tog { padding: .28rem .4rem; border: 1px solid var(--rule); }
-.drawer .dw-b .chat-tog .m { width: 14px; height: 14px; }
-#chat-handle { display: none; position: fixed; right: 0; top: calc(5.4 * var(--r)); z-index: 4; width: var(--hw); height: calc(2.3 * var(--r)); padding: 0; background: var(--bg); border: 1px solid var(--rule); border-right: 0; border-radius: 7px 0 0 7px; }
-#chat-handle:hover { background: var(--panel); }
 @media (min-width: 761px) {
-  body:not(.drawer-open):not(.chat-page) #chat-handle { display: grid; }
   html[data-side="closed"] body:not(.chat-page) { --lp: var(--strip); }
   html[data-side="closed"] .side { width: var(--strip); }
   html[data-side="closed"] .side:not(.peek) .side-full { display: none; }
@@ -407,10 +400,9 @@ details.sg > summary { color: var(--fg2); font-weight: 400; }
 /* with a narrow drawer open, the list "On this page" comes back beside the text where text, list and drawer all fit */
 @media (min-width: 1820px) { body.drawer-open.dw-narrow:not(.chat-page) .frame { grid-template-columns: minmax(0, 1fr) 13rem; } body.drawer-open.dw-narrow:not(.chat-page) .toc { display: flex; } body.drawer-open.dw-narrow:not(.chat-page) .main.wide { grid-column: 1 / 3; } }
 @media (min-width: 1560px) { html[data-side="closed"] body.drawer-open.dw-narrow:not(.chat-page) .frame { grid-template-columns: minmax(0, 1fr) 13rem; } html[data-side="closed"] body.drawer-open.dw-narrow:not(.chat-page) .toc { display: flex; } html[data-side="closed"] body.drawer-open.dw-narrow:not(.chat-page) .main.wide { grid-column: 1 / 3; } }
-@media (max-width: 760px) { .side .side-tog { display: none; } }
+@media (max-width: 760px) { .side-tog { display: none; } } body.chat-page .side-tog { display: none; }
 /* the gap between the panel (or its strip) and the text: at least 4rem on a wide screen; centring may make it larger */
 @media (min-width: 1000px) { .frame { padding-left: 4rem; gap: 2.25rem; max-width: 78.75rem; } }   /* the wider gutters come on top of the same widest text block */
-@media (min-width: 761px) { body:not(.drawer-open):not(.chat-page) .frame { padding-right: calc(var(--hw) + .25rem); } }   /* the right edge clears the chat's handle */
 /* the change of width, briefly, only when a toggle was pressed (not on hover, not when the window is resized) */
 html.tog-anim body { transition: padding-left .15s ease, padding-right .15s ease; } html.tog-anim .side { transition: width .15s ease; }
 html.tog-chat .drawer:not([hidden]) { animation: dw-in .15s ease; } @keyframes dw-in { from { transform: translateX(24px); opacity: .4; } }

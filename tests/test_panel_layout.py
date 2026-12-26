@@ -58,7 +58,7 @@ HEADS = """<script>(async () => {
   await sleep(300);
   for (const colors of ["current", "desk"]) for (const size of ["narrow", "half"]) {
     document.documentElement.dataset.colors = colors; if (OPEN !== "archmage") openDrawer("archmage"); setSize("archmage", size); await sleep(300);
-    got.push({colors, size, chat: rects("#drawer .dw-b > *"), nav: rects(".side .pv-tabrow button, .side .pv-tabrow .side-tog")});
+    got.push({colors, size, chat: rects("#drawer .dw-b > *"), nav: rects(".side .pv-tabrow button")});
   }
   document.body.insertAdjacentHTML("beforeend", "<pre id=res>" + JSON.stringify(got) + "</pre>");
 })()</script>"""
