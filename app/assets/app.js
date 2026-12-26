@@ -54,7 +54,7 @@ addEventListener("keydown", e => {
   if (e.altKey && !e.ctrlKey && (e.code === "KeyW" || e.key === "w" || e.key === "W") && OPEN) { e.preventDefault(); stepSize(); }
   if (e.key === "Escape" && document.activeElement === $("nav-q")) { $("nav-q").value = ""; navFilter(""); $("nav-q").blur(); closeFind(); return; }
   if (e.key === "Enter" && document.activeElement === $("nav-q") && $("nav-q").value.trim()) { e.preventDefault(); location.href = "/search?q=" + encodeURIComponent($("nav-q").value.trim()); }
-  if (!typing && !e.ctrlKey && !e.altKey && !e.metaKey && !PAGE_CHAT && (e.key === "[" || e.key === "]" || e.key === "\\")) { e.preventDefault(); if (e.key === "[") toggleSide(); else if (e.key === "]") showChat(!OPEN); else reading(); return; }
+  if (!typing && !e.ctrlKey && !e.altKey && !e.metaKey && (!PAGE_CHAT || e.key === "[") && (e.key === "[" || e.key === "]" || e.key === "\\")) { e.preventDefault(); if (e.key === "[") toggleSide(); else if (e.key === "]") showChat(!OPEN); else reading(); return; }
   if (e.key === "Escape" && OPEN && !PAGE_CHAT) { if (sizeOf(OPEN) === "full") setSize(OPEN, PREV_SIZE.all && PREV_SIZE.all !== "full" ? PREV_SIZE.all : "half"); else openDrawer(null); }
 });
 // Formulas are typeset only where they are meant to be: in the boxes of what agents wrote, the chats and what the server marks data-math
@@ -524,7 +524,7 @@ const wideScreen = () => !matchMedia("(max-width: 760px)").matches;
 function togAnim(chat) { const d = document.documentElement; d.classList.add("tog-anim"); if (chat) d.classList.add("tog-chat"); clearTimeout(togAnim.t); togAnim.t = setTimeout(() => d.classList.remove("tog-anim", "tog-chat"), 260); }
 function sideMarks() { const c = sideClosed(); all("[data-side-tog]").forEach(b => { b.title = c ? "Show the panel ([)" : "Hide the panel ([)"; b.setAttribute("aria-label", c ? "Show the panel" : "Hide the panel"); b.setAttribute("aria-expanded", c ? "false" : "true"); }); }
 function setSide(open) {
-  const side = $("side"); if (!side || PAGE_CHAT || open === !sideClosed()) return;
+  const side = $("side"); if (!side || open === !sideClosed()) return;
   const inside = side.contains(document.activeElement);
   togAnim(); side.classList.remove("peek");
   if (open) document.documentElement.removeAttribute("data-side"); else document.documentElement.setAttribute("data-side", "closed");

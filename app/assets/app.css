@@ -306,7 +306,7 @@ details.trace .no { color: var(--bad); }
 /* ---------------------------------------------------------------- the frame: the left panel, the page, the drawer in three sizes
    --side is the width of the left panel; it folds to a strip (--strip) when hidden. */
 :root { --side: calc(16.5 * var(--r)); --strip: calc(2.9 * var(--r)); --dw: calc(24 * var(--r)); }
-body { --lp: var(--side); --rp: 0px; padding-left: var(--lp); padding-right: var(--rp); } body.chat-page { --lp: 0px; }
+body { --lp: var(--side); --rp: 0px; padding-left: var(--lp); padding-right: var(--rp); }
 .bar { margin-left: calc(-1 * var(--lp)); margin-right: calc(-1 * var(--rp)); }
 .frame { display: grid; grid-template-columns: minmax(0, 1fr) 13rem; gap: 2.5rem; max-width: 76rem; margin: 0 auto; padding: 0 1.5rem 0 2.25rem; }
 .main { padding: 2.2rem 0 5rem; min-width: 0; } .main.wide { grid-column: 1 / 3; }
@@ -330,8 +330,7 @@ body.dw-full .owl-log, body.chat-page .owl-log { font-size: .95rem; } body.dw-fu
 .adv-cols .adv-none { display: grid; place-items: center; color: var(--fg3); }
 .adv .th.on { border-color: var(--fg2); background: var(--rule); }
 /* a chat as a page of its own (/chat/<id>) */
-body.chat-page .frame { display: none; } body.chat-page .drawer { left: 0; width: auto; border-left: 0; padding: 1.1rem 2rem 2rem; }
-body.chat-page .side { display: none; }
+body.chat-page .main, body.chat-page .toc { display: none; } body.chat-page .drawer { left: var(--lp); width: auto; border-left: 0; padding: 1.1rem 2rem 2rem; }
 /* wide formulas and tables inside a chat scroll in their own box */
 .owl-a .prose, .owl-q { min-width: 0; overflow-wrap: anywhere; } .owl-a .prose .katex-display, .owl-a .prose table, .owl-a .prose pre { max-width: 100%; overflow-x: auto; overflow-y: hidden; }
 .owl-a .prose .katex { white-space: nowrap; } .owl-a .prose table th, .owl-a .prose table td { overflow-wrap: normal; word-break: normal; min-width: 3.5rem; }
@@ -382,7 +381,7 @@ details.sg > summary { color: var(--fg2); font-weight: 400; }
 .side.peek { z-index: 5; }
 @media (max-width: 1100px) { :root { --side: calc(15 * var(--r)); } .toc { display: none; } .frame { grid-template-columns: minmax(0, 1fr); padding: 0 1.25rem 0 1.5rem; } .main.wide { grid-column: 1; }
   body.drawer-open.dw-narrow:not(.chat-page) { --rp: 0px; } body.dw-narrow .drawer { box-shadow: -8px 0 24px var(--shadow); } }
-@media (max-width: 760px) { body:not(.chat-page) { --lp: var(--strip); } .side { width: var(--strip); } .side-full { display: none; } .strip-i { display: flex; flex-direction: column; align-items: center; gap: .35rem; padding: .8rem 0; }
+@media (max-width: 760px) { body { --lp: var(--strip); } .side:hover { z-index: 5; } .side { width: var(--strip); } .side-full { display: none; } .strip-i { display: flex; flex-direction: column; align-items: center; gap: .35rem; padding: .8rem 0; }
   .side.peek, .side:hover { width: min(var(--side), 85vw); box-shadow: 8px 0 24px var(--shadow); } .side.peek .side-full, .side:hover .side-full { display: flex; } .side.peek .strip-i, .side:hover .strip-i { display: none; }
   .frame { padding: 0 1rem; } body.dw-half { --dw: calc(100vw - var(--strip)); } }
 /* hiding the panel and the chat to read: the panel folds to its strip (no opening on hover; a click on a mark opens it
@@ -392,7 +391,7 @@ details.sg > summary { color: var(--fg2); font-weight: 400; }
 .side-tog:hover, .chat-tog:hover { background: var(--panel); color: var(--fg); }
 .side-tog .m, .chat-tog .m { width: 15px; height: 15px; color: inherit; }
 @media (min-width: 761px) {
-  html[data-side="closed"] body:not(.chat-page) { --lp: var(--strip); }
+  html[data-side="closed"] body { --lp: var(--strip); }
   html[data-side="closed"] .side { width: var(--strip); }
   html[data-side="closed"] .side:not(.peek) .side-full { display: none; }
   html[data-side="closed"] .side:not(.peek) .strip-i { display: flex; flex-direction: column; align-items: center; gap: calc(.35 * var(--r)); padding: calc(.8 * var(--r)) 0; }
@@ -403,7 +402,7 @@ details.sg > summary { color: var(--fg2); font-weight: 400; }
 /* with a narrow drawer open, the list "On this page" comes back beside the text where text, list and drawer all fit */
 @media (min-width: 1820px) { body.drawer-open.dw-narrow:not(.chat-page) .frame { grid-template-columns: minmax(0, 1fr) 13rem; } body.drawer-open.dw-narrow:not(.chat-page) .toc { display: flex; } body.drawer-open.dw-narrow:not(.chat-page) .main.wide { grid-column: 1 / 3; } }
 @media (min-width: 1560px) { html[data-side="closed"] body.drawer-open.dw-narrow:not(.chat-page) .frame { grid-template-columns: minmax(0, 1fr) 13rem; } html[data-side="closed"] body.drawer-open.dw-narrow:not(.chat-page) .toc { display: flex; } html[data-side="closed"] body.drawer-open.dw-narrow:not(.chat-page) .main.wide { grid-column: 1 / 3; } }
-@media (max-width: 760px) { .side-tog { display: none; } } body.chat-page .side-tog { display: none; }
+@media (max-width: 760px) { .side-tog { display: none; } }
 /* the gap between the panel (or its strip) and the text: at least 4rem on a wide screen; centring may make it larger */
 @media (min-width: 1000px) { .frame { padding-left: 4rem; gap: 2.25rem; max-width: 78.75rem; } }   /* the wider gutters come on top of the same widest text block */
 /* the change of width, briefly, only when a toggle was pressed (not on hover, not when the window is resized) */
