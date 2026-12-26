@@ -59,7 +59,7 @@ BOX_CMD = r'''echo "#me"; echo "$USER"
 echo "#gpu"; nvidia-smi --query-gpu=index,uuid,name,memory.used,memory.total,utilization.gpu --format=csv,noheader,nounits
 echo "#apps"; nvidia-smi --query-compute-apps=pid,used_memory,gpu_uuid --format=csv,noheader,nounits | while IFS=, read p m u; do echo "$(ps -o user= -p $p 2>/dev/null),$p,$m,$u"; done
 echo "#load"; cat /proc/loadavg; nproc; free -g | sed -n 2p
-echo "#mine"; ps -u "$USER" -o pid=,etime=,pcpu=,rss=,args= --sort=-pcpu | grep -v "ps -u\|sshd\|bash -c\|sed -n\|grep\|/usr/bin/pro " | grep "python\|\.sh" | head -n 12
+echo "#mine"; ps -u "$USER" -ww -o pid=,etime=,pcpu=,rss=,args= --sort=-pcpu | grep -v "ps -u\|sshd\|bash -c\|sed -n\|grep\|/usr/bin/pro " | grep "python\|\.sh" | head -n 12
 echo "#pids"; ps -u "$USER" -o pid=
 echo "#marks"; grep -a -s -z -H -o '^LAB_MARK=[A-Za-z0-9._-]*$' /proc/[0-9]*/environ | tr '\0' '\n' | head -n 400
 echo "#end"'''
@@ -203,6 +203,7 @@ def mem_gb(s):
 
 
 def probe_box(out, ignore=()):
+    import hashlib
     b = blocks(out)
     gpus, by_uuid, skipped = [], {}, 0   # skipped: lines of the answer that could not be read, said on the card
     for ln in b.get("gpu", []):
@@ -249,7 +250,8 @@ def probe_box(out, ignore=()):
                 skipped += 1; continue
             if not (math.isfinite(cpu) and math.isfinite(gb)):
                 skipped += 1; continue   # nan and 1e400 are not JSON
-            mine.append(dict(pid=p[0], elapsed=p[1], cpu=cpu, gb=gb, cmd=re.sub(r"^\S*/(python\S*)\s+(-u\s+)?", "", p[4])[:90]))
+            mine.append(dict(pid=p[0], elapsed=p[1], cpu=cpu, gb=gb, cmd=re.sub(r"^\S*/(python\S*)\s+(-u\s+)?", "", p[4])[:90],
+                             sum=hashlib.sha256((p[4] + "\n").encode()).hexdigest()))   # the raw args as `ps -o args=` prints them: Stop checks them again on the machine (app/machine_stop.py)
     free = [g for g in gpus if g["mem_used"] < 1.0 and g["util"] < 10]
     me = (b.get("me") or [""])[0].strip()
     for g in gpus:
@@ -450,14 +452,14 @@ def poll_machines():
 
     def one(h):
         err = "not reachable"
-        launches = labjobs.own(h)   # before the machine is asked: a launch recorded while it answers is judged by the next answer
+        launches = labjobs.own(h, old=(old := []))   # before the machine is asked: a launch recorded while it answers is judged by the next answer
         jobs = [j for _, _, j in launches] + [v[1] for k, v in ((PREV.get(h["name"]) or {}).get("lab") or {}).items() if not k.startswith("mark:")]
         for alias in h["ssh"]:
             try:
                 out = ssh(alias, probe_cmd(h, jobs))
                 r = probe_box(out, h.get("ignore_gpus") or ()) if h["kind"] == "box" else probe_slurm(out, h.get("pools") or {})
                 r.update(kind=h["kind"], via=alias, fallback=alias != h["ssh"][0], checked=time.time())
-                labjobs.mark(r, h, out, PREV.get(h["name"]), launches)   # the jobs the Lab launched, the only ones that are news
+                labjobs.mark(r, h, out, PREV.get(h["name"]), launches, old)   # the jobs the Lab launched, the only ones that are news
                 with LOCK:
                     STATUS["hosts"][h["name"]] = r
                 return
@@ -4708,10 +4710,8 @@ def exp_exited(name, code, t=None):
         if j and ln.get("by") == "lab" and not ln.get("job"):   # the Herald then follows that job
             ln["job"] = j
         follow = labjobs.followed(ln, machines)   # its run ends with its job too, whatever --until-exit says
-        if (ln.get("job_ended") if follow else ln["until_exit"] if "until_exit" in ln else (rec.get("ready") or {}).get("until_exit")) and not rec.get("ended"):   # a launch recorded before it kept its own
-            rec["ended"] = now
-            if any(s != "completed" for s in ln.get("job_states") or {}):
-                rec["stopped"] = "its job did not complete"
+        if ln.get("job_ended") if follow else ln["until_exit"] if "until_exit" in ln else (rec.get("ready") or {}).get("until_exit"):   # a launch recorded before it kept its own
+            exp_end(rec, ln, now)
         return dict(ln, ended=rec.get("ended"), follow=follow)
     try:
         ln = experiment.change(put)
@@ -4724,7 +4724,7 @@ def exp_exited(name, code, t=None):
     took = f_dur(now - ln["t"])
     news_add(ln.get("where") or "local", f"The start command of the experiment {name} ended after {took}" + (f" with code {code}." if code is not None else "; the Lab was not running then, so its code is not known.")
              + (" The run is recorded as ended." if ln.get("ended") else f" The run is recorded as ended when its job {ln['job']} has ended." if ln["follow"] else ""))
-    if code not in (0, None):
+    if code not in (0, None) and not ln.get("owner_stop"):
         raw = read_inside(os.path.realpath(experiment.run_log(name)), STATE, 600) or b""   # only the end, whatever bytes it holds
         last = json.dumps(flat(" ".join(raw.decode("utf-8", "replace").splitlines()[-3:])), ensure_ascii=False)   # a program's output: quoted, on one line
         experiment.item_wait(experiment.item_name(name, "Start command"), "main", f"experiments/{name}/index.md", "the start command of an experiment failed",
@@ -4744,10 +4744,7 @@ def exp_job_ended(key, states):
         if f"{name}|{ln.get('t')}|{str(ln.get('job') or '').strip()}" != key or ln.get("job_ended"):
             return None
         ln.update(job_ended=now, job_states=states)
-        if (ln.get("exit_t") or ln.get("by") != "lab") and not rec.get("ended"):
-            rec["ended"] = now
-            if any(s != "completed" for s in states):
-                rec["stopped"] = "its job did not complete"
+        if (ln.get("exit_t") or ln.get("by") != "lab") and exp_end(rec, ln, now):
             return dict(ln)
     ln = experiment.change(put)
     if ln:
@@ -4759,9 +4756,24 @@ def exp_job_ended(key, states):
                              "how it ended is not known. Nothing is scored.")
 
 
+def exp_end(rec, ln, now):
+    """The run of the launch ln has ended now, or, ended by hand before its followed job had, its job has now: recorded,
+    with why nothing is scored. False for a run that was scored or stopped before: nothing more to do."""
+    if rec.get("ended") and (rec.get("scored") or rec.get("stopped")):
+        return False
+    rec["ended"] = rec.get("ended") or now
+    if ln.get("owner_stop"):   # the owner's Stop on a machine's card: nothing to score, nothing for the Archmage
+        rec["stopped"] = "stopped by the owner from the card of " + str(ln["owner_stop"].get("label"))
+    elif any(s != "completed" for s in ln.get("job_states") or {}):
+        rec["stopped"] = "its job did not complete"
+    return True
+
+
 def exp_run_ended(name, ln, code):
     """The rule "a run has ended": a Hand scores the page, or reports what the log says after an error. A job the Lab
-    followed that did not complete is scored by nobody: the Archmage is told."""
+    followed that did not complete is scored by nobody: the Archmage is told. One the owner stopped from a machine's card neither."""
+    if ln.get("owner_stop"):
+        return
     if not any(s != "completed" for s in ln.get("job_states") or {}):
         experiment.queue_scoring(name, code, ln.get("t"))
         return
@@ -9466,6 +9478,15 @@ class H(BaseHTTPRequestHandler):
             try:
                 q = json.loads(raw)
                 r = check_post(self, ckp.group(1), ckp.group(2), ckp.group(3), q if isinstance(q, dict) else {})
+            except Exception as e:  # noqa: BLE001
+                r = dict(error=repr(e)[:300])
+            return self.send(json.dumps(r), "application/json", code=403 if str(r.get("error") or "").startswith("Refused") else 200)
+        ms = re.fullmatch(r"/api/machine/(" + project.NAME.pattern + ")/stop", path)
+        if ms:   # the owner's Stop on a job or process of a machine's card: asked, confirmed, then run over ssh
+            import machine_stop
+            try:
+                q = json.loads(raw)
+                r = machine_stop.stop(self, ms.group(1), q if isinstance(q, dict) else {})
             except Exception as e:  # noqa: BLE001
                 r = dict(error=repr(e)[:300])
             return self.send(json.dumps(r), "application/json", code=403 if str(r.get("error") or "").startswith("Refused") else 200)

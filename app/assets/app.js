@@ -65,7 +65,16 @@ addEventListener("load", () => { if (typeof window.renderMathInElement === "func
 
 const dotOf = h => !h ? "unknown" : !h.ok ? "down" : h.dot;
 // Rows of my jobs on a machine's card; every value is machine text, so each goes through esc, and never mdi.
-const jobRows = rows => rows.length ? `<ul class="work">${rows.map(r => `<li><div class="w-h"><span class="mono w-n">${esc(r.head)}</span><span class="pill ${r.state === "running" ? "mid" : "warn"}">${esc(r.state)}</span></div><div class="muted small">${esc(r.sub)}</div></li>`).join("")}</ul>` : '<p class="muted">None of mine.</p>';
+// r.stop: an id the server would stop (app/machine_stop.py); MSTOP: per machine, the answer of the last Stop, under the list.
+const MSTOP = {};
+const jobRows = (rows, name) => (rows.length ? `<ul class="work">${rows.map(r => `<li><div class="w-h"><span class="mono w-n">${esc(r.head)}</span><span class="pill ${r.state === "running" ? "mid" : "warn"}">${esc(r.state)}</span>${r.stop ? `<button type="button" class="quiet" data-mstop="${esc(name)}" data-id="${esc(r.stop)}">Stop</button>` : ""}</div><div class="muted small">${esc(r.sub)}</div></li>`).join("")}</ul>` : '<p class="muted">None of mine.</p>')
+  + (MSTOP[name] ? `<p class="small">${esc(MSTOP[name])}</p>` : "");
+// Stop asks the server, which answers with a sentence for confirm() and a token; the name and id are kept before any await, as load() redraws the card.
+document.addEventListener("click", async e => { const b = e.target.closest && e.target.closest("[data-mstop]"); if (!b || !mine(b)) return;
+  const ag = pressed(), name = b.dataset.mstop, id = b.dataset.id;
+  const post = body => fetch(`/api/machine/${name}/stop`, {method: "POST", agent: ag, headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)}).then(r => r.json());
+  try { let d = await post({id}); if (d.ask) { if (!confirm(d.ask)) return; d = await post({id, token: d.token}); } MSTOP[name] = d.said || d.error || ""; } catch (x) { MSTOP[name] = "The Lab did not answer."; }
+  load(true); });
 function boxDetail(name, h) {
   if (!h) return '<p class="muted">Not checked yet.</p>';
   if (!h.ok) return `<p><span class="pill bad">not reachable</span></p><p class="muted small">${esc(h.error || "")}${h.last_ok ? " · last answer " + ago(h.last_ok) : ""}</p>`;
@@ -76,10 +85,10 @@ function boxDetail(name, h) {
     + `<div class="gpu"><div class="row"><span>cores busy</span>${bar(h.load / h.cores)}<span class="num">${h.load.toFixed(1)} / ${h.cores}</span></div>
     <div class="row"><span>memory</span>${bar(h.mem_used / h.mem_total)}<span class="num">${h.mem_used.toFixed(0)} / ${h.mem_total.toFixed(0)} GB</span></div></div>
     <p><b>My busiest processes</b></p>${jobRows(h.mine.map(p => { const gi = h.gpus.filter(g => g.users.some(u => u.pid === p.pid)).map(g => g.index), x = Object.values(h.lab || {}).find(v => v[1] === p.pid);
-      return {head: p.pid + "  " + p.cmd, state: p.cpu >= 10 && hms(p.elapsed) >= 60 ? "running" : "idle", sub: [p.elapsed, (p.cpu / 100).toFixed(2) + " cores", p.gb.toFixed(1) + " GB"].concat(gi.length ? "GPU " + gi.join(", ") : [], x ? "experiment " + x[0] : []).join(" · ")}; }))}
+      return {head: p.pid + "  " + p.cmd, state: p.cpu >= 10 && hms(p.elapsed) >= 60 ? "running" : "idle", sub: [p.elapsed, (p.cpu / 100).toFixed(2) + " cores", p.gb.toFixed(1) + " GB"].concat(gi.length ? "GPU " + gi.join(", ") : [], x ? "experiment " + x[0] : []).join(" · "), stop: /^[0-9]+$/.test(p.pid) && /^[0-9a-f]{64}$/.test(p.sum || "") && p.pid}; }), name)}
     <p class="muted small">checked ${ago(h.checked)}${h.fallback ? ", through " + esc(h.via) : ""}${h.skipped ? " · " + h.skipped + " lines not understood" : ""}</p>`;
 }
-function slurmDetail(h, cap) {
+function slurmDetail(h, cap, name) {
   if (!h) return '<p class="muted">Not checked yet.</p>';
   if (!h.ok) return `<p><span class="pill bad">not reachable</span></p><p class="muted small">${esc(h.error || "")}</p>`;
   return `<p class="say"><i class="dot ${h.dot}"></i>${esc(h.say)}</p><div class="gpu">` + Object.entries(h.pools).map(([p, d]) => { const [free, total] = d.gpu ? [d.free, d.total] : [d.cores_free, d.cores];
@@ -87,7 +96,7 @@ function slurmDetail(h, cap) {
     <div class="muted small">${d.parts.map(esc).join(", ")}${d.out ? " · " + esc(plural(d.out, "node")) + " out of service" : ""}</div>`; }).join("")
     + (cap ? `<div class="row"><span>my GPUs</span>${bar(h.gpus_in_use / cap, h.gpus_in_use >= cap ? "full" : "")}<span class="num">${h.gpus_in_use} of ${cap} allowed</span></div>`
       : `<div class="row"><span>my GPUs</span>${bar(0)}<span class="num">${h.gpus_in_use} in use</span></div>`) + `</div><p><b>My jobs</b></p>${jobRows(h.jobs.map(j => ({head: j.id + "  " + j.name, state: j.state,
-    sub: [j.partition + " · " + (j.gres || "no GPU") + ", " + j.cpus + " cores, " + j.mem, j.elapsed + " of " + j.limit, j.where].join(" · ") + (!j.lab ? "" : j.lab.startsWith("mark:") ? " · the Lab's job " + j.lab.slice(5) : " · experiment " + j.lab)})))}${h.skipped ? `<p class="muted small">${plural(h.skipped, "line")} not understood</p>` : ""}<p class="muted small">checked ${ago(h.checked)}${h.fallback ? ", through " + esc(h.via) : ""}</p>`;
+    sub: [j.partition + " · " + (j.gres || "no GPU") + ", " + j.cpus + " cores, " + j.mem, j.elapsed + " of " + j.limit, j.where].join(" · ") + (!j.lab ? "" : j.lab.startsWith("mark:") ? " · the Lab's job " + j.lab.slice(5) : " · experiment " + j.lab), stop: /^[0-9]+(_[0-9]+)?$/.test(j.id) && j.id})), name)}${h.skipped ? `<p class="muted small">${plural(h.skipped, "line")} not understood</p>` : ""}<p class="muted small">checked ${ago(h.checked)}${h.fallback ? ", through " + esc(h.via) : ""}</p>`;
 }
 function workItems() {
   const H = S.hosts, live = [], done = [], idle = [];
@@ -484,7 +493,7 @@ function renderDrawer() {
   const H = S.hosts, m = mOf(OPEN);
   if (OPEN !== "work" && OPEN !== "news" && OPEN !== "needs" && !m) return openDrawer(OPEN);   // a machine that is no longer in lab.json: close
   $("drawer-t").textContent = OPEN === "work" ? "Background work" : OPEN === "news" ? "News" : OPEN === "needs" ? "Needs you" : m.label;
-  $("drawer-b").innerHTML = (NEWS_BACK === OPEN ? '<p><button type="button" id="drawer-back" class="quiet">‹ News</button></p>' : "") + (OPEN === "news" ? newsDetail() : OPEN === "needs" ? needsDetail() : OPEN === "work" ? workDetail() : m.kind === "slurm" ? slurmDetail(H[m.name], m.gpu_cap) : boxDetail(m.name, H[m.name]))
+  $("drawer-b").innerHTML = (NEWS_BACK === OPEN ? '<p><button type="button" id="drawer-back" class="quiet">‹ News</button></p>' : "") + (OPEN === "news" ? newsDetail() : OPEN === "needs" ? needsDetail() : OPEN === "work" ? workDetail() : m.kind === "slurm" ? slurmDetail(H[m.name], m.gpu_cap, m.name) : boxDetail(m.name, H[m.name]))
     + (machines().length ? `<p class="drawer-f"><button id="refresh2" type="button">Check now</button> <a href="/machines">All machines on one page</a></p>` : "");
   if ($("refresh2")) $("refresh2").addEventListener("click", () => load(true));
 }
@@ -654,7 +663,7 @@ function render() {
   renderDrawer(); newMessages(); castNow();
   if ($("hosts")) {   // the page with all machines
     $("upd").textContent = S.updated ? "checked " + ago(S.updated) : "";
-    $("hosts").innerHTML = machines().map(m => `<article class="host"><header><h3>${esc(m.label)}</h3></header>${m.kind === "slurm" ? slurmDetail(H[m.name], m.gpu_cap) : boxDetail(m.name, H[m.name])}</article>`).join("");
+    $("hosts").innerHTML = machines().map(m => `<article class="host"><header><h3>${esc(m.label)}</h3></header>${m.kind === "slurm" ? slurmDetail(H[m.name], m.gpu_cap, m.name) : boxDetail(m.name, H[m.name])}</article>`).join("");
     if ($("done")) $("done").innerHTML = done.length ? `<ul class="work">${done.map(item).join("")}</ul>` : '<p class="muted">Nothing has finished today.</p>';
   }
   if ($("attention-live")) $("attention-live").innerHTML = bad ? `<p><span class="pill bad">${bad}</span> background job${bad > 1 ? "s" : ""} failed or waiting. <a href="#" id="see-work">See them</a></p>` : "";

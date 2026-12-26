@@ -505,10 +505,10 @@ APPROVAL = {"bars_hash": str, "setup_hash": str, "cost_hash": str, "t": NUMBER, 
 RECORD = {"t": NUMBER, "command": str, "cwd": str, "machine": str, "host": str, "by": str, "commit": str, "branch": str, "changed": [str], "diff_sha": str,
           "diff_cut": bool, "diff_file": str, "script": str, "python": str, "packages": {"*": str}, "python_path": str, "packages_note": str,
           "setup": str, "setup_from": str, "error": str}
-LAUNCH = {"bars_hash": str, "setup_hash": str, "cost_hash": str, "bars": str, "setup": str, "t": TIME, "where": str, "job": str, "minutes": NUMBER, "forced": str,
+LAUNCH = {"bars_hash": str, "setup_hash": str, "cost_hash": str, "bars": str, "setup": str, "t": TIME, "where": str, "job": str, "minutes": NUMBER, "forced": str, "followed": bool,
           "missing": [str], "judge": bool, "seen": {"t": NUMBER, "of": str, "own": bool, "lowered": [str], "_need": ("t", "of")}, "note": str, "by": str, "pid": int, "command": str,
           "record": RECORD, "judge_notes": [NOTE], "cost": COST, "exit": int, "exit_t": NUMBER, "scoring_queued": NUMBER, "force_asked": str,
-          "until_exit": bool, "job_ended": NUMBER, "job_states": {"*": int}}
+          "until_exit": bool, "job_ended": NUMBER, "job_states": {"*": int}, "owner_stop": {"t": NUMBER, "label": str, "n": NUMBER}}
 RUN = {"launch": LAUNCH, "ended": NUMBER, "scored": NUMBER, "estimate": {"t": TIME, "ends": NUMBER, "by": str, "_need": ("ends",)}, "returns": [{"run": str, "who": str, "t": NUMBER, "action": str}], "stopped": str}
 WITHDRAWAL = {"t": NUMBER, "reason": str, "by": str, "ready": READY, "approval": APPROVAL, "until": NUMBER, "how": str}
 SHAPE = dict(RUN, history=[RUN], ready=READY, approval=APPROVAL, withdrawn=WITHDRAWAL, withdrawals=[WITHDRAWAL], family=str, approval_cut=NUMBER, offered=str,
@@ -1255,10 +1255,24 @@ def may_score(rec, t):
     where a scoring is queued (queue_scoring) and where a waiting one is started (app/server.py rules_tick). Its run has
     ended, the launch is still the record's current one, nothing stopped it (nor the owner from a machine's card), every
     state of its followed job is completed (app/labjobs.py takes them only from an accounting answer that succeeded), no
-    further attempt is declared possible, and the page is not scored."""
+    further attempt is declared possible, and the page is not scored. A followed job must have been seen ended too: a run
+    ended by hand while its job still runs is scored once the job has ended and completed, and never when the Lab stopped following
+    it without seeing its end (too old, or gone from queue and accounting): app/labjobs.py then records its state as unknown."""
     ln = rec.get("launch") or {}
     return (bool(ln) and t is not None and ln.get("t") == t and bool(rec.get("ended")) and not rec.get("scored") and not rec.get("stopped")
-            and not ln.get("owner_stop") and not (rec.get("attempts") or {}).get("open") and all(s == "completed" for s in ln.get("job_states") or {}))
+            and not ln.get("owner_stop") and not (rec.get("attempts") or {}).get("open") and all(s == "completed" for s in ln.get("job_states") or {})
+            and (bool(ln.get("job_ended")) or not followed(ln)))
+
+
+def followed(ln):
+    """Whether the Herald follows the job of the launch ln, as app/labjobs.py followed does: a job on a machine that lab.json names, or
+    named at the launch (`followed`): taken out of it since, the machine still has the job, whose end is not known."""
+    return bool(str(ln.get("job") or "").strip()) and (bool(ln.get("followed")) or on_machine(ln.get("where")))
+
+
+def on_machine(where):
+    import project
+    return str(where or "").lower() in {str(m[k]).lower() for m in project.config()["machines"] for k in ("name", "label")}
 
 
 def queue_scoring(name, code, t):
@@ -1534,6 +1548,7 @@ def launch_record(name, st, where=None, job=None, minutes=None, force=None, miss
         f"repeat of {s['of']}, same bars and setup as approved on {day(s['t'])}" if s and not s["own"] else None
     minutes = minutes if minutes is not None else rd.get("minutes")
     where = where or rd.get("where")
+    there = on_machine(where)
 
     def put(d):
         rec = d.setdefault(name, {})
@@ -1548,7 +1563,7 @@ def launch_record(name, st, where=None, job=None, minutes=None, force=None, miss
         unwithdraw(rec, now, "launched")
         rec.update(launch=dict(st["marks"], bars=st["bars_text"], setup=st["setup_text"], t=now, where=where, job=job, minutes=minutes, forced=force if force and miss else None, missing=list(miss) if force else [],
                                judge=bool(st["judge_ok"]), seen=s, note=note, by=by, pid=pid, command=st["command"] if by == "lab" else None, record=prov,
-                               judge_notes=st.get("judge_notes") or [], cost=st.get("cost"), until_exit=bool(rd.get("until_exit"))), ended=None, scored=None)   # until_exit: of this launch, not of a later `ready`
+                               judge_notes=st.get("judge_notes") or [], cost=st.get("cost"), until_exit=bool(rd.get("until_exit")), followed=there), ended=None, scored=None)   # until_exit: of this launch, not of a later `ready`
         if rec.get("ready"):
             rec["ready"]["done"] = True
             rec.setdefault("family", rec["ready"].get("family"))
