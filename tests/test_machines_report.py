@@ -147,6 +147,15 @@ class MachinesReport(unittest.TestCase):
         self.assertEqual(list(r["pools"]), ["Z9"])
         self.assertEqual((r["pools"]["Z9"]["total"], r["pools"]["Z9"]["free"], r["pools"]["Z9"]["parts"]), (10, 7, ["poolw", "poolx"]))
 
+    def test_default_names_of_gpu_pools(self):
+        def pools(*models, names=None):
+            return list(server.probe_slurm(sample(tuple(f"p{i}|n{i}|idle|0/16/0/16|gpu:{m}:2(S:0-1)|gpu:{m}:0|" for i, m in enumerate(models))), names)["pools"])
+        self.assertEqual(sorted(pools("acme_zx900_nvl", "q7", "3g.20gb")), ["3g.20gb", "Q7", "ZX900"])
+        self.assertEqual(sorted(pools("acme_zx900_40gb", "acme_zx900_80gb")), ["acme_zx900_40gb", "acme_zx900_80gb"])
+        self.assertEqual(pools("acme_zx900_nvl", names={"acme_zx900_nvl": "Mine"}), ["Mine"])
+        self.assertEqual(pools("acme-zx900-sxm9-80gb"), ["ZX900"])
+        self.assertEqual(pools("acme_zx900_2g.20gb"), ["acme_zx900_2g.20gb"])
+
     def test_gres_without_model_stays_gpu(self):
         r = server.probe_slurm(sample(("plain|np01|idle|0/16/0/16|gpu:4(S:0-1)|gpu:0|",)))
         self.assertTrue(r["pools"]["plain"]["gpu"])

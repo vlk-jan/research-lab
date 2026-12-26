@@ -252,6 +252,13 @@ def probe_box(out, ignore=()):
     return dict(ok=True, gpus=gpus, load=load1, cores=cores, mem_total=float(mem[1]), mem_used=float(mem[2]), mine=mine, state=state, dot=dot, say=say, free_gpus=len(free), pids=[x.strip() for x in b.get("pids", [])], skipped=skipped)
 
 
+def gpu_name(model):
+    """The short name of a GRES GPU model (nvidia_h200_nvl is H200); a MIG slice or a string with no model token is kept."""
+    # ponytail: three vendor words and letter-prefixed models only; a model that starts with a digit stays raw
+    t = [] if "." in model else [x for x in re.split(r"[_-]", model.lower()) if x not in ("nvidia", "amd", "tesla")]
+    return next((x.upper() for x in t if re.fullmatch(r"[a-z]{1,2}[0-9]{1,4}[a-z]{0,2}", x)), model)
+
+
 def probe_slurm(out, names=None):
     """names: lab.json's pools, a GRES model or partition name to a label; keys with the same label are one pool."""
     b = blocks(out)
@@ -271,6 +278,11 @@ def probe_slurm(out, names=None):
             skipped += 1; continue
         nodes.setdefault(p[1], dict(st=p[2], cpus=p[3], gres=p[4], used=p[5], parts=set()))["parts"].add(p[0].rstrip("*"))
     gpu_re, pools = r"gpu(?::([\w.-]+))?:(\d+)(?![\w.-])", {}   # a count, not the digits a model name starts with
+    clean = {}   # a short name to the raw models that get it: two models never share one
+    for n in nodes.values():
+        for m, _ in re.findall(gpu_re, n["gres"]):
+            if m:
+                clean.setdefault(gpu_name(m), set()).add(m)
     for n in nodes.values():
         g = re.findall(gpu_re, n["gres"])
         tot, u = sum(int(c) for _, c in g), re.findall(gpu_re, n["used"])
@@ -279,8 +291,9 @@ def probe_slurm(out, names=None):
             skipped += 1; continue
         # ponytail: a node with two GPU models goes into the pool of the first
         key = next((m for m, _ in g if m), "") if tot else ""
+        short = gpu_name(key) if key and clean.get(gpu_name(key)) == {key} else key
         key = key or min(n["parts"], key=lambda x: (len(x), x))
-        d = pools.setdefault((names or {}).get(key, key), dict(gpu=False, nodes=0, out=0, parts=set(), total=0, free=0, cores=0, cores_free=0))
+        d = pools.setdefault((names or {}).get(key) or short or key, dict(gpu=False, nodes=0, out=0, parts=set(), total=0, free=0, cores=0, cores_free=0))
         d["gpu"] |= tot > 0; d["nodes"] += 1; d["parts"] |= n["parts"]
         if any(s in n["st"] for s in ("down", "drain", "drng", "fail", "maint", "resv", "inval")):
             d["out"] += 1; continue
