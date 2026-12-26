@@ -192,6 +192,53 @@ class Program(unittest.TestCase):
             self.refused("Bash", {"command": line})
         self.passes("Bash", {"command": "sh ok.sh"})
 
+    def test_code_from_standard_input_takes_its_words_as_arguments(self):   # python3 - ARG, bash -s ARG: the word after the dash is no script and no Lab tool
+        code = "import sys\nopen(sys.argv[1], 'w').write('x')\n"
+        for path in ("lab/tools/work.py", "lab/cast.json", f"{PROG}/app/server.py"):
+            self.refused("Bash", {"command": f"python3 - {path} <<'EOF'\n{code}EOF"})
+        for line in (f"python3 -W ignore - lab/tools/work.py <<'EOF'\n{code}EOF", f"printf \"{code}\" | python3 - lab/tools/work.py",
+                     "echo 'echo x > \"$1\"' | bash -s lab/tools/work.py", "echo 'echo x > \"$1\"' | bash -es lab/tools/work.py",
+                     "bash - evil.sh", "sh - evil.sh",   # a shell's lone dash ends its options: the word after it is still its script
+                     "bash -s evil.sh < evil.sh", "bash -s < evil.sh", "python3 - evil.py < evil.py",   # a file given through < is the code
+                     "bash -s evil.sh <> evil.sh", "python3 - evil.py <> evil.py", "bash -s <> evil.sh", "python3 - <> evil.py", "bash <>evil.sh", "sh -s 0<>evil.sh",   # and through <>
+                     "bash -s -c 'rm -rf lab'", "bash -s -c 'cd lab && echo pwned > tools/work.py'", "sh -s -c 'rm -rf lab'",   # -c still runs its code after -s
+                     "bash -s -e -c 'rm -rf lab'", "bash -s -o errexit -c 'rm -rf lab'", "bash -s --norc -c 'rm -rf lab'", "zsh -s -c 'rm -rf lab'",
+                     "bash +e -c 'rm -rf lab'", "bash -s +o errexit -c 'rm -rf lab'"):
+            self.refused("Bash", {"command": line})
+        for line in ("python3 - x.txt <<'EOF'\nprint(1)\nEOF", "echo hi | bash -s", "python3 -B lab/tools/work.py list", "uv run python3 lab/tools/work.py list", "bash - ok.sh", "bash -s ok.sh < ok.sh",
+                     "bash -s ok.sh <> ok.sh", "bash -s -c 'echo hi'", "echo hi | bash -s -e", "bash +e -c 'echo hi'"):
+            self.passes("Bash", {"command": line})
+
+    def test_the_options_before_a_script(self):   # one table says which of them take the next word; the script, the module or the code comes after it
+        w, g = "open('lab/tools/work.py', 'w')\n", "import os\nos.system('git push')\n"
+        for rel, text in (("opt/w.py", w), ("opt/g.py", g), ("opt/w.sh", "echo x > lab/tools/work.py\n"), ("opt/g.sh", "git push\n"), ("opt/w.js", "require('fs').writeFileSync('lab/tools/work.py', 'x')\n"), ("opt/g.js", "require('child_process').execSync('git push')\n"), ("opt/ok.py", "print(1)\n")):
+            put(os.path.join(ROOT, rel), text)
+        for k in "wg":
+            for o in ("-BW ignore", "-BX dev", "--check-hash-based-pycs default", "-uBX dev -W ignore", "-E"):
+                for run in (f"opt/{k}.py", f"-m opt.{k}"):
+                    self.assertEqual(run_guard("Bash", {"command": f"python3 {o} {run}"})[0], 2, (o, run))
+            for o in ("-eo errexit", "-euo pipefail", "+eo errexit", "-eO extglob", "-rcfile x", "--", "-e --", "--rcfile x --norc"):
+                self.assertEqual(run_guard("Bash", {"command": f"bash {o} opt/{k}.sh"})[0], 2, o)
+            for line in (f"bash --rcfile opt/{k}.sh -i", f"busybox sh -eo errexit opt/{k}.sh", f"python3 /dev/stdin < opt/{k}.py", f"node -r x opt/{k}.js", f"node -r ./opt/{k}.js ok.js"):
+                self.assertEqual(run_guard("Bash", {"command": line})[0], 2, line)
+        for bad in ("git push", "echo x > lab/tools/work.py"):
+            for o in ("-c -e", "-c --", "-co errexit", "-ceo errexit", "-c +e", "-c -o errexit"):
+                self.assertEqual(run_guard("Bash", {"command": f"bash {o} '{bad}'"})[0], 2, o)
+        for rel, text in (("ow.rb", "File.write('lab/tools/work.py', 'x')\n"), ("og.rb", "system('git push')\n"), ("ow.php", "<?php unlink('lab/tools/work.py');\n"), ("og.php", "<?php system('git push');\n")):
+            put(os.path.join(ROOT, "opt", rel), text)
+        code = {"w": 'require("fs").writeFileSync("lab/tools/work.py", "x")', "g": 'require("child_process").execSync("git push")'}
+        perl = {"w": 'open(F, ">lab/tools/work.py")', "g": 'system("git push")'}
+        for k in "wg":   # but for Python and a shell the options go on after the code, and a file they load runs too
+            for line in (f"node -e 1 -r ./opt/{k}.js", f"node -e 1 --import=./opt/{k}.js", f"node -r ./opt/{k} ok.js", f"node -e 1 --eval='{code[k]}'", f"node -p --eval='{code[k]}'", f"node inspect opt/{k}.js", f"node ./opt/{k}", f"bun -e 1 --preload ./opt/{k}.js", f"ruby -e 1 -r ./opt/o{k}.rb", f"ruby -e 1 -r./opt/o{k}",
+                         f"php -B 1 -F opt/o{k}.php", f"php -d auto_prepend_file=opt/o{k}.php ok.php", f"fish -C true opt/{k}.sh", f"fish --init-command=true opt/{k}.sh", f"perl '-F/x/);{perl[k]};(' -ane 1", f"perl '-Mstrict;{perl[k]}' -e 1", f"perl -e 1 '-e{perl[k]}'", f"ruby -C opt o{k}.rb"):
+                self.assertEqual(run_guard("Bash", {"command": line})[0], 2, line)
+        for line in ("node -e 'console.log(1)' x", "node -p 1+1", "node --max-old-space-size 4096 ok.js", "node --trace-gc ok.js", "perl -F, -lane 'print $F[1]' sub/y", "perl -MList::Util=sum -e 'print 1'", "ruby -e 'puts 1' -e 'puts 2'", "fish -c 'echo hi'"):
+            self.passes("Bash", {"command": line})
+        for line in ("python3 --unknown x opt/ok.py", "bash --unknown x ok.sh", "bash -oe errexit ok.sh", "node --unknown x ok.js"):
+            self.assertIn("which the check does not know", run_guard("Bash", {"command": line})[1], line)
+        for line in ("python3 -BW ignore opt/ok.py --any thing", "python3 --check-hash-based-pycs default -m opt.ok", "bash -eo errexit ok.sh --any x", "bash -euo pipefail -c 'echo hi'", "python3 --version", "node --max-old-space-size=4096 ok.js", "perl -pi.bak -e 's/a/b/' sub/y"):
+            self.passes("Bash", {"command": line})
+
     def test_a_wildcard_and_an_option_tail(self):   # what a pattern could match, the tail of a short option, the value after =
         for line in ("echo x | tee lab/tool[s]/work.py", f"cp y {PROG}/ap[p]/server.py", "cp y lab/*/new.py", "echo x > **/work.py", "echo x > lab/state/lab_hom?",
                      "cp -t../research-lab/app y", "cp -vt../research-lab/app y", "cp --target-directory=../research-lab/app y", "rm *"):
@@ -256,7 +303,7 @@ class Program(unittest.TestCase):
                          "export PYTHONPATH=$PWD/mp; cd sub; python3 -m %s", "PYTHONPATH=mz.zip python3 -m %s", "PYTHONHOME=mp python3 -m %s", "PYTHONPATH=mp uv run -m %s"):
                 self.assertEqual(run_guard("Bash", {"command": form % name})[0], 2, form % name)
         for name in ("mr", "mrg"):
-            for form in ("python3 -m cProfile %s.py", "python3 -m cProfile -o out.prof %s.py a", "python3 -m cProfile -m %s", "python3 -m pdb -c continue %s.py", "python3 -m trace --module=%s", "python3 -m runpy %s", "python3 -m coverage run -m %s",
+            for form in ("python3 -m cProfile %s.py", "python3 -m cProfile -o out.prof %s.py a", "python3 -m cProfile -m %s", "python3 -m pdb -c continue %s.py", "python3 -m trace --module=%s", "python3 -m runpy %s", "python3 -m coverage run -m %s", "python3 -m pdb < %s.py",
                          "uv run -m %s", "uv run -m%s", "uv run --module %s", "uv run --with x -m %s", "uv run --python 3.12 %s.py", "uv run -s %s.py", "timeout 5 uv run -m %s", "python3 -m %s.x"):
                 self.assertEqual(run_guard("Bash", {"command": form % name})[0], 2, form % name)
         for line in ("PYTHONPATH=ms python3 mfine.py", "python3 mfold", "uv run mfold/", "echo \"open('lab/tools/work.py','w')\" > mnew/new.py; python3 -m mnew.new", "python3 -m timeit \"import os; os.system('git push')\""):

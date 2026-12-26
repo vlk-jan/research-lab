@@ -579,6 +579,135 @@ MODULE = re.compile(r"-[bBdEhiIOPqRsStuvVx?]*m(.*)", re.S)
 # modules that run a script or a module named among their words, or code from their words or their input
 RUNNERS = {"cProfile", "profile", "pdb", "trace", "runpy", "coverage", "timeit", "code", "asyncio", "IPython", "ipdb", "bdb", "debugpy", "kernprof", "line_profiler", "memory_profiler",
            "scalene", "pyinstrument", "viztracer", "torch", "accelerate"}
+# the options of each interpreter before its script, the one table both rules read them by: the letters whose value is code; those that take a value,
+# glued or the next word; those whose value is only ever glued; those that take none; and the long options that hold code, take the next word, or take none.
+# Not here, so refused: what moves the run to another folder (ruby -C, bun --cwd)
+OPTIONS = {
+    "python": ("c", "WXQ", "", "bBdEhiIOPqRsStuvVx?3", "", "check-hash-based-pycs jit", "help help-all help-env help-xoptions version info"),
+    "ipython": ("c", "", "", "hi", "", "profile gui ext config colors ipython-dir logfile", "help help-all version quick classic simple-prompt no-banner no-confirm-exit no-simple-prompt no-pdb pdb quiet debug init nosep"),
+    "perl": ("eE", "ImMF", "iCDV", "acfghlnpsStTuUvwWX0123456789", "", "", "help version"),
+    "ruby": ("e", "IrE", "iFKTW", "achlnpsSUvwy0123456789", "", "encoding external-encoding internal-encoding enable disable dump backtrace-limit parser",
+             "help version verbose copyright debug yydebug jit yjit rjit disable-gems disable-all enable-all enable-frozen-string-literal disable-did_you_mean disable-error_highlight disable-rubyopt"),
+    "node": ("ep", "rC", "", "cihv", "eval print", "require import loader experimental-loader conditions env-file env-file-if-exists input-type title icu-data-dir openssl-config redirect-warnings diagnostic-dir disable-warning"
+             " unhandled-rejections dns-result-order max-http-header-size inspect-port trace-event-categories trace-event-file-pattern cpu-prof-dir cpu-prof-name heap-prof-dir test-name-pattern test-skip-pattern test-reporter"
+             " test-reporter-destination test-concurrency test-timeout test-shard watch-path report-dir report-directory secure-heap experimental-default-type experimental-config-file run max-old-space-size max-semi-space-size stack-size",
+             "check interactive help version test watch inspect inspect-brk no-warnings trace-warnings trace-deprecation no-deprecation throw-deprecation pending-deprecation enable-source-maps expose-gc harmony preserve-symlinks"
+             " preserve-symlinks-main abort-on-uncaught-exception trace-uncaught trace-exit cpu-prof heap-prof prof use-strict experimental-vm-modules experimental-modules experimental-strip-types experimental-transform-types"
+             " experimental-test-coverage experimental-fetch experimental-sqlite experimental-websocket experimental-permission permission frozen-intrinsics jitless no-experimental-fetch no-experimental-strip-types v8-options trace-gc allow-natives-syntax"),
+    "php": ("rBRE", "dcfFStz", "", "aCeHhilmnqsvwP", "run process-begin process-code process-end", "define php-ini file process-file server docroot zend-extension", "help version info modules interactive no-php-ini syntax-check strip no-header"),
+    "lua": ("", "el", "", "ivEW", "", "", ""),   # it goes on to a script after the code of -e, which is read as every -e is
+    "rscript": ("e", "g", "", "", "", "", "help version verbose vanilla slave no-echo no-save no-restore no-environ no-site-file no-init-file no-restore-data no-restore-history quiet"),
+    "deno": ("", "cL", "", "AqrhVNRWES", "eval", "config import-map lock location seed cert log-level ext env-file eval-file", "allow-all allow-read allow-write allow-net allow-env allow-run allow-ffi allow-sys allow-import allow-hrtime help version quiet reload"
+             " no-check check no-lock no-remote no-npm no-config no-prompt cached-only watch unstable inspect inspect-brk frozen node-modules-dir"),
+    "bun": ("ep", "rcd", "", "bhivF", "eval print", "preload require import config define env-file tsconfig-override loader port conditions", "bun help version watch hot smol silent if-present no-install prefer-offline inspect inspect-brk"),
+    "jshell": ("", "", "RCJ", "qsvxXh", "", "startup class-path feedback module-path add-modules add-exports execution", "help help-extra version show-version enable-preview no-startup"),
+    "fish": ("cC", "dopf", "", "ihlnNPvD", "command init-command", "debug debug-output profile profile-startup features", "help version interactive login no-config no-execute private print-debug-categories"),
+}
+# a shell's own: the command of -c is the first word after all the options, wherever the c stands; -o and -O take the next word, also from the end of a group (-eo errexit)
+SHELL_LONG = ({"--rcfile", "--init-file", "--emulate"}, {"--debug", "--debugger", "--dump-po-strings", "--dump-strings", "--help", "--login", "--noediting", "--noprofile", "--norc", "--posix", "--pretty-print",
+                                                         "--protected", "--restricted", "--verbose", "--version", "--wordexp", "--no-rcs", "--errexit", "--xtrace"})
+
+
+def runs_what(prog, args):
+    """What an interpreter or a shell runs, from its words: (kind, index, text, values). kind is "code" (text), "module" (its
+    name), "script" (its path), "input" (code from standard input; index: where the options end) or "unread" (an option
+    the table does not hold, which may take the next word or not); index is the word that holds it. values are the words its
+    options took: a file among them may be code it loads (--rcfile, node -r), or the word itself be code (perl -M, -F). All but
+    Python and a shell read more options after the code, so text is all the code they are given, and what fish runs after -C or
+    php for each line of its input is among the values."""
+    vals, k, at = [], 0, lambda j: args[j] if j < len(args) else ""   # noqa: E731
+    if prog == "busybox" and os.path.basename(at(0)) in SHELLS | {"ash", "hush"}:
+        kind, j, text, vals = runs_what("sh", args[1:])
+        return kind, j + 1, text, vals
+    if prog in SHELLS - {"fish", "busybox"}:
+        code = stdin = False
+        while at(k)[:1] in ("-", "+") and at(k):
+            a, k = args[k], k + 1
+            if a in ("-", "--"):   # the options end here
+                break
+            a = "-" + a if "-" + a in SHELL_LONG[0] | SHELL_LONG[1] else a   # bash takes -norc as --norc
+            if a in SHELL_LONG[0]:
+                vals.append(at(k)); k += 1
+            elif a not in SHELL_LONG[1]:
+                o = len(re.findall("[oO]", a))
+                if not re.fullmatch(r"[-+][a-zA-Z0-9]*", a) or set("RA") & set(a) or prog == "zsh" and "b" in a or o > 1 or o and a[-1] not in "oO" or a[-1] == "O" and prog not in ("bash", "sh"):
+                    return "unread", k - 1, a, vals   # -oe: bash takes the next word as the value, zsh the rest of this one
+                code, stdin = code or "c" in a, stdin or "s" in a
+                if o:
+                    vals.append(at(k)); k += 1
+        return "code" if code else "input" if stdin or k >= len(args) else "script", k, at(k), vals
+    codes, takes, glued, plain, lcodes, ltakes, lplain = OPTIONS.get("python" if prog.startswith(("python", "pypy")) else prog, ("",) * 7)
+    verb, said, one = {"deno": "run test bench watch serve eval repl x", "bun": "run test bench watch serve eval x", "node": "inspect debug"}.get(prog, "").split(), [], None   # said: the code so far, one: the word that holds the first of it
+    node, python = prog in ("node", "bun"), prog.startswith(("python", "pypy"))
+    while k < len(args):
+        a = args[k]
+        if said and (a in ("-", "--") or a[:1] != "-"):   # what follows is the code's own; fish runs a script after -C
+            vals += args[k:k + 2] if prog == "fish" else []
+            break
+        if a == "-":
+            return "input", k, "", vals
+        if a == "--":
+            return "script" if k + 1 < len(args) else "input", k + 1, at(k + 1), vals
+        if a[:1] != "-":
+            if a in verb:   # deno run FILE, bun run FILE, deno eval CODE, node inspect FILE
+                verb, k = [], k + 1
+                if a == "eval":
+                    return "code", k, " ".join(args[k:]), vals
+                continue
+            return "script", k, a, vals
+        if a[:2] == "--":
+            name, eq, val = a[2:].partition("=")
+            if name in lcodes.split():
+                if node and not eq and at(k + 1)[:1] == "-":   # node takes no value that begins with - : --print alone prints what -e gives
+                    if name != "print":
+                        return "unread", k, a, vals
+                    k += 1
+                    continue
+                if python:
+                    return "code", k if eq else k + 1, val if eq else at(k + 1), vals
+                said.append(val if eq else at(k + 1)); one = (k if eq else k + 1) if one is None else one
+                k += 1 if eq else 2
+                continue
+            if not eq and name not in ltakes.split() and name not in lplain.split():
+                return "unread", k, a, vals
+            if eq or name in ltakes.split():
+                vals.append(val if eq else at(k + 1))
+            k += 2 if not eq and name in ltakes.split() else 1
+            continue
+        for n, ch in enumerate(a[1:], 2):
+            rest = a[n:]
+            if ch in codes and not (node and rest and set(rest) <= set(codes)):   # node -pe CODE
+                if python:
+                    return "code", k if rest else k + 1, rest or at(k + 1), vals
+                if node and not rest and at(k + 1)[:1] == "-":
+                    if ch != "p":
+                        return "unread", k, a, vals
+                    break
+                said.append(rest or at(k + 1)); one = (k if rest else k + 1) if one is None else one
+                k += 0 if rest else 1
+                break
+            if ch == "m" and prog.startswith(("python", "pypy", "ipython")):
+                return "module", k if rest or k + 1 >= len(args) else k + 1, rest or at(k + 1), vals
+            if ch in takes:
+                glue = rest or prog == "perl" and ch != "I"   # its -F, -M and -m take no other word
+                vals.append(rest or "" if glue else at(k + 1)); k += 0 if glue else 1
+                break
+            if ch in glued:
+                break
+            if ch not in plain and ch not in codes:
+                return "unread", k, a, vals
+        k += 1
+    return ("code", one, "\n".join(said), vals) if said else ("input", k, "", vals)
+
+
+def loads(prog, word, values=False):   # the files an interpreter may take by this word: node, bun, ruby and lua add an ending of their own, or find a folder's index
+    ends = {"node": (".js", ".cjs", ".mjs", ".ts", "/index.js"), "bun": (".js", ".ts", ".jsx", ".tsx", ".mjs", ".cjs", "/index.js", "/index.ts"), "ruby": (".rb",), "lua": (".lua", "/init.lua")}.get(prog, ())
+    word = [word, word.split("=", 1)[1]] if values and "=" in word else [word]   # php -d auto_prepend_file=FILE
+    return word + [w + e for w in dict.fromkeys(word + [w.replace(".", "/") for w in word if prog == "lua"]) for e in ends]
+
+
+UNREAD = "%s is given the option %s, which the check does not know, so it cannot tell which word is the script: leave the option out, write its value with =, or put %s and its options in a script file"
+STDIN = {"/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"}   # standard input by a name of its own
 PYPATH = []   # what the call gives PYTHONPATH, each as the folders of one value; None for a value the check cannot read
 
 
@@ -1094,22 +1223,29 @@ def words_refusal(words, cwd, raw, depth):
                 why = shell_refusal(rest[k + 1], cwd, depth + 1) if shell else code_refusal(rest[k + 1])
                 if why:
                     return why
-        takes = ("-o", "-O", "+o", "+O", "--rcfile", "--init-file") if shell else ("-W", "-X") if prog.startswith(("python", "pypy")) else ()
-        k = 0
-        while k < len(rest):
-            a = rest[k]
-            m = MODULE.fullmatch(a) if prog.startswith(("python", "pypy", "ipython")) else None
-            if m:
-                texts = [t for f in module_files(m.group(1) or "".join(rest[k + 1:k + 2]), rest[k + 1:]) for t in [read_script(f, cwd)] if t is not None]
-                return next((why for t in texts for why in [code_refusal(t)] if why), None) or written_here(raw)
-            if code(a) and (shell or k + 1 < len(rest)):
-                return None
-            if a in takes:   # an option with its value (bash -o errexit, python3 -W ignore)
-                k += 2; continue
-            if not a.startswith(("-", "+") if shell else "-"):
-                text = read_script(a, cwd)
-                return (shell_refusal(text, cwd, depth + 1) if shell else code_refusal(text)) if text is not None else written_here(raw)
-            k += 1
+        kind, k, text, vals = runs_what(prog, rest)
+        if kind == "unread":
+            return UNREAD % (prog, text, prog)
+        read = lambda t: shell_refusal(t, cwd, depth + 1) if shell else code_refusal(t)  # noqa: E731
+        why = next((why for v in vals for t in [None if shell else v] + [read_script(f, cwd) for f in loads(prog, v, True)] if t is not None for why in [read(t)] if why), None)
+        if why:
+            return why
+        if kind == "code":
+            return read(text)
+        if kind == "module":
+            texts = [t for f in module_files(text, rest[k:]) for t in [read_script(f, cwd)] if t is not None]
+            return next((why for t in texts for why in [code_refusal(t)] if why), None) or written_here(raw)
+        if kind == "script" and text not in STDIN:
+            found = next((t for f in loads(prog, text) for t in [read_script(f, cwd)] if t is not None), None)
+            why = found is not None and read(found) or read_script(text, cwd) is None and written_here(raw) or None
+            if why or not (shell and "-" in rest[:k]):   # a shell's lone - before its script: read as code from standard input too
+                return why
+        toks = tokens(raw)
+        for f in [b for t, b in zip(toks, toks[1:]) if t in ("<", "<>")]:   # a file given through < or <> is the code too
+            text = read_script(f, cwd)
+            why = text is not None and (shell_refusal(text, cwd, depth + 1) if shell else code_refusal(text))
+            if why:
+                return why
         return code_refusal(unquoted(raw))   # the text comes from a pipe or a here-document: read the whole line as code
     if prog in WRAPPERS:
         if prog == "env":
@@ -1384,6 +1520,7 @@ def line_writes(raw, cwd, guarded, names, tools, root, depth=0, filled=False, pa
         if any(uses(x, a, a is not None and here) for x in ws for a in (at, None)):
             return "a word of the line, with the variables the line sets put in, names the Lab's own code, its check, a standing instruction, or the files that name which copy of it runs"
     toks.append(";")
+    red = None
     for i, t in enumerate(toks):
         if skip:
             skip = False; continue
@@ -1391,11 +1528,13 @@ def line_writes(raw, cwd, guarded, names, tools, root, depth=0, filled=False, pa
             if REDIR.match(t) or (t and set(t) <= set("<>&")):
                 if ">" in t and i + 1 < len(toks) and uses(sub(toks[i + 1]), at, here, True):
                     return "the line writes the Lab's own code, its check, a standing instruction, or the files that name which copy of it runs"
+                if t in ("<", "<>") and i + 1 < len(toks):   # a file the command reads as its input: a shell's or an interpreter's code
+                    red = sub(toks[i + 1])
                 skip = True
             else:
                 cur.append(t)
             continue
-        s, cur = cur, []
+        s, cur, src, red = cur, [], red, None
         pre, led = [], False   # led: a wrapper leads to mv, rm, rmdir or ln among its words (find -exec rm stays find's, as without the wrapper)
         while s and ASSIGN.fullmatch(s[0]):   # NAME=value before the program, or alone: read as words, and a later $NAME is its value
             name, val = s[0].split("=", 1)
@@ -1423,22 +1562,21 @@ def line_writes(raw, cwd, guarded, names, tools, root, depth=0, filled=False, pa
             prog = os.path.basename(s[0].lstrip("\\")).lower()   # as words_refusal: a volume that ignores letter case finds SED as sed
             args, script, code, cw, module = s[1:] if prog not in ("for", "select") else [], None, None, None, None   # for NAME in WORDS: the words are read where $NAME stands (expansions)
             if interp(s[0]):   # the script it runs is not a path it may write: the first word after its options that is not code
-                flag = r"-[A-Za-z]*c.*" if prog in SHELLS or prog.startswith("python") else r"-[A-Za-z]*[eEp].*|--eval.*|--print.*"
-                k, mod = 0, prog.startswith(("python", "pypy", "ipython")) and MODULE.fullmatch
-                while k < len(args) and args[k].startswith("-") and not re.fullmatch(flag, args[k], re.S) and not (mod and mod(args[k])):
-                    k += 2 if args[k] in ("-W", "-X", "-o", "-O") else 1
-                m = mod and k < len(args) and mod(args[k])
-                if m:   # python -m NAME: a script found by the module's name
-                    script = k if m.group(1) or k + 1 == len(args) else k + 1
-                    module = m.group(1) or args[script]
-                elif k < len(args) and re.fullmatch(flag, args[k], re.S):   # code (-c, -e), also glued to its option (-c"..."); a shell's is read as a line
-                    m = re.fullmatch(r"-[A-Za-z]*?c(.*)", args[k], re.S)
-                    code = m and (m.group(1) or (args[k + 1] if k + 1 < len(args) else ""))
-                    cw = k if not re.fullmatch(r"-[A-Za-z]+|--eval|--print", args[k]) else k + 1   # the word that holds the code, read below as code
-                elif k < len(args) and args[k] != "-":
-                    script = k
-                else:
+                kind, k, text, took = runs_what(prog, args)
+                if kind == "unread":
+                    return UNREAD % (prog, text, prog)
+                for v in took:   # a file an option names may be code it loads (--rcfile FILE, node -r FILE)
+                    for x in [None if prog in SHELLS else v] + [read_script(f, b) for b in ([at] if at is not None else sorted(bases)) for f in loads(prog, v, True)]:
+                        if x is not None and (line_writes(x, at, guarded, names, tools, root, depth + 1) if prog in SHELLS else code_names(x, at, here)):
+                            return f"{prog} is given {v}, which writes the Lab's own code, its check, a standing instruction, or the files that name which copy of it runs"
+                if kind == "code":   # a shell's is read as a line, below, and any other as code
+                    code, cw = text, k
+                elif kind != "input" and text not in STDIN:
+                    script, module = min(k, len(args) - 1), text if kind == "module" else None
+                if kind == "input" or text in STDIN or prog in SHELLS and "-" in args[:k]:   # also after a shell's lone -, though a script follows it
                     fed.add(prog in SHELLS)   # the code comes from a pipe or a here-document
+                    if src and script is None:
+                        args.append(src); script = len(args) - 1   # code given through <: read its file as the script
             direct = not interp(s[0]) and (s[0].endswith((".sh", ".bash")) or s[0].startswith(("./", "/", "~/")))   # a script run by its path, as words_refusal reads it
             run = args[script] if script is not None else s[0] if direct else ""
             # one of the Lab's tools: what it is handed in a sentence is a brief, a note or a question, not a path
@@ -1458,7 +1596,7 @@ def line_writes(raw, cwd, guarded, names, tools, root, depth=0, filled=False, pa
                 if why:
                     return why
             if run and not tool:   # a script that is there now is read; after a cd the check cannot follow, from each folder in bases
-                files, froms = module_files(module, args[script:]) if module else [run], [at] if at is not None else sorted(bases)
+                files, froms = module_files(module, args[script:] + [src] * bool(src)) if module else loads(prog, run), [at] if at is not None else sorted(bases)
                 if prog.startswith(("python", "pypy", "ipython")):   # the folders of PYTHONPATH, which Python searches too, and what it runs from them at every start
                     if module and (None in PYPATH or any(p and os.path.isfile(os.path.join(b, os.path.expanduser(p))) for v in PYPATH for p in v or () for b in froms)):
                         return "python -m may take its module from a part of PYTHONPATH (or from PYTHONHOME, PYTHONUSERBASE) that the check cannot read: write its folders out"

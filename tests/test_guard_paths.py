@@ -32,6 +32,10 @@ with open(os.path.join(ROOT, "lab", "lab.json"), "w", encoding="utf-8") as f:
     f.write("{}")
 with open(os.path.join(ROOT, "lab", "cast.json"), "w", encoding="utf-8") as f:
     f.write('{"cast": []}')
+with open(os.path.join(ROOT, "sub", "y"), "w", encoding="utf-8") as f:   # a file that is there, so that a word naming it is read as a script
+    f.write("x\n")
+with open(os.path.join(ROOT, "sub", "c.sh"), "w", encoding="utf-8") as f:
+    f.write("git commit -m x\n")
 
 
 HOME = os.path.join(TMP.name, "home")   # the guard's home, so that no real configuration is named
@@ -139,7 +143,10 @@ class GuardPaths(unittest.TestCase):
                     "echo commit | parallel git", "echo commit | parallel -j1 git", "cat <(git commit -m x)",
                     "echo 'git -c core.fsmonitor=/tmp/x status' | sh", "echo 'HOME=/tmp/h git status' | sh", "echo 'GIT_CONFIG_GLOBAL=/tmp/c git log' | bash",
                     "echo \"$(echo ')'; git -c core.fsmonitor=/tmp/x status)\"", "echo \"$(echo ')'; HOME=/tmp/h git log)\"",
-                    "python3 -c 'import os; os.system(\"git -c core.fsmonitor=/tmp/x status\")'"):
+                    "python3 -c 'import os; os.system(\"git -c core.fsmonitor=/tmp/x status\")'",
+                    "echo 'git commit -m x' | python3 - sub/y", "echo 'git commit -m x' | bash -s sub/y", "echo 'git commit -m x' | bash - sub/y",
+                    "echo 'git commit -m x' | bash -es sub/y", "bash - sub/c.sh", "bash -s sub/y < sub/c.sh",
+                    "bash -s sub/c.sh <> sub/c.sh", "bash -s <> sub/c.sh", "bash -s 0<>sub/c.sh"):   # the words after a dash or -s are the code's arguments, and a shell's lone dash still runs its script
             self.refused("Bash", {"command": cmd})
         for cmd in ("git status", "git log --oneline", "git diff", "find . -name '*.py'", "xargs grep -l x", "echo \"$(date)\"",
                     "echo text | python3 -c 'import sys; print(sys.stdin.read())'", "echo 'print(1)' | python3",
