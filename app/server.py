@@ -1468,9 +1468,11 @@ def scribe_return_on_file(w):
     return bool(next((i.get("file") for i in rules.load() if i.get("id") == w["rule_run"]), None))
 
 
-def herald_view():
+def herald_view(needs=None):
     """Today's messages of the Herald for the browser, each with the group it is shown in: the line of inquiry of
-    its experiment when the page has one, else the experiment, else where it came from."""
+    its experiment when the page has one, else the experiment, else where it came from. A message is marked
+    "needs you" only while it is on the list of what needs the owner (needs, or needs_view())."""
+    listed = {x["key"] for x in (needs_view() if needs is None else needs)}
     X = exp_index() if os.path.isdir(os.path.join(PAGES, "experiments")) else {}
     L = {x["id"]: x["title"] for x in lines.load()["lines"]}
     out = []
@@ -1489,13 +1491,14 @@ def herald_view():
         else:
             c = castlib.registry().get(d.get("source")) or {}
             g, gk = "Other: " + (c.get("name") or "the cast"), "other"
-        out.append(dict(d, group=g, gkey=gk, link=on_site(d.get("link"))))
+        out.append(dict(d, group=g, gkey=gk, link=on_site(d.get("link")), needs_you="h|" + d["key"] in listed))
     return out
 
 
 # ------------------------------------------------------------------ what needs the owner, as one list for the bar
 NEEDS_FILE = os.path.join(STATE, "needs.json")   # {"dismissed": {key: time}}: what the owner dismissed from the list
 WAIT_FOR_LAUNCH = re.compile(r"(Approval cancelled|Approval|Stuck|Request|Flag [^:]+): ([A-Za-z0-9][A-Za-z0-9_-]*)$")
+WAIT_ITEM = re.compile(WAIT_FOR_LAUNCH.pattern + "|A commit is ready to look at$")   # the Lab's own waits (ITEM in tools/commit.py)
 
 
 def needs_load():
@@ -1548,7 +1551,7 @@ def needs_view():
                         t=w.get("started") if level == "warn" else (w.get("ended") or w.get("started")), link=link, level=level,
                         open="page:" + link if link else ("archmage" if (w.get("who") or "main") == "main" else "work")))
     for d in herald_today():
-        if d.get("needs_you"):
+        if d.get("needs_you") and not WAIT_ITEM.match(d["key"].rpartition("|")[0]):   # the Herald hears of the Lab's own waits only once closed; an open one is listed by its w| item
             link = on_site(d.get("link"))
             out.append(dict(key="h|" + d["key"], who=d.get("source") or "herald", title=d.get("headline") or "", what=d.get("text") or "", t=d.get("t"), link=link,
                             level="warn", open="page:" + link if link else "news"))
@@ -9372,7 +9375,7 @@ class H(BaseHTTPRequestHandler):
                     poll_once()
                 import runlist
                 with LOCK:
-                    return self.send(json.dumps(dict(STATUS, machines=machines_client(), agents=[dict(w, link=on_site(w.get("link"))) for w in work_file()], news=news_today(), digest=herald_view(), needs=needs_view(), handed=needs_handed(), arch=dict(busy=ARCH_RUN["busy"], activity=ARCH_RUN["activity"], since=ARCH_RUN["since"], refused=arch_refused()), experiments=exp_running(), rules=rules_view(), cast_now=cast_now(), advisors=advisors_now(), running=runlist.running(), now=time.time())), "application/json")
+                    return self.send(json.dumps(dict(STATUS, machines=machines_client(), agents=[dict(w, link=on_site(w.get("link"))) for w in work_file()], news=news_today(), digest=herald_view(nv := needs_view()), needs=nv, handed=needs_handed(), arch=dict(busy=ARCH_RUN["busy"], activity=ARCH_RUN["activity"], since=ARCH_RUN["since"], refused=arch_refused()), experiments=exp_running(), rules=rules_view(), cast_now=cast_now(), advisors=advisors_now(), running=runlist.running(), now=time.time())), "application/json")
             if path == "/api/archmage":
                 return self.send(json.dumps(arch_view()), "application/json")
             v = re.fullmatch(r"/api/advisor/([a-z]+)(?:/thread/([a-z0-9]+))?", path)
