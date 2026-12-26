@@ -5,6 +5,10 @@
     login(h, code)    a valid code: a 302 to /#owner=<secret>, which the page keeps (server.shell) and app.js sends with every POST; else 403
     refusal(h, path)  None when this POST may go on, else the reason in words
     force_allow(h, name, q)  the owner's click on a forced launch: starts the command the page showed, once, or says why not
+    fix_rounds(X, name)  the rounds of the Hand that answers the Judge, as stored
+    fix_open(st)      whether the box is offered and a click accepted
+    fix_box(st, name)  the box under a "not yet" of the Judge that sends the Hand for one more round, with a note; or the note of the round that runs
+    fix_round(h, name, q)  the owner's click in that box: queues the round, once, or says why not
 
 The secret travels in the fragment, which no browser sends to a server or in a Referer, and it is never printed.
 Codes and sessions are kept in memory: after a restart the owner opens the new address.
@@ -106,3 +110,60 @@ def force_allow(h, name, q):
     if X.cost_mark([(rec.get("ready") or {}).get("argv"), (rec.get("ready") or {}).get("force")]) != cmd:
         return dict(error=server.CMD_CHANGED)
     return dict(error="The Lab did not start it: a run of this page has not ended yet, or the request was withdrawn or changed. Load the page again.")
+
+
+def fix_rounds(X, name):
+    return ((X.load().get(name) or {}).get("fixer") or {}).get("rounds") or []
+
+
+def fix_open(st):
+    j = st["judge"]
+    return bool(st["pending"] and j and st["judge_here"] and j["ruling"] == "not yet" and not st["fixer_live"] and not st["outside"])
+
+
+def fix_box(st, name):
+    import server
+    E, rounds = server.E, fix_rounds(server.experiment, name)
+    if st["fixer_live"] and rounds and rounds[-1].get("by") == "owner" and rounds[-1].get("note"):
+        return f'<p class="muted small">Your note to this round: {E(rounds[-1]["note"])}</p>'
+    if not fix_open(st):
+        return ""
+    tok = server.approve_token(f"fix:{name}:{st['judge'].get('run')}:{len(rounds)}")   # spent by a round added since the page was shown
+    return ('<div class="cform"><label>A note or decision for the Hand (optional)<textarea id="exp-fix-note" rows="2" maxlength="500"></textarea></label>'
+            + (f'<p class="muted small">Stuck: {E(st["stuck"]["text"])}</p>' if st["stuck"] else "")
+            + f'<div class="cform-f"><button type="button" id="exp-fix" data-name="{E(name)}" data-token="{E(tok)}">Send the Hand for another round</button><span class="form-msg muted small"></span></div>'
+            '<p class="muted small">This approves nothing and changes no bar and no threshold; the Judge rules again afterwards, and a launch still needs your click. '
+            "To change a bar or a threshold, edit the page's Bars yourself or ask the Archmage.</p></div>")
+
+
+def fix_round(h, name, q):
+    import server
+    X = server.experiment
+    st, rounds = X.status(name), fix_rounds(X, name)
+    j = st["judge"] or {}
+    err = server.approve_refusal(h, f"fix:{name}:{j.get('run')}:{len(rounds)}", q.get("token"))   # the key from the Lab's own state, never from the body
+    if err:
+        return dict(error=err)
+    if not fix_open(st):
+        return dict(error="No \"not yet\" of the Judge waits for an answer on this page, or a Hand works on it already. Load the page again.")
+    note, n, now, jr = " ".join(str(q.get("note") or "").split())[:500], st["rounds_today"] + 1, time.time(), j.get("run")
+
+    # ponytail: the round bookkeeping of experiment.settle, repeated so that settle stays as it is; a change to one goes to the other
+    def add_round(d):
+        rs = d.setdefault(name, {}).setdefault("fixer", {}).setdefault("rounds", [])
+        if len(rs) != len(rounds):   # settle added a round since this request read them
+            return False
+        rs.append(dict(day=X.today(), t=now, n=n, ruling=jr, bars_hash=st["marks"]["bars_hash"], cost_hash=st["marks"]["cost_hash"], cost=st["cost"], by="owner", note=note))
+        return True
+    if not X.change(add_round):
+        return dict(error="The Lab started a round since the page was shown. Load the page again.")
+    if st["stuck"]:
+        X.stuck_clear(name, "the owner asked for another round")
+    it = X.rules.put("worker", X.RULE_FIX, st["page"], X.fix_ask(name, st, n, note=note, by_owner=True), limit_s=X.FIX_LIMIT_S)
+    if it:
+        X.rules.change(lambda items: [i.update(round=n) for i in items if i.get("id") == it["id"]])
+
+        def keep_id(d):
+            d[name]["fixer"]["rounds"][-1]["run"] = it["id"]
+        X.change(keep_id)
+    return dict(ok=True)

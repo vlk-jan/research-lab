@@ -779,7 +779,8 @@ def state_line(st):
         return "stuck: " + st["stuck"]["text"]
     j = st["judge"]
     if st["fixer_live"]:
-        return f"the Hand is answering the Judge (round {st['fixer_live'].get('round') or st['rounds_today'] or 1} of {FIX_ROUNDS})"
+        n = st["fixer_live"].get("round") or st["rounds_today"] or 1
+        return f"the Hand is answering the Judge (round {n}, asked by you)" if n > FIX_ROUNDS else f"the Hand is answering the Judge (round {n} of {FIX_ROUNDS})"   # past three only the owner's click starts one
     if j and st["judge_here"] and j["ruling"] == "not yet":
         if st["outside"] or time.time() - (j.get("ended") or 0) > FIX_FRESH_S:
             return "being prepared"   # a Hand of the Archmage works on it, or the preparation was left alone
@@ -1028,13 +1029,14 @@ def approval_cut(name, t):
 
 
 # ------------------------------------------------------------------ settling with the Judge without the owner
-def fix_ask(name, st, n):
+def fix_ask(name, st, n, note=None, by_owner=False):
     """What the Hand that answers a "not yet" of the Judge is asked (the rule "the Judge ruled not yet")."""
     page, tool, j = f"{LABREL}/pages/experiments/{name}/index.md", f"python3 {LABREL}/tools/experiment.py", st["judge"]
     pts = "".join(f"\n  - {x}" for x in j.get("blocking") or [j.get("reason") or "(no point given)"])
     notes = "".join(f"\n  - {x['text']}" for x in st["judge_notes"])
-    return (f"The Lab started you by a rule ({RULE_FIX}); nobody reads your last message. This is round {n} of {FIX_ROUNDS} today for the experiment page {page}. "
+    return (f"The Lab started you by a rule ({RULE_FIX}); nobody reads your last message. This is round {n} " + ("today, asked for by the owner," if by_owner else f"of {FIX_ROUNDS} today") + f" for the experiment page {page}. "
             f"The Judge ruled \"not yet\" on its Bars and Setup at {when(j.get('ended'))}. His blocking points:{pts}\n"
+            + (f"The owner's note for this round (his decision; it does not let you change a bar or a threshold, raise the cost or change the machine, and approves nothing): {note}\n" if note else "")
             + (f"His notes to fix (they do not block; fix them too where it is quick and true):{notes}\n" if notes else "")
             + "\nWhat you do, and nothing else:\n"
             "1. Fix each blocking point truthfully against the records (the files, logs, job records and git). Write nothing the records do not show; where the records "
@@ -1590,7 +1592,7 @@ def say(st):
     for x in st["judge_notes"] or []:
         out.append(f"    note to fix: {x['text']}")
     if st["rounds_today"] or st["fixer_live"]:
-        out.append(f"  answering:     {st['rounds_today']} of {FIX_ROUNDS} rounds of a Hand answering the Judge today" + ("; one runs now" if st["fixer_live"] else ""))
+        out.append(f"  answering:     {st['rounds_today']} {'of ' + str(FIX_ROUNDS) + ' ' if st['rounds_today'] <= FIX_ROUNDS else ''}rounds of a Hand answering the Judge today" + ("; one runs now" if st["fixer_live"] else ""))
     if st["outside"]:
         out.append("  a Hand of the Archmage works on this page: " + ", ".join(f"job {i['id']} ({i.get('name')})" for i in st["outside"]) + "; no round is started meanwhile")
     s = st["seen"]

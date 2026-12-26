@@ -5452,6 +5452,8 @@ def exp_header(name):
         judge_h += (f'<div class="exp-judge block"><h3>The Judge ruled “not yet” ({E(eu_when(j.get("ended")))})</h3><ul>' + "".join(f"<li>{E(x)}</li>" for x in st["blocking"] or [j.get("reason") or ""]) + "</ul>"
                     + ('<p class="muted small">Stuck: no further round is started today.</p></div>' if st["stuck"] or sline.startswith("stuck") else
                        f'<p class="muted small">{E(cap(sline))}. The Hand fixes these against the records; it changes no bar, may only lower the cost, and you are asked only if it gets stuck.</p></div>'))
+        import owner
+        judge_h += owner.fix_box(st, name)   # the owner may send the Hand for one more round
     if st["judge_notes"]:
         judge_h += ('<div class="exp-judge notes"><h3>Notes from the Judge, to fix</h3><ul>' + "".join(f"<li>{E(x['text'])}</li>" for x in st["judge_notes"]) + "</ul>"
                     + '<p class="muted small">' + ("They do not hold the launch. The Tracker checks after the run that each was fixed." if pending or not ln else "Given before the run; they did not hold the launch. The Tracker checks after the run that each was fixed.") + "</p></div>")
@@ -9173,7 +9175,7 @@ class H(BaseHTTPRequestHandler):
         flp = re.fullmatch(r"/api/flag/([a-z0-9][a-z0-9_-]*-\d+)/(fix|putoff)", path)
         plp = re.fullmatch(r"/api/line/([a-z0-9-]+)/plan", path)
         fdp = re.fullmatch(r"/api/finding/([a-z0-9-]+)/(confirm|plan)", path)
-        fx = re.fullmatch(r"/api/experiment/([A-Za-z0-9][A-Za-z0-9_-]*)/force", path)
+        fx = re.fullmatch(r"/api/experiment/([A-Za-z0-9][A-Za-z0-9_-]*)/(force|fix)", path)
         hd = re.fullmatch(r"/api/experiment/([A-Za-z0-9][A-Za-z0-9_-]*)/hand", path)
         site = self.headers.get("Sec-Fetch-Site")
         if hd and (site or self.headers.get("Origin")):   # a browser sends these, the tool never: no page, of any site, launches through it
@@ -9209,7 +9211,7 @@ class H(BaseHTTPRequestHandler):
         if fx:   # the owner releases the forced launch shown on the page; the command stored by `experiment.py ready` starts
             try:
                 q = json.loads(raw)
-                r = owner.force_allow(self, fx.group(1), q if isinstance(q, dict) else {})
+                r = (owner.force_allow if fx.group(2) == "force" else owner.fix_round)(self, fx.group(1), q if isinstance(q, dict) else {})
             except Exception as e:  # noqa: BLE001
                 r = dict(error=repr(e)[:300])
             return self.send(json.dumps(r), "application/json", code=403 if str(r.get("error") or "").startswith("Refused") else 200)

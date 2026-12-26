@@ -1,0 +1,178 @@
+"""Tests of the owner's answer to a "not yet" of the Judge: the button on the experiment page sends the Hand for one
+more round, with an optional note, and approves nothing.
+
+    python3 -m unittest discover -s tests        (from the top of the app; no model is called)
+"""
+import json
+import os
+import re
+import sys
+import threading
+import unittest
+import urllib.error
+import urllib.request
+from http.server import ThreadingHTTPServer
+from unittest import mock
+
+APP = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(APP, "app"))
+sys.path.insert(0, os.path.join(APP, "tests"))
+import test_judge_first as J  # noqa: E402  its Lab (or the one made before it), its page and the Judge's ruling
+import server  # noqa: E402
+import rules  # noqa: E402
+
+X, NAME = server.experiment, J.NAME
+BAD = "<img src=x onerror=alert(1)>"
+
+
+class FixButton(J.Base):
+    @classmethod
+    def setUpClass(cls):
+        cls.httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.H)
+        cls.port = cls.httpd.server_address[1]
+        cls.thread = threading.Thread(target=cls.httpd.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.httpd.shutdown(); cls.httpd.server_close(); cls.thread.join(10)
+
+    def setUp(self):
+        super().setUp()
+        p = mock.patch.dict(os.environ, {"PATH": "/usr/bin:/bin"}); p.start(); self.addCleanup(p.stop)   # no real claude
+
+    def session(self):
+        import owner
+        req = urllib.request.Request(owner.login_url(self.port))
+        try:
+            urllib.request.build_opener(type("Stay", (urllib.request.HTTPRedirectHandler,), dict(redirect_request=lambda *a: None))).open(req)
+        except urllib.error.HTTPError as e:
+            return e.headers["Location"].split("=", 1)[1]
+
+    def head(self):
+        with mock.patch.object(server.REQ, "browser", True, create=True):
+            return "".join(server.exp_header(NAME))
+
+    def token(self):
+        m = re.search(r'id="exp-fix"[^>]*data-token="([^"]+)"', self.head())
+        self.assertTrue(m, "the page offers the button")
+        return m.group(1)
+
+    def click(self, body, owner=True, site="same-origin", origin=None):
+        h = {"Content-Type": "application/json", "Sec-Fetch-Site": site}
+        if owner:
+            h["X-Lab-Owner"] = self.session()
+        if origin:
+            h["Origin"] = origin
+        req = urllib.request.Request(f"http://127.0.0.1:{self.port}/api/experiment/{NAME}/fix", data=json.dumps(body).encode(), headers=h)
+        try:
+            r = urllib.request.urlopen(req)
+        except urllib.error.HTTPError as e:
+            r = e
+        return r.status, json.loads(r.read())
+
+    def fixes(self):
+        return [i for i in rules.load() if i.get("because") == X.RULE_FIX and i["status"] in ("waiting", "running")]
+
+    def rounds(self):
+        return ((X.load().get(NAME) or {}).get("fixer") or {}).get("rounds") or []
+
+    def test_click_queues_one_round_and_approves_nothing(self):
+        J.ready()
+        J.judge("not yet", blocking=["bar B1 does not say how the mean is taken"])
+        page = os.path.join(J.LAB, "pages", J.PAGE)
+        before = (open(page, "rb").read(), {k: (X.load().get(NAME) or {}).get(k) for k in ("approval", "offered")}, X.status(NAME)["marks"]["bars_hash"])
+        tok = self.token()
+        self.assertEqual(self.click(dict(token=tok, note="take the mean over the 10 seeds")), (200, dict(ok=True)))
+        fx = self.fixes()
+        self.assertEqual(len(fx), 1)
+        self.assertIn("bar B1 does not say how the mean is taken", fx[0]["request"])
+        self.assertIn("take the mean over the 10 seeds", fx[0]["request"])
+        self.assertIn("asked for by the owner", fx[0]["request"])
+        self.assertEqual((self.rounds()[-1]["by"], self.rounds()[-1]["note"]), ("owner", "take the mean over the 10 seeds"))
+        self.assertEqual((open(page, "rb").read(), {k: (X.load().get(NAME) or {}).get(k) for k in ("approval", "offered")}, X.status(NAME)["marks"]["bars_hash"]), before)
+        # the same token again starts nothing
+        rules.change(lambda items: [i.update(status="done", ended=J.time.time()) for i in items])
+        self.assertEqual(self.click(dict(token=tok))[0], 403)
+        self.assertEqual(len([i for i in rules.load() if i.get("because") == X.RULE_FIX]), 1)
+
+    @mock.patch.object(X, "today", lambda: "2026-01-02")   # the rounds of "today" must not depend on the clock
+    def test_click_past_three_rounds(self):
+        J.ready()
+        for n in (1, 2, 3):
+            J.judge("not yet", blocking=[f"point {n}"])
+            self.assertIn(f"round {n} queued", X.settle(NAME))
+            J.finish_rule_runs()
+            X.settle(NAME)
+        J.judge("not yet", blocking=["point 4"])
+        self.assertIn("stuck", X.settle(NAME))
+        head = self.head()
+        self.assertIn("after 3 rounds of fixes today", head[head.index("A note or decision for the Hand"):], "the stuck text beside the button")
+        self.assertEqual(self.click(dict(token=self.token(), note=BAD))[0], 200)
+        st = X.status(NAME)
+        self.assertIsNone(st["stuck"])
+        self.assertFalse([w for w in J.open_items() if w["name"] == f"Stuck: {NAME}"])
+        self.assertEqual(len(self.fixes()), 1)
+        self.assertEqual(X.state_line(st), "the Hand is answering the Judge (round 4, asked by you)")
+        head = self.head()
+        self.assertIn("Your note to this round: " + server.E(BAD), head)
+        self.assertNotIn("<img src=x", head)
+        J.finish_rule_runs()
+        X.settle(NAME)
+        J.judge("not yet", blocking=["point 5"])
+        self.assertIn("stuck", X.settle(NAME))
+        self.assertTrue(X.status(NAME)["stuck"])
+        self.assertFalse(self.fixes(), "the Lab adds no round past three")
+
+    def test_refusals(self):
+        J.ready()
+        J.judge("not yet", blocking=["point"])
+        for kw in (dict(owner=False), dict(site="cross-site"), dict(origin="http://evil.example")):
+            self.assertEqual(self.click(dict(token=self.token()), **kw)[0], 403, kw)
+        self.assertFalse(self.fixes())
+        tok = self.token()   # a Hand already answers: nothing more
+        rules.put("worker", X.RULE_FIX, J.PAGE, "x")
+        self.assertIn("error", self.click(dict(token=tok))[1])
+        self.assertEqual(len(self.fixes()), 1)
+        J.finish_rule_runs()
+        tok = self.token()   # the page was shown before the Lab added its own round
+        X.settle(NAME)
+        J.finish_rule_runs()
+        self.assertIn("error", self.click(dict(token=tok))[1])
+        self.assertFalse(self.fixes())
+        self.assertEqual(len(self.rounds()), 1)
+        J.judge("not yet", blocking=["point 2"])
+        tok = self.token()   # shown on "not yet", clicked after "may launch"
+        J.judge("may launch", to_fix=["a note"])
+        self.assertNotIn('id="exp-fix"', self.head(), "no box on \"may launch\" with notes")
+        self.assertIn("error", self.click(dict(token=tok))[1])
+        self.assertFalse(self.fixes())
+
+    def test_a_round_the_lab_adds_after_the_read_wins(self):
+        J.ready()
+        J.judge("not yet", blocking=["point"])
+        tok, real, once = self.token(), X.change, []
+
+        def lab_first(fn):   # the Lab's own round lands between this request's read of the rounds and its write
+            if not once:
+                once.append(1)
+                real(lambda d: d.setdefault(NAME, {}).setdefault("fixer", {}).setdefault("rounds", []).append(dict(day=X.today(), t=J.time.time(), n=1, ruling="another")))
+            return real(fn)
+        with mock.patch.object(X, "change", lab_first):
+            self.assertIn("error", self.click(dict(token=tok))[1])
+        self.assertTrue(once)
+        self.assertFalse(self.fixes())
+        self.assertEqual([r.get("by") for r in self.rounds()], [None])
+
+    def test_judge_point_and_note_escaped(self):
+        J.ready()
+        J.judge("not yet", blocking=[BAD])
+        self.assertNotIn("<img src=x", self.head())
+        self.assertEqual(self.click(dict(token=self.token(), note=BAD))[0], 200)
+        head = self.head()
+        self.assertIn(server.E(BAD), head)
+        self.assertNotIn("<img src=x", head)
+
+
+if __name__ == "__main__":
+    unittest.main()

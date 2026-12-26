@@ -708,6 +708,12 @@ if ($("exp-force")) $("exp-force").addEventListener("click", async e => {
     if (d.error) { m.textContent = d.error; m.classList.add("bad"); } else location.reload();   // the token is spent: the button stays off until the page is loaded again
   } catch (err) { m.textContent = "The Lab's server did not answer."; m.classList.add("bad"); b.disabled = false; }
 });
+if ($("exp-fix")) $("exp-fix").addEventListener("click", async e => {   // the owner sends the Hand for one more round, with his note
+  const b = e.currentTarget, m = b.parentNode.querySelector(".form-msg"); b.disabled = true;
+  try { const d = await (await fetch("/api/experiment/" + encodeURIComponent(b.dataset.name) + "/fix", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({token: b.dataset.token, note: $("exp-fix-note").value})})).json();
+    if (d.error) { m.textContent = d.error; m.classList.add("bad"); } else location.reload();   // the token is spent: the button stays off until the page is loaded again
+  } catch (err) { m.textContent = "The Lab's server did not answer."; m.classList.add("bad"); b.disabled = false; }
+});
 // ---- an experiment page, "Steps and reviews": a tag (or the note of a stage) opens its finding under the block, one at
 // a time, and closes it on a second click; ?review=<key> opens one on load (numbers-traced, time, ...)
 all(".sr").forEach(sr => {
