@@ -225,6 +225,7 @@ function owlBuild() {
   $("owl-form").addEventListener("submit", e => { e.preventDefault(); owlAsk(); });
   $("owl-in").value = OWL_DRAFT || (OWL_DRAFT = draftGet("owl")); $("owl-in").addEventListener("input", e => { OWL_DRAFT = draftSet("owl", e.target.value); });
   $("owl-in").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); owlAsk(); } });
+  histKeys($("owl-in"), () => OWL.filter(m => m.role === "you" && m.text && !(m.quote && m.text === "Explain this passage.")).map(m => m.text));   // the owl stores that text for a quote sent alone
   $("owl-forget").addEventListener("click", () => { OWL = []; owlKeep(); owlLog(); });
   owlQuote(); owlLog();
 }
@@ -357,6 +358,7 @@ function archBuild() {
   $("arch-form").addEventListener("submit", e => { e.preventDefault(); archSend(); });
   $("arch-in").value = ARCH_DRAFT || (ARCH_DRAFT = draftGet("arch")); $("arch-in").addEventListener("input", e => { ARCH_DRAFT = draftSet("arch", e.target.value); });
   $("arch-in").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); archSend(); } });
+  histKeys($("arch-in"), () => (ARCH ? ARCH.chat.filter(m => m.role === "you" && !m.rule && !m.via && m.text) : []).map(m => m.text));   // ponytail: messages still in ARCH.waiting are stepped once delivered
   $("arch-stop").addEventListener("click", () => archPost("/api/archmage/stop"));
   $("arch-log").addEventListener("click", e => { const b = e.target.closest("[data-unwait]"); if (b && mine(b)) { b.disabled = true; archPost("/api/archmage/unwait", {id: b.dataset.unwait}); } });
   $("arch-jobs").addEventListener("click", e => { const b = e.target.closest("[data-stop]"); if (!b || !mine(b)) return; const id = b.dataset.stop;
@@ -442,6 +444,7 @@ function advBuild(id) {
   $("adv-form").addEventListener("submit", e => { e.preventDefault(); advSend(id); });
   $("adv-in").value = a.draft[a.tid] || (a.draft[a.tid] = draftGet(advKey(id, a.tid))); $("adv-in").addEventListener("input", e => { a.draft[a.tid] = draftSet(advKey(id, a.tid), e.target.value); });   // a rebuild of the panel keeps what was typed
   $("adv-in").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); advSend(id); } });
+  histKeys($("adv-in"), () => (advSt(id).thread ? advSt(id).thread.chat : []).filter(m => m.role === "you" && !m.by && m.text).map(m => m.text));
   if ($("adv-back")) $("adv-back").addEventListener("click", () => advOpen(id, null));
   $("adv-stop").addEventListener("click", async () => { const d = await advPost(id, "stop", {thread: tid}); if (!advHere(id, tid)) return; if (d.error) return alert(d.error); advLoad(id); });
   $("adv-arch").addEventListener("click", async () => { const d = await advPost(id, "archive", {thread: tid, archived: !(a.thread && a.thread.archived)}); if (!advHere(id, tid)) return; if (d.error) return alert(d.error); advOpen(id, null); });
@@ -508,6 +511,15 @@ const DKEY = typeof LAB.project === "string" ? "nb-drafts:" + LAB.project : null
 const draftGet = k => { const v = DKEY && objGet(DKEY)[k]; return typeof v === "string" ? v : ""; };
 const draftSet = (k, text) => { if (DKEY) { const o = objGet(DKEY); delete o[k]; if (text.trim()) o[k] = text.slice(0, 20000); for (const x of Object.keys(o).slice(0, -30)) delete o[x]; objPut(DKEY, o); } return text; };
 const draftDrop = (k, sent) => { if (draftGet(k) === sent.slice(0, 20000)) draftSet(k, ""); return ""; };   // a send removes the kept text only when it is still what was sent: another tab may have kept newer text   // the oldest of more than 30 go
+// Up on the first line steps back through the messages the owner sent (texts(): oldest first), Down on the last line forward and ends on what he had typed; .value fires no input event, so the kept draft stays until he edits
+const histKeys = (box, texts) => box.addEventListener("keydown", e => {
+  if (!["ArrowUp", "ArrowDown"].includes(e.key) || e.isComposing || e.keyCode === 229 || e.shiftKey || e.altKey || e.ctrlKey || e.metaKey || e.defaultPrevented) return;   // 229: an input method's key in Safari
+  let h = box._h; if (h && box.value !== h.shown) box._h = h = null;   // edited, sent or rebuilt: stepping starts over
+  const s = box.selectionStart, up = e.key === "ArrowUp", L = texts(), put = v => { box.value = v; box.setSelectionRange(v.length, v.length); h && (h.shown = box.value); e.preventDefault(); };
+  if (s !== box.selectionEnd || (up ? box.value.slice(0, s).includes("\n") : !h || box.value.slice(s).includes("\n"))) return;
+  if (up) { if (!L.length) return; if (!h) h = box._h = {i: L.length, draft: box.value}; h.i = Math.min(h.i, L.length); if (!h.i) return; put(L[--h.i]); }
+  else if (++h.i < L.length) put(L[h.i]); else { const d = h.draft; box._h = h = null; put(d); }
+});
 function sizeOf(k) { if (PAGE_CHAT && k === PAGE_CHAT) return "full"; const z = objGet("nb-size").all; return SIZES.includes(z) ? z : "narrow"; }
 function setSize(k, v) { const z = objGet("nb-size"), was = sizeOf(k); z.all = v; objPut("nb-size", z); if (v === "full" && was !== "full") PREV_SIZE.all = was; applySize(); if (k === OPEN && advOf() && (was === "full") !== (v === "full")) { const t = $("adv-in"), f = t && t === document.activeElement, c = f && [t.selectionStart, t.selectionEnd]; $("drawer-b").innerHTML = ""; advBuild(advOf()); if (f) { $("adv-in").focus({preventScroll: true}); $("adv-in").setSelectionRange(...c); } } }
 function stepSize() { if (!OPEN || PAGE_CHAT) return; const cur = sizeOf(OPEN); setSize(OPEN, SIZES[(SIZES.indexOf(cur) + 1) % SIZES.length]); }

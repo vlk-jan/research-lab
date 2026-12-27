@@ -1,0 +1,134 @@
+"""In a chat box, Up on the first line steps back through the messages the owner sent in that chat and Down on the last line forward; the kept draft is untouched until he edits.
+
+    python3 -m unittest discover -s tests        (from the top of the app; no model is called)
+
+The browser test runs only with LAB_CHROMIUM (a chromium or chrome-headless-shell).
+"""
+import atexit
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+import urllib.request
+import warnings
+from http.server import ThreadingHTTPServer
+from unittest import mock
+
+warnings.simplefilter("ignore", ResourceWarning)
+APP = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(APP, "tools")); sys.path.insert(0, os.path.join(APP, "app"))
+if "project" not in sys.modules:   # the tools read LAB_DIR once: with the other tests in one process, their Lab is used
+    TMP = tempfile.mkdtemp(prefix="lab-test-hist-")
+    atexit.register(shutil.rmtree, TMP, True)
+    os.makedirs(os.path.join(TMP, "proj"))
+    subprocess.run(["git", "init", "-q", os.path.join(TMP, "proj")], check=True)
+    subprocess.run([sys.executable, os.path.join(APP, "lab.py"), "init", os.path.join(TMP, "proj"), "--name", "Test"], check=True, capture_output=True)
+    os.environ["LAB_DIR"] = os.path.join(TMP, "proj", "lab")
+    os.environ["XDG_STATE_HOME"] = os.path.join(TMP, "state")   # the guard's folder of the owner: never the real home
+
+with mock.patch.dict(os.environ, {"PATH": "/usr/bin:/bin"}):   # no real claude
+    import server  # noqa: E402
+
+JS = open(os.path.join(APP, "app", "assets", "app.js"), encoding="utf-8").read()
+XSS = "<img src=x onerror=window.PWN=1>"
+
+# runs in the page after app.js: each box gets three messages of the owner (the newest is the markup) among messages he did not write
+DRIVE = """<script>(async () => {
+  const sleep = ms => new Promise(r => setTimeout(r, ms)), got = {}, posts = [], XSS = %s, TID = "t1x";
+  const own = [{role: "you", text: "l1\\nl2"}, {role: "you", text: "first"}, {role: "you", text: XSS}];
+  const fx = {arch: {chat: [{role: "you", text: "by rule", rule: "r"}, own[0], {role: "you", text: "by button", via: "b"}, own[1], {role: "arch", text: "hi"}, own[2]], busy: false, jobs: [], waiting: []},
+    thread: {id: TID, title: "t", busy: false, chat: [own[0], {role: "you", text: "by agent", by: "skeptic"}, own[1], {role: "writer", text: "hi"}, own[2]]}};
+  window.fetch = (u, o) => o && o.method === "POST" ? (posts.push(o.body), Promise.resolve({ok: true, json: async () => ({ok: true, chat: [], text: "ok"})}))
+    : Promise.resolve({ok: true, json: async () => u === "/api/archmage" ? fx.arch : /\\/thread\\//.test(u) ? fx.thread : {threads: [], discuss: []}});
+  await sleep(300);
+  OWL = [own[0], {role: "you", text: "Explain this passage.", quote: "a quote"}, {role: "owl", text: "hi"}, own[1], own[2]];
+  const box = id => $(id), key = (id, k, o) => { const e = new KeyboardEvent("keydown", Object.assign({key: k, cancelable: true, bubbles: true}, o)); box(id).dispatchEvent(e); return e.defaultPrevented; };
+  const put = (id, v, s, e) => { box(id).value = v; box(id).dispatchEvent(new Event("input")); box(id).setSelectionRange(s ?? v.length, e ?? s ?? v.length); };
+  const boxes = {
+    owl: ["owl-in", "owl", async () => { openDrawer("owl"); await sleep(300); }, async () => { openDrawer("archmage"); await sleep(300); openDrawer("owl"); await sleep(300); }],
+    arch: ["arch-in", "arch", async () => { openDrawer("archmage"); await sleep(400); }, async () => { openDrawer("owl"); await sleep(300); openDrawer("archmage"); await sleep(400); }],
+    adv: ["adv-in", "adv:writer:" + TID, async () => { advOpen("writer", TID); await sleep(500); }, async () => { openDrawer("owl"); await sleep(300); openDrawer("adv:writer"); await sleep(500); }]};
+  for (const [name, [id, dk, open, rebuild]] of Object.entries(boxes)) {
+    const r = got[name] = {}, stored = () => objGet(DKEY)[dk], seen = [];
+    await open(); put(id, "");
+    const step = k => { key(id, k); seen.push(box(id).value); return box(id).value; };
+    r.up = [step("ArrowUp"), step("ArrowUp"), step("ArrowUp")]; box(id).setSelectionRange(0, 0); r.up.push(step("ArrowUp")); r.up4 = key(id, "ArrowUp") === false; box(id).setSelectionRange(5, 5);   // the oldest message has two lines: the caret goes to its first
+    r.down = [step("ArrowDown"), step("ArrowDown"), step("ArrowDown")]; r.down4 = key(id, "ArrowDown") === false;
+    put(id, "half-typed"); r.half = [step("ArrowUp"), stored()];
+    draftSet(dk, "from another tab"); r.back = [step("ArrowDown"), stored()];
+    step("ArrowUp"); put(id, box(id).value + "!", undefined); await rebuild(); r.edit = [box(id).value, stored() === XSS + "!"]; put(id, "");
+    put(id, "a\\nb", 3); r.line2 = [key(id, "ArrowUp"), box(id).value]; box(id).setSelectionRange(1, 1); r.line1 = [key(id, "ArrowUp"), box(id).value];
+    key(id, "ArrowUp"); key(id, "ArrowUp"); const two = box(id).value; box(id).setSelectionRange(1, 1); r.downFirst = [two, key(id, "ArrowDown"), box(id).value];
+    box(id).setSelectionRange(5, 5); r.downLast = [key(id, "ArrowDown"), box(id).value]; key(id, "ArrowDown"); r.draft = [key(id, "ArrowDown"), box(id).value];
+    put(id, "x", 0); r.mods = [];
+    for (const o of [{shiftKey: true}, {altKey: true}, {ctrlKey: true}, {metaKey: true}, {isComposing: true}]) r.mods.push([key(id, "ArrowUp", o), box(id).value]);
+    box(id).setSelectionRange(0, 1); r.sel = [key(id, "ArrowUp"), box(id).value];
+    put(id, "old draft"); key(id, "ArrowUp"); key(id, "ArrowUp"); r.pre = box(id).value;
+    key(id, "Enter"); await sleep(300); r.sent = [posts[posts.length - 1], box(id).value, stored()];
+    await rebuild(); r.after = [box(id).value]; r.seen = seen;
+  }
+  got.pwn = [window.PWN === undefined, !document.querySelector('img[src="x"]')];
+  document.body.insertAdjacentHTML("beforeend", "<pre id=res>" + JSON.stringify(got).replace(/</g, "\\\\u003c") + "</pre>");
+})()</script>""" % json.dumps(XSS)
+
+
+class PromptHistory(unittest.TestCase):
+    def test_the_script_has_the_helper_and_three_hooks(self):
+        self.assertIn("const histKeys = (box, texts) =>", JS)
+        self.assertRegex(JS, r'histKeys\(\$\("owl-in"\), \(\) => OWL\.filter\(.*m\.role === "you".*Explain this passage\.')
+        self.assertRegex(JS, r'histKeys\(\$\("arch-in"\), \(\) => .*ARCH\.chat\.filter\(.*!m\.rule && !m\.via')
+        self.assertRegex(JS, r'histKeys\(\$\("adv-in"\), \(\) => .*advSt\(id\)\.thread.*!m\.by')
+
+    def test_up_and_down_step_through_what_he_sent(self):
+        exe = os.environ.get("LAB_CHROMIUM")
+        if not exe or not os.path.isfile(exe):
+            self.skipTest("set LAB_CHROMIUM to a chromium or chrome-headless-shell")
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.H)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        self.addCleanup(lambda: (httpd.shutdown(), httpd.server_close()))
+        base = f"http://127.0.0.1:{httpd.server_address[1]}/"
+        html = urllib.request.urlopen(base).read().decode()
+        html = html.replace("<head>", f'<head><base href="{base}">', 1).replace("</body>", DRIVE + "</body>")
+        with tempfile.TemporaryDirectory(prefix="lab-test-hist-browser-") as d:
+            with open(os.path.join(d, "page.html"), "w", encoding="utf-8") as f:
+                f.write(html)
+            p = subprocess.run([exe, "--headless", "--disable-gpu", "--no-first-run", "--no-default-browser-check", f"--user-data-dir={d}/profile", "--window-size=1400,900",
+                                "--virtual-time-budget=40000", "--dump-dom", "file://" + os.path.join(d, "page.html")], capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
+        m = re.search(r'<pre id="res">(.*?)</pre>', p.stdout, re.S)
+        self.assertTrue(m, p.stderr[-500:])
+        import html as h
+        got = json.loads(h.unescape(m.group(1)))
+        L2 = "l1\nl2"
+        for name, sent_key in (("owl", "question"), ("arch", "text"), ("adv", "text")):
+            r = got[name]
+            with self.subTest(name):
+                self.assertEqual(r["up"], [XSS, "first", L2, L2])   # newest first; the fourth stays on the oldest
+                self.assertTrue(r["up4"])   # and is not stopped
+                self.assertEqual(r["down"], ["first", XSS, ""])   # forward, ends on what he had typed (nothing)
+                self.assertTrue(r["down4"])   # not stepping: the browser's own move
+                self.assertEqual(r["half"], [XSS, "half-typed"])   # stepping leaves the kept draft alone
+                self.assertEqual(r["back"], ["half-typed", "from another tab"])   # and so does what another tab kept
+                self.assertEqual(r["edit"], [XSS + "!", True])   # an edit is kept, also over a rebuild
+                self.assertEqual(r["line2"], [False, "a\nb"])   # the caret on the second line of a draft: the browser moves it
+                self.assertEqual(r["line1"], [True, XSS])
+                self.assertEqual(r["downFirst"], [L2, False, L2])   # a stepped two-line message: Down on its first line is not stopped
+                self.assertEqual(r["downLast"], [True, "first"])
+                self.assertEqual(r["draft"], [True, "a\nb"])   # ends on the text he had typed
+                self.assertEqual(r["mods"], [[False, "x"]] * 5)   # Shift, Alt, Ctrl, Meta and composition are left alone
+                self.assertEqual(r["sel"], [False, "x"])   # a selection too
+                self.assertEqual(r["pre"], "first")
+                self.assertIn(json.dumps({sent_key: "first"}, separators=(",", ":"))[1:-1], r["sent"][0])   # the stepped text is what is sent
+                self.assertEqual(r["sent"][1:], ["", "old draft"])   # the box is empty, the kept draft is not replaced
+                self.assertEqual(r["after"], ["old draft"])   # it comes back at the next rebuild
+                for no in ("by rule", "by button", "by agent", "Explain this passage."):
+                    self.assertNotIn(no, r["seen"])   # what a rule, a button, an agent or the owl wrote is never stepped
+        self.assertEqual(got["pwn"], [True, True])   # markup is text
+
+
+if __name__ == "__main__":
+    unittest.main()
