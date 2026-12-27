@@ -39,6 +39,8 @@ A start command that submits a job or starts a process in the background prints 
 the number alone, which it reads only when the command has ended (on a box, end it with `& echo $!`); only then does the
 Herald report the end of that job. The exit of the start command is the end of its run; a command that returns before the
 run is done and prints no id is given `--detaches` (add it after `--minutes`), and its end is recorded with `experiment.py end`.
+Several runs of the same shape go to a cluster as one array job (`--array`, each task picking its case from
+`$SLURM_ARRAY_TASK_ID`), not a loop of submits ("Where things run" in `{{LAB}}/pages/guide/experiments.md`).
 
 On a cluster, ask in the Setup for the partition with the shortest time limit that still covers the run: the cluster's card on `/machines`
 lists each partition's limit, and the approval box says when a shorter one would do.

@@ -107,6 +107,10 @@ When the project has machines, nothing heavy runs on the computer the Lab runs o
 `{{LAB}}/lab.json`. On a machine shared with others, pin each job to its cores and leave room for the others. On a
 cluster, compute nothing on the login node and stay under the GPU cap written in `lab.json`. Ask for the memory and
 time a job needs, not more. Rules that are particular to your machines belong in this section.
+Several runs of the same shape (seeds, a sweep of one setting) go to a cluster as one array job (`--array=0-<n-1>`,
+each task picking its case from `$SLURM_ARRAY_TASK_ID`), never as a loop of separate submits: one submit, and one id the
+Lab follows until every task has ended. Separate jobs are for runs that differ in their request (machine, partition,
+time, memory).
 A job you start on a machine yourself is announced by the Herald when it ends only if it carries the Lab's mark: on a
 cluster name it `lab-<a few words>` (`rci submit -J lab-<words> ...`), on a box put `LAB_MARK=<words>` in front of the
 command inside the ssh command; the words are letters, digits, `.`, `_` and `-`, at most 40, different for each run,

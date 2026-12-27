@@ -235,6 +235,13 @@ class LabJobsNews(unittest.TestCase):
         for out in ("Job ID: 5\n", "job 3 of 5\n", "copied 12 files\n"):
             self.assertIsNone(self.exited(out), out)
 
+    def test_guides_ask_for_one_array_job(self):
+        for page in ("experiments.md", "briefs/hand.md"):
+            with open(os.path.join(APP, "template", "pages", "guide", page), encoding="utf-8") as f:
+                text = f.read()
+            self.assertIn("--array", text, page)
+            self.assertIn("SLURM_ARRAY_TASK_ID", text, page)
+
     def running(self, out):
         """A launch by the Lab whose start command still runs, with `out` after the header of its run log; one look."""
         name = self.NAME
