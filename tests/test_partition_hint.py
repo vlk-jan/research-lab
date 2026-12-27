@@ -1,0 +1,78 @@
+"""Tests of the hint in the approval box: a shorter partition of the same pool that still covers the time asked.
+
+    python3 -m unittest discover -s tests        (from the top of the app; no server, no model is called)
+"""
+import os
+import sys
+import unittest
+from unittest import mock
+
+APP = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(APP, "app"))
+sys.path.insert(0, os.path.join(APP, "tests"))
+import test_judge_first as J  # noqa: E402  its Lab (or the one made before it), its page and the Judge's ruling
+import server  # noqa: E402
+
+DAY, H = 86400, 3600
+LIMITS = dict(poolz=DAY, poolzquick=4 * H, poolzlong=3 * DAY)
+
+
+def setup(req="clx, partition poolz, 1 node, 2 hours"):
+    return J.SETUP.replace("dasenka, 4 cores pinned with taskset", req)
+
+
+class Hint(J.Base):
+    def setUp(self):
+        super().setUp()
+        p = mock.patch.dict(os.environ, {"PATH": "/usr/bin:/bin"}); p.start(); self.addCleanup(p.stop)   # no real claude
+
+    def box(self, req="clx, partition poolz, 1 node, 2 hours", limits=LIMITS, status=True, approve=False, host="clx"):
+        J.write_page(setup=setup(req))
+        J.ready("clx", 10)
+        J.judge("may launch")
+        server.experiment.settle(J.NAME)
+        if approve:
+            self.assertIsNone(server.experiment.approve(J.NAME))
+        hosts = {host: dict(ok=True, pools=dict(Z9=dict(parts=sorted(limits), limits=limits)))} if status else {}
+        with mock.patch.object(server, "STATUS", dict(hosts=hosts, updated=0)), mock.patch.object(server.REQ, "browser", True, create=True):
+            return "".join(server.exp_header(J.NAME))
+
+    def test_names_the_shorter_partition(self):
+        h = self.box()
+        self.assertIn("Needs your approval", h)
+        self.assertIn("poolzquick", h)
+        self.assertIn("does not hold the launch", h)
+
+    def test_host_name_with_capitals(self):
+        self.assertIn("poolzquick", self.box(host="Clx"))
+
+    def test_too_short_for_the_time_asked(self):
+        self.assertNotIn("poolzquick", self.box("clx, partition poolz, 1 node, 5 hours"))
+
+    def test_already_the_short_one(self):
+        self.assertNotIn("same pool", self.box("clx, partition poolzquick, 1 node, 2 hours"))
+
+    def test_two_partitions_or_no_time(self):
+        self.assertNotIn("poolzquick", self.box("clx, partition poolz, partition poolzlong, 1 node, 2 hours"))
+        self.assertNotIn("poolzquick", self.box("clx, partition poolz, 1 node"))
+
+    def test_no_status(self):
+        self.assertNotIn("poolzquick", self.box(status=False))
+
+    def test_null_limits(self):
+        h = self.box(limits=dict(poolz=None, poolzquick=4 * H, poolzlong=None))
+        self.assertIn("poolzquick", h)   # a null limit counts as longer
+        self.assertNotIn("poolzlong", h)   # a null candidate is never offered
+        self.assertNotIn("poolzlong", self.box("clx, partition poolzquick, 1 node, 2 hours", limits=dict(poolz=None, poolzquick=4 * H, poolzlong=None)))
+
+    def test_smallest_fitting_limit(self):
+        h = self.box(limits=dict(poolz=DAY, poolzquick=8 * H, poolzlong=4 * H))
+        self.assertIn("poolzlong of the same pool allows 4h", h)
+        self.assertNotIn("poolzquick", h)
+
+    def test_approved_cost_has_no_hint(self):
+        self.assertNotIn("poolzquick", self.box(approve=True))
+
+
+if __name__ == "__main__":
+    unittest.main()

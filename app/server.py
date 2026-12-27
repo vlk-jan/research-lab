@@ -5497,6 +5497,24 @@ def sr_missing(m):
     return eu_text(m)
 
 
+def partition_hint(st):
+    """A line under the cost when another partition of the same pool has a shorter limit that still covers the time asked (a hint only, from the last status)."""
+    c = st["cost"]
+    r, ps = c["request"], c["request"].get("partition") or []
+    mins = [h * 60 for h in r.get("hours") or []] + (r.get("limit_min") or [])
+    if len(ps) != 1 or len(mins) != 1 or not c.get("where"):
+        return ""
+    h = next((v for k, v in STATUS["hosts"].items() if k.lower() == c["where"]), {})   # the cost keeps the machine name in lower case
+    for d in (h.get("pools") or {}).values():
+        lim = {k.lower(): v for k, v in (d.get("limits") or {}).items()}
+        if ps[0] in lim:
+            best = min(((v, k) for k, v in d["limits"].items() if v is not None and v >= mins[0] * 60 and v < (lim[ps[0]] or float("inf"))), default=None)   # a null limit is longer than any number
+            if best:
+                have = f"allows {dur(lim[ps[0]])}" if lim[ps[0]] else "has no limit the Lab can read"
+                return f'<p class="muted small">{E(f"Partition {ps[0]} {have}; {best[1]} of the same pool allows {dur(best[0])} and covers the {dur(round(mins[0] * 60))} asked: a shorter limit usually starts sooner. This does not hold the launch.")}</p>'
+    return ""
+
+
 def exp_header(name):
     """The top of an experiment page: (the header under the title, the run record for the end of the page)."""
     if not experiment.NAME.fullmatch(name):   # the tools and the timer leave such a folder alone
@@ -5699,7 +5717,7 @@ def exp_header(name):
     ask = ""
     cost = st["cost"]
     cw = experiment.cost_words(cost)
-    cost_h = f'<h4>Cost</h4><p class="exp-cost">{E(cw[:1].upper() + cw[1:])}.</p>'
+    cost_h = f'<h4>Cost</h4><p class="exp-cost">{E(cw[:1].upper() + cw[1:])}.</p>' + (partition_hint(st) if st["needs_approval"] else "")
     if st["offer"]:
         import mdsafe   # the Bars and the Setup are written by agents: their raw HTML is shown as text
         md = lambda t: with_math(t, lambda x: mdsafe.markdown(x, ["tables", "fenced_code"]))  # noqa: E731  formulas kept for KaTeX, as in the page

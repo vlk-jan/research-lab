@@ -40,6 +40,9 @@ the number alone, which it reads only when the command has ended (on a box, end 
 Herald report the end of that job. The exit of the start command is the end of its run; a command that returns before the
 run is done and prints no id is given `--detaches` (add it after `--minutes`), and its end is recorded with `experiment.py end`.
 
+On a cluster, ask in the Setup for the partition with the shortest time limit that still covers the run: the cluster's card on `/machines`
+lists each partition's limit, and the approval box says when a shorter one would do.
+
 This returns at once. The Lab calls the Judge, asks the owner for approval where it is needed, checks the open
 flags of similar scripts, and then runs the stored command itself, exactly as you gave it. Do not start the job
 yourself and do not wait for any of this: report what `ready` printed, including anything it says is missing, and
