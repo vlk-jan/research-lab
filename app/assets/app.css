@@ -238,7 +238,7 @@ details.trace .no { color: var(--bad); }
 .exp-ask { border: 1px solid var(--warn); border-radius: 10px; background: var(--panel); padding: .8rem 1rem; max-width: 46rem; font-size: .9rem; }
 .exp-ask h3 { margin: 0 0 .3rem; color: var(--warn); font-size: 1rem; } .exp-ask h4 { margin: .6rem 0 .2rem; font: 600 .72rem var(--body); letter-spacing: .06em; text-transform: uppercase; color: var(--fg3); }
 .exp-ask p { margin: .2rem 0 .5rem; } .exp-ask ul { margin: .2rem 0 .6rem; padding-left: 1.1rem; } .exp-diff li { font-family: var(--mono); font-size: .8rem; }
-.exp-ask button { background: var(--warn); color: var(--ink); border-color: var(--warn); font-weight: 600; } .exp-ask .cform-f { margin: .5rem 0 .3rem; }
+.exp-ask button { background: var(--warn); color: var(--ink); border-color: var(--warn); font-weight: 600; } .exp-ask .cform-f { margin: .5rem 0 .3rem; } .exp-git li { overflow-wrap: anywhere; }
 /* an experiment page: the stored start command, flags that apply, a returned run; the audit mark after a link to an experiment; the tables of a card */
 .exp-note code, .exp-cmd { font: 500 .76rem var(--mono); color: var(--fg); } .exp-note.cmd code { background: var(--panel); border-radius: 5px; padding: .1rem .35rem; overflow-wrap: anywhere; }
 .exp-cmd { background: var(--bg); border: 1px solid var(--rule); border-radius: 6px; padding: .45rem .6rem; margin: .2rem 0 .4rem; white-space: pre-wrap; overflow-wrap: anywhere; }

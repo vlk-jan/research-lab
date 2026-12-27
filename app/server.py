@@ -5772,9 +5772,28 @@ def exp_header(name):
         if pending and st["command"]:
             shown += (f'<h4>Start command{" (through bash -c)" if len(rd["argv"]) == 1 else ""}</h4><pre class="exp-cmd">{E(st["command"])}</pre><p class="small">Pressing the button lets the Lab run this command, exactly as written, from the top of the project. '
                       "The Judge has ruled “may launch”, so it starts at once unless an open flag or a reading check that still runs holds it; a reading check that ends after your click asks for your click again.</p>")
+        where = str(rd.get("where") or "local")
+        remote = where.lower() not in ("local", "laptop")
+        g = commitlib.launch_check("\n".join(str(x or "") for x in (st["setup_text"], st["command"], rd.get("script"))), remote)
+        no_up = remote and not g["error"] and not g["upstream"]
+        git_note = ""
+        if g["files"] or g["others"] or g["proposal"] or g["ahead"] or no_up or g["error"]:   # said, never held: the Lab cannot know what the project's start script refuses
+            n, a = g["others"], g["ahead"]
+            git_note = (f'<div class="exp-git"><h4>{"Not committed" if g["files"] or n or g["proposal"] else "Git"}</h4>'
+                        + ('<ul class="exp-diff">' + "".join(f"<li>{E(x)}</li>" for x in g["files"]) + "</ul>" if g["files"] else "")
+                        + (f'<p>{"and " if g["files"] else ""}{n} other changed file{"s" if n != 1 else ""} in the repository.</p>' if n else "")
+                        + ('<p>A commit proposal waits on <a href="/commit">/commit</a>.</p>' if g["proposal"] else "")
+                        + (f'<p>{a} commit{"s" if a != 1 else ""} on this branch {"are" if a != 1 else "is"} not pushed (as of the last fetch); the run on {E(where)} uses what is pushed.</p>' if a else "")
+                        + (f"<p>{'The repository is on no branch (a detached HEAD)' if g['detached'] else 'The branch has no upstream'}, so the Lab cannot tell whether the run on {E(where)} sees this commit.</p>" if no_up else "")
+                        + (f'<p>The Lab could not read git status: {E(g["error"])}.</p>' if g["error"] else "")
+                        + '<p class="muted small">The Lab does not hold the launch for this; a start command that checks the tree may refuse to run.</p></div>')
+            shown += git_note
+        first = '<a href="/commit">Commit first</a>' if git_note else ""
+        label = (("Approve and start anyway" if git_note else "I approve the bars and the cost: start it") if pending and st["command"]
+                 else "Approve anyway: it may launch" if git_note else "I approve the bars and the cost: it may launch")
         cmd = experiment.cost_mark(rd["argv"]) if pending and st["command"] else ""   # the exact stored command shown above: the click starts only that one
-        ask = (f'<div class="exp-ask"><h3>Needs your approval</h3>{shown}<div class="cform-f"><button type="button" id="exp-approve" data-name="{E(name)}" data-bars="{E(st["marks"]["bars_hash"] or "")}" '
-               f'data-cost="{E(st["marks"]["cost_hash"] or "")}" data-cmd="{E(cmd)}" data-shown="{E(shown_mark(st))}" data-token="{E(approve_token(name + (":" + cmd if cmd else "") + "|" + shown_mark(st)))}">{"I approve the bars and the cost: start it" if pending and st["command"] else "I approve the bars and the cost: it may launch"}</button><span class="form-msg muted small"></span></div>'
+        ask = (f'<div class="exp-ask"><h3>Needs your approval</h3>{shown}<div class="cform-f">{first}<button type="button" id="exp-approve" data-name="{E(name)}" data-bars="{E(st["marks"]["bars_hash"] or "")}" '
+               f'data-cost="{E(st["marks"]["cost_hash"] or "")}" data-cmd="{E(cmd)}" data-shown="{E(shown_mark(st))}" data-token="{E(approve_token(name + (":" + cmd if cmd else "") + "|" + shown_mark(st)))}">{label}</button><span class="form-msg muted small"></span></div>'
                '<p class="muted small">You approve the bars and the cost. Your click starts one launch: of the ready record, the Setup and the ruling this page shows; if one of them changed since the page was loaded, the click is refused and you load the page again. '
                'A change to a bar, a higher cost or another machine or partition cancels the approval, and the page then shows what changed. Fewer expected minutes in the same ready record still start; '
                'anything else after your click and before the launch waits for a new click: a `ready` given again (also a cheaper one), a Setup corrected and ruled on again, a reading check that ended, a restart of the Lab. So do a relaunch and a page that repeats this one.</p></div>')
@@ -6028,7 +6047,7 @@ def exp_combined(rel, srel):
         intro, controls = box[len('<div class="exp-ask">'):c], box[c:-len("</div>")]
         h = re.match(r"\s*<h3>.*?</h3>", intro, re.S)
         title, shown = (h.group(0), intro[h.end():]) if h else ("<h3>Needs your approval</h3>", intro)
-        shown = re.sub(r'<h4>Bars</h4>.*?(?=<h4>[^<]*</h4><pre class="exp-cmd">|\Z)', lambda m: "".join(re.findall(r'<h4>Cost</h4><p class="exp-cost">.*?</p>', m.group(0))), shown, flags=re.S)   # the bars and setup are in the fold, shown once
+        shown = re.sub(r'<h4>Bars</h4>.*?(?=<h4>[^<]*</h4><pre class="exp-cmd">|<div class="exp-git">|\Z)', lambda m: "".join(re.findall(r'<h4>Cost</h4><p class="exp-cost">.*?</p>', m.group(0))), shown, flags=re.S)   # the bars and setup are in the fold, shown once
         cmd = re.search(r'<h4>[^<]*</h4><pre class="exp-cmd">', shown)   # the Lab's own, by its pre whatever the heading says (the Bars' Markdown is shown as text, never this pre)
         before, after = (shown[:cmd.start()], shown[cmd.start():]) if cmd else (shown, "")
         fold = (f'<div class="exp-ask xs-ask" id="approve-box">{title}<p class="xs-ask-lead">You approve the exact bars below and the cost; the text above is a summary of them. The Setup is in the same fold, for reading: the Judge has checked it.</p>'

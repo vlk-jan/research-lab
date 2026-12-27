@@ -30,6 +30,10 @@ def norm(name):
     import commit   # commit.py imports this file
     if not isinstance(name, str) or not name.strip() or "\0" in name or os.path.isabs(name):
         return None
+    try:
+        os.fsencode(name)
+    except UnicodeEncodeError:   # no file can have this name
+        return None
     n = os.path.normpath(name)
     if n == "." or n == ".." or n.startswith("../"):
         return None

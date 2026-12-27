@@ -812,18 +812,75 @@ def do_commit(paths, message, staged_choice=None, token=None, proposal_t=None, e
     return dict(made, ok=True, stat=stat, message=final, note=kept.strip() or None)
 
 
-def push_state():
-    """dict(branch, remote, merge, upstream, ahead, error) for the Push button."""
-    b = out("symbolic-ref", "-q", "HEAD")
-    b = b and b.removeprefix("refs/heads/")   # never --short, as in changes()
-    if not b:
-        return dict(branch=None, error="The repository is not on a branch, so there is nothing to push.")
-    remote, merge = out("config", "--get", f"branch.{b}.remote"), out("config", "--get", f"branch.{b}.merge")
-    up = out("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}")
+def unanswered(code, err):
+    """In words, that git gave no answer; at the time limit (124) it said nothing of its own."""
+    why = err.decode("utf-8", "replace").strip().split("\n")[0] if code != 124 else ""
+    return "git did not answer" + (f": {why}" if why else "")
+
+
+def push_state(end=None):
+    """dict(branch, remote, merge, upstream, ahead, error, failed) for the Push button. failed: git did not answer, which says
+    nothing of the branch or its upstream. end: the time.monotonic() by which all of it is asked (launch_check)."""
+    left = lambda: 60 if end is None else max(0, end - time.monotonic())  # noqa: E731
+
+    def ask(none, *a):   # none: the exit code by which git says that there is none
+        code, o, err = git(*a, timeout=left())
+        if code not in (0, none) or code == 1 and err:   # 1 with words: git itself could not be started
+            raise OSError(unanswered(code, err))
+        return o.decode("utf-8", "replace").strip() if code == 0 else None
+    b = None
+    try:
+        b = ask(1, "symbolic-ref", "-q", "HEAD")
+        b = b and b.removeprefix("refs/heads/")   # never --short, as in changes()
+        if not b:
+            return dict(branch=None, error="The repository is not on a branch, so there is nothing to push.")
+        remote, merge = ask(1, "config", "--get", f"branch.{b}.remote"), ask(1, "config", "--get", f"branch.{b}.merge")
+        up = ask(128, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}")
+    except OSError as e:
+        return dict(branch=b, failed=str(e), error=f"The Lab could not read the branch and its upstream ({e}), so nothing is pushed from here.")
     if not remote or not merge or not up:
         return dict(branch=b, error=f"The branch {b} has no upstream, so nothing is pushed from here. Set one in a terminal (git push -u <remote> {b}) if it should have one.")
-    ahead = out("rev-list", "--count", "@{u}..HEAD")
+    ahead = out("rev-list", "--count", "@{u}..HEAD", timeout=left())
     return dict(branch=b, remote=remote, merge=merge, upstream=up, ahead=int(ahead) if ahead and ahead.isdigit() else None, error=None)
+
+
+def launch_check(text, remote):
+    """What git says before a launch, for the approval box: dict(files, others, proposal, ahead, upstream, detached, error).
+    files are the changed paths that text (the Setup, the start command, the script) or the waiting proposal names, at
+    most 20: first a path text names itself, then one that ends a longer path in text, then the proposal's, then a file that only has the name of one in text; others
+    counts the rest; ahead, upstream and detached (HEAD is on no branch) only for a run on another machine, as of the last
+    fetch. The page waits at most 10 seconds for all of it."""
+    end = time.monotonic() + 10
+    p = commit_queue.read(load())["proposal"]
+    r = dict(files=[], others=0, proposal=bool(p), ahead=None, upstream=None, detached=False, error=None)
+    code, raw, err = git("status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames", timeout=max(0, end - time.monotonic()))
+    if code != 0:
+        return dict(r, error=unanswered(code, err))
+    paths = [e[3:] for e in raw.decode("utf-8", "replace").split("\0") if e]   # to be shown, so never surrogateescape
+    fold = commit_queue.folds(ROOT)
+    text = text.casefold() if fold else text
+    roots = "|".join(re.escape(x.casefold() if fold else x) for x in {ROOT, os.path.realpath(ROOT)})
+    whole = re.sub(rf"(?<![\w./-])(?:{roots})/", "", re.sub(r"[\w./-]+", lambda m: os.path.normpath(m.group()), text))   # each path as git writes it: from the top of the project, without ./
+    bases = {os.path.basename(x.rstrip("./")) for x in re.findall(r"[\w./-]+", text)}
+
+    def rank(x):
+        y = (x.casefold() if fold else x).rstrip("/")
+        end = re.escape(y) + r"(?![\w/-]|\.\w)"
+        if y in whole and re.search(r"(?<![\w./-])" + end, whole):
+            return 0
+        if "/" in y and y in whole and re.search(r"(?<=/)" + end, whole):   # as the project lies on another machine, or in a folder the command goes to
+            return 1
+        if any(commit_queue.under(x, i, fold) for i in (p or {}).get("include") or []):
+            return 2
+        return 3 if y in text or os.path.basename(y) in bases else 4
+    named = sorted((x for x in paths if rank(x) < 4), key=rank)
+    r.update(files=named[:20], others=len(paths) - len(named[:20]))
+    if remote:
+        ps = push_state(end)
+        r.update(ahead=ps.get("ahead"), upstream=ps.get("upstream"), detached=not ps["branch"] and not ps.get("failed"), error=ps.get("failed"))
+        if r["upstream"] and r["ahead"] is None:
+            r["error"] = "git did not count the commits that are not pushed"
+    return r
 
 
 def do_push(head, ps):
