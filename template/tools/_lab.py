@@ -1,8 +1,8 @@
 """Finds the Research Lab app for the tools of this Lab folder. Written by `lab init`; the same in every project.
 
-The app is looked for in the folder named by the environment variable RESEARCH_LAB_HOME, then in the folder written
-in ../state/lab_home (that file is not in git: each person's copy of the app may be in another place; `lab init`,
-`lab update` and `lab serve` write it).
+The app is looked for in the folder written in ../state/lab_home (that file is not in git: each person's copy of the
+app may be in another place; `lab init`, `lab update` and `lab serve` write it), then in the folder named by the
+environment variable RESEARCH_LAB_HOME.
 """
 import os
 import runpy
@@ -13,8 +13,8 @@ LAB = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 def home():
     places = [os.environ.get("RESEARCH_LAB_HOME")]
-    try:
-        places.append(open(os.path.join(LAB, "state", "lab_home"), encoding="utf-8").read().strip())
+    try:   # the file first: a variable set for one command must not choose which code runs
+        places.insert(0, open(os.path.join(LAB, "state", "lab_home"), encoding="utf-8").read().strip())
     except OSError:
         pass
     for h in places:
