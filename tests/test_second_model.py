@@ -51,7 +51,7 @@ if args[:2] == ["login", "status"]:
 text = sys.stdin.read() if name == "claude" or args[-1] == "-" else args[-1]
 if "--settings" in args:   # the guard's hook: the session starts, as in Claude Code
     import subprocess
-    subprocess.run(json.loads(args[args.index("--settings") + 1])["hooks"]["SessionStart"][0]["hooks"][0]["command"], shell=True, input='{{"hook_event_name": "SessionStart"}}', text=True)
+    subprocess.run(json.load(open(args[args.index("--settings") + 1]))["hooks"]["SessionStart"][0]["hooks"][0]["command"], shell=True, input='{{"hook_event_name": "SessionStart"}}', text=True)
 with open({CALLS!r}, "a") as f:
     f.write(json.dumps(dict(name=name, args=args, cwd=os.getcwd(), files=os.listdir("."), prompt=text, nested="CLAUDECODE" in os.environ, lab_dir="LAB_DIR" in os.environ, pwd=os.environ.get("PWD"), key="METACENTRUM_API_KEY" in os.environ)) + "\\n")
 answer = open({ANSWER!r}).read()

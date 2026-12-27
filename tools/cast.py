@@ -391,10 +391,13 @@ def claude_json(prompt, schema=None, model=None, effort=None, read=False, timeou
     env = {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE") and k != "METACENTRUM_API_KEY"}   # a call from inside Claude Code is otherwise refused as nested, and CLAUDE_CONFIG_DIR would load files other than the ones read above; the key is for Codex only
     empty = tempfile.mkdtemp(prefix="lab-claude-")   # without read the folder it runs in; with read the guard's notes
     notes = os.path.join(empty, "guard.jsonl")
-    if read:   # as server.arch_guard builds it: a hook that fails blocks the call
-        hook = dict(type="command", command=" ".join(shlex.quote(x) for x in (sys.executable, os.path.join(project.APP, "app", "guard.py"), ROOT, project.LABREL, notes, "reader")) + " || exit 2", timeout=30)
-        cmd += ["--settings", json.dumps(dict(hooks=dict(PreToolUse=[dict(matcher="*", hooks=[dict(hook, onFailure="block")])], SessionStart=[dict(hooks=[hook])]), **(dict(permissions=dict(deny=list(deny))) if deny else {}))), "--strict-mcp-config"]
     try:   # the prompt goes in on standard input: one argument of a command may hold 128 KB only
+        if read:   # as server.arch_guard builds it: a hook that fails blocks the call
+            hook = dict(type="command", command=" ".join(shlex.quote(x) for x in (sys.executable, os.path.join(project.APP, "app", "guard.py"), ROOT, project.LABREL, notes, "reader")) + " || exit 2", timeout=30)
+            settings = os.path.join(empty, "settings.json")   # in the folder of the owner's own: every account sees a command line (ps)
+            with os.fdopen(os.open(settings, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600), "w", encoding="utf-8") as f:
+                json.dump(dict(hooks=dict(PreToolUse=[dict(matcher="*", hooks=[dict(hook, onFailure="block")])], SessionStart=[dict(hooks=[hook])]), **(dict(permissions=dict(deny=list(deny))) if deny else {})), f)
+            cmd += ["--settings", settings, "--strict-mcp-config"]
         r = subprocess.run(cmd, input=prompt, capture_output=True, text=True, timeout=timeout, cwd=ROOT if read else empty, env=env)
         armed = not read or os.path.exists(notes) and '{"armed": true' in open(notes, encoding="utf-8").read()
     except FileNotFoundError:

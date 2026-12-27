@@ -1455,7 +1455,7 @@ def versions(modules):
     the packages: the project's .venv when there is one, else python3 in PATH. Gives up after 15 seconds."""
     import shutil
     py = os.path.join(ROOT, ".venv", "bin", "python")
-    py = py if os.access(py, os.X_OK) else shutil.which("python3")
+    py = py if os.access(py, os.X_OK) and not inside(py, ROOT) else shutil.which("python3")   # an interpreter outside the project: a program an agent put there is not run
     if not py:
         return None, {}, None, "no Python found"
     code = ("import sys, json, importlib.metadata as m\n"

@@ -2216,10 +2216,14 @@ def claude_follow(cmd, env, run, trace, notes, unarmed):
 
 def guard_words(cmd):
     """The words of a shell command as the guard reads them (app/guard.py)."""
+    return guard_module().words(cmd)
+
+
+def guard_module():
     import importlib.util
     if "mod" not in _GUARD:
         spec = importlib.util.spec_from_file_location("lab_guard", GUARD); _GUARD["mod"] = importlib.util.module_from_spec(spec); spec.loader.exec_module(_GUARD["mod"])
-    return _GUARD["mod"].words(cmd)
+    return _GUARD["mod"]
 
 
 _GUARD = {}
@@ -2296,7 +2300,8 @@ def guard_install():
 
 def arch_guard(sid, profile="archmage"):
     """What is added to the command of Claude Code so that the Archmage cannot do the work himself: (arguments, notes
-    file). A hook, given for this run only and written to no settings file, runs app/guard.py before every tool call.
+    file). A hook, given for this run only (in a file of the owner's folder, guard_home, and in no settings file of the
+    project or the person), runs app/guard.py before every tool call.
     The guard lets the calls of subagents pass and refuses the main agent's own calls except reading, starting
     subagents and a few commands. It writes "armed" into the notes file when the session starts and one line for
     each call it refused. The run loads only the project's and the Lab's settings (--setting-sources project,local);
@@ -2310,9 +2315,38 @@ def arch_guard(sid, profile="archmage"):
     # hook says onFailure "block" (checked with Claude Code 2.1.332); the "|| exit 2" holds the same if that field is ever dropped
     if not os.path.isfile(GUARD_HOOK["path"]):   # the owner removed it while the server ran
         guard_install()
-    hook = dict(type="command", command=" ".join(shlex.quote(x) for x in (stable_python(), GUARD_HOOK["path"], ROOT, LABREL, notes, profile, APP)) + " || exit 2", timeout=30)
-    # the person's own settings (hooks, plugins, env, allow rules) are not loaded; what keeps them safe is carried over
-    return ["--setting-sources", "project,local", "--settings", json.dumps(dict(own_settings(), hooks=dict(PreToolUse=[dict(matcher="*", hooks=[dict(hook, onFailure="block")])], SessionStart=[dict(hooks=[hook])]))), "--strict-mcp-config"], notes   # a guarded run loads no MCP server
+    own = own_settings()
+    # a command excluded from the sandbox runs outside it, and finds a program by name in .venv/bin, which an agent can
+    # write, also when it is named by its path (/usr/bin/env, /bin/bash, make): with any excluded command, such a run's
+    # shells do not get the venv first ("novenv" tells the guard's SessionStart). The project's files are loaded too
+    # and the sandbox's lists merge across them; one that cannot be read may hold any. The person's list counts with
+    # the person's sandbox off too, since the project's may turn it on
+    sb = settings_merge(settings_file(castlib.USER_SETTINGS), settings_file(castlib.USER_SETTINGS.removesuffix(".json") + ".local.json")).get("sandbox")
+    ex, bare = [sb.get("excludedCommands") if isinstance(sb, dict) else None], False
+    for n in ("settings.json", "settings.local.json"):
+        try:
+            d = settings_file(os.path.join(ROOT, ".claude", n))
+        except ValueError:
+            bare = True; continue
+        if isinstance(d.get("sandbox"), dict):
+            ex.append(d["sandbox"].get("excludedCommands"))
+    bare = bare or any(ex)
+    hook = dict(type="command", command=" ".join(shlex.quote(x) for x in (stable_python(), GUARD_HOOK["path"], ROOT, LABREL, notes, profile, APP, *(["novenv"] if bare else []))) + " || exit 2", timeout=30)
+    # the person's own settings (hooks, plugins, env, allow rules) are not loaded; what keeps them safe is carried over.
+    # In a file of the owner's own, not on the command line: every account sees a command (ps), and one argument holds 128 KB
+    path = notes.removesuffix(".jsonl") + ".settings.json"   # named after the notes: drop_notes removes both when the run ends
+    if os.path.lexists(path):
+        os.remove(path)
+    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600), "w", encoding="utf-8") as f:
+        json.dump(dict(own, hooks=dict(PreToolUse=[dict(matcher="*", hooks=[dict(hook, onFailure="block")])], SessionStart=[dict(hooks=[hook])])), f)
+    return ["--setting-sources", "project,local", "--settings", path, "--strict-mcp-config"], notes   # a guarded run loads no MCP server
+
+
+def drop_notes(notes):
+    """Removes the notes file of a guarded run that has ended and the settings file it was started with."""
+    for p in (notes, notes.removesuffix(".jsonl") + ".settings.json"):
+        if os.path.lexists(p):
+            os.remove(p)
 
 
 settings_file = castlib.settings_file   # the one strict reader of settings files, which claude_json uses too
@@ -2425,16 +2459,20 @@ def arch_run(text, summon=None, rule=None, shown=None, headline=None):
         cmd += extra
         cmd[cmd.index("--append-system-prompt") + 1] += ("\n\nFor now the owner has switched on \u201cMay do the work himself\u201d on your page: you may edit files and run commands yourself where that is quicker than sending a Hand. "
                                                          "The Lab still refuses, for you and your helpers, every step of git that commits, pushes, stages files or throws work away: the owner commits on the commit page.")
-    env = child_env()
-    t0 = time.time()
-    turn = castlib.new_run()
-    trace = Trace(turn, t0, summon)
-    # every tool a helper runs in this turn sees who started it (tools/cast.py, origin)
-    env.update(LAB_SENT_BY="archmage", LAB_TURN=turn, LAB_SUMMON=summon or "")
-    arch_work("start", "thinking", asked=text, rule=rule)
-    got = claude_follow(cmd, env, ARCH_RUN, trace, notes,
-                        "The rule that I do not do the work myself could not be switched on (Claude Code did not load the Lab's check), so I stopped before doing anything. "
-                        "This can happen after an update of Claude Code. To run without the rule, turn on \u201cMay do the work himself\u201d on my page.")
+    try:
+        env = child_env()
+        t0 = time.time()
+        turn = castlib.new_run()
+        trace = Trace(turn, t0, summon)
+        # every tool a helper runs in this turn sees who started it (tools/cast.py, origin)
+        env.update(LAB_SENT_BY="archmage", LAB_TURN=turn, LAB_SUMMON=summon or "")
+        arch_work("start", "thinking", asked=text, rule=rule)
+        got = claude_follow(cmd, env, ARCH_RUN, trace, notes,
+                            "The rule that I do not do the work myself could not be switched on (Claude Code did not load the Lab's check), so I stopped before doing anything. "
+                            "This can happen after an update of Claude Code. To run without the rule, turn on \u201cMay do the work himself\u201d on my page.")
+    except BaseException:   # the settings file holds the person's rules: a turn that fails takes it with it
+        drop_notes(notes)
+        raise
     answer, err, model, tin, tout, cost = (got[k] for k in ("answer", "err", "model", "tin", "tout", "cost"))
     if err and err.startswith("Claude Code is not installed"):
         err = "Claude Code is not installed on this computer, so the Archmage cannot answer. Install it and sign in (run `claude` once in a terminal), then send the message again."
@@ -2442,8 +2480,7 @@ def arch_run(text, summon=None, rule=None, shown=None, headline=None):
     refusals = []
     if notes:
         refusals = guard_notes(notes)[1]; blocked = sum(1 for r in refusals if not r.get("agent"))   # his own; a helper's refused step is in the trace
-        if os.path.exists(notes):
-            os.remove(notes)
+        drop_notes(notes)
     try:
         trace.close(refusals)
     except Exception:  # noqa: BLE001
@@ -2739,17 +2776,21 @@ def adv_run(cid, tid, text, by, depth=None):
         cmd += (["--model", m] if m != "inherit" else []) + (["--resume", t["session"]] if t.get("started") else ["--session-id", t["session"]])
         extra, notes = arch_guard(t["session"], ADV_PROFILE[cid])
         cmd += extra
-    env = {k: v for k, v in child_env().items() if k not in ("LAB_SUMMON", "LAB_RULE_RUN", "LAB_BECAUSE")}
-    env.update(LAB_SENT_BY=cid, LAB_TURN=turn, LAB_ADVISOR=cid, LAB_THREAD=tid, LAB_ASK_DEPTH="1" if t["kind"] == "consult" else "0")
-    trace = Trace(turn, t0, owner=cid)
-    name = "Consultation" if t["kind"] == "consult" else "Chat"
-    castlib.log_put(castlib.record(run=turn, who=cid, name=name, asked=text[:2000], started=t0, status="running", asked_by=by, thread=tid))
-    got = claude_follow(cmd, env, run, trace, notes,
-                        f"The Lab's check of my steps could not be switched on (Claude Code did not load it), so I stopped before doing anything. This can happen after an update of Claude Code.")
+    try:
+        env = {k: v for k, v in child_env().items() if k not in ("LAB_SUMMON", "LAB_RULE_RUN", "LAB_BECAUSE")}
+        env.update(LAB_SENT_BY=cid, LAB_TURN=turn, LAB_ADVISOR=cid, LAB_THREAD=tid, LAB_ASK_DEPTH="1" if t["kind"] == "consult" else "0")
+        trace = Trace(turn, t0, owner=cid)
+        name = "Consultation" if t["kind"] == "consult" else "Chat"
+        castlib.log_put(castlib.record(run=turn, who=cid, name=name, asked=text[:2000], started=t0, status="running", asked_by=by, thread=tid))
+        got = claude_follow(cmd, env, run, trace, notes,
+                            f"The Lab's check of my steps could not be switched on (Claude Code did not load it), so I stopped before doing anything. This can happen after an update of Claude Code.")
+    except BaseException:   # as in arch_run
+        drop_notes(notes)
+        raise
     answer, err, stopped = got["answer"], got["err"], run.get("stopped")
     refusals = guard_notes(notes)[1]
-    if notes and os.path.exists(notes):
-        os.remove(notes)
+    if notes:
+        drop_notes(notes)
     try:
         trace.close(refusals)
     except Exception:  # noqa: BLE001
@@ -3910,16 +3951,27 @@ def cast_post(cid, act, q):
 # A run that passes its time limit is stopped and recorded as "ran out of
 # time". The output of Claude Code goes to a file and the process is its own session, so a restart of the server
 # neither stops a running reviewer nor loses a waiting one: the loop takes both up again from the file.
-def child_env():
+def project_venv():
+    """The project's healthy `.venv` (the guard's venv_dir, which the shells of the runs follow too), else None: what the Lab
+    starts from it runs in no sandbox, so a program standing in for its Python is not run."""
+    return guard_module().venv_dir(ROOT)
+
+
+def child_env(venv=False):
     """The environment for a program the Lab starts (Claude Code for a turn or a rule run, the start command of an
     experiment): the server's own without the variables of Claude Code, and without the server's own Python. The
     server runs in a short-lived environment that `uv` puts first in PATH and removes when the server stops; a
-    reviewer or an experiment must find the Python it would find in a terminal, and keep it over a restart."""
+    reviewer or an experiment must find the Python it would find in a terminal, and keep it over a restart.
+    `venv`: the project's healthy `.venv` goes first, for the start command of an experiment only. No agent call site
+    passes it: a program found by name in `.venv/bin` (`claude`, `git`, `node`) would run outside the sandbox, and a
+    Hand may write there. An agent's own shell gets the venv from the guard's SessionStart instead."""
     mine = {os.path.realpath(sys.prefix)} | {os.path.realpath(p).split(os.sep + "lib" + os.sep)[0] for p in sys.path if os.sep + "lib" + os.sep in p and "site-packages" in p}
     env = {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE") and k not in ("UV_RUN_RECURSION_DEPTH", "LAB_RULE_STUB", "LAB_RULE_KEEP", "LAB_STREAM_DUMP", "LAB_DEV", "LAB_RULE_MODEL", "METACENTRUM_API_KEY")}   # the key is for Codex only
     env["PATH"] = os.pathsep.join(d for d in env.get("PATH", "").split(os.pathsep) if os.path.realpath(os.path.dirname(d.rstrip(os.sep))) not in mine)
     if os.path.realpath(env.get("VIRTUAL_ENV") or os.sep) in mine:
         env.pop("VIRTUAL_ENV", None); env.pop("VIRTUAL_ENV_PROMPT", None)
+    if venv and (v := project_venv()):
+        env["PATH"] = os.pathsep.join([os.path.join(v, "bin"), env["PATH"]]); env["VIRTUAL_ENV"] = v
     return env
 
 
@@ -4277,8 +4329,8 @@ def rule_follow(item, adopt=False):
     try:
         if job:
             notes = rule_notes(item, c)
-            if notes and os.path.exists(notes):
-                os.remove(notes)
+            if notes:
+                drop_notes(notes)
             job_close(item, out, timeout, err)
         else:
             rule_close(item, c, out, timeout, err)
@@ -4361,8 +4413,7 @@ def rule_close(item, c, out, timeout, err):
     if notes:   # an advisor's run: how many of its steps the guard refused
         nb = len(guard_notes(notes)[1])
         use.update(dict(blocked=nb) if nb else {})
-        if os.path.exists(notes):
-            os.remove(notes)
+        drop_notes(notes)
     rec = next((r for r in reversed(castlib.log_read(who)) if r.get("rule_run") == rid), None) if re.fullmatch(r"[a-z]+", who or "") else None
     status = "ran out of time" if timeout else "failed"
     if not timeout and not (rec and rec.get("ended")):   # it ended without a ruling: say why in words, and try it once more
@@ -4715,10 +4766,10 @@ def lab_launch(name, click=None, hand=None):
             log.write(b"# not started: the start command changed meanwhile\n"); log.close()
             put_back()
             return False
-        env = {k: v for k, v in child_env().items() if k not in ("LAB_SENT_BY", "LAB_BECAUSE", "LAB_TURN", "LAB_SUMMON", "LAB_RULE_RUN")}
+        env = {k: v for k, v in child_env(True).items() if k not in ("LAB_SENT_BY", "LAB_BECAUSE", "LAB_TURN", "LAB_SUMMON", "LAB_RULE_RUN")}
         env["LAB_EXPERIMENT"] = name   # a program the Lab started: it cannot approve (see approve_refusal)
         try:
-            proc = subprocess.Popen(argv if len(argv) > 1 else ["bash", "-c", argv[0]], cwd=ROOT, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+            proc = subprocess.Popen(argv if len(argv) > 1 else ["/bin/bash", "-c", argv[0]], cwd=ROOT, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
         except OSError as e:
             log.write(f"# the command could not be started: {e!r}\n".encode()); log.close()   # the launch is recorded, so the click stays used: another try needs a new one
 

@@ -57,7 +57,11 @@ class Settings(unittest.TestCase):
     def settings(self, cmd):
         self.assertEqual(cmd[cmd.index("--setting-sources") + 1], "project,local")
         self.assertEqual(cmd.count("--settings"), 1)
-        return json.loads(cmd[cmd.index("--settings") + 1])
+        f = cmd[cmd.index("--settings") + 1]   # a file of the owner's own, not the command line, which every account can see
+        self.assertTrue(f.startswith(server.guard_home() + os.sep), f)
+        self.assertEqual(os.stat(f).st_mode & 0o777, 0o600)
+        with open(f, encoding="utf-8") as fh:
+            return json.load(fh)
 
     def test_only_the_deny_rules_and_the_sandbox_held_on(self):
         self.user(USER)
@@ -181,6 +185,36 @@ class Settings(unittest.TestCase):
         with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": os.path.join(TMP, "other-config")}), mock.patch.object(cast.subprocess, "run", side_effect=OSError("stop")) as run:
             cast.claude_json("p")
         self.assertNotIn("CLAUDE_CONFIG_DIR", run.call_args.kwargs["env"])   # the child reads the files read above, not another folder's
+        made, real = [], cast.tempfile.mkdtemp
+        with mock.patch.object(cast.tempfile, "mkdtemp", lambda **kw: made.append(real(**kw)) or made[-1]), mock.patch.object(cast.json, "dump", side_effect=OSError("full")):
+            self.assertIn("full", cast.claude_json("p", read=True)["error"])   # a settings file that cannot be written: an answer, and no folder left
+        self.assertFalse(os.path.exists(made[0]))
+
+    def test_a_turn_that_fails_leaves_no_settings_file(self):
+        self.user(USER)
+        made, real = [], server.arch_guard
+
+        def guard(*a):
+            r = real(*a); made.append(r[0]); return r
+
+        class Stop(Exception):
+            pass
+        for fails in (mock.patch.object(server, "arch_work", side_effect=Stop), mock.patch.object(server.castlib, "new_run", side_effect=Stop)):
+            with mock.patch.object(server, "arch_guard", guard), mock.patch.object(server, "arch_save"), fails:
+                with self.assertRaises(Stop):
+                    server.arch_run("hello")
+            self.assertFalse(os.path.exists(made[-1][made[-1].index("--settings") + 1]))
+        self.assertEqual(len(made), 2)
+        t = server.adv_new(server.WRITER, "t")
+        self.addCleanup(server.adv_change, server.WRITER, lambda d: d["threads"].remove(server.adv_thread(d, t["id"])))
+        server.ADV_RUNS[t["id"]] = dict(busy=True, who=server.WRITER, activity="", partial="", proc=None, stopped=False, trace=[], refused=0)
+        self.addCleanup(server.ADV_RUNS.pop, t["id"], None)
+        for fails in (mock.patch.object(server, "claude_follow", side_effect=Stop), mock.patch.object(server, "Trace", side_effect=Stop)):
+            with mock.patch.object(server, "arch_guard", guard), fails:
+                with self.assertRaises(Stop):
+                    server.adv_run(server.WRITER, t["id"], "Hello.", "you")
+            self.assertFalse(os.path.exists(made[-1][made[-1].index("--settings") + 1]))
+        self.assertEqual(len(made), 4)
 
     def test_a_file_with_a_byte_order_mark_is_read(self):
         with open(self.file, "w", encoding="utf-8-sig") as f:
@@ -216,6 +250,47 @@ class Settings(unittest.TestCase):
             server.arch_guard("a1b2", "open")
         self.assertIn(local, str(e.exception))
 
+    def test_a_bare_excluded_command_leaves_the_venv_off(self):
+        venv = os.path.join(server.ROOT, ".venv")
+        self.assertFalse(os.path.lexists(venv))
+        os.makedirs(os.path.join(venv, "bin")); self.addCleanup(shutil.rmtree, venv, True)
+        open(os.path.join(venv, "pyvenv.cfg"), "w").close()
+        os.symlink(sys.executable, os.path.join(venv, "bin", "python"))
+
+        def exports(excluded):
+            self.user(dict(sandbox=dict(enabled=True, excludedCommands=excluded)))
+            hook = self.settings(server.arch_guard("a1b2", "open")[0])["hooks"]["SessionStart"][0]["hooks"][0]["command"]
+            envfile = os.path.join(TMP, "env.sh")
+            if os.path.exists(envfile):
+                os.remove(envfile)
+            r = subprocess.run(["bash", "-c", hook], input=json.dumps({"hook_event_name": "SessionStart"}), text=True, capture_output=True, env=dict(os.environ, CLAUDE_ENV_FILE=envfile))
+            self.assertEqual(r.returncode, 0, r.stderr)
+            return open(envfile).read() if os.path.exists(envfile) else ""
+        # any entry: a program named by its path may still run one by name (/usr/bin/env:*, /bin/bash, /usr/bin/make)
+        for bare in (["exampletool *"], ["/opt/example/bin/tool", "exampletool"], ["exampletool"], [" exampletool --x"], ["/usr/bin/env exampletool"], ["/usr/bin/timeout 5 exampletool"],
+                     ["/usr/bin/env:*"], ["/bin/bash"], ["/usr/bin/make"], ["/opt/example/bin/tool *"], ["/opt/example/bin/tool", "/usr/bin/other"], "exampletool"):
+            with self.subTest(excluded=bare):
+                self.assertEqual(exports(bare), "")
+        for full in ([], None):
+            with self.subTest(excluded=full):
+                self.assertIn("export VIRTUAL_ENV=", exports(full))
+        self.user(dict(sandbox=dict(enabled=False, excludedCommands=["/opt/example/bin/tool"])))   # an entry with the person's sandbox off: the project may turn it on
+        hook = self.settings(server.arch_guard("a1b2", "open")[0])["hooks"]["SessionStart"][0]["hooks"][0]["command"]
+        self.assertTrue(hook.endswith(" novenv || exit 2"), hook)
+        # the project's own files are loaded too, and their exclusions merge with the person's
+        os.makedirs(os.path.join(server.ROOT, ".claude"), exist_ok=True)
+        for n in ("settings.json", "settings.local.json"):
+            f = os.path.join(server.ROOT, ".claude", n)
+            self.assertFalse(os.path.lexists(f))
+            try:
+                for data in (dict(sandbox=dict(enabled=True, excludedCommands=["/usr/bin/git"])), "{,", "[]"):   # one that cannot be read may hold any
+                    with open(f, "w", encoding="utf-8") as out:
+                        out.write(data if isinstance(data, str) else json.dumps(data))
+                    with self.subTest(project=n, data=data):
+                        self.assertEqual(exports([]), "")
+            finally:
+                os.remove(f)
+
     def test_every_starter_carries_the_flags(self):
         self.user(USER)
         reg = cast.registry()
@@ -224,10 +299,14 @@ class Settings(unittest.TestCase):
 
         class Stop(Exception):
             pass
-        with mock.patch.object(server, "arch_save"), mock.patch.object(server, "arch_work"), mock.patch.object(server, "claude_follow", side_effect=Stop) as follow:
+        seen = []
+
+        def follow(cmd, *a):   # the settings file goes with the turn
+            seen.append(self.settings(cmd)); raise Stop
+        with mock.patch.object(server, "arch_save"), mock.patch.object(server, "arch_work"), mock.patch.object(server, "claude_follow", side_effect=follow):
             with self.assertRaises(Stop):
                 server.arch_run("hello")
-        self.assertIn("allowLocalBinding", json.dumps(self.settings(follow.call_args[0][0])))
+        self.assertIn("allowLocalBinding", json.dumps(seen[0]))
 
 
 if __name__ == "__main__":

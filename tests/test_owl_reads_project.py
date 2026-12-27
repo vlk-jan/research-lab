@@ -48,16 +48,18 @@ import json, os, subprocess, sys, time
 args, prompt = sys.argv[1:], sys.stdin.read()
 if os.path.exists({SLOW!r}):
     time.sleep(3)
-codes = {{}}
+codes, cfg = {{}}, None
 if "--settings" in args:
-    hooks = json.loads(args[args.index("--settings") + 1])["hooks"]
+    s = args[args.index("--settings") + 1]   # JSON, or the file of a guarded run
+    cfg = json.loads(s if s.startswith("{{") else open(s).read())
+    hooks = cfg["hooks"]
     run = lambda h, d: subprocess.run(h["hooks"][0]["command"], shell=True, input=json.dumps(d), capture_output=True, text=True).returncode
     if os.path.exists({ARM!r}):
         run(hooks["SessionStart"][0], dict(hook_event_name="SessionStart"))
     for name, path in (("inside", {os.path.join(project.LAB, "lab.json")!r}), ("outside", "/etc/hosts")):
         codes[name] = run(hooks["PreToolUse"][0], dict(hook_event_name="PreToolUse", tool_name="Read", tool_input=dict(file_path=path), cwd=os.getcwd()))
 with open({CALLS!r}, "a") as f:
-    f.write(json.dumps(dict(args=args, codes=codes)) + "\\n")
+    f.write(json.dumps(dict(args=args, codes=codes, settings=cfg)) + "\\n")
 print(json.dumps(dict(type="result", is_error=False, result="The answer.")))
 """
 
@@ -108,7 +110,8 @@ class Stand(unittest.TestCase):
         self.assertIn("could not be switched on", got["error"])
         args = calls()[-1]["args"]
         self.assertIn("--strict-mcp-config", args)
-        hook = json.loads(args[args.index("--settings") + 1])["hooks"]["PreToolUse"][0]["hooks"][0]
+        self.assertFalse(args[args.index("--settings") + 1].startswith("{"))   # a file, not the command line, which every account can see
+        hook = calls()[-1]["settings"]["hooks"]["PreToolUse"][0]["hooks"][0]
         self.assertIn(GUARD, hook["command"]); self.assertTrue(hook["command"].endswith("reader || exit 2")); self.assertEqual(hook["onFailure"], "block")
         self.arm()
         got = cast.claude_json("Say a word.", read=True, timeout=60)
@@ -145,11 +148,17 @@ class Stand(unittest.TestCase):
         self.addCleanup(server.adv_change, server.WRITER, lambda d: d["threads"].remove(server.adv_thread(d, t["id"])))
         server.ADV_RUNS[t["id"]] = dict(busy=True, who=server.WRITER, activity="", partial="", proc=None, stopped=False, trace=[], refused=0)
         self.addCleanup(server.ADV_RUNS.pop, t["id"], None)
-        with mock.patch.object(server, "claude_follow", return_value=dict(answer="ok", err=None, model=None, tin=None, tout=None, cost=None)) as follow:
+        seen = []
+
+        def follow(cmd, *a):   # the settings file is removed with the notes when the run ends
+            seen.append(open(cmd[cmd.index("--settings") + 1]).read())
+            return dict(answer="ok", err=None, model=None, tin=None, tout=None, cost=None)
+        with mock.patch.object(server, "claude_follow", side_effect=follow) as follow:
             server.adv_run(server.WRITER, t["id"], "Hello.", "you")
         cmd, notes = follow.call_args[0][0], follow.call_args[0][4]
         self.assertIn("--safe-mode", cmd); self.assertIn("--strict-mcp-config", cmd)
-        self.assertIn(f" reader {server.APP} || exit 2", cmd[cmd.index("--settings") + 1])
+        self.assertIn(f" reader {server.APP} || exit 2", seen[0])
+        self.assertFalse(os.path.exists(cmd[cmd.index("--settings") + 1]))
         self.assertTrue(notes)   # claude_follow stops a run that did not load the guard
 
     def test_consultations_have_a_limit(self):

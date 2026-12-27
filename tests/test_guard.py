@@ -7,6 +7,8 @@ containing only minimal lab/lab.json and lab/cast.json files.
 """
 import json
 import os
+import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -176,6 +178,75 @@ class Guard(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("could not read this call", stderr)
         self.assertEqual(notes, [])
+
+
+class VenvForOpenRuns(unittest.TestCase):
+    """A session of profile open gets the project's venv in the shell commands Claude Code runs (CLAUDE_ENV_FILE); no other profile does."""
+    VENV = os.path.join(ROOT, ".venv")
+
+    def setUp(self):
+        self.addCleanup(self.clean)
+        self.clean()
+
+    def clean(self):
+        if os.path.islink(self.VENV):
+            os.remove(self.VENV)
+        else:
+            shutil.rmtree(self.VENV, ignore_errors=True)
+
+    def make(self, where=None):
+        where = where or self.VENV
+        os.makedirs(os.path.join(where, "bin"))
+        open(os.path.join(where, "pyvenv.cfg"), "w").close()
+        py = os.path.join(where, "bin", "python")
+        os.symlink(sys.executable, py)   # a link to an interpreter outside, as venv makes it
+
+    def session(self, profile):
+        with tempfile.TemporaryDirectory(dir=TMP.name) as folder:
+            envfile = os.path.join(folder, "env.sh")
+            subprocess.run([sys.executable, GUARD, ROOT, "lab", os.path.join(folder, "n.jsonl"), profile], input=json.dumps({"hook_event_name": "SessionStart"}),
+                           text=True, capture_output=True, env=dict(os.environ, CLAUDE_ENV_FILE=envfile))
+            return open(envfile).read() if os.path.exists(envfile) else ""
+
+    def test_open_gets_the_two_exports(self):
+        self.make()
+        text = self.session("open")
+        self.assertIn(f"export VIRTUAL_ENV={shlex.quote(self.VENV)}\n", text)
+        self.assertIn(f"export PATH={shlex.quote(os.path.join(self.VENV, 'bin'))}:\"$PATH\"\n", text)
+
+    def test_no_other_profile_gets_it(self):
+        self.make()
+        for profile in PROFILES:
+            if profile != "open":
+                with self.subTest(profile=profile):
+                    self.assertEqual(self.session(profile), "")
+
+    def test_a_venv_that_is_not_healthy_is_ignored(self):
+        outside = tempfile.mkdtemp(dir=TMP.name)
+        self.make(outside)
+        os.symlink(outside, self.VENV)   # the whole folder is a link out of the project
+        self.assertEqual(self.session("open"), "")
+        os.remove(self.VENV)
+        os.makedirs(self.VENV)
+        os.symlink(os.path.join(outside, "bin"), os.path.join(self.VENV, "bin"))   # only bin is
+        self.assertEqual(self.session("open"), "")
+        os.remove(os.path.join(self.VENV, "bin"))
+        os.makedirs(os.path.join(self.VENV, "bin"))   # no python in it
+        self.assertEqual(self.session("open"), "")
+        for name in ("python", "python3"):   # a script, or a program that lies in the project
+            for put in (lambda f: open(f, "w").write("#!/bin/sh\ntrue\n"), lambda f: shutil.copy(sys.executable, f)):
+                self.clean(); self.make()
+                f = os.path.join(self.VENV, "bin", name)
+                if os.path.lexists(f):
+                    os.remove(f)
+                put(f); os.chmod(f, 0o755)
+                self.assertEqual(self.session("open"), "")
+
+    def test_no_env_file_is_no_error(self):
+        self.make()
+        r = subprocess.run([sys.executable, GUARD, ROOT, "lab", os.path.join(TMP.name, "n.jsonl"), "open"], input=json.dumps({"hook_event_name": "SessionStart"}),
+                           text=True, capture_output=True, env={k: v for k, v in os.environ.items() if k != "CLAUDE_ENV_FILE"})
+        self.assertEqual(r.returncode, 0)
 
 
 def tearDownModule():

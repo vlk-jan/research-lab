@@ -60,7 +60,8 @@ class KeyKept(Base):
         venv = os.path.join(PROJECT, ".venv")
         self.addCleanup(shutil.rmtree, venv, True)
         os.makedirs(os.path.join(venv, "bin"))
-        stand_in(os.path.join(venv, "bin", "python"), "echo '{\"python\": \"3\", \"packages\": {}}'")
+        stand_in(os.path.join(d, "python"), "echo '{\"python\": \"3\", \"packages\": {}}'")
+        os.symlink(os.path.join(d, "python"), os.path.join(venv, "bin", "python"))   # an interpreter outside the project, as venv links it
         open(os.path.join(PROJECT, "run.py"), "w").close()   # the script of the Setup, whose package versions are read
         self.addCleanup(os.remove, os.path.join(PROJECT, "run.py"))
         self.seen, self.run = os.path.join(d, "seen"), os.path.join(d, "run")

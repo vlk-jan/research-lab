@@ -49,7 +49,7 @@ class GuardCopy(unittest.TestCase):
 
     def hook(self):
         args, notes = server.arch_guard(str(uuid.uuid4()))
-        cmd = json.loads(args[args.index("--settings") + 1])["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+        cmd = json.load(open(args[args.index("--settings") + 1]))["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
         return cmd, shlex.split(cmd.replace(" || exit 2", ""))[1], notes
 
     def test_the_hook_runs_a_copy_outside_the_project(self):
@@ -108,10 +108,10 @@ class GuardCopy(unittest.TestCase):
         seen = []
 
         def run(cmd, **kw):   # the owl, the Writer and the Herald on Claude (cast.claude_json with read): never started here
-            seen.append(cmd); raise FileNotFoundError
+            seen.append(json.load(open(cmd[cmd.index("--settings") + 1]))); raise FileNotFoundError
         with mock.patch.object(server.castlib.subprocess, "run", run), mock.patch.object(server.castlib, "claude_problem", return_value="no claude here"):
             self.assertEqual(server.castlib.claude_json("x", read=True)["error"], "no claude here")
-        cmd = json.loads(seen[0][seen[0].index("--settings") + 1])["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+        cmd = seen[0]["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
         path = shlex.split(cmd.replace(" || exit 2", ""))[1]
         self.assertEqual(os.path.realpath(path), os.path.realpath(server.GUARD))   # the app's own file
         self.assertNotEqual(os.path.realpath(path), os.path.realpath(self.old))

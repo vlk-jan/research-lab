@@ -205,10 +205,15 @@ class Broker(unittest.TestCase):
         with mock.patch.dict(os.environ, {"LAB_WRITER_DENY": json.dumps(["Read(//example/**)"])}), mock.patch.object(server.subprocess, "run", side_effect=OSError("stop")) as run:
             self.assertRaises(OSError, server.writer_post, dict(task="Write.", state=project.STATE))
         self.assertEqual(json.loads(run.call_args.kwargs["env"]["LAB_WRITER_DENY"]), [])   # the Lab's own reading, not the caller's
-        with mock.patch.object(cast.subprocess, "run", side_effect=OSError("stop")) as run:
+        seen = []
+
+        def run(cmd, **kw):
+            f = cmd[cmd.index("--settings") + 1]   # a file of the owner's own: every account sees a command line
+            seen.append((stat.S_IMODE(os.stat(os.path.dirname(f)).st_mode), stat.S_IMODE(os.stat(f).st_mode), json.load(open(f)))); raise OSError("stop")
+        with mock.patch.object(cast.subprocess, "run", run):
             cast.claude_json("p", read=True, deny=["Read(//example/**)"])
-        cmd = run.call_args.args[0]
-        self.assertEqual(json.loads(cmd[cmd.index("--settings") + 1])["permissions"], dict(deny=["Read(//example/**)"]))
+        self.assertEqual((seen[0][0] & 0o077, seen[0][1] & 0o077), (0, 0))   # the folder and the file
+        self.assertEqual(seen[0][2]["permissions"], dict(deny=["Read(//example/**)"]))
 
     def test_only_the_row_of_this_connection_counts(self):
         table = os.path.join(TMP, "tcp-rows")

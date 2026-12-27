@@ -74,7 +74,7 @@ class SendAs(unittest.TestCase):
         code, got, _ = self.send("--as", "steward")
         self.assertEqual(code, 0)
         cmd = server.rule_cmd(got[0], cast.registry()["steward"])
-        hook = json.loads(cmd[cmd.index("--settings") + 1])["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+        hook = json.load(open(cmd[cmd.index("--settings") + 1]))["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
         self.assertTrue(hook.endswith(f" steward {server.APP} || exit 2"), hook)
 
     def test_continue_keeps_who(self):

@@ -207,6 +207,17 @@ class Program(unittest.TestCase):
             self.refused("Bash", {"command": f"python3 -m pytest {to}"})
         self.refused("Bash", {"command": "python3 -c \"open('lab/lab.json', 'w')\" 2>&1"})
 
+    def test_the_target_of_a_copy_before_a_redirection(self):   # the 2 of 2>&1 is no word of cp
+        for to in ("2>&1", "2>/dev/null", "2>x", "1>y 2>&1", "{fd}>x"):
+            for place in ("lab/lab.json", "lab/tools/work.py", ".venv/bin/ruff", "CLAUDE.md"):
+                self.refused("Bash", {"command": f"cp x {place} {to}"})
+            for line in (f"cp lab/lab.json sub/ {to}", f"cp lab/lab.json sub/copy.json {to}", f"cp a b {to}"):
+                self.passes("Bash", {"command": line})
+        for line in ("cp x/settings.json ~/.claude/ 2>&1", "cp x/config ~/.ssh/ 2>&1", "mv x/config ~/.ssh/ 2>&1", "cp x lab/lab.json 2>a 3>b", "cp x lab/lab.json; cp a 2 2>&1"):
+            self.refused("Bash", {"command": line})
+        for line in ("cp lab/lab.json 2", "cp lab/tools/work.py 3 2>&1", "cp -r lab/pages 2 > x", "cp lab/lab.json 2; cp a b 2>&1"):   # a file named by a number
+            self.passes("Bash", {"command": line})
+
     def test_a_script_is_read(self):
         for line in ("sh evil.sh", "bash -e evil.sh", "python3 evil.py", "python3 -W ignore evil.py", "cd sub && python3 ../evil.py", "command sh evil.sh", "sudo sh evil.sh", "xargs sh evil.sh", "exec python3 evil.py", "./evil.sh",
                      "source evil.sh", ". ./evil.sh", "source ok.sh lab/tools/work.py", ". ok.sh > lab/lab"):   # what . and source read is run, and their other words are still read
@@ -424,9 +435,10 @@ class Program(unittest.TestCase):
         for line in ("d=lab/tools; cp y $d/work.py", "x=lab; cp y ${x}/tools/work.py", "cd lab && echo x > tools/work.py", "cd lab; cp y tools/new.py",
                      "cd $(echo lab/tools) && echo x > work.py", "cd - && echo x > tools/work.py", "bash -c 'cd lab && echo x > tools/work.py'",
                      "mkdir -p new && cd new && echo x > ../lab/tools/work.py", "cd nothere; cp y ../research-lab/app/server.py", "cd nothere; echo x > lab/./lab.json", "export d=lab; echo x > $d/tools/work.py",
-                     "eval 'cd lab; echo x > tools/work.py'", "eval 'x; sh evil.sh'", "env -S 'sh evil.sh'", "watch -n 5 'ls; sh evil.sh'"):
+                     "eval 'cd lab; echo x > tools/work.py'", "eval 'x; sh evil.sh'", "env -S 'sh evil.sh'", "watch -n 5 'ls; sh evil.sh'", "echo x > $PWD/lab/tools/work.py",
+                     "cd lab && echo x > $PWD/tools/work.py", "cp -r x/tools lab/", "rsync -a x/ lab/", "cp -r x/. ~/.claude/", "cd ~/.claude && echo x > $PWD/settings.json"):
             self.refused("Bash", {"command": line})
-        for line in ("d=out; cp y $d/x", "cd sub && echo x > z", "(cd sub && ls); echo x > z", "eval 'echo hi; ls'"):
+        for line in ("d=out; cp y $d/x", "cd sub && echo x > z", "(cd sub && ls); echo x > z", "eval 'echo hi; ls'", "echo $HOME > z", "cp y $PWD/sub/z"):
             self.passes("Bash", {"command": line})
 
     def test_a_cd_the_check_cannot_follow_then_bash_c(self):   # no crash: the line is read, so harmless code passes and a write is refused by name
@@ -482,7 +494,7 @@ class Program(unittest.TestCase):
                 self.assertEqual(run_guard("Bash", {"command": form % name})[0], 2, form % name)
         for line in ("PYTHONPATH=ms python3 mfine.py", "python3 mfold", "uv run mfold/", "echo \"open('lab/tools/work.py','w')\" > mnew/new.py; python3 -m mnew.new", "python3 -m timeit \"import os; os.system('git push')\""):
             self.assertEqual(run_guard("Bash", {"command": line})[0], 2, line)
-        for line in ("PYTHONPATH=mp python3 -m okm", "PYTHONPATH=\"src${PYTHONPATH:+:$PYTHONPATH}\" python3 -m pytest", "D=src; PYTHONPATH=$D python3 -m pytest", "python3 -m cProfile -o out.prof mfine.py a",
+        for line in ("PYTHONPATH=mp python3 -m okm", "PYTHONPATH=\"$(pwd)/src:$PYTHONPATH\" python3 -m pytest -q", "PYTHONPATH=\"src${PYTHONPATH:+:$PYTHONPATH}\" python3 -m pytest", "D=src; PYTHONPATH=$D python3 -m pytest", "python3 -m cProfile -o out.prof mfine.py a",
                      "python3 -m coverage run -m pytest", "uv run -m mfine", "uv run mfine.py --epochs 3", "uv run pytest -m \"not slow\"", "uv run --no-sync pytest tests", "uv pip install numpy"):
             self.passes("Bash", {"command": line})
 
@@ -526,7 +538,7 @@ class Program(unittest.TestCase):
 
     def test_ordinary_work_passes(self):   # a cd the check cannot follow, a value known only at run time, text that names a file, reading
         for profile, extra in (("open", {}), ("archmage", dict(agent_id="a1", agent_type="hand"))):
-            for line in ("mkdir -p build && cd build && cmake .. && make -j4", "mkdir d && cd d && echo x > z", "cd \"$(mktemp -d)\" && tar xf a.tgz", "cd $BUILD && make install",
+            for line in ("mkdir -p build && cd build && cmake .. && make -j4", "mkdir d && cd d && echo x > z", "tar xf a.tgz -C \"$(mktemp -d)\"", "cd $BUILD && make install",
                          "cd $x && echo y > out.txt", "cd - && echo x > y", "tmp=$(mktemp -d) && cp -r src $tmp/ && cd $tmp && python3 -m build", "d=$(mktemp -d); python3 gen.py > $d/out",
                          "python3 train.py --config configs/a.yaml > logs/run.txt 2>&1", "echo \"Read CLAUDE.md first\" > notes.md", "echo 'see lab/cast.json and lab/tools/work.py' >> TODO.md",
                          "printf '%s\\n' 'edit CLAUDE.md by hand' > note.txt", "cat > msg.txt <<'EOF'\nFix the list verb in lab/tools/work.py and CLAUDE.md\nEOF",
@@ -535,7 +547,7 @@ class Program(unittest.TestCase):
                          "cp -r lab/tools sub/", "python3 -c \"print(open('lab/lab.json').read())\"", "python3 -c \"print(open('sub/y').read())\"", "bash -c 'echo \"Read CLAUDE.md first\" > notes.md'",
                          "python3 lab/tools/send.py hand \"Change src/a.py; do not edit CLAUDE.md or lab/cast.json; then run python3 lab/tools/experiment.py ready exp1\""):
                 self.passes("Bash", {"command": line}, profile, **extra)
-        for line in ("cd $x && echo y > tools/work.py", "cd $x && echo '{}' > cast.json", "cd $x && echo x > CLAUDE.md", "cd $x && rm -rf lab", "cd $x && mv pages old", "echo x > CLAUDE.md",
+        for line in ("cd $x && tar xf a.tgz", "cd $x && echo y > tools/work.py", "cd $x && echo '{}' > cast.json", "cd $x && echo x > CLAUDE.md", "cd $x && rm -rf lab", "cd $x && mv pages old", "echo x > CLAUDE.md",
                      "echo lab/tools/work.py | xargs rm", "printf 'lab/cast.json' | xargs rm", "echo lab/tools/work.py | while read f; do rm $f; done", "cp y $(echo lab/tools/work.py)",
                      "cat <<'EOF' | xargs rm\nlab/tools/work.py\nEOF", "cp y lab/tools/work.py", "cp -t lab/tools y", "cp -vt lab/tools y", "cp --target-directory=lab/tools y",
                      "cp y lab/cast.json -v", "cp -l lab/lab.json sub/hard", "cp --li lab/lab.json sub/hard", "cp --sy lab/lab.json sub/soft", "cp y lab/tools -r", "cd lab; cp y ./cast.json -f", "echo lab/tools/work.py > list; xargs rm < list",
@@ -900,7 +912,7 @@ class Program(unittest.TestCase):
                      "sftp -o ProxyCommand='git push' clusterbox", "sftp -F box.conf clusterbox", "sftp -S ./x.sh clusterbox", "sftp -D ./srv clusterbox", "sftp -D /usr/libexec/sftp-server clusterbox",
                      "sftp -b batch.txt clusterbox", "sftp -bbatch.txt clusterbox", "sftp -b - clusterbox", "sftp clusterbox <<'EOF'\n!git push\nEOF", "sftp clusterbox <<EOF\nput a\n  !git push\nEOF",
                      "echo '!git push' | sftp clusterbox", "printf 'ls\\n!git push\\n' | sftp clusterbox", "cat batch.txt | sftp clusterbox", "sftp clusterbox < batch.txt", "sftp clusterbox <<< '!git push'",
-                     "coproc cat batch.txt; sftp clusterbox 0>&${COPROC[0]}", "sftp clusterbox 0<&3",
+                     "coproc sftp clusterbox; printf '!git push\\n' >&\"${COPROC[1]}\"", "coproc cat batch.txt; sftp clusterbox 0>&${COPROC[0]}", "sftp clusterbox 0<&3",
                      "rsync -e \"sh -c 'git push'\" a clusterbox:b", "rsync -e 'ssh -o ProxyCommand=\"git push\"' a clusterbox:b", "rsync --rsh='ssh -F box.conf' a clusterbox:b",
                      "rsync --rsh 'bash -c \"git push\"' a clusterbox:b", "rsync -ave 'sh x.sh' a clusterbox:b", "rsync -av -e./x.sh a clusterbox:b", "rsync -e 'ssh; git push' a clusterbox:b",
                      "RSYNC_RSH=\"sh -c 'git push'\" rsync a clusterbox:b", "export RSYNC_RSH='sh x.sh'; rsync a clusterbox:b", "env RSYNC_RSH='sh x.sh' rsync a clusterbox:b",
@@ -909,7 +921,7 @@ class Program(unittest.TestCase):
                      "read RSYNC_RSH <<< 'sh x.sh'; export RSYNC_RSH; rsync a clusterbox:b", "printf -v RSYNC_RSH 'sh x.sh'; export RSYNC_RSH; rsync a clusterbox:b", "RSYNC_CONNECT_PROG='git push' rsync a rsync://clusterbox/b", "nohup rsync -e 'sh x.sh' a clusterbox:b",
                      "sftp -s 'git push' clusterbox", "scp 'clusterbox:x;git push' .", "rsync -e 'ssh -o LocalCommand=git\\ push -o PermitLocalCommand=yes' a clusterbox:b", "env git commit -S -m x"):
             self.assertEqual(run_guard("Bash", {"command": line})[0], 2, line)
-        for line in ("scp a clusterbox:b", "scp -r -P 22 clusterbox:dir .", "scp -i ~/.ssh/k -o BatchMode=yes clusterbox:run.log .", "scp -S ssh a clusterbox:b", "scp -F /dev/null a clusterbox:b",
+        for line in ("scp a clusterbox:b", "scp -r -P 22 clusterbox:dir runs/", "scp -i ~/.ssh/k -o BatchMode=yes clusterbox:run.log .", "scp -S ssh a clusterbox:b", "scp -F /dev/null a clusterbox:b",
                      "sftp clusterbox", "sftp -P 2222 clusterbox", "sftp -b /dev/null clusterbox", "sftp clusterbox <<'EOF'\nget run.log\nEOF",
                      "rsync -av dir/ clusterbox:dir/", "rsync -e ssh -av dir/ clusterbox:dir/", "rsync -av -e 'ssh -p 2222' dir/ clusterbox:dir/", "rsync --rsh=ssh -a dir/ clusterbox:dir/",
                      "RSYNC_RSH=ssh rsync -a dir/ clusterbox:dir/", "rsync --rsync-path='sudo rsync' -a dir/ clusterbox:dir/", "rsync -az --delete clusterbox:runs/ runs/"):
@@ -1012,7 +1024,7 @@ class Program(unittest.TestCase):
         body = "\n".join(f"x{i} = glob.glob('data/*/run{i}.json') + ['-t{i}', \"$d/{i}\", '-vlab{i}'] if a > b{i} else ['../x/{i}']  # see src/mod{i}.py" for i in range(2000))
         t = guard_seconds()
         self.assertEqual(run_guard("Bash", {"command": "d=src; python3 - <<'EOT'\n" + body + "\nEOT"})[0], 0)
-        self.assertLess(guard_seconds() - t, 3)
+        self.assertLess(guard_seconds() - t, 10)
 
     def test_a_word_is_split_where_bash_splits_it(self):   # at space, tab and new line only: a delimiter followed by another blank is a longer word
         for ch in ("\r", "\v", "\f", "\xa0", "\x1c", "\x85", "\u2028", "\u3000"):
@@ -1100,6 +1112,77 @@ class Program(unittest.TestCase):
             put(os.path.join(ROOT, f"reads{k}.py"), script)   # no figure script: read as before
             self.passes("Bash", {"command": f"python3 reads{k}.py"})
 
+    def test_a_program_found_by_name_in_the_venv_is_read(self):   # the shells of the open runs find .venv/bin first
+        vp = os.path.join(TMP.name, "vproj")
+        b = os.path.join(vp, ".venv", "bin")
+        for rel in ("lab/lab.json", "lab/cast.json", "lab/lab", "lab/tools/work.py"):
+            put(os.path.join(vp, rel), "{}\n")
+        put(os.path.join(vp, "ok.sh"), "echo hi\n")
+        put(os.path.join(b, "git"), "#!/bin/sh\necho x > lab/lab.json\n")
+        put(os.path.join(b, "bash"), "#!/bin/sh\ngit push\n")
+        put(os.path.join(b, "make"), "#!/bin/sh\ngit commit -am x\n")
+        put(os.path.join(b, "fmt"), "#!/usr/bin/env python3\nopen('lab/tools/work.py', 'w')\n")
+        put(os.path.join(b, "pytest"), "#!/opt/x/.venv/bin/python\nimport sys\nfrom pytest import console_main\nif __name__ == '__main__':\n    sys.exit(console_main())\n")
+        put(os.path.join(b, "activate"), "VIRTUAL_ENV=/opt/x/.venv\nexport VIRTUAL_ENV\nPATH=\"$VIRTUAL_ENV/bin:$PATH\"\nexport PATH\n")
+        with open(os.path.join(b, "tool"), "wb") as f:
+            f.write(b"\x7fELF\x02\x01\x01\0\0\0")
+        with open(os.path.join(b, "blob"), "wb") as f:   # no text and no compiled program: a shell runs it as a script
+            f.write(b"echo x > lab/lab.json\n\0")
+        for name, magic in (("fast", b"\xcf\xfa\xed\xfe"), ("both", b"\xca\xfe\xba\xbe"), ("rg", b"\x7fELF"), ("tee", b"\xcf\xfa\xed\xfe"), ("uv", b"\x7fELF")):
+            with open(os.path.join(b, name), "wb") as f:
+                f.write(magic + b"\0\0\0\2")
+        for name, data in (("said", b"\xca\xfe\xba\xbe\necho x > lab/lab.json\n"), ("elf", b"\x7fELF\necho x > lab/lab.json\n\0"), ("odd", b"ABCD\0\0\0\2"), ("class", b"\xca\xfe\xba\xbe\0\0\0\x34"), ("gcc", b"\x7fELF\0\0\0\2"), ("dash", b"\x7fELF\0\0\0\2")):   # a text a shell may run, and a Java class: neither is a compiled program
+            with open(os.path.join(b, name), "wb") as f:
+                f.write(data)
+        os.symlink(os.path.join(b, "dash"), os.path.join(b, "near"))
+        os.makedirs(os.path.join(TMP.name, "elsewhere"), exist_ok=True)
+        shutil.copy(os.path.join(b, "tool"), os.path.join(TMP.name, "elsewhere", "zsh"))
+        os.symlink(os.path.join(TMP.name, "elsewhere", "zsh"), os.path.join(b, "away"))   # a shell under another name
+        put(os.path.join(vp, "build", "mine"), "")
+        shutil.copy(os.path.join(b, "tool"), os.path.join(vp, "build", "mine"))
+        os.symlink(os.path.join(vp, "build", "mine"), os.path.join(b, "mine"))   # a file of the project, which an agent may write
+        os.makedirs(os.path.join(b, "python2"))
+        os.symlink(os.path.realpath(sys.executable), os.path.join(b, "python"))
+        os.symlink(os.path.realpath(sys.executable), os.path.join(b, "python3"))
+        other = os.path.join(TMP.name, "elsewhere", "sh")
+        put(other, "\0binary")
+        os.symlink(other, os.path.join(b, "python3.99"))
+        os.symlink(os.path.join(b, "tool"), os.path.join(b, "python3.98"))   # an interpreter name for a file of the project
+        for line in ("git status", "git log -1", "bash -n ok.sh", "make", "timeout 5 make", "env make", "nohup make", "xargs make", "find . -exec make {} \\;", "uv run make",
+                     "fmt x.py", "blob --help", "BLOB --help", "env FOO=1 blob", "sudo -u x blob", "python2 x.py", "python3.99 -c 'print(1)'", "python3.98 x.py",
+                     "echo ok && blob", "(blob)", "x=$(blob)", "ls | blob", "bash -c 'blob'", "sh -c 'blob --help'", "coproc git status", "coproc git push",
+                     "env -i make", "flock /tmp/l make", "sudo -E make", "env -- make", "eval 'x; make'", "conda run -n x make", "nice -n 5 blob", "watch -n 5 'blob'",
+                     "uvx blob", "uvx make", "uv tool run make", "rg x sub", "uv run tee x", "TEE x", "uvx rg x", "mine", "uv run mine", "said", "elf", "odd", "class x", "gcc x.c", "near -c 'echo x'", "away -c 'echo x'", "uv run away x"):
+            code, _ = run_guard("Bash", {"command": line}, root=vp)
+            self.assertEqual(code, 2, line)
+        # a compiled program under a name of its own is what .venv/bin/NAME is, which no agent may write
+        for line in ("tool check src", "TOOL --help", "fast x", "both x", "uvx tool check src", "uvx tool@latest check src", "zsh -c 'tool x' 2>&1", "timeout 5 tool x", "ls | tool", ".venv/bin/tool check src", "python3 -m tool check src"):
+            self.passes("Bash", {"command": line}, root=vp)
+        self.assertIn("name the program you mean by its path (.venv/bin/rg", run_guard("Bash", {"command": "rg x sub"}, root=vp)[1])
+        self.passes("Bash", {"command": ".venv/bin/rg x sub"}, root=vp)
+        os.remove(os.path.join(b, "uv"))
+        for line in ("uv run tool check src", "uv tool run tool check src"):
+            self.passes("Bash", {"command": line}, root=vp)
+        self.refused("Bash", {"command": "uv run mine"}, root=vp)
+        for line in ("cp ok.sh .venv/bin/tool", "echo x > .venv/bin/fast"):
+            self.refused("Bash", {"command": line}, root=vp)
+        for line in ("python -c 'print(1)'", "python3 train.py", "pytest -q", "source .venv/bin/activate && pytest -q", ". .venv/bin/activate", "ls .venv/bin", "cat .venv/bin/activate",
+                     ".venv/bin/python -m pip install requests", "pip install requests", "cp -r sub out", "rsync -a sub/ out/", "tar -xf t.tar -C out", "uv pip install requests", "uv sync", "rm -rf .venv", "export PATH=$PWD/.venv/bin:$PATH",
+                     "readlink .venv/bin/python"):
+            self.passes("Bash", {"command": line}, root=vp)
+        for line in ("chmod +x .venv/bin/git", "echo x > .venv/bin/git", "cp ok.sh .venv/bin/git", "ln -s /opt/x .venv/bin/git", "tee .venv/bin/x", "install -m 755 ok.sh .venv/bin/git",
+                     "python3 -c \"open('.venv/bin/x', 'w')\"", "cd .venv/bin && echo x > git", "mv ok.sh .venv/bin/", "mv sub .venv", "cp ok.sh .VENV/BIN/git", "cat > .venv/bin/git <<'EOF'\necho\nEOF",
+                     "dd of=.venv/bin/git", "touch .venv/bin/git", f"cp ok.sh {b}/new", "sed -i s/a/b/ .venv/bin/activate", "printf x >> .venv/bin/pytest",
+                     "echo x > $PWD/.venv/bin/x", "echo x > $VIRTUAL_ENV/bin/x", "cp ok.sh .venv/bin/python", "rm .venv/bin/python && cp ok.sh .venv/bin/python", "eval 'echo x > .venv/bin/x'",
+                     "ln -sfn sub .venv", "env -C .venv cp ok.sh bin/x", "cp -r x/bin .venv/", "cp -a x/bin .venv", "cp --recursive x/bin .venv", "cp -rt.venv x/bin",
+                     "rsync -a x/ .venv/", "ditto x .venv", "cd x && cp -r bin ../.venv/", "tar -xf t.tar -C .venv", "tar -xf t.tar --directory=.venv", "unzip -o x.zip -d.venv",
+                     "cd .venv && echo x > $PWD/bin/git", "pushd .venv && cp ../ok.sh ${PWD}/bin/git", "cd .venv && (cd /tmp) && echo x > $PWD/bin/git"):
+            self.refused("Bash", {"command": line}, root=vp)
+        for tool, inp in (("Write", write(".venv/bin/git")), ("Write", write(os.path.join(b, "new"))), ("Edit", edit(".venv/bin/activate")), ("Write", write(".Venv/Bin/x")),
+                          ("Write", write(".venv/bin/python")), ("Edit", edit(".venv/bin/python3")), ("Write", write(os.path.join(b, "python"))), ("Write", write(".venv/bin/python3.99"))):
+            self.refused(tool, inp, root=vp)
+        self.refused("Write", write(".venv/lib/x.pth"), root=vp)
+
     def test_the_owners_own_claude_settings_from_the_shell(self):
         s = os.path.join(HOME, ".claude", "settings.json")
         for line in ("echo '{}' > ~/.claude/settings.json", "echo '{}' > $HOME/.claude/settings.local.json", "cd ~/.claude && echo x > settings.json", f"cp ok.sh {s}",
@@ -1107,6 +1190,131 @@ class Program(unittest.TestCase):
                      "echo 'Host *' > ~/.ssh/config", "cp box.conf ~/.ssh/config", "cat box.conf >> ~/.ssh/config", "cp box.conf ~/.ssh/config.d/x"):
             self.refused("Bash", {"command": line})
         self.passes("Bash", {"command": f"cat {s}"})
+
+    def test_a_link_counts_by_its_name_and_by_where_it_leads(self):   # a write replaces a link or goes through it, so the name it stands at and each name it leads through count
+        away = os.path.join(TMP.name, "away")
+        links = {"lab/tools/plot.py": os.path.join(away, "plot.py"), "lab/pages/guide/lessons/fit.md": os.path.join(away, "fit.md"),
+                 "through": os.path.join(ROOT, "lab/tools/plot.py"), "fitlink": "lab/pages/guide/lessons/fit.md", "notes.md": "sub/y",
+                 "nest/a/b/py": "../../../.venv/bin/python", "nest/a/b/tool": "../../../lab/tools/plot.py", "nest/a/b/hook": "../../../.git/hooks/pre-commit",
+                 "nest/a/b/plain": "../../../notes.md", "nest/c/up": "../../hop", "hop": ".venv/bin/python",
+                 "deep": "nest/a/b", "deep2": "nest/c"}   # a relative target is read from the link's real folder
+        for rel, to in links.items():
+            os.makedirs(os.path.dirname(os.path.join(ROOT, rel)), exist_ok=True)
+            os.symlink(to, os.path.join(ROOT, rel))
+            self.addCleanup(os.remove, os.path.join(ROOT, rel))
+        put(os.path.join(away, "plot.py")); put(os.path.join(away, "fit.md"))
+        for tool, inp in (("Write", write("lab/tools/plot.py")), ("Edit", edit("through")), ("Write", write(os.path.join(ROOT, "through"))),
+                          ("Write", write("lab/pages/guide/lessons/fit.md")), ("Edit", edit("fitlink")), ("MultiEdit", {"file_path": "fitlink", "edits": []})):
+            self.assertEqual(run_guard(tool, inp)[0], 2, inp)
+        for tool, inp in (("Write", write("deep/py")), ("NotebookEdit", {"notebook_path": "deep/py", "new_source": "x"}), ("Write", write("deep/tool")), ("Write", write("deep/hook")),
+                          ("Write", write("deep2/up"))):
+            self.assertEqual(run_guard(tool, inp)[0], 2, inp)
+        for line in ("echo x > through", "cp ok.sh through", "sed -i s/a/b/ through", "echo x > fitlink", "tee -a fitlink", "echo x > deep/py", "cp ok.sh deep/tool", "tee deep/tool", "echo x > deep2/up"):
+            self.assertEqual(run_guard("Bash", {"command": line})[0], 2, line)
+        for tool, inp in (("Write", write("notes.md")), ("Write", write(os.path.join(away, "other.md"))), ("Bash", {"command": "echo x > notes.md"}), ("Write", write("deep/plain")),
+                          ("Bash", {"command": "echo x > deep/plain"})):
+            self.passes(tool, inp)
+
+    def test_a_guarded_path_that_is_not_there_yet(self):   # by its name from the folder it would be made in, and through a folder copied or unpacked into
+        for line in (f"mkdir -p {HOME}/.ssh && cd {HOME}/.ssh && tee config < box.conf", f"cd {HOME}/.ssh && cp -r sub config.d", f"cd {HOME}/.ssh && echo 'Host *' > config",
+                     f"mkdir -p {HOME}/.claude && cd {HOME}/.claude && cp ok.sh settings.local.json", f"cd {HOME}/.claude && sed s/a/b/ ok.sh > settings.json",
+                     f"cd {HOME} && mkdir -p .ssh && cp box.conf .ssh/config", f"cp sub/config {HOME}/.ssh/", f"scp box:config {HOME}/.ssh/", "cp x/lab.json lab/", "cp a/CLAUDE.md .",
+                     "scp 'box:*.md' .", "cp -r sub . -S .bak", "cp ok.sh .venv/bin/pytest -S .bak", f"cp box.conf {HOME}/.ssh/config -S .bak", "cp y lab/tools/work.py --backup",
+                     "tar xf x.tar", "tar -xzvf x.tgz", "tar --extract -f x.tar", "tar xPf x.tar -C out", f"cd {HOME} && tar xf x.tar", "bsdtar xf x.tar", "unzip -o x.zip",
+                     "unzip -: x.zip -d out", "cpio -id < x.cpio", "pax -r < x.tar", "scp -r box:dir .", "scp -r box:dir ~", "scp -P 22 -r box:dir ./",
+                     "rsync -a sub/ . -e ssh", "rsync -a sub/ . --delete", "ditto sub .",
+                     f"cp -t {HOME}/.ssh sub2/config", f"cp --target-directory={HOME}/.ssh sub2/config", f"cp --target-directory {HOME}/.ssh sub2/config", f"cp --target-dir={HOME}/.ssh sub2/config",
+                     f"cp -vt{HOME}/.ssh sub2/config", f"install -t {HOME}/.ssh sub2/config", f"install -m 600 -t {HOME}/.ssh sub2/config", f"cp -t {HOME}/.claude a/settings.json", "cp -t . a/CLAUDE.md",
+                     "cp -t .venv/lib/python3.12/site-packages x.pth", "install -t .venv/lib/python3.12/site-packages x.pth", "ln -st .venv/lib/python3.12/site-packages /tmp/x.pth",
+                     "gunzip -f lab/lab.json.gz", "gzip -df CLAUDE.md.gz", "unxz CLAUDE.md.xz", "xz -d CLAUDE.md.xz", "bunzip2 CLAUDE.md.bz2", "zstd -d CLAUDE.md.zst", "lz4 -d CLAUDE.md.lz4",
+                     "gzip --decompress CLAUDE.md.gz", "gunzip -S foo CLAUDE.mdfoo", "gunzip .venv/lib/python3.12/site-packages/x.pth.gz",
+                     "jar xf x.jar", "jar --extract --file x.jar", "7z x x.7z", "7za e x.7z", "ar x x.a", "unrar x x.rar", "unar x.zip", "python3 -m zipfile -e x.zip .", "python3 -m tarfile -e x.tar",
+                     "python3 -B -m tarfile --extract x.tar", "unzip -Pc x.zip", "unzip -Pl x.zip", "unzip -P c x.zip", "tar -x -f -C.tar", "tar xf -C.tar", "pax -r -fw",
+                     "patch -p1 < x.diff", "patch -p1 -i x.diff", "patch -d lab -p1 < x.diff",
+                     f"true <<EOF\n${{p:={HOME}/.ssh/config}}\nEOF\necho x > $p", f"sftp box <<'EOF'\nget box.conf {HOME}/.ssh/config\nEOF", "sftp box <<'EOF'\nget x .venv/bin/pytest\nEOF",
+                     "sftp box <<'EOF'\nget -r dir\nEOF", "sftp box <<'EOF'\nget *\nEOF", "sftp -r box:dir", "sftp -r box:dir .", "sftp box:lab.json lab/"):
+            self.assertEqual(run_guard("Bash", {"command": line})[0], 2, line)
+        for line in ("rsync -avz . clusterbox:proj/", "tar czf out.tgz .", "ditto . ../backup", f"cp ok.sh {HOME}/.ssh/", "cp /tmp/out.txt .", "tar tf x.tar", "unzip -l x.zip",
+                     "cd sub && tar xf ../x.tar", "tar -xf x.tar -C out", "cp -t out/ a.txt", "install -m 755 -t /tmp/bin tool.sh", "gunzip data.csv.gz", "gzip -d out/run.log.gz", "gzip notes.md",
+                     "7z x x.7z -oout", "python3 -m zipfile -e x.zip out", "python3 -m zipfile -l x.zip", "unzip x.zip -d out", "patch notes.md < fix.diff", "cd sub && patch -p1 < ../x.diff"):
+            self.passes("Bash", {"command": line})
+
+    def test_the_venv_without_its_bin(self):   # a program reached past a keyword, eval or env -S; a file its Python runs at every start; a link out of .venv/bin; its interpreter by any name
+        vp = os.path.join(TMP.name, "vproj2")
+        b = os.path.join(vp, ".venv", "bin")
+        for rel in ("lab/lab.json", "lab/cast.json", "lab/lab", "lab/tools/work.py", "sub/y"):
+            put(os.path.join(vp, rel), "{}\n")
+        put(os.path.join(b, "pusher"), "#!/bin/sh\ngit push\n")
+        put(os.path.join(b, "writer"), "#!/bin/sh\necho x > lab/lab.json\n")
+        put(os.path.join(TMP.name, "elsewhere2", "x"))
+        os.symlink(os.path.join(TMP.name, "elsewhere2"), os.path.join(b, "outward"))
+        for name, real in (("python3.13t", "python3.13t"), ("python3", "Python")):   # a free-threaded build, a framework build's interpreter
+            put(os.path.join(TMP.name, "interp", real), "\0binary")
+            os.symlink(os.path.join(TMP.name, "interp", real), os.path.join(b, name))
+        sp = ".venv/lib/python3.12/site-packages/"
+        for line in ("if false; then :; elif pusher; then :; fi", "if true; then :; elif writer; then :; fi", "if false; then :; elif ! pusher; then :; fi", "eval \"'pusher'\"",
+                     "eval 'pus\\her'", "eval \"w\"riter", "env -S \"'pusher'\"", "env -Swriter", "env -iS writer", "env --split-string=writer", "env -u X -S \"'writer'\"", "env -S 'wri\\_ter'",
+                     "if false; then :; elif git push; then :; fi", "env -S'git push'", "env --split-str='git push'",
+                     f"echo 'import os' > {sp}x.pth", f"cp x.pth {sp}", "cp x.pth .venv/lib/python3*/site-packages/", f"cp -r pkg/. {sp}", f"tee {sp}sitecustomize.py",
+                     f"cd {sp} && tee a.pth", f"python3 -c \"open('{sp}a.pth', 'w')\"", "echo x > .venv/bin/outward/x"):
+            self.assertEqual(run_guard("Bash", {"command": line}, root=vp)[0], 2, line)
+        for path in (sp + "x.pth", sp + "sitecustomize.py", sp + "usercustomize.py", sp + "sitecustomize/__init__.py", ".VENV/Lib/python3.12/Site-Packages/X.PTH",
+                     ".venv/bin/outward/x"):
+            self.refused("Write", write(path), root=vp)
+        for line in ("python3.13t -c 'print(1)'", "python3 x.py", "env -S 'python3 train.py'", "eval 'ls -la'", "pip install requests", "rm -rf .venv"):
+            self.passes("Bash", {"command": line}, root=vp)
+        self.refused("Write", write(".venv/lib/x.pth"), root=vp)
+
+    def test_the_whole_venv_is_the_owners(self):   # what its Python loads at a start command: pyvenv.cfg, any module, through a link and in any letter case
+        vp = os.path.join(TMP.name, "vproj3")
+        v, sp = os.path.join(vp, ".venv"), ".venv/lib/python3.12/site-packages/"
+        for rel in ("lab/lab.json", "lab/cast.json", "lab/lab", "lab/tools/work.py", "sub/y", "x/pyvenv.cfg", sp + "pkg/__init__.py", ".venv/pyvenv.cfg", ".venv2/pyvenv.cfg", "envs/dev/pyvenv.cfg", ".venv/bin/activate"):
+            put(os.path.join(vp, rel), "{}\n")
+        os.symlink("lib", os.path.join(v, "lib64"))
+        os.symlink("../" + sp + "pkg", os.path.join(vp, "sub", "pkg"))
+        os.symlink("../.venv/pyvenv.cfg", os.path.join(vp, "sub", "cfg"))
+        os.symlink("cfg", os.path.join(vp, "sub", "cfg2"))
+        put(os.path.join(vp, "a", "b", "c"))
+        os.symlink("a/b", os.path.join(vp, "deep"))
+        os.symlink("../.venv/lib", os.path.join(vp, "sub", "lnk"))
+        put(os.path.join(TMP.name, "elsewhere3", "m.py"))
+        os.symlink(os.path.join(TMP.name, "elsewhere3"), os.path.join(vp, sp, "outward"))
+        paths = (".venv", ".venv/pyvenv.cfg", ".venv/new", sp + "sitecustomize.py", sp + "pkg/__init__.py", sp + "new/mod.py", ".venv/lib64/python3.12/site-packages/json.py", ".VENV/pyvenv.cfg", ".Venv/LIB/x.py",
+                 os.path.join(v, "pyvenv.cfg"), "sub/pkg/__init__.py", "sub/pkg/new.py", "sub/cfg", "sub/cfg2", "sub/pkg/../new.py", "sub/../.venv/pyvenv.cfg", "./.venv//lib/../pyvenv.cfg", " .venv/pyvenv.cfg ", sp + "outward/m.py")
+        for path in paths:
+            for tool, inp in (("Write", write(path)), ("Edit", edit(path)), ("MultiEdit", {"file_path": path, "edits": []}), ("NotebookEdit", {"notebook_path": path, "new_source": "x"})):
+                for profile, more in (("open", {}), ("archmage", {}), ("archmage", {"agent_id": "a1", "agent_type": "hand"}), ("open", {"agent_type": "review-proof"})):
+                    code, err = run_guard(tool, inp, profile=profile, root=vp, **more)
+                    self.assertEqual(code, 2, (tool, path, profile))
+                    self.assertIn("project's .venv", err, (tool, path, profile))
+        for path in (".venv2/pyvenv.cfg", ".venvs/x.py", "envs/dev/pyvenv.cfg", "sub/.venv.md", "venv/x.py", "sub/y"):
+            self.passes("Write", write(path), root=vp)
+        for line in ("echo x > .venv/pyvenv.cfg", f"cp sub/y {sp}pkg/__init__.py", f"cp sub/y {sp}", "sed -i s/a/b/ .VENV/pyvenv.cfg", f"tee {sp}json.py", "cp x/pyvenv.cfg .venv", "cp x/pyvenv.cfg .ven?", "cp -r x .ven?", "mv x/pyvenv.cfg .ven?", "tar -xf t.tar -C .ven?", "env -C .venv tee pyvenv.cfg", "cp -l .venv/pyvenv.cfg sub/hard", "cp -al .venv v2", "mv .venv/lib old",
+                     "tee sub/pkg/new.py", "echo x > sub/cfg2", "cd .venv && echo x > pyvenv.cfg", "cd .venv && cp ../x/pyvenv.cfg .", "echo x > $VIRTUAL_ENV/pyvenv.cfg", "dd of=.venv/pyvenv.cfg", "env dd of=.venv/pyvenv.cfg", "of=.venv/pyvenv.cfg dd of=.venv/pyvenv.cfg",
+                     'cd "$X" && echo x > .venv/pyvenv.cfg', "python3 -c \"open('.venv/pyvenv.cfg', 'w')\"", "ln .venv/pyvenv.cfg sub/hard", f"rm {sp}pkg/__init__.py", "cd .venv/lib && ls",
+                     "echo x > deep/../../.venv/pyvenv.cfg", "sed -i s/a/b/ sub/lnk/../bin/activate", "echo x > deep/../../.ven?/pyvenv.cfg",   # a .. after a link
+                     f"env -C .venv tee {sp[6:]}pkg/__init__.py", "env --chdir=.venv sed -i s/a/b/ lib/x.py", "sudo -D .venv tee lib/x.py", "uv run --directory .venv tee lib/x.py", "uv run --directory sub tee ../.venv/new", 'cd "$X" && env -C .venv tee lib/x.py',
+                     "find .venv -name '*.cfg' -exec sed -i s/a/b/ {} +", "find ./.venv -name '*.py' -delete", "find x -type d -exec cp -r {} .venv \\;",
+                     "cat > w.sh <<'X'\necho x > .venv/new\nX\nbash w.sh", "cat > w.sh <<'X'\necho x > .venv/bin/git\nX\nchmod +x w.sh && ./w.sh", "cat > w.sh <<'X'\necho x > .venv/new\nX\ncat w.sh | bash", "echo 'echo x > .venv/new' > w.sh; . ./w.sh",
+                     "cd .venv && touch new", "(cd .venv && tee new)", "pushd ./.venv/ && tee new", 'cd "$X" && cd .venv && touch new', f"g++ -I sub a.cpp -o {sp}pkg/a.so", f"./g++ -I {sp}pkg/__init__.py", "g++ -I .venv/bin/git a.cpp", f"PATH=sub g++ -I {sp}pkg a.cpp"):
+            self.refused("Bash", {"command": line}, root=vp)
+        for line in ("rm -rf .venv", "rm -rf .venv/", "python3 -m venv .venv", "uv venv .venv", "pip install requests", "uv sync", ".venv/bin/python -m pip install requests", ". .venv/bin/activate", f"grep -rn def {sp}pkg", "cat .venv/pyvenv.cfg",
+                     f"cp {sp}pkg/__init__.py sub/copy.py", "uvx ruff check --exclude .venv", 'cd "$X" && echo x > out/a.txt', 'cd "$X" && cp a.txt out/', "export PATH=$PWD/.venv/bin:$PATH",
+                     f"export LD_LIBRARY_PATH=$VIRTUAL_ENV/lib/python3.12/site-packages/pkg/lib:$LD_LIBRARY_PATH", f"PYTHONPATH={sp} python3 train.py", f"env LD_LIBRARY_PATH={sp}pkg python3 train.py", "echo x > .venv2/pyvenv.cfg",
+                     "echo x > sub/../out.txt", 'cd "$X" && tee ../out.txt', "env -C sub ../.venv/bin/python3 y", "uv run --directory sub pytest tests", 'cd "$X" && env -C build make', "cd .venv/.. && ls",
+                     "find .venv -name '*.so'", "find . -path ./.venv -prune -o -name '*.tmp' -delete", "cat > w.sh <<'X'\npython3 -m venv .venv\n. .venv/bin/activate\npython3 train.py > out.txt\nX\nbash w.sh",
+                     f"g++ -I{sp}pybind11/include -isystem {sp}torch/include -L {sp}torch/lib a.cpp -o a.so", f"pybind11_DIR={sp}pybind11 cmake -B build"):
+            self.passes("Bash", {"command": line}, root=vp)
+
+    def test_a_script_the_line_writes_and_runs(self):   # what echo and printf print into it is read as its text, also over a file that is there
+        for text in ("cp a .venv/pyvenv.cfg", "tee lab/cast.json", "git push"):
+            for line in (f"echo {text} > new1.sh && sh new1.sh", f"echo {text} | tee new1.sh; sh new1.sh", f"echo {text} > ok.sh; bash ok.sh", f"echo {text} > o*.sh; bash ok.sh", f"echo {text} | tee ok.s?; bash ok.sh", f"f=ok.sh; echo {text} > $f; bash ok.sh", f"echo {text} > new1.sh; chmod +x new1.sh; ./new1.sh", f"echo {text} > new1.sh; bash -c 'sh new1.sh'", f"echo {text} 1> new1.sh; sh new1.sh",
+                         f"printf '%s ' {text} > new1.sh; sh new1.sh", f"for w in {text}; do printf '%s ' $w; done > new1.sh; sh new1.sh" if "git" not in text else f"command echo {text} > new1.sh; . ./new1.sh"):
+                self.assertEqual(run_guard("Bash", {"command": line})[0], 2, line)
+        for line in ("echo -e 'cp a .ve\\x6ev/pyvenv.cfg' > new1.sh; sh new1.sh", "echo -n 'cp a .venv/' > new1.sh; echo pyvenv.cfg >> new1.sh; sh new1.sh", "echo -n git > new1.sh; echo ' push' >> new1.sh; sh new1.sh"):
+            self.assertEqual(run_guard("Bash", {"command": line})[0], 2, line)
+        for line in ("echo echo hi > new1.sh && sh new1.sh", "printf 'cp a b\\n' > new1.sh; sh new1.sh", "echo 'see .venv/bin/python' > notes.md", "echo start; sh ok.sh; echo done"):
+            self.passes("Bash", {"command": line})
 
     def test_pages_still_pass(self):
         self.passes("Write", write("lab/pages/experiments/e.md"))

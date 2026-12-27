@@ -46,7 +46,7 @@ FAKE = f"""#!{sys.executable}
 import json, os, subprocess, sys, time
 args = sys.argv[1:]
 if os.environ.get("FAKE_ARM") == "1" and "--settings" in args:
-    cmd = json.loads(args[args.index("--settings") + 1])["hooks"]["SessionStart"][0]["hooks"][0]["command"]
+    cmd = json.load(open(args[args.index("--settings") + 1]))["hooks"]["SessionStart"][0]["hooks"][0]["command"]
     subprocess.run(cmd, shell=True, input=json.dumps(dict(hook_event_name="SessionStart")), text=True)   # it ends with "|| exit 2": a shell
 print(json.dumps(dict(type="system", subtype="init", model="claude-fake-1")), flush=True)
 if os.environ.get("FAKE_CHILD") == "1":   # a step that started a program of its own: it holds the pipe too
@@ -88,6 +88,7 @@ class Runs(unittest.TestCase):
         self.addCleanup(put_back)
         t0 = time.time()
         server.rule_follow(item)
+        self.left = [f for f in os.listdir(server.guard_home()) if item["id"] in f]   # its notes and its settings are removed
         rec = next(r for r in cast.log_read("maintainability") if r.get("rule_run") == item["id"])
         return time.time() - t0, str(rec.get("result"))
 
@@ -101,6 +102,7 @@ class Runs(unittest.TestCase):
         self.assertNotIn(UNARMED, result)
         self.assertIn("its last message was: done", result)   # the fake ran its hook, its first step and its sleep to the end
         self.assertGreaterEqual(took, 2)
+        self.assertEqual(self.left, [])
 
     def test_an_unarmed_chat_turn_is_stopped(self):
         os.environ.update(FAKE_ARM="0")
