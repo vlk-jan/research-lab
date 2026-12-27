@@ -4,12 +4,14 @@ with the person's sign-in; from a terminal write.py runs the Writer itself.
     python3 -m unittest discover -s tests        (from the top of the app; no model is called)
 
 A small script named `codex` stands in for the command line, on the server's PATH only. It writes down how it was
-called and what its environment says of the Lab, and answers "Draft text.".
+called and what its environment says of the Lab, and answers "Draft text.". The tests of the usage limit add a script
+named `claude`; each fails with the message in its file under LIMITS when there is one.
 """
 import atexit
 import http.client
 import json
 import os
+import runpy
 import shutil
 import socket
 import stat
@@ -44,6 +46,8 @@ server.castlib.USER_SETTINGS = os.path.join(os.path.dirname(os.path.abspath(__fi
 
 WRITE = os.path.join(APP, "tools", "write.py")
 BIN, CALLS, SLOW = os.path.join(TMP, "bin"), os.path.join(TMP, "calls.jsonl"), os.path.join(TMP, "slow")
+LIMITS = {n: os.path.join(TMP, n + "-says") for n in ("codex", "claude")}
+CODEX_LIMIT, CLAUDE_LIMIT = "You've hit your usage limit. Upgrade to Pro, or try again at 2:07 PM.", "You've hit your limit · resets 2pm"
 SERVER_JSON = os.path.join(project.STATE, "server.json")
 SOURCES = os.path.join(project.LAB, "state", "writer_sources.json")
 STUB = f"""#!{sys.executable}
@@ -54,8 +58,20 @@ if args[:2] == ["login", "status"]:
 if os.path.exists({SLOW!r}):
     time.sleep(3)
 with open({CALLS!r}, "a") as f:
-    f.write(json.dumps(dict(args=args, direct=os.environ.get("LAB_WRITE_DIRECT"), sent_by=os.environ.get("LAB_SENT_BY"))) + "\\n")
+    f.write(json.dumps(dict(name="codex", args=args, direct=os.environ.get("LAB_WRITE_DIRECT"), sent_by=os.environ.get("LAB_SENT_BY"))) + "\\n")
+if os.path.exists({LIMITS["codex"]!r}):
+    print(json.dumps(dict(type="turn.failed", error=dict(message=open({LIMITS["codex"]!r}, encoding="utf-8").read()))))
+    sys.exit(1)
 open(args[args.index("-o") + 1], "w").write("Draft text.")
+"""
+CLAUDE = f"""#!{sys.executable}
+import json, os, subprocess, sys
+args, prompt = sys.argv[1:], sys.stdin.read()
+subprocess.run(json.load(open(args[args.index("--settings") + 1]))["hooks"]["SessionStart"][0]["hooks"][0]["command"], shell=True, input='{{"hook_event_name": "SessionStart"}}', text=True)
+with open({CALLS!r}, "a") as f:
+    f.write(json.dumps(dict(name="claude", args=args)) + "\\n")
+bad = os.path.exists({LIMITS["claude"]!r})
+print(json.dumps(dict(type="result", is_error=bad, result=open({LIMITS["claude"]!r}, encoding="utf-8").read() if bad else "Claude text.")))
 """
 NO_CODEX = "/usr/bin" + os.pathsep + "/bin"
 
@@ -89,14 +105,15 @@ class Broker(unittest.TestCase):
         cls.httpd.shutdown(); cls.httpd.server_close()
 
     def setUp(self):
-        kept = {p: open(p, encoding="utf-8").read() if os.path.exists(p) else None for p in (SERVER_JSON, SOURCES, cast.log_path("writer"), cast.REGISTRY)}   # the Lab is shared with the other tests
+        kept = {p: open(p, encoding="utf-8").read() if os.path.exists(p) else None for p in (SERVER_JSON, SOURCES, cast.log_path("writer"), cast.REGISTRY, project.CONFIG, server.NEWS_FILE)}   # the Lab is shared with the other tests
         self.addCleanup(lambda: [cast.write_atomic(p, t) if t is not None else os.path.exists(p) and os.remove(p) for p, t in kept.items()])
+        self.addCleanup(project._CACHE.update, mtime=None)
         shutil.rmtree(BIN, ignore_errors=True); os.makedirs(BIN)
         p = os.path.join(BIN, "codex")
         with open(p, "w", encoding="utf-8") as f:
             f.write(STUB)
         os.chmod(p, os.stat(p).st_mode | stat.S_IXUSR)
-        for p in (CALLS, SLOW):
+        for p in (CALLS, SLOW, *LIMITS.values()):
             if os.path.exists(p):
                 os.remove(p)
         cast.write_atomic(SERVER_JSON, json.dumps(dict(port=self.port)))
@@ -154,6 +171,225 @@ class Broker(unittest.TestCase):
         code, d = self.post(dict(task="Write.", quiet=True))
         self.assertEqual((code, d.get("code")), (200, 0), d)
         self.assertEqual(len(calls()), 1)
+
+    def limited(self, family, fallback, says, **config):
+        """The Writer on this family with this fallback, both command lines installed, and what each says instead of writing."""
+        data = json.load(open(cast.REGISTRY, encoding="utf-8"))
+        w = next(c for c in data["cast"] if c["id"] == "writer")
+        w.update(family=family, fallback=fallback, settings={})
+        cast.write_atomic(cast.REGISTRY, json.dumps(data))
+        self.config(**config)
+        p = os.path.join(BIN, "claude")
+        with open(p, "w", encoding="utf-8") as f:
+            f.write(CLAUDE)
+        os.chmod(p, 0o755)
+        for n, text in says.items():
+            with open(LIMITS[n], "w", encoding="utf-8") as f:
+                f.write(text)
+        for p in (server.NEWS_FILE, cast.log_path("writer"), CALLS):
+            if os.path.exists(p):
+                os.remove(p)
+        os.makedirs(os.path.join(TMP, "home"), exist_ok=True)
+        home = mock.patch.dict(os.environ, {"HOME": os.path.join(TMP, "home")}); home.start(); self.addCleanup(home.stop)   # the Writer on Claude reads no settings of the developer
+
+    def config(self, **more):
+        cast.write_atomic(project.CONFIG, json.dumps(dict(json.load(open(project.CONFIG, encoding="utf-8")), **more))); project._CACHE["mtime"] = None
+
+    def one_call(self, name, says):
+        """A request that fails after one call of this command line, with its own message and no news."""
+        code, d = self.post(dict(task="Write.", quiet=True))
+        self.assertEqual((code, d.get("code")), (200, 1), d)
+        self.assertIn(says, d["err"]); self.assertNotIn("fallback", d["err"])
+        self.assertEqual([c["name"] for c in calls()], [name])
+        self.assertEqual(server.news_today(), [])
+
+    def test_a_usage_limit_is_written_once_on_the_fallback(self):
+        self.limited("chatgpt", "claude", dict(codex=CODEX_LIMIT))
+        code, d = self.post(dict(task="Write.", quiet=True))
+        self.assertEqual((code, d.get("code")), (200, 0), d)
+        self.assertEqual(d["out"].strip(), "Claude text.")
+        self.assertIn("fallback", d["err"].splitlines()[0]); self.assertIn(CODEX_LIMIT, d["err"].splitlines()[0])
+        self.assertEqual([c["name"] for c in calls()], ["codex", "claude"])
+        say = server.news_today()[-1]["say"]
+        self.assertIn("usage limit", say); self.assertIn("Claude", say)
+        self.assertEqual([(r["status"], r["model"]) for r in cast.log_read("writer")], [("failed", "chatgpt"), ("done", "opus")])
+
+    def test_a_limit_of_claude_is_written_on_chatgpt_where_nothing_forbids_it(self):
+        self.limited("claude", "chatgpt", dict(claude=CLAUDE_LIMIT))
+        code, d = self.post(dict(task="Write.", quiet=True))
+        self.assertEqual((d.get("code"), d.get("out", "").strip()), (0, "Draft text."), d)
+        self.assertEqual([c["name"] for c in calls()], ["claude", "codex"])
+
+    def test_a_rewrite_for_the_scribe_takes_the_fallback_too(self):
+        self.limited("chatgpt", "claude", dict(codex=CODEX_LIMIT))
+        d = os.path.join(project.ROOT, "example-checks")
+        self.addCleanup(shutil.rmtree, d, True)
+        c = dict(target=os.path.relpath(os.path.join(server.PAGES, "index.md"), project.ROOT), passages=[dict(k=1)], apply=True)
+        with mock.patch.multiple(server, passage_now=lambda *a: "x", writer_sources=lambda f: ("t", []), writer_task=lambda *a: "Rewrite.", check_open_round=mock.DEFAULT, text_request=mock.DEFAULT), \
+                mock.patch.multiple(server.checklib, DIR=d, load=lambda cid: c, change=lambda cid, fn: fn(c), scope_of=lambda *a: (0, 1)):
+            server.text_writer("c1")
+        self.assertEqual(c["passages"][0].get("rewrite"), "Claude text.", c)
+        self.assertEqual(open(os.path.join(d, "c1", "rewrite-1.md"), encoding="utf-8").read().strip(), "Claude text.")
+
+    def test_what_a_usage_limit_looks_like(self):
+        for says in (CODEX_LIMIT, CLAUDE_LIMIT, "Usage limit reached", "5-hour limit reached", "Weekly limit reached", "Rate limit reached for the model",
+                     "You've hit your session limit · resets 3:45pm", "You've hit your weekly limit", "You've hit your Opus limit", "You've hit your Sonnet limit", "Opus limit reached",
+                     "Quota exceeded. Check your plan and billing details.", "You exceeded your current quota"):
+            self.assertRegex(says, "(?i)" + cast.LIMIT_RX)
+        for says in ("stream disconnected", "Context limit reached", "Token limit reached", "Output token limit reached", "You've hit your context limit", "You exceeded your current context"):
+            self.assertNotRegex(says, "(?i)" + cast.LIMIT_RX)
+
+    def test_both_at_their_limit_is_one_call_each(self):
+        self.limited("chatgpt", "claude", dict(codex=CODEX_LIMIT, claude=CLAUDE_LIMIT))
+        code, d = self.post(dict(task="Write.", quiet=True))
+        self.assertEqual((code, d.get("code")), (200, 1), d)
+        self.assertIn(CLAUDE_LIMIT, d["err"])
+        self.assertEqual([c["name"] for c in calls()], ["codex", "claude"])
+        self.assertEqual(len(server.news_today()), 1)
+
+    def test_a_setting_made_before_the_second_call_forbids_chatgpt(self):
+        real = subprocess.run
+        self.limited("claude", "chatgpt", dict(claude=CLAUDE_LIMIT), private=False)
+
+        def run(cmd, **kw):
+            if "--by" in cmd:   # the Lab has allowed the fallback; its call starts now
+                self.config(private=True)
+            return real(cmd, **kw)
+        with mock.patch.object(server.subprocess, "run", run):
+            code, d = self.post(dict(task="Write.", quiet=True))
+        self.assertEqual((code, d.get("code")), (200, 1), d)
+        self.assertIn("Nothing was written", d["err"])
+        self.assertEqual([c["name"] for c in calls()], ["claude"])
+
+    def test_a_private_project_stops_chatgpt_asked_for_by_name_and_not_claude(self):
+        self.limited("claude", "chatgpt", {}, private=True)
+        write = lambda by: subprocess.run([sys.executable, WRITE, "--by", by, "--quiet", "Write."], capture_output=True, text=True, cwd=project.ROOT, env=env(BIN + os.pathsep + NO_CODEX), timeout=120)  # noqa: E731
+        r = write("chatgpt")
+        self.assertEqual((r.returncode, r.stdout, calls()), (1, "", []))
+        self.assertIn("This project is private: only Claude is used.", r.stderr)
+        self.assertEqual(write("opus").stdout.strip(), "Claude text.")
+
+    def test_in_a_private_project_an_agent_writes_with_claude_with_or_without_a_fallback(self):
+        for family in ("chatgpt", "metacentrum", None):
+            with self.subTest(family=family):
+                for fallback, by in (("claude", None), (None, None), (None, "opus")):
+                    self.limited(family, fallback, {}, private=True)
+                    code, d = self.post(dict(task="Write.", quiet=True, by=by))
+                    self.assertEqual((d.get("code"), d.get("out", "").strip(), [c["name"] for c in calls()]), (0, "Claude text.", ["claude"]), d)
+                self.assertIn("leave out --by", self.post(dict(task="Write.", quiet=True, by="chatgpt"))[1].get("error", ""))
+                self.assertEqual(len(calls()), 1)
+
+    def test_with_private_words_chatgpt_writes_when_it_is_his_family_or_asked_for_by_name(self):
+        for words in (["Doe"], "Doe", None):   # a list that is not one stops web calls only
+            with self.subTest(words=words):
+                for by in (None, "chatgpt"):
+                    self.limited("chatgpt", "claude", {}, private_words=words)
+                    code, d = self.post(dict(task="Write.", quiet=True, by=by))
+                    self.assertEqual((d.get("code"), d.get("out", "").strip(), [c["name"] for c in calls()]), (0, "Draft text.", ["codex"]), d)
+                self.limited("claude", None, {}, private_words=words)
+                r = subprocess.run([sys.executable, WRITE, "--by", "chatgpt", "--quiet", "Write."], capture_output=True, text=True, cwd=project.ROOT, env=env(BIN + os.pathsep + NO_CODEX), timeout=120)
+                self.assertEqual((r.returncode, r.stdout.strip(), [c["name"] for c in calls()]), (0, "Draft text.", ["codex"]), r.stderr)
+
+    def test_a_refusal_tells_an_agent_to_tell_the_owner(self):
+        self.limited("metacentrum", None, {})   # no key, and no fallback
+        for more, sees in (({}, False), (dict(LAB_SENT_BY="archmage", LAB_WRITE_DIRECT="1"), True)):
+            r = subprocess.run([sys.executable, WRITE, "--quiet", "Write."], capture_output=True, text=True, cwd=project.ROOT, env=env(BIN + os.pathsep + NO_CODEX, **more), timeout=120)
+            self.assertEqual((r.returncode, "tell the owner" in r.stderr), (1, sees), r.stderr); self.assertIn("METACENTRUM_API_KEY", r.stderr)
+        self.config(private=True)
+        r = subprocess.run([sys.executable, WRITE, "--quiet", "--by", "chatgpt", "Write."], capture_output=True, text=True, cwd=project.ROOT, env=env(BIN + os.pathsep + NO_CODEX, LAB_SENT_BY="archmage", LAB_WRITE_DIRECT="1"), timeout=120)
+        self.assertIn("tell the owner", r.stderr); self.assertIn("This project is private", r.stderr); self.assertNotIn("cast.json", r.stderr)
+        self.config(private=False)
+        with mock.patch.object(server, "writer_deny", side_effect=ValueError("settings.json cannot be read, so no agent starts. Correct the file or remove it.")):
+            said = self.post(dict(task="Write.", quiet=True))[1]["error"]
+        self.assertIn("tell the owner", said); self.assertNotIn("Correct the file", said)
+        agent = lambda: subprocess.run([sys.executable, WRITE, "--quiet", "Write."], capture_output=True, text=True, cwd=project.ROOT, env=env(BIN + os.pathsep + NO_CODEX, LAB_SENT_BY="archmage", LAB_WRITE_DIRECT="1"), timeout=120).stderr  # noqa: E731
+        reg = json.load(open(cast.REGISTRY, encoding="utf-8")); w = next(c for c in reg["cast"] if c["id"] == "writer")
+        for more, words in ((dict(family="gemini"), "The family 'gemini' is not one the Lab knows"),):
+            cast.write_atomic(cast.REGISTRY, json.dumps(dict(reg, cast=[dict(c, **more) if c is w else c for c in reg["cast"]])))
+            said = agent(); self.assertIn(words, said); self.assertIn("tell the owner", said)
+        self.assertEqual(calls(), [])
+
+    def test_a_project_made_private_while_write_py_prepares_stops_the_call(self):
+        self.limited("chatgpt", None, {}, private=False)
+        with open(os.path.join(BIN, "codex"), "w", encoding="utf-8") as f:   # the settings change while Codex is asked whether it is signed in
+            f.write(STUB.replace("    sys.exit(0)\n", f"    p = {project.CONFIG!r}; d = dict(json.load(open(p)), private=True); open(p, 'w').write(json.dumps(d))\n    sys.exit(0)\n", 1))
+        code, d = self.post(dict(task="Write.", quiet=True))
+        self.assertEqual((d.get("code"), calls()), (1, []), d)
+        self.assertIn("This project is private", d["err"])
+
+    def test_a_project_made_private_right_before_the_call_stops_it_too(self):
+        self.limited("chatgpt", None, {}, private=False)
+        ran = []
+
+        def run(cmd, **kw):   # the settings change while the list of work is told
+            ran.append(cmd[0])
+            self.config(private=True)
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        with mock.patch.object(sys, "argv", [WRITE, "Write."]), mock.patch.object(subprocess, "run", run), mock.patch.object(cast, "codex_problem", return_value=None):
+            for more, words in (({}, "This project is private"), (dict(LAB_SENT_BY="archmage", LAB_WRITE_DIRECT="1"), "tell the owner"), (dict(LAB_SENT_BY="archmage", LAB_WRITE_DIRECT="1", LAB_WRITER_FALLBACK="1"), "may no longer be used. An agent cannot")):
+                self.config(private=False)
+                with mock.patch.dict(os.environ, more), self.assertRaises(SystemExit) as e:
+                    runpy.run_path(WRITE, run_name="__main__")
+                self.assertIn(words, str(e.exception.code)); self.assertNotIn("codex", ran)
+
+    def test_a_limit_without_a_fallback_ends_the_call(self):
+        self.limited("chatgpt", None, dict(codex=CODEX_LIMIT))
+        self.one_call("codex", CODEX_LIMIT)
+
+    def test_a_private_project_is_not_written_on_chatgpt_at_a_limit(self):
+        self.limited("claude", "chatgpt", dict(claude=CLAUDE_LIMIT), private=True)
+        self.one_call("claude", CLAUDE_LIMIT)
+
+    def test_with_private_words_chatgpt_writes_at_a_limit(self):
+        for words in (["Doe"], "Doe", None):   # a list that is not one stops web calls only
+            with self.subTest(words=words):
+                self.limited("claude", "chatgpt", dict(claude=CLAUDE_LIMIT), private_words=words)
+                code, d = self.post(dict(task="Write.", quiet=True))
+                self.assertEqual((d.get("code"), d.get("out", "").strip(), [c["name"] for c in calls()]), (0, "Draft text.", ["claude", "codex"]), d)
+
+    def test_a_project_made_private_during_the_call_is_not_written_on_chatgpt(self):
+        self.limited("claude", "chatgpt", {})
+        ran = []
+
+        def run(cmd, **kw):
+            ran.append(cmd); self.config(private=True)
+            return subprocess.CompletedProcess(cmd, 1, "", "The Writer (Claude) returned nothing: " + CLAUDE_LIMIT)
+        with mock.patch.object(server.subprocess, "run", run):
+            self.assertEqual(server.writer_run(["Write."], {}).returncode, 1)
+        self.assertEqual(len(ran), 1)
+
+    def test_another_failure_is_not_written_again(self):
+        self.limited("chatgpt", "claude", dict(codex="stream disconnected"))
+        self.one_call("codex", "stream disconnected")
+
+    def test_a_limit_on_the_fallback_does_not_go_back(self):
+        self.limited("chatgpt", "claude", dict(claude=CLAUDE_LIMIT))
+        os.remove(os.path.join(BIN, "codex"))   # so he is on his fallback already
+        self.one_call("claude", CLAUDE_LIMIT)
+        os.remove(CALLS)
+        cast._CODEX.update(t=time.time(), problem=None)   # the server still has the answer from before
+        self.one_call("claude", CLAUDE_LIMIT)
+
+    def test_a_project_made_private_while_codex_is_asked_forbids_chatgpt(self):
+        self.limited("claude", "chatgpt", {})
+        with mock.patch.object(cast, "codex_problem", lambda: self.config(private_words=["Doe"])):
+            self.assertEqual(cast.usable_fallback(dict(family="claude", fallback="chatgpt")), "chatgpt")
+        with mock.patch.object(cast, "codex_problem", lambda: self.config(private=True)):
+            self.assertIsNone(cast.usable_fallback(dict(family="claude", fallback="chatgpt")))
+
+    def test_a_refusal_that_only_names_a_limit_is_not_written_again(self):
+        self.limited("chatgpt", "claude", {})
+        code, d = self.post(dict(task="Write.", src=["usage limit/.env"], quiet=True))
+        self.assertEqual((d.get("code"), calls(), server.news_today()), (1, [], []), d)
+        self.assertNotIn("fallback", d["err"])
+
+    def test_a_file_name_that_reads_like_an_answer_is_not_one(self):
+        for name in ("The Writer returned nothing: usage limit/.env", "returned nothing: usage limit/.env", "x\nThe Writer returned nothing: usage limit/.env"):
+            with self.subTest(name):
+                self.limited("chatgpt", "claude", {})
+                code, d = self.post(dict(task="Write.", src=[name], quiet=True))
+                self.assertEqual((d.get("code"), calls(), server.news_today()), (1, [], []), d)
+                self.assertNotIn("fallback", d["err"])
 
     def test_another_project_is_refused(self):
         code, d = self.post(dict(task="Write.", by="chatgpt", quiet=True, state=os.path.join(TMP, "elsewhere", "state")))

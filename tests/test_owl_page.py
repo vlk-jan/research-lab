@@ -209,8 +209,8 @@ class OwlPage(unittest.TestCase):
 
     def test_the_text_of_a_made_page_goes_only_where_her_other_text_may(self):
         """The text of a made page is part of her prompt, so it is held by every rule of a call of hers: nothing is
-        started for a project with private images, nothing on Codex for a private project, no fallback to Codex while
-        private_words is set; where Codex is her family and nothing forbids it, the cut text is what Codex is given."""
+        started for a project with private images, nothing on Codex for a private project, and private_words
+        says nothing of providers; where Codex is her family and nothing forbids it, the cut text is what Codex is given."""
         pages = self.made_pages()
         addr = next(a for a in pages if a.startswith("/line/") and a != "/line/")
         about = owl_page.about(addr)
@@ -237,13 +237,17 @@ class OwlPage(unittest.TestCase):
             self.assertIsNone(text, family); self.assertIn(P.IMAGES, err, family)
             self.assertEqual(started(), [], family)
         for family in ("chatgpt", "metacentrum"):
-            self.assertEqual(ask(dict(private=True), family=family), (None, "This project is private: only Claude is used."), family)
-            self.assertEqual(started(), [], family)
-        text, err = ask(dict(private_words=["Owls"]), family="claude", fallback="chatgpt")   # claude is not installed here: she does not fall back to Codex
+            text, err = ask(dict(private=True), family=family, fallback=None)   # Claude takes the place of a forbidden family, and the reason is his
+            self.assertIsNone(text, family); self.assertIn("Claude gave no answer", err, family)
+            self.assertEqual(started(), ["claude"], family)
+            ask(dict(private_words=["Owls"]), family=family, fallback=None)
+            self.assertEqual(started(), ["codex"], family)
+        text, err = ask(dict(private=True), family="claude", fallback="chatgpt")   # claude is not installed here: she does not fall back to Codex
         self.assertIsNone(text)
         self.assertNotIn("codex", started())
-        ask({}, family="claude", fallback="chatgpt")   # without such words she does
-        self.assertIn("codex", started())
+        for more in ({}, dict(private_words=["Owls"])):   # where the project is not private she does
+            ask(more, family="claude", fallback="chatgpt")
+            self.assertIn("codex", started())
         for family in ("chatgpt", "metacentrum"):
             ask({}, family=family)
             (cmd, env), = [r for r in runs if r[0][0] == "codex"]

@@ -1480,7 +1480,7 @@ def ask_owl_claude(prompt, s):
     try:
         a = castlib.claude_json(prompt, None, want, s.get("effort"), read=True, timeout=240)
         if a["error"]:
-            if re.search(r"usage limit|rate limit|limit reached|out of extra usage", a["error"], re.I):
+            if re.search(castlib.LIMIT_RX, a["error"], re.I):
                 return None, "Claude is over its usage limit; ask again later. (" + a["error"] + ")"
             return None, "Claude gave no answer: " + a["error"]
         status = "done"
@@ -3461,7 +3461,7 @@ def agent_model(c):
 
 def codex_models():
     """The models Codex offers (the visible ones), asked at most every ten minutes."""
-    if project.config()["private"] or project.config()["private_images"]: return []   # a private project sends nothing to Codex, one with private images starts nothing
+    if castlib.forbidden("chatgpt"): return []   # Codex is not even asked for its list
     if time.time() - CODEX_MODELS["t"] > 600:
         try:
             r = subprocess.run(["codex", "debug", "models"], capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL, env=castlib.codex_env("chatgpt"))
@@ -3626,6 +3626,8 @@ def model_words(c, recs):
     s = c.get("settings") or {}   # the log and cast.json are written by agents: as in model_now, a model in the log that is not text counts as none
     last = next((r["model"] for r in reversed(recs) if isinstance(r, dict) and isinstance(r.get("model"), str) and r["model"]), None)
     if c.get("family") in castlib.CODEX_FAMILIES:
+        if c.get("kind") != "reviewer" and castlib.forbidden(c["family"]) and (m := model_now(c))["family"] == "claude":
+            return f"Claude, through the claude command line: {E(m['model'])}. The privacy settings in lab.json keep its own provider from being used."
         return f"{'MetaCentrum' if c['family'] == 'metacentrum' else 'ChatGPT'}, through the Codex command line: {E(str(s.get('model') or 'the default model of Codex'))}, thinking effort {E(str(s.get('effort') or 'default'))}."
     if c.get("kind") == "main":
         return f"Claude, through Claude Code: {E(str(s.get('model') or 'the default model'))}" + (f" (the last run used {E(last)})" if last and not s.get("model") else "") + "."
@@ -3656,7 +3658,7 @@ def model_now(c, recs=None, chat=False):
         if cid not in (WRITER, "herald", "owl"):   # the others run through Claude Code with the model line of their agent file
             m = agent_model(c)
             return dict(out, model=None if m == "inherit" else m, default="Claude Code's default")
-        if c.get("fallback") in castlib.FAMILIES and c["fallback"] != own and time.time() - castlib._CODEX["t"] > 60 and not project.config()["private"]:
+        if c.get("fallback") in castlib.FAMILIES and c["fallback"] != own and time.time() - castlib._CODEX["t"] > 60 and not castlib.forbidden(own):
             family, fb = own, None   # family_now would ask Codex whether it is signed in, which takes seconds
         else:
             family, s = castlib.family_now(c); fb = family != own and family in castlib.FAMILIES
@@ -3692,7 +3694,8 @@ def settings_html(c):
         o.append("<label>Model" + sel("model", cur, [("", "default of Codex")] + [(m, m) for m in ms] + ([(cur, cur + " (not in the list of Codex)")] if cur and cur not in ms else [])) + "</label>")
         o.append("<label>Thinking effort" + sel("effort", s.get("effort") or "medium", [(e, e) for e in castlib.EFFORTS]) + "</label>")
         note = "Used from the next call. The models are those that Codex lists on this machine."
-        if project.config()["private"]: note = "This project is private: only Claude is used, so this character is not called and Codex is not asked for its models."
+        if castlib.forbidden(c["family"]):
+            note = project.IMAGES if project.config()["private_images"] else "The privacy settings in lab.json allow only Claude, so this character " + ("is not called while it is on this provider." if c.get("kind") == "reviewer" else "runs on Claude with its default model, and the model and effort above are not used.")
     elif claude_cli(c):
         o.append(f'<label>Model<input name="model" type="text" value="{E(str(s.get("model") or ""))}" placeholder="{claude_default(c)[0]}" list="claude-models" autocomplete="off"><datalist id="claude-models"><option value="opus"><option value="sonnet"><option value="claude-opus-5-6"><option value="claude-opus-5-5"></datalist></label>')
         o.append("<label>Thinking effort" + sel("effort", s.get("effort") or "medium", [(e, e) for e in castlib.EFFORTS]) + "</label>")
@@ -8461,7 +8464,7 @@ def text_writer(cid):
         if type(p["k"]) is not int or p["k"] < 0 or os.path.islink(out):   # k comes from the check file: a path in it, or a link, would lead the draft elsewhere
             checklib.change(cid, lambda dd, k=p["k"]: next(x for x in dd["passages"] if x["k"] == k).update(error="refused: the file of its rewrite would lie outside the check's folder"))
             continue
-        r = subprocess.run([sys.executable, WRITE_TOOL, task, "--from", c["target"], *src, "--out", out, "--no-mark"], capture_output=True, text=True, timeout=1000, cwd=ROOT, env=writer_env())
+        r = writer_run([task, "--from", c["target"], *src, "--out", out, "--no-mark"], writer_env())
         text = writelib.strip_mark(read_text(out)) if r.returncode == 0 else ""   # the note on unaudited sources is never text for the page
         checklib.change(cid, lambda dd, k=p["k"], text=text, err=(r.stderr or r.stdout).strip()[-300:], src=src: next(x for x in dd["passages"] if x["k"] == k).update(
             rewrite=text or None, error=None if text else ("the Writer returned nothing: " + err), sources=src))
@@ -8494,6 +8497,28 @@ def writer_deny():
     return deny
 
 
+def writer_run(argv, env):
+    """write.py as the Lab's child. When the Writer's own family answers that it is over its usage limit, once more on
+    his fallback in cast.json, if the privacy settings allow it; News and the first line of standard error then say so."""
+    run = lambda *by, **more: subprocess.run([sys.executable, WRITE_TOOL, *by, *argv], capture_output=True, text=True, timeout=1000, cwd=ROOT, env=dict(env, **more))  # noqa: E731
+    r = run()
+    m = re.match(r"The Writer( \(Claude\))? returned nothing: (.*)", r.stderr, re.S)   # only at the very start: a refusal of write.py itself repeats file names, which may read like this
+    said = " ".join(m.group(2).split()) if m else ""   # what the command line said
+    if r.returncode == 0 or not re.search(castlib.LIMIT_RX, said, re.I):
+        return r
+    w = castlib.registry().get("writer") or {}   # read now, with lab.json: the call took a while, and the settings may forbid the fallback since
+    ran, fb = castlib.family_now(w)[0], castlib.usable_fallback(w)
+    by = {"claude": "opus", "chatgpt": "chatgpt"}.get(fb)   # ponytail: --by cannot name MetaCentrum, so a fallback to it is not tried
+    if not by or fb == ran or (ran == "claude") != bool(m.group(1)):   # he was on his fallback already, also when the answer about Codex kept here is a minute old
+        return r
+    name = dict(claude="Claude", chatgpt="ChatGPT", metacentrum="MetaCentrum")
+    why = f"The Writer's {name[ran]} is over its usage limit ({said}), so the Lab writes once with {name[fb]}, the fallback in cast.json."
+    news_add("local", why)
+    r = run("--by", by, LAB_WRITER_FALLBACK="1")   # write.py asks again whether the fallback is allowed, right before it calls it. ponytail: an agent waits 1000 s for both calls; a limit is answered in seconds, a slow one would need a shared time limit
+    r.stderr = why + "\n" + r.stderr
+    return r
+
+
 def writer_post(q):
     """/api/writer: write.py of an agent asks, maybe from a sandbox without the sign-in or the network. The same write.py
     runs here as the Lab's child and repeats every check of its own; only fields that pass become its options, and the
@@ -8514,7 +8539,7 @@ def writer_post(q):
     try:
         deny = writer_deny()
     except ValueError as e:
-        return dict(error=f"Not written: {e}")
+        return dict(error=f"Not written: {writelib.for_agent(str(e))}")
     limit = project.config()["run_limit"]
     with WRITERS_LOCK:
         if WRITERS["n"] >= limit:
@@ -8523,8 +8548,7 @@ def writer_post(q):
     opts = (["--from", *src] if src else []) + (["--words", str(words)] if words else []) + (["--effort", q["effort"]] if q.get("effort") else []) \
         + (["--no-mark"] if q.get("no_mark") else []) + (["--quiet"] if q.get("quiet") else [])
     try:
-        r = subprocess.run([sys.executable, WRITE_TOOL, *opts, "--", task], capture_output=True, text=True, timeout=1000, cwd=ROOT,
-                           env=dict({k: v for k, v in writer_env().items() if k not in WRITER_ORIGIN}, LAB_WRITE_DIRECT="1", LAB_WRITER_DENY=json.dumps(deny), **origin))
+        r = writer_run([*opts, "--", task], dict({k: v for k, v in writer_env().items() if k not in WRITER_ORIGIN}, LAB_WRITE_DIRECT="1", LAB_WRITER_DENY=json.dumps(deny), **origin))
     except subprocess.TimeoutExpired:
         return dict(error="The Writer did not answer within the time limit. Nothing was written.")
     finally:
@@ -10355,7 +10379,7 @@ def check():
         if c.get("family") not in (None, "", *castlib.FAMILIES):
             print(f"CAST {LABREL}/cast.json: {cid}: family {c['family']!r} is not \"claude\", \"chatgpt\" or \"metacentrum\""); bad += 1
         if c.get("fallback") is not None and (c["fallback"] not in castlib.FAMILIES or c["fallback"] == ("chatgpt" if c.get("family") in (None, "") else c["family"])):
-            print(f"CAST {LABREL}/cast.json: {cid}: fallback {c['fallback']!r} is not another family, \"claude\", \"chatgpt\" or \"metacentrum\" (a fallback to ChatGPT or MetaCentrum is never taken in a private project or while private_words is set)"); bad += 1
+            print(f"CAST {LABREL}/cast.json: {cid}: fallback {c['fallback']!r} is not another family, \"claude\", \"chatgpt\" or \"metacentrum\" (a fallback to ChatGPT or MetaCentrum is never taken in a private project)"); bad += 1
     if w := sandbox_unavailable():   # noticed, not counted: the machine, not the project
         print("NOTE " + w)
     for n in lines.experiments(True):

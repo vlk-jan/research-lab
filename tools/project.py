@@ -9,7 +9,7 @@ project is read from that folder; the app's own folder holds no project data.
     LABREL    the Lab folder as written from ROOT, for example "lab"
     PAGES     LAB/pages          STATE    LAB/state (never in git)
     config()  lab.json, checked: project name, port, machines, private_words (words that may not leave the machine in a
-              web search of an advisor), watch (files outside the Lab whose change starts a character by a rule), and for
+              web search of an advisor; they say nothing of which provider is used), watch (files outside the Lab whose change starts a character by a rule), and for
               the commit page commit_large_file_mb (files above it are marked; 1), builder_evening (when the Builder looks
               at the code changed on a day without a proposal; "18:00") and report_dir (the folder of the report, from
               the top; by default docs/report, report or paper when one exists), and colors (the color scheme of the app:

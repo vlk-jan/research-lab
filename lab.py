@@ -369,7 +369,9 @@ def cmd_doctor(a):
         on += [f"the reading check for flags{w}", f"the second derivation of equations{w}"] if w is not None else []
     has = bool(shutil.which("claude"))
     row(has, "claude (Claude Code)", (version(["claude", "--version"]) + "; whether it is signed in is not checked") if has else "without it: no Archmage chat, no Hands, no reviewers")
-    if on is not None and cast.project.config()["private"]:   # nothing is asked of Codex, not even whether it is signed in
+    if on is not None and cast.project.config()["private_images"]:
+        row(None, "codex (Codex)", "not used: " + cast.project.IMAGES)
+    elif on is not None and cast.project.config()["private"]:   # nothing is asked of Codex, not even whether it is signed in
         row(None, "codex (Codex)", "not used: this project is private (lab.json), so only Claude is used")
     elif on == []:
         row(None, "codex (Codex)", "not used: every character and the second model of this project run on Claude")
@@ -378,7 +380,7 @@ def cmd_doctor(a):
         row(r.returncode == 0, "codex (Codex)", version(["codex", "--version"]) + ("; signed in" if r.returncode == 0 else "; NOT signed in: run `codex login`. Until then: " + CODEX_WITHOUT) + (f"; used by {', '.join(on)}" if on else ""))
     else:
         row(False, "codex (Codex)", "without it: " + CODEX_WITHOUT + (f"; used by {', '.join(on)}" if on else ""))
-    if on and not cast.project.config()["private"] and "metacentrum" in [c.get(k) for c in [*cast.registry().values(), sm] for k in ("family", "fallback")]:   # a fallback counts, as above
+    if on and not cast.forbidden("metacentrum") and "metacentrum" in [c.get(k) for c in [*cast.registry().values(), sm] for k in ("family", "fallback")]:   # a fallback counts, as above
         row(bool(os.environ.get("METACENTRUM_API_KEY")), "METACENTRUM_API_KEY", "set; Codex passes it to MetaCentrum" if os.environ.get("METACENTRUM_API_KEY") else "not set: those on MetaCentrum stop as without Codex")
     row(bool(shutil.which("ssh")), "ssh", "asks the machines" if shutil.which("ssh") else "without it: no machine can be watched")
     browser = next((b for b in ("chromium", "chromium-browser", "google-chrome", "chrome") if shutil.which(b)), None)

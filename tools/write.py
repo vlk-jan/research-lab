@@ -10,7 +10,7 @@ the `claude` command line, in print mode, with only the tools that read (Read, G
 model is its `settings.model`, or the alias `opus` (the newest Opus) when that is empty. Its `family` "chatgpt" sends
 the brief to the ChatGPT model through `codex exec`, with `settings.model` when set. --by opus or --by chatgpt
 overrides the family for one call; the model setting is then used only if it belongs to that family. An agent of
-the Lab gets the family of cast.json only: the running Lab refuses another.
+the Lab gets that family only (Claude, where the privacy settings forbid it): the running Lab refuses another.
 
 A --from file named .env (or .env.*) is refused, and so is one that a Read deny rule of the person's or the project's
 Claude Code settings names when the running Lab runs the Writer for an agent.
@@ -110,6 +110,15 @@ def keep_sources(out, task, src):
             cast.write_atomic(SOURCES, json.dumps(d, indent=1, ensure_ascii=False) + "\n")
     except Exception as e:  # noqa: BLE001  the draft is written; only the note of its sources is missing
         print(f"(the sources of the draft were not kept: {e!r})", file=sys.stderr)
+
+
+def for_agent(why):
+    """What is wrong, for an agent: the first sentence alone, since the advice after it is for the owner."""
+    return re.split(r"(?<=\.) ", why)[0] + " An agent cannot change this: tell the owner, and go on with what does not need the text."
+
+
+def refuse(why):
+    sys.exit("The Writer cannot write: " + (for_agent(why) if os.environ.get("LAB_SENT_BY") else why) + " Nothing was written.")
 
 
 def outside(path, top=True):
@@ -215,7 +224,7 @@ if __name__ == "__main__":
         sys.exit(0)
     family, me["settings"] = cast.family_now(me)   # on a fallback no model setting of his own family is used
     if family not in cast.FAMILIES:   # an unknown family or fallback stops the run, an explicit --by too
-        sys.exit("The Writer cannot write: " + cast.family_problem(family) + " Nothing was written.")
+        refuse(cast.family_problem(family))
     own = {"opus": "claude", "chatgpt": "chatgpt"}.get(a.by, family) == family   # his settings and provider belong to the family that writes; --by chatgpt is never MetaCentrum
     a.by = a.by or ("opus" if family == "claude" else "chatgpt")
     setting = str((me.get("settings") or {}).get("model") or "")
@@ -223,7 +232,7 @@ if __name__ == "__main__":
         sys.exit(f"The Writer's model in cast.json is not the name of a model: {setting!r}. Nothing was written.")
     problem = cast.family_problem(family if own else "claude" if a.by == "opus" else "chatgpt")   # the family that writes, an explicit --by too: private images or an unreadable cast.json stop both, a missing key stops MetaCentrum
     if problem:
-        sys.exit("The Writer cannot write: " + problem + " Nothing was written.")
+        refuse(problem)
     prompt = RULES.format(instruction=instruction, guide=f"{LABREL}/pages/guide/writing.md", sources=", ".join(a.src) or "(none named; find what the task needs)", task=a.task,
                           words=f"\n- At most {a.words} words." if a.words else "", lessons=("\n" + cast.lessons_text("writer") + "\n") if cast.lessons_text("writer") else "")
     run, t0, r, text = cast.new_run(), time.time(), None, ""
@@ -233,6 +242,11 @@ if __name__ == "__main__":
     ok, model, tin, tout = False, None, None, None
     label = "metacentrum" if own and family == "metacentrum" else "chatgpt"   # how a run through Codex is named when no model is: by the family it went to
     try:
+        if os.environ.get("LAB_WRITER_FALLBACK") and cast.usable_fallback(cast.registry().get("writer") or {}) != ("claude" if a.by == "opus" else "chatgpt"):
+            # the Lab chose this family, not a person: what forbids it is asked again here, since it may have been set after the Lab looked
+            refuse("the fallback in cast.json may no longer be used.")
+        if why := cast.forbidden(family if own else "claude" if a.by == "opus" else "chatgpt"):   # right before the call: the settings may have changed since family_problem
+            refuse(why)
         if a.by == "opus":
             effort = a.effort or (me.get("settings") or {}).get("effort")
             want = setting if own and setting else "opus"

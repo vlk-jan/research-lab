@@ -11,8 +11,11 @@ read the same registry and write the same log. The paths in cast.json are writte
     codex_usage(stdout)   tokens in and out from the output of `codex exec --json`
     codex_problem()       None when Codex can be used, else a sentence saying what is missing
     claude_json(prompt, schema, ...)  one read-only call of Claude that returns JSON for a schema, with its model and tokens
-    family_problem(family)            the same as codex_problem() for the family "chatgpt" or "claude"; for "metacentrum" also a sentence when its key is unset; a sentence for any other family, or for any but "claude" in a private project
+    family_problem(family)            the same as codex_problem() for the family "chatgpt" or "claude"; for "metacentrum" also a sentence when its key is unset; a sentence for any other family, or for any but "claude" in a private project or with private_words
+    forbidden(family)     what the privacy settings alone say against a family, to ask again right before a call; None when nothing
     family_now(c)         (family, settings) a character runs on now: its own family, or its "fallback" with no settings when only the own family has a problem
+    fallback_of(c)        the "fallback" of a character; Claude when the privacy settings forbid its own family and it names no other that they allow
+    usable_fallback(c)    fallback_of(c) when it can be used and the privacy settings allow it, else None
     second_model()        the model of the reading check for flags and of the second derivation (second_model in lab.json)
 """
 import fcntl
@@ -312,22 +315,34 @@ def claude_problem():
 
 CODEX_FAMILIES = ("chatgpt", "metacentrum")   # both run through `codex exec`
 FAMILIES = ("claude", *CODEX_FAMILIES)   # a missing family means chatgpt
+LIMIT_RX = r"usage limit|rate limit|(?:hour|weekly|session|opus|sonnet) limit reached|out of extra usage|hit your (?:(?:usage|session|weekly|opus|sonnet) )?limit|quota exceeded|exceeded your current quota"   # how a command line says it is over its limit, never that a text is too long for the model; searched without regard to case
+
+
+def forbidden(family):
+    """What the privacy settings in lab.json say against this family, as a sentence, or None. No command line is asked, so a
+    caller that did something slow after family_problem asks it again right before the call. private_words is no part of it:
+    those words are kept out of web searches (app/guard.py), not from a provider."""
+    cfg = project.config()
+    if cfg["private_images"]: return project.IMAGES   # no family at all: its images may reach neither Claude nor ChatGPT
+    if cfg["private"] and family != "claude":
+        return "This project is private: only Claude is used."
+    return None
 
 
 def family_problem(family):
     family = "chatgpt" if family in (None, "") else family   # only a missing or empty family means chatgpt
-    if project.config()["private_images"]: return project.IMAGES   # no family at all: its images may reach neither Claude nor ChatGPT
+    if project.config()["private_images"]: return project.IMAGES
     if not registry():   # a cast.json that cannot be read says nothing of who runs on what: nothing is sent on a guess
         return "The Lab cannot read cast.json, so nothing was sent."
     if str(family).startswith("fallback of "):   # what family_now returns for a fallback that is not a family
         return f"The {family} is not a family the Lab knows, so nothing was sent."
-    if project.config()["private"] and family != "claude":
-        return "This project is private: only Claude is used."
+    if why := forbidden(family):
+        return why
     if family not in FAMILIES:
         return f"The family {family!r} is not one the Lab knows (\"claude\", \"chatgpt\" or \"metacentrum\"), so nothing was sent."
     if family == "metacentrum" and not codex_problem() and "METACENTRUM_API_KEY" not in codex_env("metacentrum"):
         return "METACENTRUM_API_KEY is not set in the environment the Lab was started from."
-    return claude_problem() if family == "claude" else codex_problem()
+    return (claude_problem() if family == "claude" else codex_problem()) or forbidden(family)   # again: asking Codex takes seconds, and the settings may change meanwhile
 
 
 USER_SETTINGS = os.path.expanduser("~/.claude/settings.json")   # by ~, as the child finds it: child_env strips the CLAUDE* variables
@@ -356,17 +371,34 @@ def settings_file(path):
     return d
 
 
+def fallback_of(c):
+    """The "fallback" of a character. Where the privacy settings forbid its own family and it names none, or one they forbid
+    too, it is Claude: the owner forbade the provider, not the character. A family or fallback that is not one stays as it is, and is refused."""
+    codex = (None, "", *CODEX_FAMILIES)
+    return "claude" if c.get("family") in codex and c.get("fallback") in codex and forbidden(c.get("family")) else c.get("fallback")
+
+
+def usable_fallback(c):
+    """The fallback of a character (fallback_of) when it is another family that has no problem and that the project's privacy
+    settings allow, else None. Every switch to another family asks here, whatever the reason for it."""
+    family, fb = c.get("family"), fallback_of(c)
+    family = "chatgpt" if family in (None, "") else family
+    return None if family not in FAMILIES or fb not in FAMILIES or fb == family or family_problem(fb) else fb
+
+
 def family_now(c):
     """A model named for one family is not one the other knows: a fallback runs on its default model. The fallback's
-    problem is asked too, so a private project never falls back to ChatGPT or MetaCentrum, and neither does one with
-    private_words (whether claude can be used depends on the PATH of the caller)."""
-    family, fb = c.get("family"), c.get("fallback")
+    problem is asked too, so a private project never falls back to ChatGPT or MetaCentrum
+    (whether claude can be used depends on the PATH of the caller). A family these settings forbid gives
+    way to Claude without a fallback named (fallback_of): the owl, the Herald, the briefing, the Writer and the second
+    model all ask here. The rule run of a reviewer does not take it (engines.rule_cmd)."""
+    family, fb = c.get("family"), fallback_of(c)
     family = "chatgpt" if family in (None, "") else family   # as in family_problem: any other value is refused there
     if fb not in (None, "") and fb not in FAMILIES:   # not a family: the run is refused as for an unknown family, always, as lab check reports it
         return f"fallback of {c.get('id')}: {fb}", {}
-    cfg = project.config()
-    words = cfg["private_words"] or any(p.startswith("private_words") for p in cfg["problems"])
-    if family in FAMILIES and fb in FAMILIES and fb != family and family_problem(family) and not family_problem(fb) and not (fb in CODEX_FAMILIES and words):
+    if family in CODEX_FAMILIES and fb == "claude" and forbidden(family) and not forbidden(fb):   # also when claude is missing: family_problem then names that, the real cause
+        return fb, {}
+    if family in FAMILIES and fb in FAMILIES and fb != family and family_problem(family) and usable_fallback(c):   # its own family is asked first, and only when there is a fallback: asking Codex takes seconds
         return fb, {}
     return family, c.get("settings") or {}
 
