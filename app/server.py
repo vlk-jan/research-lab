@@ -847,7 +847,8 @@ def research_tabs(X, L, hue, cur, cur_name):
         groups.append(f'<details class="lg sg day{"" if names else " empty"}" data-k="day:{E(d or "none")}"{opened}><summary class="lh" title="{E(label)}: {len(names)} experiment{"s" if len(names) != 1 else ""}">'
                       f'{mark("chev", "fold")}<span class="t" data-t="{E(label.lower())} diary">{E(label)}</span><span class="x">{dl}<i class="u" hidden></i><span class="cnt">{len(names)}</span></span></summary>'
                       f'<div class="lb">{"".join(rows)}</div></details>')
-    out.append(f'<section class="ng" id="nav-exps" data-sec="experiments"><div class="gh">{mark("flask")}<span>Experiments</span><i>{len(X)}</i></div>{"".join(groups)}</section>')
+    key = '<details class="mk-key"><summary title="What the marks mean" aria-label="What the marks mean">?</summary><ul>' + "".join(f"<li>{mark(k)}{E(w)}</li>" for k, w in STATE_WORDS.items()) + "</ul></details>"
+    out.append(f'<section class="ng" id="nav-exps" data-sec="experiments"><div class="gh">{mark("flask")}<span>Experiments</span><i>{len(X)}</i></div>{key}{"".join(groups)}</section>')
     # Findings: one row each, with the question(s) whose answer it holds
     of = {}
     for x in L.values():

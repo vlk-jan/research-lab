@@ -174,6 +174,17 @@ class OpenPoints(unittest.TestCase):
         self.assertIn("&lt;img", row)
         self.assertNotIn("<img", row)
 
+    def test_the_marks_have_a_key_made_from_the_same_table(self):
+        nav = server.nav_html("/")
+        self.assertEqual(nav.count('class="mk-key"'), 1)
+        key = re.search(r'<details class="mk-key".*?</details>', nav, re.S).group(0)
+        for k, w in server.STATE_WORDS.items():
+            self.assertIn(f"m-{'scored' if k == 'older' else k}", key)
+            self.assertIn(server.E(w), key)
+
+    def test_every_state_but_older_has_a_mark(self):
+        self.assertEqual(set(server.STATE_WORDS) - {"older"} - set(server.MARK), set())
+
 
 if __name__ == "__main__":
     unittest.main()

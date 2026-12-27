@@ -890,6 +890,7 @@ function navFilter(text) {
     const t = d.querySelector(":scope > summary .t"), any = d.querySelector(":scope > .lb > .r:not([data-hide]), :scope > .lb > details:not([data-hide])");
     if (t && hit(t)) d.querySelectorAll(":scope > .lb > .r:not(.dup)").forEach(r => r.removeAttribute("data-hide")); else if (!any) d.setAttribute("data-hide", "");
   });
+  full.querySelectorAll(".mk-key").forEach(x => x.setAttribute("data-hide", ""));   // the key is no content: a section holding only it goes
   full.querySelectorAll(".ng").forEach(g => { if (!g.querySelector(".r:not([data-hide]), details:not([data-hide]) > summary")) g.setAttribute("data-hide", ""); else if (!g.querySelector(":scope > .r:not([data-hide]), :scope > details:not([data-hide])")) g.setAttribute("data-hide", ""); });
   full.querySelectorAll(".nav-none").forEach(x => x.setAttribute("data-hide", ""));
 }
