@@ -8281,6 +8281,7 @@ def writer_env():
 
 WRITER_ORIGIN = ("LAB_SENT_BY", "LAB_TURN", "LAB_BECAUSE", "LAB_SUMMON", "LAB_RULE_RUN", "LAB_JOB")   # they only label the Writer's log record
 WRITERS, WRITERS_LOCK = dict(n=0), threading.Lock()   # Writer calls going now through /api/writer, which is open without the session
+PAGECHECK = threading.Lock()   # /api/pagecheck: one page check at a time, the worst an open caller can do is keep one CPU busy
 
 
 def writer_deny():
@@ -8302,6 +8303,8 @@ def writer_post(q):
     The Writer is the one cast.json names: a caller cannot pick another family (one that reads outside the project, or
     another model) through it. It reads under the person's and the project's deny rules, also for the files it names."""
     s = lambda v, n: isinstance(v, str) and len(v) <= n and "\0" not in v  # noqa: E731
+    if not s(q.get("state"), 4096) or os.path.realpath(q["state"]) != os.path.realpath(STATE):   # a stale port of one project may now be another project's Lab
+        return dict(error="Not written: the Lab that answered is the Lab of another project.")
     task, src, words, origin = q.get("task"), q.get("src", []), q.get("words"), q.get("origin", {})
     if not (s(task, 100000) and task.strip() and isinstance(src, list) and len(src) <= 100 and all(s(x, 1000) and not x.startswith("-") for x in src)
             and (words is None or type(words) is int and 1 <= words <= 100000) and q.get("effort") in (None, "low", "medium", "high") and q.get("by") in (None, "chatgpt", "opus")
@@ -9624,10 +9627,12 @@ class H(BaseHTTPRequestHandler):
         site = self.headers.get("Sec-Fetch-Site")
         if hd and (site or self.headers.get("Origin")):   # a browser sends these, the tool never: no page, of any site, launches through it
             return self.send(json.dumps(dict(error="Refused: this is asked by experiment.py, not by a page.")), "application/json", code=403)
-        if path == "/api/writer" and (self.headers.get("Content-Type") or "").split(";")[0].strip().lower() != "application/json":   # an old browser's form may send neither header below, but never JSON
-            return self.send(json.dumps(dict(error="Refused: this is asked by write.py, not by a page.")), "application/json", code=403)
+        if path in ("/api/writer", "/api/pagecheck") and (self.headers.get("Content-Type") or "").split(";")[0].strip().lower() != "application/json":   # an old browser's form may send neither header below, but never JSON
+            return self.send(json.dumps(dict(error="Refused: this is asked by a tool of the Lab, not by a page.")), "application/json", code=403)
         if path == "/api/writer" and (site or self.headers.get("Origin")):   # the same for the Writer: it spends money and returns model text
             return self.send(json.dumps(dict(error="Refused: this is asked by write.py, not by a page.")), "application/json", code=403)
+        if path == "/api/pagecheck" and (site or self.headers.get("Origin")):   # no page runs the check either
+            return self.send(json.dumps(dict(error="Refused: this is asked by `lab check`, not by a page.")), "application/json", code=403)
         # ponytail: no /proc on macOS, where a laptop has one user; the open routes then answer any account that reaches loopback
         if owner.OPEN.fullmatch(path) and sys.platform.startswith("linux") and not peer_same_user(self.client_address, self.server.server_address):
             return self.send(json.dumps(dict(error="Refused: the request comes from another account on this computer.")), "application/json", code=403)
@@ -9658,6 +9663,24 @@ class H(BaseHTTPRequestHandler):
                                    f"It waits for the owner's click on the page /experiments/{hd.group(1)}/index.md.")
             except Exception as e:  # noqa: BLE001
                 r = dict(error=repr(e)[:300])
+            return self.send(json.dumps(r), "application/json")
+        if path == "/api/pagecheck":   # `lab check` of an agent, whose sandbox may not run uv: the one fixed check of this Lab, with the Lab's own Python; the body only names the project
+            try:
+                q = json.loads(raw)
+                state = q.get("state") if isinstance(q, dict) else None
+            except ValueError:
+                state = None
+            if not isinstance(state, str) or "\0" in state or os.path.realpath(state) != os.path.realpath(STATE):   # a stale port of one project may now be another project's Lab
+                return self.send(json.dumps(dict(error="Not checked: the Lab that answered is the Lab of another project.")), "application/json")
+            if not PAGECHECK.acquire(blocking=False):
+                return self.send(json.dumps(dict(error="A page check is running; try again in a minute.")), "application/json")
+            try:
+                c = subprocess.run([sys.executable, os.path.join(APP, "lab.py"), "check", project.LAB], capture_output=True, text=True, errors="replace", timeout=600, cwd=ROOT, env=child_env(), stdin=subprocess.DEVNULL)
+                r = dict(code=c.returncode, out=(c.stdout + c.stderr)[-200000:])
+            except subprocess.TimeoutExpired:
+                r = dict(error="The page check did not end within 10 minutes.")
+            finally:
+                PAGECHECK.release()
             return self.send(json.dumps(r), "application/json")
         if path == "/api/writer":   # write.py of an agent: the Writer runs here, with the owner's sign-in
             try:
@@ -10109,10 +10132,14 @@ def asset_v():
 def link_ok(rel, href):
     """Does a relative link or picture of the page rel lead to a file of the pages folder, or to one that comes with the app?"""
     target = os.path.normpath(os.path.join(PAGES, os.path.dirname(rel), urllib.parse.unquote(href)))
+    if not inside(target, PAGES):   # the Lab serves nothing outside, and the check would tell an agent which files are there
+        return False
     own = os.path.join(PAGES, "assets")
     if os.path.exists(target) or not inside(target, own):
         return os.path.exists(target)
-    in_app = os.path.join(ASSETS, os.path.relpath(target, own))
+    in_app = os.path.join(ASSETS, os.path.relpath(os.path.realpath(target), os.path.realpath(own)))   # by where a link leads: a folder linked into the assets is not a way out of them
+    if not inside(in_app, ASSETS):
+        return False
     m = PORTRAIT.fullmatch(os.path.basename(target)) if os.path.dirname(target) == CAST_OWN else None
     return os.path.exists(in_app) or bool(m and int(m.group(2)) in portraits()[0].get(m.group(1), [])) or (os.path.dirname(target) == CAST_OWN and stem(os.path.basename(target)) in portraits()[0])
 

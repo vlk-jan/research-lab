@@ -199,7 +199,7 @@ if __name__ == "__main__":
     if os.environ.get("LAB_SENT_BY") and not os.environ.get("LAB_WRITE_DIRECT"):   # an agent of the Lab, maybe in a sandbox without the sign-in: the running Lab runs the Writer
         import ask
         origin = {k: re.sub(r"[^\w .:-]", " ", os.environ[k])[:200] for k in ("LAB_SENT_BY", "LAB_TURN", "LAB_BECAUSE", "LAB_SUMMON", "LAB_RULE_RUN", "LAB_JOB") if os.environ.get(k)}
-        d = ask.call("/api/writer", dict(task=a.task, src=a.src, words=a.words or None, effort=a.effort, by=a.by, no_mark=a.no_mark, quiet=a.quiet, origin=origin), timeout=1000)
+        d = ask.call("/api/writer", dict(state=project.STATE, task=a.task, src=a.src, words=a.words or None, effort=a.effort, by=a.by, no_mark=a.no_mark, quiet=a.quiet, origin=origin), timeout=1000)
         if d.get("error"):
             sys.exit("The Writer cannot write: " + d["error"])
         print(d["err"], end="", file=sys.stderr)

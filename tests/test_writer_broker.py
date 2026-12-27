@@ -71,8 +71,10 @@ def free_port():
 
 
 def env(path, **more):
-    """The environment of a caller: none of the Lab's agent variables of whoever runs the tests."""
-    return dict({k: v for k, v in os.environ.items() if not k.startswith("LAB_")}, LAB_DIR=project.LAB, PATH=path, **more)
+    """The environment of a caller: none of the Lab's agent variables of whoever runs the tests, and a home of its own,
+    so that no settings file of the developer is read."""
+    os.makedirs(os.path.join(TMP, "home"), exist_ok=True)
+    return dict({k: v for k, v in os.environ.items() if not k.startswith("LAB_")}, LAB_DIR=project.LAB, PATH=path, HOME=os.path.join(TMP, "home"), **more)
 
 
 class Broker(unittest.TestCase):
@@ -101,8 +103,8 @@ class Broker(unittest.TestCase):
         path = mock.patch.dict(os.environ, {"PATH": BIN + os.pathsep + NO_CODEX, "LAB_DIR": project.LAB}); path.start(); self.addCleanup(path.stop)   # the server's PATH: the stand-in
         cast._CODEX.update(t=0, problem=None); self.addCleanup(cast._CODEX.update, t=0, problem=None)
 
-    def post(self, body, headers=None):
-        req = urllib.request.Request(f"http://127.0.0.1:{self.port}/api/writer", data=json.dumps(body).encode(), headers={"Content-Type": "application/json", **(headers or {})})
+    def post(self, body, headers=None, path="/api/writer"):
+        req = urllib.request.Request(f"http://127.0.0.1:{self.port}{path}", data=json.dumps(dict(dict(state=project.STATE), **body)).encode(), headers={"Content-Type": "application/json", **(headers or {})})
         try:
             r = urllib.request.urlopen(req, timeout=120)
         except urllib.error.HTTPError as e:
@@ -152,6 +154,11 @@ class Broker(unittest.TestCase):
         code, d = self.post(dict(task="Write.", quiet=True))
         self.assertEqual((code, d.get("code")), (200, 0), d)
         self.assertEqual(len(calls()), 1)
+
+    def test_another_project_is_refused(self):
+        code, d = self.post(dict(task="Write.", by="chatgpt", quiet=True, state=os.path.join(TMP, "elsewhere", "state")))
+        self.assertIn("Lab of another project", d.get("error", ""))
+        self.assertEqual(calls(), [])
 
     def test_only_json_is_taken(self):
         for ctype in ("text/plain", "application/x-www-form-urlencoded", None):   # http.client, unlike urllib, sends no type of its own
@@ -278,21 +285,94 @@ class Broker(unittest.TestCase):
     def test_other_account_is_refused(self):
         table = os.path.join(TMP, "tcp")
 
-        def ask(uid):
+        def ask(uid, path="/api/writer"):
             here = free_port()
             with open(table, "w") as f:
                 f.write("  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
                         f"   0: 0100007F:{here:04X} 0100007F:{self.port:04X} 01 00000000:00000000 00:00000000 00000000  {uid}        0 4242 1 0 20 4 30 10 -1\n")
             c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30, source_address=("127.0.0.1", here))
-            c.request("POST", "/api/writer", body=json.dumps(dict(task="")), headers={"Content-Type": "application/json"})
+            c.request("POST", path, body=json.dumps(dict(task="")), headers={"Content-Type": "application/json"})
             r = c.getresponse(); d = json.loads(r.read() or b"{}"); c.close()
             return r.status, d
         with mock.patch.object(server, "NET_TCP", (table,)), mock.patch.object(sys, "platform", "linux"):
             code, d = ask(os.getuid() + 1)
             self.assertEqual(code, 403, d); self.assertIn("another account", d["error"])
+            code, d = ask(os.getuid() + 1, "/api/pagecheck")
+            self.assertEqual(code, 403, d); self.assertIn("another account", d["error"])
             code, d = ask(os.getuid())
             self.assertEqual(code, 200, d); self.assertIn("Not written", d["error"])   # the gate passed; the empty task is refused next
         self.assertEqual(calls(), [])
+
+    def broken_page(self):
+        page = os.path.join(server.PAGES, "findings", "zz-pagecheck.md")
+        os.makedirs(os.path.dirname(page), exist_ok=True)
+        self.addCleanup(os.remove, page)
+        with open(page, "w", encoding="utf-8") as f:
+            f.write("# z\n\n[a](missing-pagecheck.md)\n")
+
+    def test_page_check_through_the_lab(self):
+        self.broken_page()
+        code, d = self.post({}, path="/api/pagecheck")
+        self.assertEqual((code, d.get("code")), (200, 1), d)
+        self.assertIn("BROKEN LINK in findings/zz-pagecheck.md", d["out"])
+
+    def test_agent_lab_check_needs_no_uv(self):
+        self.broken_page()
+        py = os.path.join(TMP, "py")   # a python3 and no uv: the system Python an agent's sandbox has
+        os.makedirs(py, exist_ok=True)
+        if not os.path.exists(os.path.join(py, "python3")):
+            os.symlink(sys.executable, os.path.join(py, "python3"))
+        r = subprocess.run(["bash", os.path.join(APP, "lab"), "check", project.LAB], capture_output=True, text=True, cwd=project.ROOT,
+                           env=env(py + os.pathsep + NO_CODEX, LAB_SENT_BY="rule"), timeout=660)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("BROKEN LINK in findings/zz-pagecheck.md", r.stdout)
+        with open(os.path.join(py, "uv"), "w") as f:   # a uv that only says it ran, whatever uv this machine has
+            f.write("#!/bin/sh\nexit 3\n")
+        os.chmod(os.path.join(py, "uv"), 0o755)
+        self.addCleanup(os.remove, os.path.join(py, "uv"))
+        r = subprocess.run(["bash", os.path.join(APP, "lab"), "check", project.LAB], capture_output=True, text=True, cwd=project.ROOT, env=env(py + os.pathsep + NO_CODEX), timeout=60)
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)   # from a terminal the script still goes through uv
+        self.assertNotIn("BROKEN LINK", r.stdout)
+
+    def test_one_page_check_at_a_time(self):
+        real, going, done = subprocess.run, threading.Event(), threading.Event()
+
+        def slow(cmd, *a, **k):
+            if "check" not in cmd:
+                return real(cmd, *a, **k)
+            going.set(); done.wait(30)
+            return subprocess.CompletedProcess(cmd, 0, "0 problems\n", "")
+        with mock.patch.object(server.subprocess, "run", slow):
+            first = threading.Thread(target=self.post, args=({},), kwargs=dict(path="/api/pagecheck")); first.start()
+            self.assertTrue(going.wait(30))
+            code, d = self.post({}, path="/api/pagecheck")
+            done.set(); first.join()
+        self.assertEqual(d.get("error"), "A page check is running; try again in a minute.")
+
+    def test_page_check_of_another_project_or_not_json_is_refused(self):
+        code, d = self.post(dict(state=os.path.join(TMP, "elsewhere", "state")), path="/api/pagecheck")
+        self.assertIn("Lab of another project", d.get("error", ""))
+        req = urllib.request.Request(f"http://127.0.0.1:{self.port}/api/pagecheck", data=json.dumps(dict(state=project.STATE)).encode(), headers={"Content-Type": "text/plain"})
+        with self.assertRaises(urllib.error.HTTPError) as e:
+            urllib.request.urlopen(req, timeout=60)
+        self.assertEqual(e.exception.code, 403)
+
+    def test_a_link_out_of_the_pages_is_broken(self):
+        self.assertTrue(os.path.exists("/etc/hosts"))
+        self.assertFalse(server.link_ok("index.md", "%2e%2e/" * 15 + "etc/hosts"))   # whether a file outside is there is not told
+        self.assertFalse(server.link_ok("index.md", "../" * 15 + "etc/hosts"))
+        self.assertTrue(server.link_ok("index.md", "index.md"))
+        self.assertTrue(server.link_ok("index.md", "assets/app.js"))   # a file that comes with the app
+        code = os.path.join(project.LAB, "app")   # named as the app's own folder, linked to the pages' assets: no way into the app's code
+        self.assertFalse(os.path.lexists(code))
+        os.symlink(os.path.join(server.PAGES, "assets"), code); self.addCleanup(os.remove, code)
+        self.assertTrue(os.path.exists(os.path.join(server.APP, "app", "guard.py")))
+        self.assertFalse(server.link_ok("index.md", "../app/guard.py"))
+
+    def test_no_page_may_check(self):
+        for h in ({"Origin": f"http://127.0.0.1:{self.port}"}, {"Sec-Fetch-Site": "same-origin"}):
+            code, d = self.post({}, h, path="/api/pagecheck")
+            self.assertEqual(code, 403, (h, d))
 
 
 if __name__ == "__main__":

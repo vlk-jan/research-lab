@@ -28,7 +28,8 @@ LOCK = threading.Lock()   # requests run in threads of their own
 # What the agents' tools call: open to anything that may reach the Lab's address. A question to an advisor (tools/ask.py), and a launch by hand
 # (tools/experiment.py), which the Lab checks against its own memory. The owl's question comes from the page, which sends the session.
 # And the Writer for an agent's write.py (/api/writer), which the Lab runs as its own child, with the owner's sign-in.
-OPEN = re.compile(r"/api/advisor/[a-z]+/ask|/api/experiment/[A-Za-z0-9][A-Za-z0-9_-]*/hand|/api/writer")
+# And an agent's `lab check` (/api/pagecheck): it takes no input and runs the one check of the Lab that is served.
+OPEN = re.compile(r"/api/advisor/[a-z]+/ask|/api/experiment/[A-Za-z0-9][A-Za-z0-9_-]*/hand|/api/writer|/api/pagecheck")
 
 
 def login_url(port):
