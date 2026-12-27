@@ -670,11 +670,13 @@ def substitutions(text):
 
 def syntax_checks_only(cmd):
     """True when the whole line only asks shells to check scripts for their syntax (bash -n FILE; also sh, zsh, dash and
-    ksh, with -x beside -n) and at most echoes plain words or $?, joined by && || ; or new lines. Such a shell runs none of
-    the script, so the script is not read as commands. Anything more on the line (a pipe, a redirect, a quote, a variable,
+    ksh, with -x beside -n) and at most echoes plain words, quoted text or $?, joined by && || ; or new lines. Such a shell runs none of
+    the script, so the script is not read as commands. A quoted text counts as one plain word when it holds no $, backtick,
+    \\ or ! ("$?" does too), but not as a word of the shell. Anything more on the line (a pipe, a redirect, another quote, a variable,
     a wildcard, a definition, a path to the shell, -v which prints the script) reads the line as before: text cannot tell
     then what will run."""
-    if not re.fullmatch(r"[A-Za-z0-9_ \t\n./:;&|-]*", re.sub(r"&&|\|\||\$\?", " ", cmd)) or re.search(r"[&|]", re.sub(r"&&|\|\|", " ", cmd)):
+    cmd = re.sub(r"""'[^'$`\\!]*'|"[^"$`\\!]*"|"\$\?\"""", "=", cmd)   # to =, which no name of a shell, option or file below may hold
+    if not re.fullmatch(r"[A-Za-z0-9_ \t\n./:;&|=-]*", re.sub(r"&&|\|\||\$\?", " ", cmd)) or re.search(r"[&|]", re.sub(r"&&|\|\|", " ", cmd)):
         return False
     checks = 0
     for part in re.split(r"&&|\|\||;|\n", cmd):

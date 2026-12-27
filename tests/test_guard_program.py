@@ -506,7 +506,8 @@ class Program(unittest.TestCase):
         put(os.path.join(ROOT, "jobs", "hook.batch"), "echo x > .git/hooks/pre-commit\n")
         for line in ("bash -n jobs/run.batch && echo ok", "sh -n jobs/run.batch", "zsh -n jobs/run.batch", "dash -nx jobs/run.batch", "ksh -n -x jobs/run.batch",
                      "/bin/bash -n jobs/run.batch", "bash -n jobs/run.batch; echo $?", "bash -n jobs/run.batch || echo bad", "bash -n jobs/run.batch\nsh -n jobs/commit.batch\necho done",
-                     "bash -n jobs/run.batch\t&& echo ok", "bash -n jobs/commit.batch; true; : ; false || echo bad"):
+                     "bash -n jobs/run.batch\t&& echo ok", "bash -n jobs/commit.batch; true; : ; false || echo bad",
+                     "bash -n jobs/run.batch && echo \"syntax ok\"", "bash -n jobs/run.batch && echo 'OK'", "bash -n jobs/run.batch && echo \"$?\"", "bash -n jobs/run.batch; echo exit=$?"):
             self.passes("Bash", {"command": line})
         for line in ("bash -n jobs/commit.batch && bash jobs/commit.batch", "bash -n jobs/commit.batch; sh jobs/commit.batch", "bash -n jobs/commit.batch\nbash jobs/commit.batch",
                      "bash -n jobs/commit.batch; sh jobs/commit.ba?ch", "bash -n jobs/tools.batch && sh jobs/tools.batc*", "bash -n jobs/commit.batch;\nsh jobs/commit.batc[h]",
@@ -523,7 +524,11 @@ class Program(unittest.TestCase):
                      "bash -n - jobs/commit.batch", "bash -n -s < jobs/commit.batch", "bash -nc 'echo x > lab/tools/work.py'", "bash -n -c 'git commit --allow-empty -m x'",
                      "bash jobs/commit.batch -n", "bash -n jobs/run.batch > lab/cast.json", "bash -n jobs/run.batch; echo x > lab/lab", "sh -n jobs/run.batch; cp jobs/run.batch lab/lab",
                      "bash -n jobs/run.batch; echo x > .git/hooks/pre-commit", "bash -n jobs/run.batch && git push", "bash -n jobs/run.batch && git commit -m x",
-                     "bash -n jobs/run.batch\ngit commit -m x", "bash -n jobs/run.batch && gh pr create -f", "GIT_DIR=. bash -n jobs/run.batch"):
+                     "bash -n jobs/run.batch\ngit commit -m x", "bash -n jobs/run.batch && gh pr create -f", "GIT_DIR=. bash -n jobs/run.batch",
+                     "bash -n jobs/run.batch && echo \"$(git commit -m x)\"", "bash -n jobs/run.batch && echo \"`git push`\"", "bash -n jobs/run.batch && echo 'x' | bash",
+                     "bash -n jobs/run.batch && echo 'x' > lab/lab", "X='1' bash -n jobs/run.batch", "bash -n jobs/run.batch && bash 'jobs/run.batch'", "bash -n jobs/run.batch && echo $'\\x41'",
+                     "bash -n jobs/run.batch && echo 'a' && git push && echo 'b'", "bash -n jobs/run.batch && echo \"'\"; git push; echo \"'\"", "bash -n jobs/run.batch && echo \"$?\"; git push; echo \"$?\"",
+                     "bash -n'c' 'git push'", "bash -n '-c' 'git push'", "bash -n '+n' jobs/commit.batch", "bash -n jobs/run.batch && 'bash' jobs/commit.batch"):
             code, _ = run_guard("Bash", {"command": line})
             self.assertEqual(code, 2, line)
 
