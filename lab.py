@@ -415,7 +415,7 @@ def cmd_doctor(a):
                 out = server.ssh(alias, server.probe_cmd(m))
                 r = server.probe_box(out, m.get("ignore_gpus") or ()) if m["kind"] == "box" else server.probe_slurm(out, m.get("pools") or {})
                 what = (f"{len(r['gpus'])} GPUs, {r['cores']} cores" if m["kind"] == "box" else
-                        "; ".join(f"{p}: " + (f"{d['free']} of {d['total']} GPUs free" if d["gpu"] else f"{d['cores_free']} of {d['cores']} cores free") + f" ({', '.join(d['parts'])}" + (f", {d['out']} node{'s' if d['out'] != 1 else ''} out of service" if d["out"] else "") + ")" for p, d in r["pools"].items()) or "no node reported") + (f"; {r['skipped']} line{'s' if r['skipped'] != 1 else ''} not understood" if r.get("skipped") else "")
+                        "; ".join(f"{p}: " + (f"{d['free']} of {d['total']} GPUs free" if d["gpu"] else f"{d['cores_free']} of {d['cores']} cores free") + f" ({', '.join(p + (' ' + server.dur(d['limits'][p]) if d['limits'].get(p) else '') for p in sorted(d['parts'], key=lambda p: (d['limits'].get(p) or float('inf'), p)))}" + (f", {d['out']} node{'s' if d['out'] != 1 else ''} out of service" if d["out"] else "") + ")" for p, d in r["pools"].items()) or "no node reported") + (f"; {r['skipped']} line{'s' if r['skipped'] != 1 else ''} not understood" if r.get("skipped") else "")
                 row(True, f"{m['name']} ({m['kind']})", f"answers through {alias}: {what}"); break
             except Exception as e:  # noqa: BLE001
                 err = f"{alias}: {str(e)[:120]}"

@@ -93,7 +93,7 @@ function slurmDetail(h, cap, name) {
   if (!h.ok) return `<p><span class="pill bad">not reachable</span></p><p class="muted small">${esc(h.error || "")}</p>`;
   return `<p class="say"><i class="dot ${h.dot}"></i>${esc(h.say)}</p><div class="gpu">` + Object.entries(h.pools).map(([p, d]) => { const [free, total] = d.gpu ? [d.free, d.total] : [d.cores_free, d.cores];
     return `<div class="row"><span>${esc(p)}</span>${bar(total ? 1 - free / total : 0)}<span class="num">${esc(free)} of ${esc(total)} ${d.gpu ? "GPUs" : "cores"} free</span></div>
-    <div class="muted small">${d.parts.map(esc).join(", ")}${d.out ? " · " + esc(plural(d.out, "node")) + " out of service" : ""}</div>`; }).join("")
+    <div class="muted small">${d.parts.slice().sort((a, b) => (d.limits[a] || Infinity) - (d.limits[b] || Infinity) || (a < b ? -1 : 1)).map(p => esc(p) + (d.limits[p] ? " " + dur(d.limits[p]) : "")).join(", ")}${d.out ? " · " + esc(plural(d.out, "node")) + " out of service" : ""}</div>`; }).join("")
     + (cap ? `<div class="row"><span>my GPUs</span>${bar(h.gpus_in_use / cap, h.gpus_in_use >= cap ? "full" : "")}<span class="num">${h.gpus_in_use} of ${cap} allowed</span></div>`
       : `<div class="row"><span>my GPUs</span>${bar(0)}<span class="num">${h.gpus_in_use} in use</span></div>`) + `</div><p><b>My jobs</b></p>${jobRows(h.jobs.map(j => ({head: j.id + "  " + j.name, state: j.state,
     sub: [j.partition + " · " + (j.gres || "no GPU") + ", " + j.cpus + " cores, " + j.mem, j.elapsed + " of " + j.limit, j.where].join(" · ") + (!j.lab ? "" : j.lab.startsWith("mark:") ? " · the Lab's job " + j.lab.slice(5) : " · experiment " + j.lab), stop: /^[0-9]+(_[0-9]+)?$/.test(j.id) && j.id})), name)}${h.skipped ? `<p class="muted small">${plural(h.skipped, "line")} not understood</p>` : ""}<p class="muted small">checked ${ago(h.checked)}${h.fallback ? ", through " + esc(h.via) : ""}</p>`;
@@ -250,6 +250,7 @@ let ARCH = null, ARCH_T = null, ARCH_DRAFT = "";   // what is typed in the box, 
 const mins = t => { const s = Math.max(0, Date.now() / 1000 - t); return s < 90 ? Math.round(s) + " s" : Math.round(s / 60) + " min"; };
 // The trace of one turn: what he read, what he was refused, whom he sent and why, in order. The rows come from the server.
 const RULING = {fine: "good", "may launch": "good", flag: "warn", "not yet": "warn", "return": "bad"};
+const dur = s => s % 86400 === 0 ? s / 86400 + "d" : s % 3600 === 0 ? s / 3600 + "h" : Math.round(s / 60) + "min";   // seconds, as the server read them
 const plural = (n, w) => n + " " + w + (n === 1 ? "" : "s");
 const secs = s => s == null ? "" : s < 90 ? Math.max(1, Math.round(s)) + " s" : s < 5400 ? Math.round(s / 60) + " min" : (s / 3600).toFixed(1) + " h";
 const mono = t => `<span class="mono">${esc(String(t).length > 90 ? String(t).slice(0, 89) + "…" : t)}</span>`;

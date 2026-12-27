@@ -108,12 +108,12 @@ class BoxCard(unittest.TestCase):
         h = server.probe_box(box("0, GPU-a, NVIDIA A100, 30000, 50000, 90\n1, GPU-b, NVIDIA A100, 0, 50000, 0\n", "owner,1000,30000,GPU-a\n", "9.0 9.0 9.0 1 1 1\n32\nMem: 256 40 200\n"))
         self.assertEqual(([g["index"] for g in h["gpus"]], h["dot"], h["say"], h["free_gpus"]), ([0, 1], "mine", "running my work", 1))
 
-NODE = "poolx|nx01|mix|3/5/0/8|gpu:vendor_modelz_longname:8(S:0-1)|gpu:vendor_modelz_longname:3(IDX:0-2)|"
+NODE = "poolx|nx01|mix|3/5/0/8|gpu:vendor_modelz_longname:8(S:0-1)|gpu:vendor_modelz_longname:3(IDX:0-2)|4:00:00|"
 
 SUFFIXES = ("", "fast", "long", "extralong")
-POOLS = [f"poolx{s}|nx01|mix|3/5/0/8|gpu:vendor_modelz_longname:8(S:0-1)|gpu:vendor_modelz_longname:3(IDX:0-2)|" for s in SUFFIXES] + \
-    [f"poolx{s}|nx02|drng|0/0/8/8|gpu:vendor_modelz_longname:8(S:0-1)|gpu:vendor_modelz_longname:0|" for s in SUFFIXES] + \
-    [f"cpuy{s}|cy01|alloc|128/0/0/128|(null)|gpu:0|" for s in SUFFIXES] + [f"cpuy{s}|cy02|idle|0/128/0/128|(null)|gpu:0|" for s in SUFFIXES]
+POOLS = [f"poolx{s}|nx01|mix|3/5/0/8|gpu:vendor_modelz_longname:8(S:0-1)|gpu:vendor_modelz_longname:3(IDX:0-2)|4:00:00|" for s in SUFFIXES] + \
+    [f"poolx{s}|nx02|drng|0/0/8/8|gpu:vendor_modelz_longname:8(S:0-1)|gpu:vendor_modelz_longname:0|4:00:00|" for s in SUFFIXES] + \
+    [f"cpuy{s}|cy01|alloc|128/0/0/128|(null)|gpu:0|4:00:00|" for s in SUFFIXES] + [f"cpuy{s}|cy02|idle|0/128/0/128|(null)|gpu:0|4:00:00|" for s in SUFFIXES]
 
 
 def sample(nodes=(NODE,), jobs=(), done=()):
@@ -154,14 +154,14 @@ class MachinesReport(unittest.TestCase):
         self.assertEqual((d["gpu"], d["cores"], d["cores_free"], d["nodes"], d["out"]), (False, 256, 128, 2, 0))
 
     def test_names_rename_and_merge_pools(self):
-        other = "poolw|nw01|idle|0/16/0/16|gpu:vendor_modelz_80g:2|gpu:vendor_modelz_80g:0|"
+        other = "poolw|nw01|idle|0/16/0/16|gpu:vendor_modelz_80g:2|gpu:vendor_modelz_80g:0|4:00:00|"
         r = server.probe_slurm(sample((NODE, other)), {"vendor_modelz_longname": "Z9", "vendor_modelz_80g": "Z9"})
         self.assertEqual(list(r["pools"]), ["Z9"])
         self.assertEqual((r["pools"]["Z9"]["total"], r["pools"]["Z9"]["free"], r["pools"]["Z9"]["parts"]), (10, 7, ["poolw", "poolx"]))
 
     def test_default_names_of_gpu_pools(self):
         def pools(*models, names=None):
-            return list(server.probe_slurm(sample(tuple(f"p{i}|n{i}|idle|0/16/0/16|gpu:{m}:2(S:0-1)|gpu:{m}:0|" for i, m in enumerate(models))), names)["pools"])
+            return list(server.probe_slurm(sample(tuple(f"p{i}|n{i}|idle|0/16/0/16|gpu:{m}:2(S:0-1)|gpu:{m}:0|4:00:00|" for i, m in enumerate(models))), names)["pools"])
         self.assertEqual(sorted(pools("acme_zx900_nvl", "q7", "3g.20gb")), ["3g.20gb", "Q7", "ZX900"])
         self.assertEqual(sorted(pools("acme_zx900_40gb", "acme_zx900_80gb")), ["acme_zx900_40gb", "acme_zx900_80gb"])
         self.assertEqual(pools("acme_zx900_nvl", names={"acme_zx900_nvl": "Mine"}), ["Mine"])
@@ -169,10 +169,10 @@ class MachinesReport(unittest.TestCase):
         self.assertEqual(pools("acme_zx900_2g.20gb"), ["acme_zx900_2g.20gb"])
 
     def test_gres_without_model_stays_gpu(self):
-        r = server.probe_slurm(sample(("plain|np01|idle|0/16/0/16|gpu:4(S:0-1)|gpu:0|",)))
+        r = server.probe_slurm(sample(("plain|np01|idle|0/16/0/16|gpu:4(S:0-1)|gpu:0|4:00:00|",)))
         self.assertTrue(r["pools"]["plain"]["gpu"])
         self.assertEqual(r["say"], "4 GPUs free")
-        r = server.probe_slurm(sample(("plain|np02|idle|0/16/0/16|gpu:1080ti:4(S:0-1)|gpu:1080ti:0|",)))
+        r = server.probe_slurm(sample(("plain|np02|idle|0/16/0/16|gpu:1080ti:4(S:0-1)|gpu:1080ti:0|4:00:00|",)))
         self.assertEqual(r["pools"]["1080ti"]["total"], 4)
 
     def test_bad_pools_is_named_and_machine_kept(self):
@@ -187,10 +187,10 @@ class MachinesReport(unittest.TestCase):
 
     def test_unreadable_gpu_usage_adds_no_free_gpus(self):
         for model in ("modelz", "3g.20gb"):   # a model name may start with digits
-            r = server.probe_slurm(sample((f"plain|np02|idle|0/16/0/16|gpu:{model}:8(S:0-1)|gpu:{model}:N/A|",)))
+            r = server.probe_slurm(sample((f"plain|np02|idle|0/16/0/16|gpu:{model}:8(S:0-1)|gpu:{model}:N/A|4:00:00|",)))
             self.assertEqual(r["pools"].get(model, dict(free=0))["free"], 0)
             self.assertEqual(r["skipped"], 1)
-        r = server.probe_slurm(sample(("plain|np02|idle|0/16/0/16|gpu:3g.20gb:8(S:0-1)|gpu:3g.20gb:2(IDX:0-1)|",)))
+        r = server.probe_slurm(sample(("plain|np02|idle|0/16/0/16|gpu:3g.20gb:8(S:0-1)|gpu:3g.20gb:2(IDX:0-1)|4:00:00|",)))
         self.assertEqual((r["pools"]["3g.20gb"]["total"], r["pools"]["3g.20gb"]["free"]), (8, 6))
 
     def test_poll_keys_status_by_label(self):
@@ -213,17 +213,37 @@ class MachinesReport(unittest.TestCase):
 
     def test_unreadable_gpu_count_is_counted(self):
         for gres, used in (("gpu:modelz:8(S:0-1)", "gpu:modelz:N/A"), ("gpu:modelz:8(S:0-1)", "(null)"), ("gpu:modelz:" + "9" * 4500, "gpu:modelz:0(IDX:N/A)")):
-            r = server.probe_slurm(sample((NODE, f"poolx|nx02|idle|0/8/0/8|{gres}|{used}|")))
+            r = server.probe_slurm(sample((NODE, f"poolx|nx02|idle|0/8/0/8|{gres}|{used}|4:00:00|")))
             self.assertEqual((r["skipped"], r["pools"]["vendor_modelz_longname"]["free"], r["pools"]["vendor_modelz_longname"]["nodes"]), (1, 5, 1), used)
             self.assertNotIn("modelz", r["pools"], used)
 
     def test_idle_gpu_node_is_all_free(self):
-        r = server.probe_slurm(sample(("poolx|nx02|idle|0/8/0/8|gpu:modelz:8(S:0-1)|gpu:modelz:0(IDX:N/A)|",)))
+        r = server.probe_slurm(sample(("poolx|nx02|idle|0/8/0/8|gpu:modelz:8(S:0-1)|gpu:modelz:0(IDX:N/A)|4:00:00|",)))
         self.assertEqual((r["skipped"], r["pools"]["modelz"]["free"]), (0, 8))
 
     def test_node_without_gpus_is_read(self):
-        r = server.probe_slurm(sample((NODE, "poolx|cx01|idle|0/64/0/64|(null)|gpu:0|")))
+        r = server.probe_slurm(sample((NODE, "poolx|cx01|idle|0/64/0/64|(null)|gpu:0|4:00:00|")))
         self.assertEqual((r["skipped"], r["pools"]["poolx"]["nodes"], r["pools"]["poolx"]["gpu"], r["pools"]["vendor_modelz_longname"]["free"]), (0, 1, False, 5))
+
+    def test_partitions_keep_their_time_limits(self):
+        row = lambda p, t: f"{p}|nx01|mix|3/5/0/8|gpu:vendor_modelz_longname:8(S:0-1)|gpu:vendor_modelz_longname:3(IDX:0-2)|{t}|"   # noqa: E731
+        r = server.probe_slurm(sample((row("poolxlong", "3-00:00:00"), row("poolx", "1-00:00:00"), row("poolxfast", "4:00:00"))))
+        self.assertEqual((r["skipped"], r["pools"]["vendor_modelz_longname"]["limits"]), (0, dict(poolxfast=14400, poolx=86400, poolxlong=259200)))
+        r = server.probe_slurm(sample((row("poolx", "infinite"), row("poolxfast", "30:00"))))
+        self.assertEqual((r["skipped"], r["pools"]["vendor_modelz_longname"]["limits"]), (0, dict(poolx=None, poolxfast=1800)))
+
+    def test_unreadable_time_limit_is_counted_and_the_node_kept(self):
+        for t in ("4 hours;x", "4:00:\x1b[31m", "n/a", ""):
+            r = server.probe_slurm(sample((NODE.replace("4:00:00", t),)))
+            d = r["pools"]["vendor_modelz_longname"]
+            self.assertEqual((r["skipped"], d["free"], d["nodes"], d["limits"]), (1, 5, 1, dict(poolx=None)), t)
+
+    def test_command_asks_for_the_time_limit(self):
+        self.assertIn("Time:|", server.SLURM_CMD)
+
+    def test_page_draws_the_limits_through_esc(self):
+        js = open(os.path.join(server.ASSETS, "app.js")).read()
+        self.assertIn("esc(p) + (d.limits[p]", js)
 
 
 if __name__ == "__main__":

@@ -64,9 +64,10 @@ echo "#pids"; ps -u "$USER" -o pid=
 echo "#marks"; grep -a -s -z -H -o '^LAB_MARK=[A-Za-z0-9._-]*$' /proc/[0-9]*/environ | tr '\0' '\n' | head -n 400
 echo "#end"'''
 SLURM_CMD = r'''echo "#jobs"; squeue -u "$USER" -h -o "%i|%j|%T|%M|%l|%P|%b|%C|%m|%R" && echo "#queue-ok"
-echo "#nodes"; sinfo -h -N PARTS -O "Partition:|,NodeList:|,StateCompact:|,CPUsState:|,Gres:|,GresUsed:|"
+echo "#nodes"; sinfo -h -N PARTS -O "Partition:|,NodeList:|,StateCompact:|,CPUsState:|,Gres:|,GresUsed:|,Time:|"
 echo "#done"; sacct -u "$USER" -S today -n -P -o JobID,JobName,State,Elapsed,Timelimit,ReqMem,MaxRSS,AllocCPUS,TotalCPU,Partition
 echo "#end"'''
+LIMIT = r"(?:\d{1,3}-)?\d{1,2}:\d{2}:\d{2}|\d{1,3}:\d{2}"   # a partition's longest job: D-HH:MM:SS, H:MM:SS or M:SS
 STATUS = {"hosts": {}, "updated": 0}
 LOCK = threading.Lock()
 
@@ -184,6 +185,11 @@ def blocks(out):
     return b
 
 
+def dur(s):
+    """Seconds as the shortest whole days, hours or minutes (a partition's job limit)."""
+    return f"{s // 86400}d" if s % 86400 == 0 else f"{s // 3600}h" if s % 3600 == 0 else f"{round(s / 60)}min"
+
+
 def secs(s):
     """Slurm and ps durations: [D-]HH:MM:SS or MM:SS(.fff)."""
     if not s or s in ("UNLIMITED", "Partition_Limit"):
@@ -284,12 +290,18 @@ def probe_slurm(out, names=None):
     nodes = {}   # one line per node and partition: a node listed by several partitions is one node
     for ln in b.get("nodes", []):
         p = [x.strip() for x in ln.rstrip().removesuffix("|").split("|")]   # each field ends with the "|"
-        if len(p) != 6 or not re.fullmatch(r"\d{1,9}/\d{1,9}/\d{1,9}/\d{1,9}", p[3]) or not ln.isprintable():
+        if len(p) != 7 or not re.fullmatch(r"\d{1,9}/\d{1,9}/\d{1,9}/\d{1,9}", p[3]) or not "|".join(p[:6]).isprintable():
             skipped += 1; continue
         # a GPU count that is not a number (N/A) or usage missing for a node with GPUs is not read as all free
         if ("gpu:" in p[4] and "gpu:" not in p[5]) or not all(re.fullmatch(r"gpu:(?:[^:]*:)?\d{1,9}", e) for e in re.findall(r"gpu:[^,(]*", p[4] + "," + p[5])):
             skipped += 1; continue
-        nodes.setdefault(p[1], dict(st=p[2], cpus=p[3], gres=p[4], used=p[5], parts=set()))["parts"].add(p[0].rstrip("*"))
+        n = nodes.setdefault(p[1], dict(st=p[2], cpus=p[3], gres=p[4], used=p[5], parts=set(), lim={}))
+        part = p[0].rstrip("*"); n["parts"].add(part)
+        n["lim"].setdefault(part, None)   # a limit that cannot be read is counted but never hides the node's GPUs
+        if re.fullmatch(LIMIT, p[6]):
+            n["lim"][part] = n["lim"][part] or int(secs(p[6]))
+        elif p[6] != "infinite":
+            skipped += 1
     gpu_re, pools = r"gpu(?::([\w.-]+))?:(\d+)(?![\w.-])", {}   # a count, not the digits a model name starts with
     clean = {}   # a short name to the raw models that get it: two models never share one
     for n in nodes.values():
@@ -306,8 +318,10 @@ def probe_slurm(out, names=None):
         key = next((m for m, _ in g if m), "") if tot else ""
         short = gpu_name(key) if key and clean.get(gpu_name(key)) == {key} else key
         key = key or min(n["parts"], key=lambda x: (len(x), x))
-        d = pools.setdefault((names or {}).get(key) or short or key, dict(gpu=False, nodes=0, out=0, parts=set(), total=0, free=0, cores=0, cores_free=0))
+        d = pools.setdefault((names or {}).get(key) or short or key, dict(gpu=False, nodes=0, out=0, parts=set(), limits={}, total=0, free=0, cores=0, cores_free=0))
         d["gpu"] |= tot > 0; d["nodes"] += 1; d["parts"] |= n["parts"]
+        for k, v in n["lim"].items():
+            d["limits"][k] = d["limits"].get(k) or v
         if any(s in n["st"] for s in ("down", "drain", "drng", "fail", "maint", "resv", "inval")):
             d["out"] += 1; continue
         _, i, _, t = (int(x) for x in n["cpus"].split("/"))   # cores allocated/idle/other/total

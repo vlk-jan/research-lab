@@ -53,7 +53,7 @@ def slurm_text(running, done, names={}, follow=None, queue_ok=True, follow_ok=Tr
     jobs = "".join(f"{i}|{names.get(i, 'train')}|RUNNING|10:00|1:00:00|gpu|gres/gpu:1|4|16G|node01\n" for i in running)
     jobs += "#queue-ok\n" * queue_ok
     acct = lambda rows: "".join(f"{i}|{names.get(i, 'train')}|{st}|10:00|1:00:00|16G||4|00:10:00|gpu\n" for i, st in rows)  # noqa: E731
-    return ("#jobs\n" + jobs + "#nodes\ngpu*|node01|mix|8/24/0/32|gpu:a100:4|gpu:a100:2|\n#done\n" + acct(done)
+    return ("#jobs\n" + jobs + "#nodes\ngpu*|node01|mix|8/24/0/32|gpu:a100:4|gpu:a100:2|4:00:00|\n#done\n" + acct(done)
             + "#follow\n" + acct(done if follow is None else follow) + "#follow-ok\n" * follow_ok + "#end\n")
 
 
@@ -202,7 +202,7 @@ class LabJobsNews(unittest.TestCase):
         self.assertEqual(([p["pid"] for p in h["mine"]], h["dot"], h["free_gpus"], h["state"], h["say"]), (["1000", "1001"], "mine", 1, "partly free", "running my work"))
         s = server.probe_slurm(slurm_text(["101", "202_0"], [("99", "FAILED")]))
         self.assertEqual(([j["id"] for j in s["jobs"]], [j["id"] for j in s["done"]], s["dot"], s["say"], s["pools"], s["gpus_in_use"]),
-                         (["101", "202_0"], ["99"], "mine", "2 of my jobs running", {"A100": dict(gpu=True, nodes=1, out=0, parts=["gpu"], total=4, free=2, cores=32, cores_free=24)}, 2))
+                         (["101", "202_0"], ["99"], "mine", "2 of my jobs running", {"A100": dict(gpu=True, nodes=1, out=0, parts=["gpu"], limits={"gpu": 14400}, total=4, free=2, cores=32, cores_free=24)}, 2))
         self.assertEqual(server.probe_box(box_text([1000, 1001], [1000, 1001, 5], {1000: "a", 5: "b"})), h)   # the marks change no capacity
 
     # the Lab's own start command prints the id of the job it submitted or started; the Lab records it as the launch's job
