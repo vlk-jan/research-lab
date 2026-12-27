@@ -64,7 +64,7 @@ changed and why), and declares the page ready again (`ready <folder> --again`). 
 experiment and day; after the third, or when the Hand finds that a point can only be met by changing a bar, raising
 the cost or changing the machine or partition (`stuck <folder> "<one or two sentences>"`), the experiment is "stuck"
 and one item asks the owner. A round that ends with a bar changed or the cost changed in any way but down makes the
-experiment "stuck" by itself. While a Hand
+experiment "stuck" by itself, except in a round the owner allowed with the tick on the page and a note, which may make the change his note states; his approval is then void and the Judge rules again. While a Hand
 that the Archmage sent with `send.py hand --page <folder>` (or that names the folder) runs, no round is started.
 
 `status` prints first the one line of state that the page and the front page show (state_line()): being prepared,
@@ -513,7 +513,8 @@ RUN = {"launch": LAUNCH, "ended": NUMBER, "scored": NUMBER, "estimate": {"t": TI
 WITHDRAWAL = {"t": NUMBER, "reason": str, "by": str, "ready": READY, "approval": APPROVAL, "until": NUMBER, "how": str}
 SHAPE = dict(RUN, history=[RUN], ready=READY, approval=APPROVAL, withdrawn=WITHDRAWAL, withdrawals=[WITHDRAWAL], family=str, approval_cut=NUMBER, offered=str,
              judge_asked=str, judge_notes=[NOTE], surprises=[{"text": str, "t": NUMBER, "_need": ("text",)}], attempts={"open": bool, "t": NUMBER, "closed": NUMBER, "_need": ("t",)},
-             fixer={"rounds": [{"day": str, "t": NUMBER, "n": NUMBER, "ruling": str, "bars_hash": str, "cost_hash": str, "cost": COST, "run": str, "checked": NUMBER, "lowered": [str]}],
+             fixer={"rounds": [{"day": str, "t": NUMBER, "n": NUMBER, "ruling": str, "bars_hash": str, "cost_hash": str, "cost": COST, "run": str, "checked": NUMBER, "lowered": [str],
+                                "by": str, "note": str, "allow": bool, "bars": str}],
                     "stuck": {"t": NUMBER, "text": str, "by": str, "_need": ("text",)}, "was_stuck": [dict], "_make": ("rounds", "was_stuck")},
              _make=("history", "withdrawals", "returns", "fixer"))
 
@@ -1031,27 +1032,33 @@ def approval_cut(name, t):
 
 
 # ------------------------------------------------------------------ settling with the Judge without the owner
-def fix_ask(name, st, n, note=None, by_owner=False):
+allowed = {}   # page -> the time of the round the owner allowed with his click, in this process's memory only: the file alone allows nothing
+
+
+def fix_ask(name, st, n, note=None, by_owner=False, allow=False):
     """What the Hand that answers a "not yet" of the Judge is asked (the rule "the Judge ruled not yet")."""
     page, tool, j = f"{LABREL}/pages/experiments/{name}/index.md", f"python3 {LABREL}/tools/experiment.py", st["judge"]
     pts = "".join(f"\n  - {x}" for x in j.get("blocking") or [j.get("reason") or "(no point given)"])
     notes = "".join(f"\n  - {x['text']}" for x in st["judge_notes"])
     return (f"The Lab started you by a rule ({RULE_FIX}); nobody reads your last message. This is round {n} " + ("today, asked for by the owner," if by_owner else f"of {FIX_ROUNDS} today") + f" for the experiment page {page}. "
             f"The Judge ruled \"not yet\" on its Bars and Setup at {when(j.get('ended'))}. His blocking points:{pts}\n"
-            + (f"The owner's note for this round (his decision; it does not let you change a bar or a threshold, raise the cost or change the machine, and approves nothing): {note}\n" if note else "")
+            + ("The owner's note for this round (his decision; " + ("the owner allows this round to make the change his note states to the Bars, the cost or the machine, and nothing beyond it; it approves nothing" if allow else
+                                                                    "it does not let you change a bar or a threshold, raise the cost or change the machine, and approves nothing") + f"): {note}\n" if note else "")
             + (f"His notes to fix (they do not block; fix them too where it is quick and true):{notes}\n" if notes else "")
             + "\nWhat you do, and nothing else:\n"
             "1. Fix each blocking point truthfully against the records (the files, logs, job records and git). Write nothing the records do not show; where the records "
             "cannot settle a point, say so on the page in plain words instead of guessing.\n"
+            + ("2. Make the change the owner's note states, and change nothing else. Write on the page, under the Setup, a line with the old and new values, citing the owner's note.\n" if allow else
             "2. Change no bar, no threshold and no expectation. Of the cost (the Setup lines `machine request`, `memory`, `time limit`, `expected length` and the like), "
             "you may only lower what the Judge asks you to lower: the nodes, cores, graphics cards, memory or time limit asked for. A request that only gets cheaper does not cancel "
             "the owner's approval of the bars and the cost, though its launch waits for a new click of the owner. When you lower one, write on the page, under the Setup, a line saying what you changed and why (old value, new value, the Judge's point). "
             "Raise nothing, change no machine and no partition, and keep the expected minutes; lower a quantity only as one plain number replaced by a lower one on the same "
             "line, in the same unit. If a blocking point can only be met by raising a quantity, by another machine or partition, or by changing a bar, change nothing, "
-            f"run  {tool} stuck {name} \"<one or two plain sentences for the owner: what is stuck and why>\"  and finish.\n"
-            "3. Never approve anything and start no job; the owner approves, and the Lab starts the run.\n"
-            f"4. When the points are answered, declare the page ready again with the same command, machine and minutes:  {tool} ready {name} --again\n"
-            f"5. Wait for the new ruling: look at `{tool} status {name}` once a minute, for at most 12 minutes. If it is \"not yet\" again, do not start another round "
+            f"run  {tool} stuck {name} \"<one or two plain sentences for the owner: what is stuck and why>\"  and finish.\n")
+            + "3. Never approve anything and start no job; the owner approves, and the Lab starts the run.\n"
+            + (f"4. When the points are answered, declare the page ready again:  {tool} ready {name} --again  (with --where <machine> --minutes <m> when the note changes them)\n" if allow else
+               f"4. When the points are answered, declare the page ready again with the same command, machine and minutes:  {tool} ready {name} --again\n")
+            + f"5. Wait for the new ruling: look at `{tool} status {name}` once a minute, for at most 12 minutes. If it is \"not yet\" again, do not start another round "
             "yourself; the Lab does that. Finish.\n"
             f"Announce yourself with `python3 {LABREL}/tools/work.py start \"Answering the Judge: {name}\" --who worker --task code --page experiments/{name} --note \"round {n}\"` "
             "and close the same entry with `work.py done` (or `fail`), naming in the note each point and what you changed for it.")
@@ -1192,7 +1199,9 @@ def settle(name):
                 if lowered:
                     r["lowered"] = lowered
             change(checked)
-            if last.get("bars_hash") != st["marks"]["bars_hash"]:
+            if last.get("allow") is True and last.get("by") == "owner" and last.get("note") and name in allowed and allowed[name] == last.get("t"):
+                did.append("changed in the round the owner allowed")   # the Judge rules again, and a launch needs a new click
+            elif last.get("bars_hash") != st["marks"]["bars_hash"]:
                 stuck_set(name, "The Hand that answered the Judge changed the bars, which it may not do; please look at the change.", by="the Lab")
                 did.append("stuck: bars changed by the Hand")
             elif last.get("cost_hash") != st["marks"]["cost_hash"] and lowered is None:

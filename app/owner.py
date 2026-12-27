@@ -8,7 +8,7 @@
     fix_rounds(X, name)  the rounds of the Hand that answers the Judge, as stored
     fix_open(st)      whether the box is offered and a click accepted
     fix_box(st, name)  the box under a "not yet" of the Judge that sends the Hand for one more round, with a note; or the note of the round that runs
-    fix_round(h, name, q)  the owner's click in that box: queues the round, once, or says why not
+    fix_round(h, name, q)  the owner's click in that box: queues the round, once, or says why not; with the tick and a note the round may change the Bars, the cost or the machine
 
 The secret travels in the fragment, which no browser sends to a server or in a Referer, and it is never printed.
 Codes and sessions are kept in memory: after a restart the owner opens the new address.
@@ -127,15 +127,16 @@ def fix_box(st, name):
     import server
     E, rounds = server.E, fix_rounds(server.experiment, name)
     if st["fixer_live"] and rounds and rounds[-1].get("by") == "owner" and rounds[-1].get("note"):
-        return f'<p class="muted small">Your note to this round: {E(rounds[-1]["note"])}</p>'
+        return f'<p class="muted small">Your note to this round{" (it may change the Bars, the cost or the machine)" if rounds[-1].get("allow") is True else ""}: {E(rounds[-1]["note"])}</p>'
     if not fix_open(st):
         return ""
     tok = server.approve_token(f"fix:{name}:{st['judge'].get('run')}:{len(rounds)}")   # spent by a round added since the page was shown
     return ('<div class="cform"><label>A note or decision for the Hand (optional)<textarea id="exp-fix-note" rows="2" maxlength="500"></textarea></label>'
+            '<label><input type="checkbox" id="exp-fix-allow"> Allow this round to change Bars / cost / machine per my note above</label>'
             + (f'<p class="muted small">Stuck: {E(st["stuck"]["text"])}</p>' if st["stuck"] else "")
             + f'<div class="cform-f"><button type="button" id="exp-fix" data-name="{E(name)}" data-token="{E(tok)}">Send the Hand for another round</button><span class="form-msg muted small"></span></div>'
-            '<p class="muted small">This approves nothing and changes no bar and no threshold; the Judge rules again afterwards, and a launch still needs your click. '
-            "To change a bar or a threshold, edit the page's Bars yourself or ask the Archmage.</p></div>")
+            '<p class="muted small">This approves nothing. Without the tick the round changes no bar and no threshold and may only lower the cost. With it the Hand may make the change your note states; '
+            "any approval you gave is void, the Judge rules again, and a launch needs a new click on a box that shows the old and new values.</p></div>")
 
 
 def fix_round(h, name, q):
@@ -143,6 +144,9 @@ def fix_round(h, name, q):
     X = server.experiment
     st, rounds = X.status(name), fix_rounds(X, name)
     j = st["judge"] or {}
+    allow = q.get("allow") is True   # a real true from the page's checkbox, nothing else
+    if allow and not " ".join(str(q.get("note") or "").split()):   # before the token is spent: the owner writes the note and clicks again
+        return dict(error="Write in the note what this round may change.")
     err = server.approve_refusal(h, f"fix:{name}:{j.get('run')}:{len(rounds)}", q.get("token"))   # the key from the Lab's own state, never from the body
     if err:
         return dict(error=err)
@@ -156,12 +160,20 @@ def fix_round(h, name, q):
         if len(rs) != len(rounds):   # settle added a round since this request read them
             return False
         rs.append(dict(day=X.today(), t=now, n=n, ruling=jr, bars_hash=st["marks"]["bars_hash"], cost_hash=st["marks"]["cost_hash"], cost=st["cost"], by="owner", note=note))
+        if allow:   # the old Bars for the box; any approval given is void (inline: approval_cut() would tell run.log the Lab refused a start)
+            rs[-1].update(allow=True, bars=st["bars_text"])
+            d[name]["approval_cut"] = now
+            d[name].pop("offered", None)
         return True
     if not X.change(add_round):
         return dict(error="The Lab started a round since the page was shown. Load the page again.")
+    if allow:   # the click in memory goes too, so that not even a cheaper cost starts on the old approval; and only this process may allow the round
+        import seal
+        seal.CLICKS.pop(name, None)
+        X.allowed[name] = now
     if st["stuck"]:
         X.stuck_clear(name, "the owner asked for another round")
-    it = X.rules.put("worker", X.RULE_FIX, st["page"], X.fix_ask(name, st, n, note=note, by_owner=True), limit_s=X.FIX_LIMIT_S)
+    it = X.rules.put("worker", X.RULE_FIX, st["page"], X.fix_ask(name, st, n, note=note, by_owner=True, allow=allow), limit_s=X.FIX_LIMIT_S)
     if it:
         X.rules.change(lambda items: [i.update(round=n) for i in items if i.get("id") == it["id"]])
 

@@ -5760,6 +5760,11 @@ def exp_header(name):
             lead = (f'It repeats <a href="/experiments/{E(ls["of"])}/index.md">{E(ls["of"])}</a>, which you approved on {E(experiment.day(ls["t"]))}, with these changes'
                     if ls["of"] != name else f"The bars{', the cost or the start command' if st['cmd_changed'] else ' or the cost'} changed since you approved them on {E(experiment.day(ls['t']))}")
             shown = f'<p>{lead}. Old value, then new value:</p><ul class="exp-diff">' + "".join(f"<li>{E(x)}</li>" for x in st["differs"]) + "</ul>" + cost_h
+        at = experiment.allowed.get(name)   # the round the owner allowed, as this Lab remembers it; shown before the Judge has checked it too
+        ar = at and at > ((ln or {}).get("t") or 0) and next((r for r in experiment.load().get(name, {}).get("fixer", {}).get("rounds", []) if r.get("t") == at and r.get("allow") is True), None)
+        if ar:
+            shown += (f'<h4>Changed in the round you allowed ({E(experiment.day(at))})</h4><ul class="exp-diff">'
+                      + "".join(f"<li>{E(x)}</li>" for x in experiment.differences(ar.get("bars") or "", "", st["bars_text"], "") + experiment.cost_changes(ar.get("cost"), st["cost"])) + "</ul>")
         if pending and st["command"]:
             shown += (f'<h4>Start command{" (through bash -c)" if len(rd["argv"]) == 1 else ""}</h4><pre class="exp-cmd">{E(st["command"])}</pre><p class="small">Pressing the button lets the Lab run this command, exactly as written, from the top of the project. '
                       "The Judge has ruled “may launch”, so it starts at once unless an open flag or a reading check that still runs holds it; a reading check that ends after your click asks for your click again.</p>")
