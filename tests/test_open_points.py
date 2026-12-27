@@ -1,0 +1,179 @@
+"""Tests of the mark of a scored experiment: a tick when the Tracker audited it and no reviewer left a point open, a
+triangle (naming who and how many) when any reviewer's flag or return is still open, a dot when it is not audited and
+nothing is open. An agent can settle a ruling that has no note.
+
+    python3 -m unittest discover -s tests        (from the top of the app; no model is called)
+
+The Lab is the one the other modules share; every file touched is given back as it was. The index of experiments is
+never reset between steps, so the steps also prove that it is computed again when a note or a check changes.
+"""
+import atexit
+import html
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+import warnings
+from unittest import mock
+
+warnings.simplefilter("ignore", ResourceWarning)
+APP = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(APP, "tools")); sys.path.insert(0, os.path.join(APP, "app"))
+if "project" not in sys.modules:   # the tools read LAB_DIR once: with the other tests in one process, their Lab is used
+    TMP = tempfile.mkdtemp(prefix="lab-test-open-")
+    atexit.register(shutil.rmtree, TMP, True)
+    os.makedirs(os.path.join(TMP, "proj"))
+    subprocess.run(["git", "init", "-q", os.path.join(TMP, "proj")], check=True)
+    subprocess.run([sys.executable, os.path.join(APP, "lab.py"), "init", os.path.join(TMP, "proj"), "--name", "Test"], check=True, capture_output=True)
+    os.environ["LAB_DIR"] = os.path.join(TMP, "proj", "lab")
+    os.environ["XDG_STATE_HOME"] = os.path.join(TMP, "state")
+
+import server  # noqa: E402
+import cast  # noqa: E402
+import checks  # noqa: E402
+import experiment  # noqa: E402
+import ownernote  # noqa: E402
+
+NAME = "2026-12-20-probe-run"
+PAGE = f"experiments/{NAME}/index.md"
+NOTE = dict(verdict="Speed is off.", effect="The run took twice as long.", todo="Nothing.", level="result")
+
+
+class OpenPoints(unittest.TestCase):
+    def setUp(self):
+        p = mock.patch.dict(os.environ, {"PATH": "/usr/bin:/bin"}); p.start(); self.addCleanup(p.stop)   # no real claude or codex
+        for f in [experiment.FILE, ownernote.side_path(server.STATE)] + [cast.log_path(c) for c in ("audit", "referee", "viewer", "skeptic")]:
+            old = open(f, "rb").read() if os.path.exists(f) else None
+            self.addCleanup(lambda f=f, old=old: open(f, "wb").write(old) if old is not None else os.path.exists(f) and os.remove(f))
+            if old is not None:
+                os.remove(f)
+        folder = os.path.join(server.PAGES, "experiments", NAME)
+        os.makedirs(folder)
+        self.addCleanup(shutil.rmtree, folder, True)
+        open(os.path.join(folder, "index.md"), "w", encoding="utf-8").write("# Probe run\n")
+        self.t = time.time()
+        experiment.save({NAME: dict(launch=dict(t=self.t - 60, exit=0), ended=self.t - 30, scored=self.t)})
+        self.n = 0
+
+    def rule(self, who, ruling, note=None, link=None):
+        self.n += 1
+        run = f"{who}-{self.n}"
+        rec = dict(who=who, run=run, page=PAGE, started=self.t + self.n, ended=self.t + self.n + 1, ruling=ruling, status="done")
+        if note:
+            rec["owner_note"] = dict(NOTE, **note)
+        if link:
+            rec["link"] = link
+        cast.log_put(rec)
+        return run
+
+    def e(self):
+        return server.exp_index()[NAME]
+
+    def title(self):
+        return html.unescape(re.search(r'title="([^"]*)"', server.nav_row(self.e(), "/")).group(1))
+
+    def look(self, findings, state="closed"):
+        c = checks.new("look", who="viewer", look="figure", page=PAGE, target=None, because="a test", specs=[], script=None, state=state, pictures=[], findings=findings)
+        self.addCleanup(lambda: os.path.exists(checks.path(c["id"])) and os.remove(checks.path(c["id"])))
+        return c["id"]
+
+    def test_the_tracker_alone_audits(self):
+        self.rule("audit", "fine")
+        self.assertEqual(self.e()["state"], "audited")
+
+    def test_a_judge_flag_left_open_is_a_triangle_until_its_note_is_settled(self):
+        self.rule("audit", "fine")
+        run = self.rule("referee", "flag", dict(level="result"))
+        self.assertEqual(self.e()["state"], "problems")
+        self.assertIn("the Judge: 1 point", self.title())
+        self.assertNotIn("not yet audited", self.title())
+        ownernote.set_level(run, "fine")
+        self.assertEqual(self.e()["state"], "audited")
+
+    def test_a_flag_for_next_time_is_not_open(self):
+        self.rule("audit", "fine")
+        self.rule("referee", "flag", dict(level="next"))
+        self.assertEqual(self.e()["state"], "audited")
+
+    def test_a_later_ruling_of_the_same_reviewer_settles(self):
+        self.rule("audit", "fine")
+        self.rule("referee", "flag", dict(level="result"))
+        self.assertEqual(self.e()["state"], "problems")
+        self.rule("referee", "fine")
+        self.assertEqual(self.e()["state"], "audited")
+
+    def test_not_audited_and_a_point_open(self):
+        self.rule("referee", "flag", dict(level="result"))
+        self.assertEqual(self.e()["state"], "problems")
+        self.assertIn("not yet audited", self.title())
+
+    def test_not_audited_and_nothing_open_is_a_dot(self):
+        self.rule("referee", "fine")
+        self.assertEqual(self.e()["state"], "scored")
+
+    def test_the_painter_counts_findings_the_owner_has_not_answered(self):
+        f1 = dict(k=1, kind="fix", round=1, sent=True, status="still fails", what="x")
+        f2 = dict(k=2, kind="fix", round=2, of=1, status="still fails", what="x")
+        cid = self.look([f1, f2])
+        self.rule("audit", "fine")
+        self.rule("viewer", "return", dict(level="result"), link=f"/look/{cid}")
+        self.assertIn("the Painter: 1 point", self.title())   # the round-2 copy is the same problem
+        self.assertNotIn("2 points", self.title())
+        checks.change(cid, lambda c: c["findings"][0].update(owner="not a problem"))
+        self.assertEqual(self.e()["state"], "audited")
+
+    def test_two_findings_and_both_answers_settle(self):
+        cid = self.look([dict(k=1, kind="judgment", round=1, what="x"), dict(k=2, kind="judgment", round=1, what="y")])
+        self.rule("audit", "fine")
+        self.rule("viewer", "return", dict(level="result"), link=f"/look/{cid}")
+        self.assertIn("the Painter: 2 points", self.title())
+        checks.change(cid, lambda c: c["findings"][0].update(owner="agreed"))
+        checks.change(cid, lambda c: c["findings"][1].update(owner="not a problem"))
+        self.assertEqual(self.e()["state"], "audited")
+
+    def test_a_finding_in_an_open_check_counts(self):
+        cid = self.look([dict(k=1, kind="fix", round=1, sent=True, what="x")], state="hand")
+        self.rule("audit", "fine")
+        self.rule("viewer", "return", link=f"/look/{cid}")
+        self.assertIn("the Painter: 1 point", self.title())
+
+    def test_a_note_in_the_side_store_settles(self):
+        run = self.rule("referee", "flag")
+        self.rule("audit", "fine")
+        self.assertEqual(self.e()["state"], "problems")
+        cast.write_atomic(ownernote.side_path(server.STATE), json.dumps({"notes": {run: dict(NOTE, level="fine")}}))
+        self.assertEqual(self.e()["state"], "audited")
+
+    def test_a_ruling_without_a_note_is_open_and_an_agent_can_settle_it(self):
+        run = self.rule("skeptic", "return")
+        self.rule("audit", "fine")
+        self.assertEqual(self.e()["state"], "problems")
+        where, note = ownernote.set_level(run, "fine")
+        self.assertEqual(where, "the side store")
+        self.assertEqual(ownernote.problems(note), [])
+        self.assertEqual(self.e()["state"], "audited")
+
+    def test_now_keeps_a_run_scored_today_with_a_point_open(self):
+        self.rule("audit", "fine")
+        self.rule("referee", "flag", dict(level="result"))
+        now = re.search(r'id="nav-now".*?</section>', server.nav_html("/"), re.S)
+        self.assertIn(f"/{PAGE}", now.group(0) if now else "")
+
+    def test_a_name_in_the_registry_is_escaped(self):
+        reg = {k: dict(v) for k, v in cast.registry().items()}
+        reg["referee"]["name"] = "<img src=x>"
+        self.rule("referee", "flag", dict(level="result"))
+        with mock.patch.object(server.castlib, "registry", lambda: reg):
+            server._EXPX["key"] = None
+            row = server.nav_row(self.e(), "/")
+        self.assertIn("&lt;img", row)
+        self.assertNotIn("<img", row)
+
+
+if __name__ == "__main__":
+    unittest.main()

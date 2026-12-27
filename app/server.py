@@ -588,9 +588,9 @@ MARK = {
     "pane-r": '<rect x="1" y="1.8" width="10" height="8.4" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.1"/><path d="M7.6 2.2v7.6" stroke="currentColor" stroke-width="1.1"/><path d="M7.6 2.4h2.8v7.2H7.6z" fill="currentColor" opacity=".35"/>',
 }
 STATE_WORDS = {"approval": "waits for your approval", "ready": "declared ready, waits for the Judge or a flag", "running": "running", "ran": "ran, not scored yet",
-               "scored": "scored, not yet audited", "audited": "audited", "problems": "the audit found problems", "failed": "the start command failed",
+               "scored": "scored, not yet audited", "audited": "audited, no reviewer left a point open", "problems": "a reviewer left a point open", "failed": "the start command failed",
                "notstarted": "not started", "older": "scored before the Lab kept a record"}
-STATE_SHORT = {"approval": "waits for you", "ready": "ready", "running": "running", "ran": "ran", "scored": "scored", "audited": "audited", "problems": "problems found",
+STATE_SHORT = {"approval": "waits for you", "ready": "ready", "running": "running", "ran": "ran", "scored": "scored", "audited": "audited", "problems": "points open",
                "failed": "failed", "notstarted": "not started", "older": "scored"}
 _EXPX = dict(key=None, value=None)
 
@@ -610,6 +610,7 @@ def _mt(path):
 def exp_sig():
     """What the index of experiments is computed from: it is computed again when any of it changed."""
     sig = [_mt(lines.FILE), _mt(experiment.FILE), _mt(rules.FILE), _mt(os.path.join(PAGES, "experiments", "index.md")), time.strftime("%Y-%m-%d")]
+    sig += [_mt(ownernote.side_path(STATE)), _mt(os.path.join(STATE, "checks"))]   # ponytail: a folder stamp, not one per check; narrow it if rebuilds show in a profile
     sig += [(n, _mt(os.path.join(PAGES, "experiments", n, "index.md"))) for n in lines.experiments(True)]   # with the folders whose name the Lab cannot run
     logd = os.path.dirname(castlib.log_path("x"))
     sig += [(f, _mt(os.path.join(logd, f))) for f in (sorted(os.listdir(logd)) if os.path.isdir(logd) else []) if f.endswith(".jsonl")]
@@ -656,6 +657,33 @@ def fold_text(text, k=2, label="Read the whole reply"):
     return f"<p>{E(h)}</p>" + (f'<details class="more"><summary>{E(label)}</summary><p>{E(r)}</p></details>' if r else "")
 
 
+def open_points(revs):
+    """{reviewer id: points open} from each reviewer's latest ruling (fine, flag or return) on a page. A flag or a return is
+    open unless its note says fine or for next time; a Painter ruling that links a check counts the findings the owner has not answered."""
+    last = {}
+    for r in sorted(revs, key=lambda r: r.get("ended") or 0):
+        if r.get("ended") and r.get("ruling") in ("fine", "flag", "return"):
+            last[r.get("who")] = r
+    out = {}
+    for who, r in last.items():
+        m = re.fullmatch(r"/look/([A-Za-z0-9]+)", str(r.get("link") or ""))
+        c = checklib.load(m.group(1)) if m else None
+        if c:   # a round-2 copy (of) is the same problem as its round-1 finding; any answer of the owner settles it; while the check is open, a finding without a status waits
+            n = sum(1 for f in c.get("findings") or [] if isinstance(f, dict) and not f.get("owner") and not f.get("of") and (look_owner(f) or c.get("state") not in ("closed", "failed") and not f.get("status")))
+        else:
+            n = int(r["ruling"] != "fine" and (ownernote.of(r, STATE) or {}).get("level") not in ("fine", "next"))
+        if n:
+            out[who] = n
+    return out
+
+
+def open_words(opened, audited):
+    """The words after a row's state when points are open: who and how many, and that the Tracker has not ruled."""
+    if not opened:
+        return ""
+    return ": " + ", ".join(f"{sr_the(n)}: {c} point{'s' if c != 1 else ''}" for n, c in opened) + ("" if audited else "; not yet audited")
+
+
 def exp_index():
     """Every experiment page as the panel and the line pages need it, by folder name: title, state, line, the times
     of its last change and of a ruling "flag" or "return", what it asked and how it ended. Computed again only when
@@ -682,7 +710,7 @@ def exp_index():
         revs = sorted(by_page.get(page, []), key=lambda r: r.get("ended") or 0)
         ruled = [r for r in revs if r.get("ended") and r.get("ruling")]
         audit = next((r for r in reversed(ruled) if r.get("who") == "audit" and r["ruling"] in ("fine", "flag", "return") and scored and r["ended"] >= scored), None)
-        older, sline = False, None
+        older, sline, opened = False, None, {}
         if rec.get("withdrawn") and not scored:   # withdrawn (experiment.py withdraw): out of the queue, not in flight
             state = "notstarted"
         elif rd and not rd.get("done"):
@@ -696,7 +724,8 @@ def exp_index():
         elif ln and ln.get("exit") not in (0, None) and not scored:
             state = "failed"
         elif scored:
-            state = "audited" if audit and audit["ruling"] == "fine" else "problems" if audit else "scored"
+            opened = open_points(revs)
+            state = "problems" if opened else "audited" if audit else "scored"
         elif (not rec and (experiment.section(text, "Scored") or experiment.section(text, "Results"))) or (not ln and not rd and experiment.section(text, "Scored")):
             state, older = "older", True
         elif ln:
@@ -722,7 +751,7 @@ def exp_index():
         out[name] = dict(name=name, url="/" + page, page=page, title=title, state=state, older=older, sline=sline, date=name[:10] if re.match(r"\d{4}-\d\d-\d\d", name) else "",
                          changed=changed, problem_t=problem_t, scored=scored, scored_today=bool(scored and time.strftime("%Y-%m-%d", time.localtime(scored)) == today),
                          audit=None if older or not scored else ("ok" if audit and audit["ruling"] == "fine" else "bad" if audit else "none"),
-                         line=pl["line"], also=pl["also"], line_row=pl["line_row"], also_row=pl["also_row"], pline=prop.get("line"), palso=prop.get("also"),
+                         line=pl["line"], also=pl["also"], open=[(reg.get(w, {}).get("name") or w, n) for w, n in opened.items()], line_row=pl["line_row"], also_row=pl["also_row"], pline=prop.get("line"), palso=prop.get("also"),
                          repeats=experiment.repeats_of(text), launched=ln.get("t") or 0, flags=[e.get("id") for e in rd.get("flags") or []],
                          asked=first_sentence(asked or title), outcome=outcomes.get("/" + page) or first_sentence(re.sub(r"^\*\*[^*]*\*\*\s*", "", lead.strip()), 240))
     _EXPX.update(key=key, value=out)
@@ -767,7 +796,7 @@ def nav_row(e, cur, cls="", tag="", sub=None, tip=""):
     st = "older" if e["older"] else e["state"]
     d = f'<span class="d">{sub}</span>' if sub else ""
     day = f' data-date="{eu_date(e["date"], year=False)}"' if e.get("date") else ""
-    return (f'<a class="r{on}{" " + cls if cls else ""}{" two" if sub else ""}" href="{E(e["url"])}" title="{E(e["title"])} ({E(STATE_WORDS[st])}){E(tip)}" data-t="{E(e["title"].lower())}" '
+    return (f'<a class="r{on}{" " + cls if cls else ""}{" two" if sub else ""}" href="{E(e["url"])}" title="{E(e["title"])} ({E(STATE_WORDS[st])}{E(open_words(e.get("open"), e.get("audit") != "none"))}){E(tip)}" data-t="{E(e["title"].lower())}" '
             f'data-ch="{e["changed"]:.0f}" data-pb="{e["problem_t"]:.0f}"{day}>{mark(st)}<span class="t">{E(e["title"])}</span><span class="x">{tag}<i class="u" hidden></i></span>{d}</a>')
 
 
@@ -880,8 +909,8 @@ def nav_html(cur):
             also_of.setdefault(a, []).append(n)
     o = [f'<label class="flt" title="Search the titles of the panel; Enter searches inside all pages (keys: / or f)">{mark("srch")}<input id="nav-q" type="search" placeholder="Search pages" autocomplete="off" aria-label="Search pages"><kbd>f</kbd></label>']
     # Now: what is in flight today, as places to go to; the bar holds what needs you
-    rank = {"running": 0, "approval": 1, "ready": 2, "scored": 3}
-    live = [e for e in X.values() if e["state"] in ("approval", "ready", "running") or (e["state"] == "scored" and e["scored_today"])]
+    rank = {"running": 0, "approval": 1, "ready": 2, "scored": 3, "problems": 3}
+    live = [e for e in X.values() if e["state"] in ("approval", "ready", "running") or (e["state"] in ("scored", "problems") and e["scored_today"])]
     live = sorted(live, key=lambda e: (rank[e["state"]], -(e["launched"] or e["changed"])))[:5]
     if live:
         rows = "".join(nav_row(e, cur, "calm", sub=E(e.get("sline") or STATE_SHORT[e["state"]]) + " · " + E((L.get(placed(e)[0]) or {}).get("title") or "not in an investigation yet")) for e in live)
@@ -8823,10 +8852,15 @@ def look_round2(c):
     look_close(c["id"])
 
 
+def look_owner(f):
+    """Is this finding of the Painter for the owner to decide (not something a Hand fixes)?"""
+    return f.get("kind") == "judgment" or (f.get("round") == 1 and not f.get("sent")) or f.get("status") == "still fails" or (f.get("round") == 2 and not f.get("of"))
+
+
 def look_close(cid):
     checklib.change(cid, lambda d: d.update(state="closed", round=None, closed=time.time()))
     c = checklib.load(cid)
-    owner = [f for f in c["findings"] if f["kind"] == "judgment" or (f["round"] == 1 and not f.get("sent")) or f.get("status") == "still fails" or (f["round"] == 2 and not f.get("of"))]
+    owner = [f for f in c["findings"] if look_owner(f)]
     if c["look"] == "tour":
         if c["findings"]:
             n = len(c["findings"])

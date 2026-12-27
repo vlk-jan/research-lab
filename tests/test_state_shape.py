@@ -103,7 +103,7 @@ class Shape(unittest.TestCase):
                   mock.patch.object(server, "machines_cfg", lambda: []),
                   mock.patch.object(server, "news_update", lambda prev, hosts: [("m", "fresh news", None)]),
                   mock.patch.dict(server.HERALD_TRIES),
-                  mock.patch.object(server.lines, "load", lambda: {"lines": [dict(id="l1", state="open", title="L", question="Q", created="2026-01-02", findings="index.md")]})):
+                  mock.patch.object(server.lines, "load", lambda: {"lines": [dict(id="l1", state="open", title="L", question="Q", created="2026-01-02", findings="index.md")], "proposed": {}})):
             p.start(); self.addCleanup(p.stop)
 
     def get(self, path):

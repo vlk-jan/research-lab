@@ -134,7 +134,8 @@ def of(rec, state):
 
 def set_level(run, level, todo=None):
     """Change the level (and the todo, if given) of the note of a run, on its log record or in the side store.
-    Returns (where, new note); exits with a message when there is no such note or the new note breaks a limit."""
+    A record with no note gets one in the side store (it counts as an open point until settled). Returns (where, new note);
+    exits with a message when there is no such record or the new note breaks a limit."""
     from project import STATE   # only here: the app imports this module without needing a Lab folder named
     import cast
 
@@ -148,8 +149,10 @@ def set_level(run, level, todo=None):
         return n
 
     logs = sorted(f[:-6] for f in os.listdir(cast.LOG_DIR) if re.fullmatch(r"[a-z]+\.jsonl", f)) if os.path.isdir(cast.LOG_DIR) else []
+    seen = False
     for cid in logs:
         for r in cast.log_read(cid):
+            seen = seen or r.get("run") == run
             if r.get("run") == run and isinstance(r.get("owner_note"), dict):
                 new = changed(r["owner_note"])
                 cast.log_change(cid, run, lambda old: dict(old, owner_note=new))
@@ -160,11 +163,14 @@ def set_level(run, level, todo=None):
     except (OSError, ValueError):
         d = {}
     notes = d.get("notes", d) if isinstance(d, dict) else {}
+    if run not in notes and seen:
+        d = d if isinstance(d, dict) else notes   # the file holds {run: note} or {"notes": {run: note}}; notes is inside d
+        notes[run] = dict(verdict="Settled.", effect={"fine": "The point is settled.", "next": "The result stands.", "result": "The point is still open."}[level], todo=NOTHING, level=level)
     if run in notes:
         notes[run] = changed(notes[run])
         cast.write_atomic(p, json.dumps(d, indent=1, ensure_ascii=False) + "\n")
         return "the side store", notes[run]
-    sys.exit(f"No note for the owner has the run id {run!r}.")
+    sys.exit(f"No review record has the run id {run!r}.")
 
 
 if __name__ == "__main__":
