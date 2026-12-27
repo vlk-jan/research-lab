@@ -48,7 +48,7 @@ class Honest(unittest.TestCase):
         p.grid(yticks=[0, .5]); p.line([(0, 0), (1, 1)]); p.dots([(.5, .5)], tip=["a: 0.5"], values=True)
         svg = "".join(p.o) + "</svg>"
         out = S(f'<figure class="nb-fig" style="max-width:400px">{svg}<figcaption>Read it.</figcaption></figure>')
-        self.assertIn('<figure class="nb-fig" style="max-width: 400px"><svg viewBox="0 0 330 250" role="img" aria-label="steps">', out)
+        self.assertIn('<figure class="nb-fig" style="max-width: 400px"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 330 250" role="img" aria-label="steps">', out)
         self.assertIn('<circle class="nb-dot nb-f1" cx="179.0" cy="113.0" r="4.5"><title>a: 0.5</title></circle>', out)
         self.assertEqual(out.count("</"), svg.count("</") + svg.count("/>") + 2)   # every element kept, each closed by its own end tag
 

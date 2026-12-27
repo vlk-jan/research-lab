@@ -16,7 +16,7 @@ class Plot:
     def __init__(self, w, h, x, y, xlog=False, label="", ml=40, mr=12, mt=10, mb=34, title=""):
         self.w, self.h, self.x, self.y, self.xlog = w, h, x, y, xlog
         self.ml, self.mr, self.mt, self.mb = ml, mr, mt, mb
-        self.o = [f'<svg viewBox="0 0 {w} {h}" role="img" aria-label="{title or label}">']
+        self.o = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" role="img" aria-label="{title or label}">']
         if label:
             self.o.append(f'<text class="nb-label" x="{(ml + w - mr) / 2:.1f}" y="{h - 3}" text-anchor="middle">{label}</text>')
 
