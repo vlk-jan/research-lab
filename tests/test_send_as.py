@@ -85,6 +85,22 @@ class SendAs(unittest.TestCase):
             self.assertEqual(code, 0, err)
             self.assertEqual(got[-1]["who"], who)
 
+    def test_continue_takes_the_page(self):
+        old = dict(kind="job", id="jpage", name="a job", request=BRIEF, status="done", started=1, page="experiments/old/index.md", session="0b1c2d3e-0000-4000-8000-000000000003")
+        rules.change(lambda items: items.append(dict(old)))
+        code, got, err = self.send("continue", "jpage", "A follow-up.", "--page", "2026-01-01-demo")
+        self.assertEqual((code, got and got[-1]["page"]), (0, "experiments/2026-01-01-demo/index.md"), err)
+        rules.change(lambda items: items.clear())
+        rules.change(lambda items: items.append(dict(old)))
+        self.assertEqual(self.send("continue", "jpage", "A follow-up.")[1][-1]["page"], old["page"])   # without it, that of the job
+        fixer = dict(id="r1", who="worker", because="the Judge ruled not yet", status="running", page="experiments/2026-01-01-demo/index.md")
+        rules.change(lambda items: (items.clear(), items.extend([dict(old), fixer])))
+        code, got, err = self.send("continue", "jpage", "A follow-up.", "--page", "2026-01-01-demo")
+        self.assertNotEqual(code, 0); self.assertIn("answering the Judge", err)
+        code, got, err = self.send("continue", "jpage", "A follow-up.", "--page", "experiments//2026-01-01-demo/report.md")   # another spelling names it too
+        self.assertNotEqual(code, 0); self.assertIn("answering the Judge", err)
+        self.assertEqual(self.send("continue", "jpage", "A follow-up.", "--page", "2026-01-01-demo", "--anyway")[0], 0)
+
     def test_default_is_worker(self):
         code, got, _ = self.send()
         self.assertEqual(code, 0)

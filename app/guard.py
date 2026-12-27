@@ -356,7 +356,7 @@ def judge_advisor(d, root, labrel, profile):
         return "refuse", why, ""
     if isinstance(d.get("agent_id"), str) and d["agent_id"]:   # a helper: a Searcher. It reads and searches, and changes nothing.
         return ("pass", "", "") if name in ADV_READ or name in PLAN or name in HELPER else ("refuse", f"a Searcher only reads and searches; the tool {name} is not on its list", "")
-    if name in ADV_READ or name in PLAN or name in STEER:
+    if name in ADV_READ or name in PLAN or name in STEER or name in HELPER:
         return "pass", "", ""
     if name in AGENT:
         t = inp.get("subagent_type")
@@ -376,6 +376,15 @@ def judge_advisor(d, root, labrel, profile):
         why = bash_advisor(str(inp.get("command") or ""), str(d.get("cwd") or root), root, labrel, p, check)
         return ("allow", "", "") if why is None else ("refuse", "this command is not allowed: " + why, "")
     return "refuse", f"the tool {name} is not on the list", ""
+
+
+# the agent types that are an advisor or his helper wherever they were started: in the Archmage's turn, or by a Hand of his, they keep these rules
+ADVISES = {"review-citations": "librarian-check", "review-proof": "arithmancer-check", "review-skeptic": "duelist-check", "searcher": "librarian", "web-fetch": "librarian",
+           "review-steward": "steward"}
+
+
+def agent_of(d):   # the agent type of a call as the rules compare it
+    return str(d.get("agent_type") or "").strip().casefold()
 
 
 # ------------------------------------------------------------------ the Chatelaine: her page, and one section of the home page
@@ -2924,6 +2933,9 @@ def main():
         note(notes, blocked=str(d.get("tool_name")), why="private images")
         print("Refused by the Lab: this project may hold private images, and the Lab calls no model for it until OS-level separation exists. Stop here.", file=sys.stderr)
         return 2
+    as_ = ADVISES.get(agent_of(d)) if profile in ("archmage", "open") else None
+    as_ = as_ if d.get("agent_id") or as_ == "steward" else None
+    profile = as_ or profile
     # the rewrites these two refusals name (a pipe, a file written first) pass in an open run only
     narrow = "; in this run a pipe, a redirect, { ...; } and $(...) are refused too: to read or search files, use the Read and Grep tools" \
         if d.get("tool_name") == "Bash" and profile != "open" and not (profile == "archmage" and d.get("agent_id")) else ""
@@ -2961,16 +2973,16 @@ def main():
     what = str(inp.get("command") or inp.get("file_path") or inp.get("subagent_type") or inp.get("query") or inp.get("url") or "")[:300]
     if profile.partition("-")[0] in ADVISOR and profile.partition("-")[2] in ("", "check"):
         try:
-            verdict, why, kind = judge_advisor(d, root, labrel, profile)
+            verdict, why, kind = judge_advisor(dict(d, agent_id=None) if as_ and as_ != "librarian" else d, root, labrel, profile)   # the advisor himself, though he runs as a helper here
         except Exception as e:  # noqa: BLE001
             verdict, why, kind = "refuse", f"the Lab's check failed ({e!r})", ""
         if verdict == "pass":
             return 0
         if verdict == "allow":
             return allow("on the list of this advisor in the Lab")
-        p, helper = ADVISOR[profile.partition("-")[0]], bool(d.get("agent_id"))
+        p, helper = ADVISOR[profile.partition("-")[0]], bool(d.get("agent_id")) and as_ in (None, "librarian")
         note(notes, blocked=str(d.get("tool_name")), what=what, why=why[:300], **(dict(private=True) if kind == "private" else {}),
-             **(dict(agent=str(d.get("agent_type") or "helper")) if helper else {}))
+             **(dict(agent=str(d.get("agent_type") or "helper")) if d.get("agent_id") else {}))
         tools = ", ".join(f"python3 {labrel}/tools/{t} ..." for t in p["tools"])
         print(f"Refused by the Lab: {why}. " + ("" if kind == "private" else f"In the Lab {p['does']}. ") + "Do not try another way. "
               + ("" if helper or kind == "private" else f"Commands on the list, each as one plain command: {tools}, git status, git log, git diff, git show, ls, pwd, grep, rg, find, cat, head, tail, wc. "

@@ -3986,7 +3986,14 @@ def cast_post(cid, act, q):
             return dict(error="This character is not started this way.")
         if not text:
             return dict(error="Say what to look at or what to do.")
-        err = arch_start(f"Send {c['name'][0].lower() + c['name'][1:]} (the subagent type \"{c['subagent']}\") on the task below, and tell me what comes back.\n\n{text[:6000]}", summon=cid)
+        name = c['name'][0].lower() + c['name'][1:]
+        if cid == "worker" or (c.get("subagent") and cid not in castlib.ADVISORS.values() and castlib.tier(c) != "advisor"):   # as send.py hand takes it
+            route = (f"Send {name} as a job: `python3 {LABREL}/tools/send.py hand \"<a short name>\" '<the task below>'{'' if cid == 'worker' else ' --as ' + cid}`, "
+                     "with `--page <folder>` when the task names an experiment page.")
+        else:
+            route = (f"Start {name} with the Agent tool as the subagent type \"{c['subagent']}\", in this turn. "
+                     "Not with send.py hand, which refuses an advisor, and not with ask.py, which is a question, not a review.")
+        err = arch_start(f"{route} Use the task below, and tell me what comes back.\n\n{text[:6000]}", summon=cid)
         return dict(error=err + (" Wait until he has finished, or stop him in his chat." if ARCH_RUN["busy"] else "")) if err else dict(ok=True)
     return dict(error="No such action.")
 

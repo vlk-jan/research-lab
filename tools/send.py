@@ -7,7 +7,7 @@ starts a turn of his chat with its report, marked as started by a rule.
 
     python3 <Lab>/tools/send.py hand "<name>" '<brief>'          queue a Hand; prints the id of the job at once
     python3 <Lab>/tools/send.py hand "<name>" --brief-file <file> [--model sonnet] [--minutes 60] [--task code] [--page <experiment folder>] [--as <id>] [--anyway]
-    python3 <Lab>/tools/send.py continue <job id> '<message>'    the same Hand again, with what it did and read before
+    python3 <Lab>/tools/send.py continue <job id> '<message>'    the same Hand again, with what it did and read before; --page as above (default: the job's)
     python3 <Lab>/tools/send.py list                             the jobs that run or wait, and those that ended today
     python3 <Lab>/tools/send.py status <job id>                  how one job stands; its final report once it ended
 
@@ -164,7 +164,7 @@ def put(name, request, session, resume=False, parent=None, model=None, minutes=N
     now = time.time()
     item = dict(id="j" + cast.new_run()[:7], kind="job", who=who, because="sent with send.py", name=name, page=page, request=request, queued=now, not_before=now,
                 limit_s=int((minutes or LIMIT_MIN) * 60), status="waiting", started=None, ended=None, pid=None, session=session, resume=bool(resume),
-                sent_by=os.environ.get("LAB_SENT_BY") if os.environ.get("LAB_SENT_BY") in cast.SENT_BY else "you", turn=os.environ.get("LAB_TURN") or None,
+                sent_by="you" if os.environ.get("LAB_SUMMON") == who else os.environ.get("LAB_SENT_BY") if os.environ.get("LAB_SENT_BY") in cast.SENT_BY else "you", turn=os.environ.get("LAB_TURN") or None,
                 **({"parent": parent} if parent else {}), **({"model": model} if model else {}), **({"task": task} if task else {}))
 
     def add(items):   # the session is checked under the queue's lock: of two follow-ups sent at once, one is queued
@@ -218,6 +218,25 @@ def page_arg(p):
     return p if p.endswith(".md") else p + "/index.md"
 
 
+def one_fixer(page, words, anyway):
+    """Ends the call when a Hand of the Lab answers the Judge on this page, or on an experiment named in words."""
+    busy, which = fixer_on(page, words)
+    if busy and not anyway:
+        sys.exit(f"Not queued: a Hand of the Lab is answering the Judge on {which} now (round {busy.get('round') or '?'}), and only one Hand works on an experiment at a time. "
+                 f"It ends within {round((busy.get('limit_s') or 0) / 60)} min; `python3 {LABREL}/tools/experiment.py status {which}` shows how it stands. "
+                 "Send this job after it, or give --anyway if this job is about something else.")
+
+
+def refused(cid, c):
+    """Why this member takes no job, and for an advisor the route that does work."""
+    why = "only a worker or a reviewer of the cast with a subagent can take a job (not an advisor)."
+    asked = next((k for k, v in cast.ADVISORS.items() if v == cid), None)
+    if asked and c and c.get("subagent"):
+        why += (f" To send {c['name'][0].lower() + c['name'][1:]} as a reviewer, start the subagent type \"{c['subagent']}\" with the Agent tool; "
+                f"to ask a question, use ask.py {asked}.")
+    return why
+
+
 def cmd_hand(a):
     text = brief_text(a).strip()
     if not a.name.strip():
@@ -227,12 +246,8 @@ def cmd_hand(a):
     task, page = a.task, page_arg(a.page)
     c = cast.registry().get(a.as_)
     if a.as_ != "worker" and (not c or not c.get("subagent") or c.get("kind") not in ("worker", "reviewer") or a.as_ in cast.ADVISORS.values() or cast.tier(c) == "advisor"):
-        sys.exit(f"--as {a.as_}: only a worker or a reviewer of the cast with a subagent can take a job (not an advisor).")
-    busy, which = fixer_on(page, a.name + " " + text)
-    if busy and not a.anyway:
-        sys.exit(f"Not queued: a Hand of the Lab is answering the Judge on {which} now (round {busy.get('round') or '?'}), and only one Hand works on an experiment at a time. "
-                 f"It ends within {round((busy.get('limit_s') or 0) / 60)} min; `python3 {LABREL}/tools/experiment.py status {which}` shows how it stands. "
-                 "Send this job after it, or give --anyway if this job is about something else.")
+        sys.exit(f"--as {a.as_}: {refused(a.as_, c)}")
+    one_fixer(page, a.name + " " + text, a.anyway)
     request = text + ("" if task is None else f"\n\nKind of work: {task}.")
     ack(put(" ".join(a.name.split())[:120], request, str(uuid.uuid4()), model=a.model, minutes=a.minutes, task=task, page=page, who=a.as_))
 
@@ -244,7 +259,7 @@ def cmd_continue(a):
     who = old.get("who") or "worker"
     c = cast.registry().get(who)
     if who != "worker" and (not c or not c.get("subagent") or c.get("kind") not in ("worker", "reviewer") or who in cast.ADVISORS.values() or cast.tier(c) == "advisor"):
-        sys.exit(f"Job {a.id} names {who}: only a worker or a reviewer of the cast with a subagent can take a job (not an advisor). Send a new one with send.py hand.")
+        sys.exit(f"Job {a.id} names {who}: {refused(who, c)}" + ("" if who in cast.ADVISORS.values() else " Send a new one with send.py hand."))
     if not re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}", str(old.get("session"))):   # a job's session is a uuid4 (cmd_hand); the entry is written by agents
         sys.exit(f"Job {a.id} has no session of a job, so there is nothing to continue. Send a new one with send.py hand.")
     chain = [i for i in jobs() if i.get("session") == old.get("session")] + [old]   # old may have fallen out of the queue, while a follow-up is still in it
@@ -255,9 +270,12 @@ def cmd_continue(a):
     msg = (a.message or "").strip()
     if not msg:
         sys.exit("Give the message for the Hand: send.py continue <job id> '<message>'.")
+    page = page_arg(a.page)
+    if page:
+        one_fixer(page, f"{a.page} {msg}", a.anyway)
     base = old.get("name") or "job"
     item = put(base if base.endswith("(follow-up)") else base + " (follow-up)", msg, old["session"], resume=True, parent=old["id"],
-               model=a.model or old.get("model"), minutes=a.minutes, task=old.get("task"), page=old.get("page"), who=who)
+               model=a.model or old.get("model"), minutes=a.minutes, task=old.get("task"), page=page or old.get("page"), who=who)
     if item is None:
         sys.exit(f"Job {a.id} (or a follow-up of it) is still waiting. Its report wakes you when it ends; continue it then.")
     ack(item)
@@ -315,6 +333,8 @@ def main():
     c = sub.add_parser("continue", help="run the same Hand again with a follow-up, with its earlier context")
     c.add_argument("id"); c.add_argument("message")
     c.add_argument("--model", choices=("opus", "sonnet", "haiku")); c.add_argument("--minutes", type=float)
+    c.add_argument("--page", help="the experiment the follow-up is about (its folder), when it is not that of the job")
+    c.add_argument("--anyway", action="store_true", help="queue it even while a Hand of the Lab answers the Judge on the experiment of --page")
     sub.add_parser("list", help="the jobs that run or wait, and those that ended today")
     s = sub.add_parser("status", help="one job; its final report once it ended")
     s.add_argument("id")

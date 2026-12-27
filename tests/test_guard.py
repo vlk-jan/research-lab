@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 APP = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 GUARD = os.path.join(APP, "app", "guard.py")
@@ -178,6 +179,43 @@ class Guard(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("could not read this call", stderr)
         self.assertEqual(notes, [])
+
+
+class AdvisorsInTheArchmagesTurn(unittest.TestCase):   # an advisor sent as a reviewer, a Searcher and web-fetch keep the advisors' rules there
+    def ask(self, tool, inp, who, profile="archmage"):
+        root = os.path.join(TMP.name, "advised")
+        if not os.path.isdir(root):
+            os.makedirs(os.path.join(root, "lab", "pages", "reviews")); os.makedirs(os.path.join(root, "src"))
+            for rel, text in (("lab/lab.json", '{"private_words": ["zebrafish"]}'), ("lab/cast.json", '{"cast": []}'), ("src/a.py", "x\n")):
+                with open(os.path.join(root, rel), "w", encoding="utf-8") as f:
+                    f.write(text)
+        with mock.patch.dict(globals(), ROOT=root):
+            return run_guard(dict(hook_event_name="PreToolUse", tool_name=tool, tool_input=inp, cwd=root, agent_id="a1", agent_type=who), profile)
+
+    def test_what_leaves_the_machine_and_what_is_read(self):
+        for profile in ("archmage", "open"):   # open: he may do the work himself
+            for who in ("review-citations", "searcher", "web-fetch"):
+                for tool, inp in (("WebSearch", {"query": "zebrafish tracking"}), ("WebFetch", {"url": "https://example.org/%7Aebrafish", "prompt": "p"})):
+                    code, err, notes = self.ask(tool, inp, who, profile)
+                    self.assertEqual((code, notes[0].get("private"), notes[0].get("agent")), (2, True, who), err)
+                self.assertEqual(self.ask("WebSearch", {"query": "horse tracking"}, who, profile)[0], 0)
+            self.assertEqual(self.ask("Agent", {"subagent_type": "searcher", "prompt": "find zebrafish"}, "review-citations", profile)[0], 2)
+            self.assertEqual(self.ask("Agent", {"subagent_type": "searcher", "prompt": "find horses"}, "review-citations", profile)[0], 0)
+            for who in ("review-citations", "review-proof", "review-skeptic", "searcher", "web-fetch"):
+                for tool, inp in (("Read", {"file_path": "/etc/hosts"}), ("Read", {"file_path": "~/x"}), ("Glob", {"pattern": "../*"}), ("Write", {"file_path": "src/a.py", "content": "x"}),
+                                  ("Agent", {"subagent_type": "hand", "prompt": "x"}), ("Bash", {"command": "python3 src/a.py"}), ("Bash", {"command": "cat /etc/hosts"})):
+                    self.assertEqual(self.ask(tool, inp, who, profile)[0], 2, (who, tool, inp))
+                self.assertEqual(self.ask("Read", {"file_path": "src/a.py"}, who, profile)[0], 0)
+                self.assertEqual(self.ask("SubagentHandback", {}, who, profile)[0], 0)   # how it hands its report back
+        for who in ("review-proof", "review-skeptic"):
+            self.assertEqual(self.ask("WebSearch", {"query": "horses"}, who)[0], 2)
+
+    def test_the_check_goes_on_and_the_others_are_as_before(self):
+        for who in ("review-citations", "review-proof", "review-skeptic"):
+            for tool, inp in (("Write", {"file_path": "lab/pages/reviews/r.md", "content": "x"}), ("Bash", {"command": "date +%F"}), ("Bash", {"command": "python3 lab/tools/work.py list"}), ("Bash", {"command": "git log"})):
+                self.assertEqual(self.ask(tool, inp, who)[0], 0, (who, tool, inp))
+        for tool, inp in (("Read", {"file_path": "/etc/hosts"}), ("Write", {"file_path": "src/a.py", "content": "x"}), ("Bash", {"command": "python3 src/a.py"})):
+            self.assertEqual(self.ask(tool, inp, "hand")[0], 0)
 
 
 class VenvForOpenRuns(unittest.TestCase):
