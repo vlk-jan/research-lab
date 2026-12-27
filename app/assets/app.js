@@ -110,6 +110,9 @@ function workItems() {
     }
   }
   for (const a of (S.agents || [])) (/(running|working|waiting)/.test(a.status) ? live : done).push(Object.assign({}, a, {kind: "agent"}));
+  // A Hand or rule run that never called work.py has no entry above: S.running lists it
+  for (const r of (S.running || [])) if ((r.kind === "job" || r.kind === "rule") && /^(running|stopping)$/.test(r.state) && CAST[r.who] && !(S.agents || []).some(a => (r.kind === "job" ? a.job : a.rule_run) === r.id))
+    live.push({kind: "agent", who: r.who, name: r.name || r.because || "a Hand", status: r.state, since: typeof r.since === "number" ? ago(r.since) : "", started: r.since, note: r.step || "", task: r.task, sent_by: r.sent_by, because: r.because});
   return {live, done, idle};
 }
 // The cast as characters: portrait, name and color by the "who" of an entry.
