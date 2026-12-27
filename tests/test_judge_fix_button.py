@@ -307,6 +307,21 @@ class FixButton(J.Base):
                 self.assertIsNone(self.rounds()[-1].get("allow"), "a value of the wrong type reads as none")
             self.assertIn("stuck: bars changed by the Hand", self.change_in_round(where="dasenka"), forged)
 
+    def test_state_pill_stays_short_and_the_reason_sits_beside_it(self):
+        J.ready()
+        for line, word in (("withdrawn: <b>x</b> " + "long reason " * 10, "Withdrawn"), ("ended: stopped by the agent " + "y" * 100, "Ended")):
+            with mock.patch.object(X, "state_line", lambda st, line=line: line):
+                h = self.head()
+            self.assertRegex(h, r'<span class="xt-badge [a-z]+"><i></i><b>%s</b></span>' % word)
+            note = re.search(r'<p class="exp-note"><b>%s:</b> ([^<]*)</p>' % word, h)
+            self.assertTrue(note, "the reason is a muted note")
+            self.assertIn("&lt;b&gt;x&lt;/b&gt;" if word == "Withdrawn" else "y" * 100, note.group(1))
+            self.assertNotIn("<b>x</b>", h)
+        with mock.patch.object(X, "state_line", lambda st: 'stuck: the Judge still rules "not yet" after three rounds today'):
+            h = self.head()
+        self.assertIn('<span class="xt-badge stuck"><i></i><b>Stuck</b></span>', h)
+        self.assertIn('<p class="exp-note warn">', h)
+
 
 if __name__ == "__main__":
     unittest.main()

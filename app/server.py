@@ -5659,6 +5659,10 @@ def exp_header(name):
     elif sline.startswith("stuck: "):
         badge = ("stuck", "Stuck", "")
         act.append(f'<p class="exp-note warn"><b>{E(sline[len("stuck: "):])}</b> No Hand answers the Judge any more; this needs you.</p>')
+    elif sline.startswith(("withdrawn: ", "ended: ")):   # the reason is free text: a short pill, the reason beside it
+        k, _, why = sline.partition(": ")
+        badge = ("todo", cap(k), "")
+        act.append(f'<p class="exp-note"><b>{cap(k)}:</b> {E(why)}</p>')
     elif sline == "scored":
         badge = ("scored", "Scored", f"{cnt[0]} of {cnt[1]} bars held" if cnt else "")
     else:
