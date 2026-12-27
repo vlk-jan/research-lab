@@ -10244,6 +10244,11 @@ def check():
                 continue
             if not link_ok("" if top is not None else rel, src.lstrip("/")):
                 print(f"MISSING PICTURE in {rel}: {src}"); bad += 1
+            elif src.lower().endswith(".svg"):   # shown as a picture, an SVG gets none of the page's colours and, without xmlns, is not drawn
+                full = os.path.normpath(os.path.join(PAGES, "" if top is not None else os.path.dirname(rel), urllib.parse.unquote(src.lstrip("/"))))
+                raw = read_inside(full, PAGES) if os.path.isfile(full) and os.path.getsize(full) <= 512 * 1024 else None   # as large as figembed draws; a picture of /assets may be the app's own
+                if raw is not None and (b'xmlns="http://www.w3.org/2000/svg"' not in raw or b'class="nb-' in raw):
+                    print(f"BROKEN FIGURE in {rel}: {src}: an SVG shown as a picture loses the Lab's colours or is not drawn; put ![caption](fig/<name>.svg) on a line of its own, with the one-line SVG file in the page's folder"); bad += 1
     try:   # the pages of the lines of inquiry must render too; a Line: row that names no line is noticed, not counted
         for x in lines.load()["lines"]:
             line_page(x["id"])

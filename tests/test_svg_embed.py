@@ -38,6 +38,7 @@ BAD = ('<svg viewBox="0 0 9 9"><script>alert(1)</script><circle class="nb-dot" r
 FILES = {f"{E1}/fig/a.svg": CURVE, f"{E1}/fig/bad.svg": BAD,
          f"{E1}/fig/multi.svg": '<svg viewBox="0 0 9 9">\n<text>zqmulti</text>\n</svg>\n',
          f"{E1}/fig/big.svg": '<svg viewBox="0 0 9 9"><text>zqbig</text>' + " " * (512 * 1024) + "</svg>\n",
+         f"{E1}/fig/ok.svg": '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 9 9"><text>zqok</text></svg>\n',
          f"{E2}/fig/b.svg": '<svg viewBox="0 0 9 9"><text>zqother</text></svg>\n'}
 
 
@@ -107,6 +108,24 @@ class SvgEmbed(unittest.TestCase):
         with contextlib.redirect_stdout(out):
             server.check()
         self.assertIn(f"MISSING PICTURE in {E1}/notes.md", out.getvalue())
+
+    def checked(self, text):
+        self.page(text, True)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            n = server.check()
+        return out.getvalue(), n
+
+    def test_an_svg_shown_as_a_picture_is_a_broken_figure(self):
+        out, _ = self.checked('<img src="fig/a.svg">\n')
+        self.assertIn(f"BROKEN FIGURE in {E1}/notes.md: /{E1}/fig/a.svg", out)
+        self.assertIn("![caption](fig/<name>.svg)", out)
+
+    def test_an_svg_on_its_own_line_is_not_a_broken_figure(self):
+        self.assertNotIn("BROKEN FIGURE", self.checked("![c](fig/a.svg)\n")[0])
+
+    def test_a_plain_svg_picture_is_not_flagged(self):
+        self.assertNotIn("BROKEN FIGURE", self.checked("See ![c](fig/ok.svg) here.\n")[0])
 
 
 if __name__ == "__main__":
