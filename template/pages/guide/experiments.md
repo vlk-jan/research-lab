@@ -131,6 +131,7 @@ Each experiment has a folder `experiments/<date>-<short-name>/` with:
   investigation fits, the Archmage suggests a new one and the owner confirms it; the Lab then writes the row. The
   investigations and their pages are in the left panel and on `/line/<id>`.
 - `fig.py`: makes the figures. `data/`: the numbers they use. `fig/`: the figures.
+  A figure goes on the page as a line of its own `![caption](fig/<name>.svg)`, and the Lab draws it into the page.
 - **The short page**, `short.md` beside the full record `index.md`, is the owner's page (a trial shape of 30.11.2026
   that the owner is still judging). It is written twice by the Writer: first as a proposal at planning, then rewritten
   as the result after scoring; every number in it is checked against the full record. `index.md` holds the exact bars

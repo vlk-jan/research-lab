@@ -1193,7 +1193,8 @@ def includes(src, strict=False, left=None):
 def render_md(rel, strict=False):
     import scrub   # the page's raw HTML (figures, SVG) stays; script, style and what reaches the Lab's own elements go
     src = read_plain(in_pages(rel), PAGES)
-    src = includes(src, strict)
+    import figembed   # a figure written as a Markdown picture of a one-line SVG is included like any figure
+    src = includes(figembed.svg_lines(src, rel), strict)
     md = markdown.Markdown(extensions=["tables", "admonition", "md_in_html", "attr_list", "footnotes", "fenced_code", "toc"], extension_configs={"toc": {"permalink": False}})
     body = portraits_in(scrub.scrub(with_math(src, md.convert), base=rel))
     body, wid = words_fold(body)

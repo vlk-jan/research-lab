@@ -88,6 +88,8 @@ Every drawer has three sizes, chosen with the three buttons in its head (Full, H
 
 Formulas are written as `\( ... \)` and `\[ ... \]` in pages and in chats; the server keeps them through Markdown and KaTeX renders them, in a page's text, the chats and the tables of the proof and notation pages, with sizes capped and each formula clipped to its own line. Where the owner decides (an approval box, a forced launch, the commit page) and where the Lab shows an agent's text as plain text, a formula is shown as written.
 
+A figure goes on a page as a line of its own `![caption](fig/<name>.svg)`, and the Lab draws it into the page, so it follows the theme. This holds for a one-line SVG, at most 512 KB, in the page’s own folder; any other picture is shown as an ordinary image.
+
 A page may end with a list under a heading that starts with “Words used” (one item per term: the term in bold, a colon, the definition). The server folds the list into “Words used on this page · N”, and the app marks the first use of each term in every section with a dotted underline; hovering, moving to it with the keyboard, or tapping it shows the definition in a small pop-up. Headings, links, code, formulas, figures and captions are not marked, and neither is anything the Lab itself wrote on the page.
 
 Home has three sections. “Where things stand” and “Needs your attention” are read from `lab/pages/index.md`; “What changed recently” shows the newest eight rows of the table in `lab/pages/experiments/index.md`. Under “Needs your attention” one quiet line names what the Archmage suggested about questions and is not yet confirmed.
