@@ -1482,6 +1482,71 @@ class Program(unittest.TestCase):
         for line in ("echo echo hi > new1.sh && sh new1.sh", "printf 'cp a b\\n' > new1.sh; sh new1.sh", "echo 'see .venv/bin/python' > notes.md", "echo start; sh ok.sh; echo done"):
             self.passes("Bash", {"command": line})
 
+    def test_a_refusal_says_what_to_write_instead(self):   # each refused line stays refused, and each rewrite its refusal advises passes
+        said = lambda line, **kw: (self.refused("Bash", {"command": line}, **kw), run_guard("Bash", {"command": line}, **kw)[1])[1]  # noqa: E731
+        big = os.path.join(TMP.name, "tool", "browser")   # a program that is there, but no text the check reads
+        put(big, "x" * (256 * 1024 + 1))
+        read = "grep -n def lab/tools/work.py"
+        for run, line in (("pytest", "python3 -m pytest -q tests > logs/t.txt 2>&1"), ("train.py", "/opt/env/bin/python train.py > logs/a.txt 2>&1"),
+                          ("/opt/browser", "/opt/browser --headless --screenshot=a.png a.html > logs/b.txt 2>&1"), (big, f"{big} --headless a.html > logs/b.txt 2>&1")):
+            err = said(f"{line}; {read}")
+            self.assertIn(f"{run} is not a file the check can read here", err)
+            self.assertIn(f"run {run} on a line of its own and read the Lab's code in another call", err)
+            self.assertNotIn(f"the script {run} writes", err)
+            self.passes("Bash", {"command": line})
+        self.passes("Bash", {"command": read})
+        self.assertNotIn("on a line of its own", said("sh evil.sh"))   # a script that was read and does write
+        self.assertNotIn("on a line of its own", said("python3 evil.py"))
+        self.refused("Bash", {"command": "printf \"open('lab/tools/work.py', 'w')\" > new.py; python3 new.py"})
+
+        for tool in ("work.py note", "write.py text"):
+            err = said(f"python3 lab/tools/{tool} \"$(cat <<'EOF'\nIt's x.\nEOF\n)\"")
+            self.assertIn("a here-document inside $(...) cannot be read", err)
+            self.assertIn("cat > /tmp/note.md <<'EOF'", err)
+            self.assertIn('"$(cat /tmp/note.md)"', err)
+            self.passes("Bash", {"command": f"python3 lab/tools/{tool} \"$(cat /tmp/note.md)\""})
+        self.passes("Bash", {"command": "cat > /tmp/note.md <<'EOF'\nIt's x.\nEOF"})
+        self.passes("Bash", {"command": "python3 lab/tools/ask.py librarian --from /tmp/note.md"})
+        self.passes("Bash", {"command": "python3 lab/tools/commit.py propose --message-file /tmp/note.md"})
+        self.assertNotIn("here-document", said("cat lab/tools/work.py 'x"))
+
+        for prog, code in (("perl", "-ne 'print if /x/'"), ("awk", "'/x/'"), ("python3", "ok.py")):
+            err = said(f"{prog} {code} lab/tools/work.py")
+            self.assertIn(f"to read it, use cat, grep or sed -n, or pipe it: cat lab/tools/work.py | {prog} ...", err)
+            self.passes("Bash", {"command": f"cat lab/tools/work.py | {prog} {code}"})
+        self.assertIn("pipe it: cat lab/tools/work.py lab/tools/_lab.py | awk ...", said("awk '/x/' lab/tools/work.py lab/tools/_lab.py"))
+        self.passes("Bash", {"command": "cat lab/tools/work.py lab/tools/_lab.py | awk '/x/'"})
+        self.assertNotIn("pipe it", said("awk -f lab/tools/work.py ok.sh"))
+        for line in ("cat lab/tools/work.py", "grep x lab/tools/work.py", "sed -n 1,5p lab/tools/work.py"):
+            self.passes("Bash", {"command": line})
+        for line in ("tee lab/tools/work.py", "bash ok.sh lab/tools/work.py", "python3 -c \"open('lab/tools/work.py', 'w')\"", "awk '{print > \"lab/tools/work.py\"}' ok.sh"):   # no reading, or no path to pipe
+            self.assertNotIn("pipe it", said(line), line)
+
+    def test_a_run_that_may_not_pipe_is_told_what_reads_there(self):
+        rewrites = ("cat lab/tools/work.py | awk '/x/'", "{ git branch; } 2>/dev/null", "cat > /tmp/note.md <<'EOF'\nx\nEOF")
+        for profile in ("archmage", "reader", "steward", "duelist", "librarian", "arithmancer"):
+            for line in ("awk '/x/' lab/tools/work.py", "git branch 2>/dev/null"):
+                code, err = run_guard("Bash", {"command": line}, profile)
+                self.assertEqual(code, 2, (profile, line))
+                self.assertIn("in this run a pipe, a redirect, { ...; } and $(...) are refused too: to read or search files, use the Read and Grep tools", err)
+            for line in rewrites:
+                self.assertEqual(run_guard("Bash", {"command": line}, profile)[0], 2, (profile, line))
+            for tool in ("Read", "Grep"):
+                self.passes(tool, {"file_path": "lab/tools/work.py", "path": "lab/tools/work.py", "pattern": "x"}, profile)
+        for profile, extra in (("open", {}), ("archmage", dict(agent_id="a1", agent_type="hand"))):   # there the rewrites pass
+            self.assertNotIn("in this run", run_guard("Bash", {"command": "awk '/x/' lab/tools/work.py"}, profile, **extra)[1])
+            for line in rewrites:
+                self.passes("Bash", {"command": line}, profile, **extra)
+
+    def test_the_archmages_refusal_names_the_tools_that_read(self):
+        code, err = run_guard("Bash", {"command": 'grep -n "skeptic" lab/cast.json'}, "archmage")
+        self.assertEqual(code, 2)
+        self.assertIn("Read and Grep tools", err)
+        self.assertIn("ask.py librarian|arithmancer|duelist", err)
+        for tool in ("Read", "Grep"):
+            self.passes(tool, {"file_path": "lab/cast.json", "path": "lab/cast.json", "pattern": "skeptic"}, "archmage")
+        self.passes("Bash", {"command": 'python3 lab/tools/ask.py duelist "is it so?"'}, "archmage")
+
     def test_pages_still_pass(self):
         self.passes("Write", write("lab/pages/experiments/e.md"))
 

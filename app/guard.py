@@ -921,6 +921,9 @@ def code_refusal(text):
         why = git_verb(re.findall(r"[^\s\"',\[\]`]+", m.group(1)), ".")
         listed = re.search(r"(?:[(\[{<`]|(?:\bqw|%[wW])\s*\W)$", text[max(0, m.start() - 8):m.start()]) or re.match(r"[\"']\s*,", m.group(1))   # qw(git x), ['git', 'x'], `git x`: a call, not prose
         if why and (listed or not why.startswith("git does not know")):
+            word = re.match(r"git does not know the verb '([*$][^']*)'", why)   # subprocess.run(["git", *a])
+            if word:
+                return f"the code runs git with words it computes ({word.group(1)}), so the check cannot see the step; write each git call out in full (['git', 'log', ...])"
             return f"the code runs git, and {why}"
     for m in re.finditer(r"(?<![\w.-])(?i:gh)(?![\w-])(?=([^\n;|&)]*))", text or ""):
         why = gh_verb(re.findall(r"[^\s\"',\[\]`]+", m.group(1)))
@@ -1029,6 +1032,10 @@ def git_verb(args, cwd):
     plain = [r for r in rest if not r.startswith("-")]
     has = lambda *o: any(r.split("=", 1)[0] in [x[:n] for n in range(min(3, len(x)), len(x) + 1)] for r in rest for x in o)  # noqa: E731  (git takes any unique start of a long option)
     short = lambda ch: any(re.fullmatch(r"-[A-Za-z]*" + ch + r"[A-Za-z]*", r) for r in opts)  # noqa: E731
+
+    def glued():   # the 2 of 2>/dev/null arrives here as a name: how to write it, where the line passes without it
+        n = next((r for r in rest if re.fullmatch(r"\d", r)), None)
+        return f" (a {n}>/dev/null is read here as the name {n}: leave it out, or write {{ git {verb} ...; }} {n}>/dev/null)" if n and git_verb(args[:i + 1] + [r for r in rest if not re.fullmatch(r"\d", r)], cwd) is None else ""
     if has("--upload-pack", "--receive-pack", "--exec") or (verb in ("clone", "ls-remote") and any(r.startswith("-u") for r in opts)):
         return "it runs a program of its own choice on the other end"
     if verb in GIT_NEVER and verb != "apply":
@@ -1087,14 +1094,14 @@ def git_verb(args, cwd):
         if any(short(c) for c in writes) or has("--delete", "--move", "--copy", "--force", "--set-upstream-to", "--unset-upstream", "--edit-description", "--track", "--no-track",
                                                 "--create-reflog", "--set-upstream", "--annotate", "--sign", "--local-user", "--message", "--file", "--edit") \
                 or (names and not (short("l") or has("--list") or (verb == "tag" and (short("v") or has("--verify"))))):
-            return f"it makes, moves or deletes a {verb} (only listing them is allowed)"
+            return f"it makes, moves or deletes a {verb} (only listing them is allowed)" + glued()
         return None
     if verb == "checkout":
         if "--" in rest or short("f") or short("p") or short("B") or short("m") or has("--force", "--patch", "--ours", "--theirs", "--merge", "--pathspec-from-file", "--overlay", "--no-overlay"):
             return "it overwrites files of the working tree (git checkout -- <path>)"
         names = [r for k, r in enumerate(rest) if not r.startswith("-") and not (k > 0 and rest[k - 1] in ("-b", "--orphan"))]   # the branch or commit to switch to
         if len(names) > 1 or any(p in (".", "*") or os.path.exists(os.path.join(where, p)) for p in names):
-            return "it overwrites files of the working tree (git checkout <path>)"
+            return "it overwrites files of the working tree (git checkout <path>)" + glued()
         return None
     if verb == "switch":
         return "it throws changes away or resets a branch" if short("f") or short("C") or has("--force", "--discard-changes", "--force-create") else None
@@ -2528,7 +2535,10 @@ def line_writes(raw, cwd, guarded, names, tools, root, depth=0, filled=False, pa
     except ValueError:   # bash runs the lines before an open quote
         head = runs_before(kept)
         why = head and line_writes(head, cwd, guarded, names, tools, root, depth + 1)
-        return why or ("the line names the Lab's own code or a standing instruction and cannot be read" if named.search(fold(raw)) else "it has a $'...' text that the check cannot read" if "$'" in raw else None)
+        inner = bool(re.search(r"\$\([^()]*<<", raw))
+        return why or ("the line names the Lab's own code or a standing instruction and cannot be read" + inner * (
+            ": a here-document inside $(...) cannot be read; write the text to a file first (cat > /tmp/note.md <<'EOF' ... EOF, as a line of its own), "
+            "then hand it over as \"$(cat /tmp/note.md)\", --from or --message-file") if named.search(fold(raw)) else "it has a $'...' text that the check cannot read" if "$'" in raw else None)
     interp = lambda w: os.path.basename(w.lstrip("\\")).lower() in INTERP | SHELLS or bool(re.fullmatch(r"python3(\.\d+)?", os.path.basename(w).lower()))  # noqa: E731
     # text (echo's words, a here-document) is read as names only where a pipe hands it to a program that takes names from its input
     feeds = any(t in ("|", "|&") and k + 1 < len(toks) and (interp(toks[k + 1]) or os.path.basename(toks[k + 1]).lower() in WRAPPERS) for k, t in enumerate(toks)) or any(os.path.basename(t).lower() in ("xargs", "parallel", "read") for t in toks)
@@ -2753,7 +2763,11 @@ def line_writes(raw, cwd, guarded, names, tools, root, depth=0, filled=False, pa
                     return (f"{prog} goes into a folder of the Lab's own code, its check or a standing instruction, where what a later command writes by a bare name cannot be seen. "
                             f"Reading needs no {prog}: name the file from where you are (cat {d_}/x.py), or import from there "
                             f"(python3 -B -c \"import sys; sys.path.insert(0, '{d_}'); import x\")")
-                return f"{prog} is given a path of the Lab's own code, its check, a standing instruction, or the files that name which copy of it runs"
+                way = ""
+                if prog in ("awk", "gawk", "mawk", "nawk") or interp(s[0]) and prog not in SHELLS and (script, cw) != (None, None):   # not where the code itself comes through the pipe
+                    p_ = "" if "-f" in args else " ".join(w for k, w in enumerate(args) if k not in (script, cw) and re.fullmatch(r"[\w./~*?][\w./~*?-]*", w) and uses(w, at, here))   # awk -f FILE is its program, not what it reads
+                    way = f"; to read it, use cat, grep or sed -n, or pipe it: cat {p_} | {prog} ..." if p_ else ""
+                return f"{prog} is given a path of the Lab's own code, its check, a standing instruction, or the files that name which copy of it runs" + way
             if code and prog in SHELLS:
                 why = line_writes(code, at, guarded, names, tools, root, depth + 1)
                 if why:
@@ -2773,6 +2787,9 @@ def line_writes(raw, cwd, guarded, names, tools, root, depth=0, filled=False, pa
                 # but the line may have put another script by that name where the cd went, so the line is still read
                 anew = not found or not module and not any(f == run for _, _, f in found) or overwritten(run, raw) or overwritten(run, CALL[0])
                 if (module or anew or len(texts) < len(found) or not any(f == run and (at is not None or b in bases) for b, _, f in found)) and (code_names(code_, cwd, hit(cwd), cut=code_ != raw) or code_names(code_, at, here, cut=code_ != raw)):   # written on this line, then run
+                    if not found:
+                        return (f"{run} is not a file the check can read here, so the check reads the whole line as code that may have written it, and this line also names the Lab's own code "
+                                f"or a standing instruction: run {run} on a line of its own and read the Lab's code in another call")
                     return f"the script {run} writes the Lab's own code, its check, a standing instruction, or the files that name which copy of it runs"
                 if anew and (prog in SHELLS or prog in (".", "source") or direct) and written(at):
                     return f"{run} is not there yet, or is written on this line, and a text on this line, which may be that script, writes the Lab's own code, its check, a standing instruction or the project's .venv: write the script in one call and run it in another"
@@ -2907,12 +2924,15 @@ def main():
         note(notes, blocked=str(d.get("tool_name")), why="private images")
         print("Refused by the Lab: this project may hold private images, and the Lab calls no model for it until OS-level separation exists. Stop here.", file=sys.stderr)
         return 2
+    # the rewrites these two refusals name (a pipe, a file written first) pass in an open run only
+    narrow = "; in this run a pipe, a redirect, { ...; } and $(...) are refused too: to read or search files, use the Read and Grep tools" \
+        if d.get("tool_name") == "Bash" and profile != "open" and not (profile == "archmage" and d.get("agent_id")) else ""
     try:   # first, for every profile and every helper: nobody but the owner commits
         gwhy = git_refusal(d, root)
     except Exception as e:  # noqa: BLE001
         gwhy = f"the Lab's check of git steps failed ({e!r})"
     if gwhy:
-        return git_refuse(d, notes, labrel, gwhy)
+        return git_refuse(d, notes, labrel, gwhy + narrow)
     try:   # then, for every profile and every helper: the briefs, lessons and settings are changed by the owner only
         swhy = standing_refusal(d, root, labrel)
     except Exception as e:  # noqa: BLE001
@@ -2932,7 +2952,7 @@ def main():
         inp = d.get("tool_input") if isinstance(d.get("tool_input"), dict) else {}
         note(notes, blocked=str(d.get("tool_name")), what=str(inp.get("command") or inp.get("file_path") or inp.get("notebook_path") or "")[:300], why=pwhy[:300],
              **(dict(agent=str(d.get("agent_type") or "helper")) if d.get("agent_id") else {}))
-        print(f"Refused by the Lab: {pwhy}. The Lab's own code, {labrel}/lab, {labrel}/tools/, {labrel}/state/lab_home, the Lab's check, the standing instructions and the project's .venv are changed by the owner only "
+        print(f"Refused by the Lab: {pwhy}{narrow}. The Lab's own code, {labrel}/lab, {labrel}/tools/, {labrel}/state/lab_home, the Lab's check, the standing instructions and the project's .venv are changed by the owner only "
               f"(where the project is the Lab itself, lab.json says \"lab_is_project\": true). Do not try another way to write them; say in your report what ought to change and why.", file=sys.stderr)
         return 2
     if profile == "open":   # a run that may do anything else: a reviewer started by a rule, the Archmage with "May do the work himself" on
@@ -2997,9 +3017,9 @@ def main():
         return allow("a command the Archmage may run in the Lab's chat")
     note(notes, blocked=str(d.get("tool_name")), what=str(inp.get("command") or inp.get("file_path") or inp.get("subagent_type") or "")[:300])
     print(f"Refused by the Lab: in the Lab's chat the Archmage does not do the work himself; {why}. "
-          f"Do not try another way. For any change or any command, send a Hand with a complete brief (as a job: python3 {labrel}/tools/send.py hand \"<name>\" '<brief>'); for text, use the Writer. "
+          f"Do not try another way. To read or search files, use the Read and Grep tools. For any change or any command, send a Hand with a complete brief (as a job: python3 {labrel}/tools/send.py hand \"<name>\" '<brief>'); for text, use the Writer. "
           f"What you may run yourself, as one plain command each: python3 {labrel}/tools/work.py ..., python3 {labrel}/tools/write.py ... "
-          f"(--out only under {labrel}/state/drafts/), python3 {labrel}/tools/ask.py librarian|arithmancer \"<question>\", python3 {labrel}/tools/line.py list|propose|assign|close-proposal|merge ..., "
+          f"(--out only under {labrel}/state/drafts/), python3 {labrel}/tools/ask.py librarian|arithmancer|duelist \"<question>\", python3 {labrel}/tools/line.py list|propose|assign|close-proposal|merge ..., "
           f"python3 {labrel}/tools/send.py hand|continue|list|status ... (work for a Hand that the Lab runs on its own), "
           f"python3 {labrel}/tools/experiment.py status <folder>, "
           "git status, git log, git diff, git show, ls, pwd.", file=sys.stderr)

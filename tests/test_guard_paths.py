@@ -398,6 +398,30 @@ class GuardPaths(unittest.TestCase):
             self.assertEqual(run_guard("Bash", {"command": cmd})[0], 0, cmd)
         self.refused("Bash", {"command": "python3 lab/tools/work.py done Plan > .git/x"})
 
+    def test_a_git_refusal_says_what_to_write_instead(self):   # each refused line stays refused, and each rewrite its refusal advises passes
+        for name, text in (("words.py", 'import subprocess\ndef g(*a):\n    subprocess.run(["git", *a])\n'), ("full.py", 'import subprocess\nsubprocess.run(["git", "log", "--oneline"])\n'),
+                           ("bad.py", 'import subprocess\nsubprocess.run(["git", "commit", "-m", "x"])\n'), ("other.py", 'import subprocess\nsubprocess.run(["git", "zap"])\n'),
+                           ("words.sh", "python3 sub/words.py\n")):
+            with open(os.path.join(ROOT, "sub", name), "w", encoding="utf-8") as f:
+                f.write(text)
+        for line in ("python3 sub/words.py", "bash sub/words.sh", "bash -c 'python3 sub/words.py'"):
+            err = self.refused("Bash", {"command": line})
+            self.assertIn("the code runs git with words it computes (*a), so the check cannot see the step", err)
+            self.assertIn("write each git call out in full (['git', 'log', ...])", err)
+        self.assertEqual(run_guard("Bash", {"command": "python3 sub/full.py"})[0], 0)
+        self.assertNotIn("words it computes", self.refused("Bash", {"command": "python3 sub/bad.py"}))
+        self.assertIn("does not know the verb 'zap'", self.refused("Bash", {"command": "python3 sub/other.py"}))
+
+        for line in ("git branch", "git tag", "git checkout main", "git branch --show-current"):
+            verb = line.split()[1]
+            err = self.refused("Bash", {"command": f"{line} 2>/dev/null"})
+            self.assertIn(f"a 2>/dev/null is read here as the name 2: leave it out, or write {{ git {verb} ...; }} 2>/dev/null", err)
+            for rewrite in (line, f"{{ {line}; }} 2>/dev/null"):
+                self.assertEqual(run_guard("Bash", {"command": rewrite})[0], 0, rewrite)
+        for line in ("git branch new 2>/dev/null", "git branch -D old 2>/dev/null", "git tag v1 2>/dev/null", "git checkout main sub/y 2>/dev/null", "git branch new"):   # refused without it too
+            self.assertNotIn("is read here as", self.refused("Bash", {"command": line}), line)
+            self.refused("Bash", {"command": f"{{ {line.replace(' 2>/dev/null', '')}; }} 2>/dev/null"})
+
     def test_a_long_here_document_is_read_in_a_moment(self):   # each of its lines is a command to the check: nothing may be done once for each over the whole text
         body = "\n".join(f"x{i} = open('data/run{i}/out.json').read() + 'a/b/c'; y = x{i} / 2  # see src/mod{i}.py" for i in range(2000))
         t = guard_seconds()
