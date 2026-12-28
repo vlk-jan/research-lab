@@ -289,6 +289,23 @@ class MachineStop(unittest.TestCase):
         self.assertEqual(rec.get("stopped"), "stopped by the owner from the card of Box A"); self.assertIn("owner_stop", rec["launch"])
         item.assert_not_called(); score.assert_not_called()
 
+    def test_eg_a_stop_on_one_of_several_jobs(self):
+        server.experiment.change(lambda d: d.update(expc={"launch": {"t": T, "where": "clus", "by": "lab", "job": "125", "jobs": ["125", "202"], "exit": 0, "exit_t": T + 1}}))
+        self.addCleanup(server.experiment.change, lambda d: d.pop("expc", None))
+        self.reply = "#changed\n#end\n"   # nothing was stopped: the mark comes off
+        with mock.patch.object(server, "ssh", side_effect=lambda *a, **k: (marks.append(server.experiment.load()["expc"]["launch"].get("owner_stop")), self.reply)[1]):
+            marks = []
+            self.assertIn("error", self.stop("clus", "202")[1][1])
+            self.assertTrue(marks[0]); self.assertNotIn("owner_stop", server.experiment.load()["expc"]["launch"])
+            self.reply = "#rc 0\n#end\n"
+            self.assertIn("said", self.stop("clus", "202")[1][1])
+        with mock.patch.object(server.experiment, "item_wait") as item, mock.patch.object(server.experiment, "queue_scoring") as score:
+            server.exp_job_ended(f"expc|{T}|202", {"cancelled": 1})
+            self.assertFalse(server.experiment.load()["expc"].get("ended"))   # the other one still runs
+            server.exp_job_ended(f"expc|{T}|125", {"completed": 1})
+        self.assertEqual(server.experiment.load()["expc"].get("stopped"), "stopped by the owner from the card of Cluster")
+        item.assert_not_called(); score.assert_not_called()
+
     def test_f_a_command_that_waits_ends_as_stopped(self):
         server.experiment.change(lambda d: d.update(expd={"launch": {"t": 100, "where": "boxa", "by": "lab", "until_exit": True, "owner_stop": {"t": 200, "label": "Box A"}}}))
         self.addCleanup(server.experiment.change, lambda d: d.pop("expd", None))

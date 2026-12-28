@@ -11,6 +11,7 @@ Everything that belongs to the project (pages, cast.json, lab.json, state) is re
 tools/project.py. This folder holds only what is the same for every project.
 """
 import calendar
+import collections
 import html
 import json
 import math
@@ -281,11 +282,13 @@ def gpu_name(model):
 def probe_slurm(out, names=None):
     """names: lab.json's pools, a GRES model or partition name to a label; keys with the same label are one pool."""
     b = blocks(out)
-    jobs, skipped = [], 0   # skipped: lines of the answer that could not be read
+    jobs, skipped, lost = [], 0, set()   # skipped: lines of the answer that could not be read; lost: the job of each such row of the queue, "" when its id could not be read
     for ln in b.get("jobs", []):
         p = ln.split("|")
-        if len(p) != 10:
-            skipped += 1; continue
+        i = labjobs.base(p[0]) if len(p) > 1 else ""   # an id with nothing after it may be cut short
+        p[1:-8] = ["|".join(p[1:-8])] if len(p) > 10 else p[1:-8]   # a "|" in the job's name: no other field can hold one
+        if len(p) != 10 or not i:
+            skipped += 1; lost.add(i); continue
         jobs.append(dict(id=p[0], name=p[1], state=p[2].lower(), elapsed=p[3], limit=p[4], partition=p[5], gres=p[6].replace("gres/", ""), cpus=p[7], mem=p[8], where=p[9]))
     nodes = {}   # one line per node and partition: a node listed by several partitions is one node
     for ln in b.get("nodes", []):
@@ -365,7 +368,7 @@ def probe_slurm(out, names=None):
     dot = "mine" if jobs else ("free" if free_g else "other")
     say = (f"{run} of my jobs running" + (f", {len(jobs) - run} waiting" if len(jobs) > run else "")) if jobs else (f"{free_g} GPUs free" if free_g else "no GPU free")
     answered = "queue-ok" in b and "follow-ok" in b   # both the queue and the followed jobs' accounting answered: a job neither has is gone
-    return dict(ok=True, jobs=jobs, pools=pools, done=done, follow=f["done"], unread=f["unread"], answered=answered, skipped=skipped, dot=dot, say=say, state=f"{run} of my jobs running" if run else "no jobs of mine", gpus_in_use=sum(int(re.search(r"(\d+)$", j["gres"]).group(1)) if re.search(r"(\d+)$", j["gres"]) else 0 for j in jobs if j["state"] == "running"))
+    return dict(ok=True, jobs=jobs, pools=pools, done=done, follow=f["done"], unread=f["unread"] | lost, answered=answered, skipped=skipped, dot=dot, say=say, state=f"{run} of my jobs running" if run else "no jobs of mine", gpus_in_use=sum(int(re.search(r"(\d+)$", j["gres"]).group(1)) if re.search(r"(\d+)$", j["gres"]) else 0 for j in jobs if j["state"] == "running"))
 
 
 NUM, TEXT = (int, float), (str, type(None))
@@ -4027,30 +4030,54 @@ RULE_LIVE = {}   # id of an entry: the thread that follows it
 
 
 def pid_alive(pid, token=None, since=None):
-    """Is this process running? With a token, it must also carry the token in its environment (Linux), so that a
-    process id that was given to another program after a restart is not taken for ours. Without /proc (macOS), a
-    process that began more than a minute before or after `since` is not ours, nor one whose start cannot be read."""
+    """Is this process running, and ours for certain (pid_state)? What cannot be checked is not taken for ours: the caller may stop its process group."""
+    return pid_state(pid, token, since) is True
+
+
+def pid_state(pid, token=None, since=None):
+    """True: this process runs and is ours; False: ours has ended; None: it cannot be told now, so ask again later. With a token, it
+    must also carry the token in its environment (Linux), so that a process id that was given to another program after a restart is not
+    taken for ours; without it, it may be ours with another environment (`env -i`, sudo). Without /proc (macOS) its start tells. On
+    both, a process that began more than a minute before or after `since` is not ours, so ours has ended."""
+    def there():   # None: a process of another account
+        try:
+            os.kill(int(pid), 0)
+            return True
+        except ProcessLookupError:
+            return False
+        except (OSError, OverflowError):
+            return None
     try:
         if isinstance(pid, bool) or int(pid) <= 0:   # 0 and -1 would answer for a whole group or every process
-            return False
-        os.kill(int(pid), 0)
-    except (OSError, TypeError, ValueError):
+            return None
+    except (TypeError, ValueError):
+        return None
+    up = there()
+    if up is False:
         return False
+    proc = os.path.isdir("/proc")
     try:
-        if b" Z " in open(f"/proc/{int(pid)}/stat", "rb").read()[:400]:
-            return False   # ended and not yet collected
-        return token is None or token.encode() in open(f"/proc/{int(pid)}/environ", "rb").read()
+        with open(f"/proc/{int(pid)}/stat", "rb") as f:
+            if f.read().rpartition(b")")[2].split()[:1] == [b"Z"]:   # the state follows the name, which may hold anything
+                return False   # ended and not yet collected
+        if token is None:
+            return up
+        with open(f"/proc/{int(pid)}/environ", "rb") as f:
+            if token.encode() in f.read():
+                return up
     except OSError:
-        if os.path.isdir("/proc"):
-            return False   # ended since, or not ours to read
-        if since is None:
-            return True
-    try:   # ponytail: a process id reused within the minute still passes
+        pass   # no /proc, ended since, or not ours to read
+    if since is None:
+        return up if token is None else None if there() is not False else False   # neither its mark nor its start tells
+    # ponytail: a process id reused within the minute still passes, and on Linux a clock set by more than a minute since makes a command that also dropped the token look ended
+    try:
         ps = subprocess.run(["ps", "-o", "state=,lstart=", "-p", str(int(pid))], capture_output=True, text=True, timeout=5, env=dict({k: v for k, v in os.environ.items() if k != "METACENTRUM_API_KEY"}, LC_ALL="C", TZ="UTC"))   # also from `lab open`, whose shell may hold the key
-        state, start = ps.stdout.strip().split(None, 1)   # nothing printed: ended since
-        return not state.startswith("Z") and abs(calendar.timegm(time.strptime(start, "%a %b %d %H:%M:%S %Y")) - since) <= 60
+        state, start = ps.stdout.strip().split(None, 1)
+        if state.startswith("Z") or abs(calendar.timegm(time.strptime(start, "%a %b %d %H:%M:%S %Y")) - since) > 60:
+            return False
+        return up if token is None or not proc else None
     except (OSError, ValueError, subprocess.SubprocessError):
-        return False   # what cannot be checked is not taken for ours: the caller may stop its process group
+        return None if there() is not False else False   # nothing printed: ended since, or ps was not allowed to look
 
 
 def stop_group(pid):
@@ -4349,9 +4376,10 @@ def rule_follow(item, adopt=False):
         deadline = (rules.num(item.get("started")) or time.time()) + (rules.num(item.get("limit_s")) or 1200)
         notes, armed = rule_notes(item, c), False
         while err is None:
-            if not (proc.poll() is None if proc else pid_alive(pid, ("LAB_JOB=" if job else "") + rid, item.get("started"))):
+            ours = proc.poll() is None if proc else pid_state(pid, ("LAB_JOB=" if job else "") + rid, item.get("started"))
+            if ours is False:   # None, it cannot be told: not ended, so nothing is started in its place, and not signalled; asked again
                 break
-            if notes and not armed and '"type":"assistant"' in read_text(out).replace('": "', '":"'):   # its first step: the guard must have written its line by now
+            if ours and notes and not armed and '"type":"assistant"' in read_text(out).replace('": "', '":"'):   # its first step: the guard must have written its line by now
                 armed = guard_notes(notes)[0]
                 if not armed:
                     err = "the Lab's check of the steps of this run could not be switched on (Claude Code did not load it), so the run was stopped before its first step"
@@ -4360,8 +4388,12 @@ def rule_follow(item, adopt=False):
             if job:
                 job_watch(rid, out)
             if time.time() > deadline:
+                if not ours and time.time() < deadline + 60:   # one failed look does not let it run past its limit
+                    time.sleep(1)
+                    continue
                 timeout = True
-                stop_group(pid)
+                if ours:
+                    stop_group(pid)
                 break
             time.sleep(1)
         if proc:
@@ -4371,6 +4403,8 @@ def rule_follow(item, adopt=False):
                 pass
     except Exception as e:  # noqa: BLE001
         err = repr(e)[:300]
+        if pid:   # it was started and may still run: no second run beside it
+            item = dict(item, no_retry=True)
     try:
         if job:
             notes = rule_notes(item, c)
@@ -4828,10 +4862,10 @@ def lab_launch(name, click=None, hand=None):
         finally:
             if not log.closed:
                 log.close()
-        EXP_PROCS[name] = proc
+        EXP_PROCS[name], began = proc, time.time()
 
         def pid(d):
-            d[name]["launch"]["pid"] = proc.pid
+            d[name]["launch"].update(pid=proc.pid, pid_t=began)   # not the launch's t, which is taken before its record is made
             if asked:   # a forced launch had been asked for, even when the ruling and the approval came first
                 d[name]["launch"]["force_asked"] = asked
             return d[name]["launch"].get("minutes"), d[name]["launch"]["t"]
@@ -4849,17 +4883,18 @@ def flat(text):
     return " ".join("".join(" " if unicodedata.category(c) in ("Cc", "Cf", "Zl", "Zp") else c for c in str(text)).split())
 
 
-def exp_exited(name, code, t=None):
+def exp_exited(name, code, t=None, over=False):
     """The start command has ended. For a job on another machine that says little; when the page was declared ready
     with --until-exit, it is the end of the run, unless the Lab follows its job (labjobs.followed): then the later of the exit
     and the job's end is. A code other than 0 waits for the Archmage's attention. t: the time
-    of the launch it was started for; once another launch was recorded since, its exit changes nothing of that one."""
+    of the launch it was started for; once another launch was recorded since, its exit changes nothing of that one. over: someone
+    said that the command is over, so what it printed is complete, and a number alone is read as after code 0."""
     now = time.time()
     machines = machines_cfg()
-    # the id the command printed, read before the lock is taken: a long log is not read under it, and a stray byte hides no id. With its code
-    # not known (it ended while no Lab ran), a whole submit line still counts, a number alone does not: it may be a count printed before one
-    raw = (read_inside(os.path.realpath(experiment.run_log(name)), STATE) or b"").decode("utf-8", "replace") if code in (0, None) else ""
-    j = labjobs.job_in_log(raw if code == 0 else raw[:raw.rfind("\n") + 1], bare=code == 0)
+    # the ids the command printed, read before the lock is taken: a long log is not read under it, and a stray byte hides no id. With another code
+    # than 0, or none known (it ended while no Lab ran), a whole submit line still counts, a number alone does not: it may be a count printed before one
+    raw = (read_inside(os.path.realpath(experiment.run_log(name)), STATE) or b"").decode("utf-8", "replace")
+    ids = labjobs.job_in_log(raw if code == 0 else raw[:raw.rfind("\n") + 1], bare=code == 0) or (labjobs.job_in_log(raw) if over else [])
 
     def put(d):
         rec = d.get(name) or {}
@@ -4867,8 +4902,7 @@ def exp_exited(name, code, t=None):
         if not ln or ln.get("exit_t") or t is not None and ln.get("t") != t:
             return None
         ln.update(exit=code, exit_t=now)
-        if j and ln.get("by") == "lab" and not ln.get("job"):   # the Herald then follows that job
-            ln["job"] = j
+        labjobs.add(ln, ids, machines)   # the Herald then follows those jobs, also of a command that failed after it submitted them
         follow = labjobs.followed(ln, machines)   # its run ends with its job too, whatever --until-exit says
         if ln.get("job_ended") if follow else ln["until_exit"] if "until_exit" in ln else (rec.get("ready") or {}).get("until_exit"):   # a launch recorded before it kept its own
             exp_end(rec, ln, now)
@@ -4879,11 +4913,13 @@ def exp_exited(name, code, t=None):
         EXP_PROCS.pop(name, None)
     if not ln:
         return
+    if ln.get("start_unknown"):   # known now
+        experiment.item_close(experiment.item_name(name, "Start unknown"), "its start command has ended")
     if ln.get("ended"):
         exp_run_ended(name, ln, code)
     took = f_dur(now - ln["t"])
     news_add(ln.get("where") or "local", f"The start command of the experiment {name} ended after {took}" + (f" with code {code}." if code is not None else "; the Lab was not running then, so its code is not known.")
-             + (" The run is recorded as ended." if ln.get("ended") else f" The run is recorded as ended when its job {ln['job']} has ended." if ln["follow"] else ""))
+             + (" The run is recorded as ended." if ln.get("ended") else f" The run is recorded as ended when its {experiment.job_words(ln)} {'have' if len(experiment.job_ids(ln)) > 1 else 'has'} ended." if ln["follow"] else ""))
     if code not in (0, None) and not ln.get("owner_stop"):
         raw = read_inside(os.path.realpath(experiment.run_log(name)), STATE, 600) or b""   # only the end, whatever bytes it holds
         last = json.dumps(flat(" ".join(raw.decode("utf-8", "replace").splitlines()[-3:])), ensure_ascii=False)   # a program's output: quoted, on one line
@@ -4893,26 +4929,36 @@ def exp_exited(name, code, t=None):
 
 def exp_job_ended(key, states):
     """A machine check found the job of a launch ended (app/labjobs.py; key as own() makes it, so a relaunch's earlier job changes
-    nothing). The run ends now if its start command has ended too, or if the launch was not the Lab's. states: the
-    accounting's {state: count}, none on a box."""
+    nothing). The run ends now if every other job of the launch and its start command have ended too, or if the launch was not
+    the Lab's. states: the accounting's {state: count}, none on a box."""
     # ponytail: the job id is the one the command printed (job_in_log); a wrong id that is a real ended job of the owner's ends the run early
-    name, now = key.split("|", 1)[0], time.time()
+    name, now, job = key.split("|", 1)[0], time.time(), key.split("|", 2)[2]
 
     def put(d):
         rec = d.get(name) or {}
         ln = rec.get("launch") or {}
-        if f"{name}|{ln.get('t')}|{str(ln.get('job') or '').strip()}" != key or ln.get("job_ended"):
-            return None
-        ln.update(job_ended=now, job_states=states)
+        ids, ends = experiment.job_ids(ln), ln.get("jobs_ended") or {}
+        if f"{name}|{ln.get('t')}|{job}" != key or job not in ids:
+            return None   # an earlier launch's
+        if job in ends or ln.get("job_ended"):
+            return False
+        ln["jobs_ended"] = ends = dict(ends, **{job: states})
+        if any(i not in ends for i in ids):
+            return False   # another job of the launch still runs
+        total = collections.Counter()
+        for s in ends.values():
+            total.update(s or {})
+        ln.update(job_ended=now, job_states=dict(total))
         if (ln.get("exit_t") or ln.get("by") != "lab") and exp_end(rec, ln, now):
             return dict(ln)
+        return False   # its start command still runs, or the run was scored or stopped before
     ln = experiment.change(put)
     if ln:
         exp_run_ended(name, ln, ln.get("exit"))
-    elif labjobs.UNKNOWN in states:   # a launch replaced since, whose job left the queue with no accounting: nothing to end or score, but nobody knows how it ended
+    elif ln is None and labjobs.UNKNOWN in states:   # a launch replaced since, whose job left the queue with no accounting: nothing to end or score, but nobody knows how it ended
         # its own title: the item of the current launch's job, on the same page, would be overwritten by it
         experiment.item_wait(experiment.item_name(name, "Earlier job"), "main", f"experiments/{name}/index.md", "the end of a job is not known",
-                             f"For the Archmage: the job {key.split('|', 2)[2]} of an earlier launch of {name} has left the queue of its machine, and its accounting has no record of it: "
+                             f"For the Archmage: the job {job} of an earlier launch of {name} has left the queue of its machine, and its accounting has no record of it: "
                              "how it ended is not known. Nothing is scored.")
 
 
@@ -4938,25 +4984,72 @@ def exp_run_ended(name, ln, code):
         experiment.queue_scoring(name, code, ln.get("t"))
         return
     experiment.item_wait(experiment.item_name(name, "Job"), "main", f"experiments/{name}/index.md", "the job of an experiment did not complete",
-                         f"For the Archmage: the job {ln.get('job')} of {name} on {ln.get('where')} ended " + ", ".join(f"{n} {s}" for s, n in ln["job_states"].items())
+                         "For the Archmage: " + "; ".join(f"the job {j} of {name} on {ln.get('where')} ended" + (" " + ", ".join(f"{n} {s}" for s, n in st.items()) if st else "")
+                                                          for j, st in (ln.get("jobs_ended") or {ln.get("job"): ln["job_states"]}).items())
                          + ". The run is recorded as ended and nothing is scored.")
 
 
-def exp_job_seen(name, t):
-    """The id a start command the Lab launched has printed on a submit line while it runs, recorded as its launch's job
-    at once, so the Herald follows the job before the command ends. A number alone waits for the exit (exp_exited): a
+def exp_job_seen(name, t, tail=65536):
+    """The ids a start command the Lab launched has printed on submit lines while it runs, recorded as its launch's jobs
+    at once, so the Herald follows them before the command ends. A number alone waits for the exit (exp_exited): a
     count printed before the submit line would be taken for good."""
-    raw = read_inside(os.path.realpath(experiment.run_log(name)), STATE, 65536)   # only the end, a regular file of the state folder
+    raw = read_inside(os.path.realpath(experiment.run_log(name)), STATE, tail)   # only the end (all of it with 0), a regular file of the state folder
     raw = raw and raw[:raw.rfind(b"\n") + 1]   # whole lines only: a line still being written may hold the id cut short
-    j = raw and labjobs.job_in_log(raw.decode("utf-8", "replace"), bare=False)
-    if not j:
+    ids = raw and labjobs.job_in_log(raw.decode("utf-8", "replace"), bare=False)
+    if not ids:
         return
+    machines = machines_cfg()
 
     def put(d):
         ln = (d.get(name) or {}).get("launch") or {}
-        if ln.get("t") == t and ln.get("by") == "lab" and not ln.get("job") and not ln.get("exit_t"):
-            ln["job"] = j
+        if ln.get("t") == t and not ln.get("exit_t"):
+            labjobs.add(ln, ids, machines)
     experiment.change(put)
+
+
+def exp_number_alone(name, ln):
+    """The number a start command printed alone, with no submit line, on a machine whose jobs are followed: it may be the id of its job
+    or a count, and with its exit code not known nothing tells which. "" when there is none, or the job is known."""
+    if ln.get("job") or not (ln.get("followed") or experiment.on_machine(ln.get("where"))):
+        return ""
+    raw = (read_inside(os.path.realpath(experiment.run_log(name)), STATE) or b"").decode("utf-8", "replace")
+    return "" if labjobs.job_in_log(raw, bare=False) else "".join(labjobs.job_in_log(raw))
+
+
+def exp_start_unknown(name, seen):
+    """The launch `seen`, by the Lab, of which nobody knows whether its start command runs, or which job it left: the Lab stopped between
+    recording it and writing down what it had started, an earlier version kept no start time of its process, or it ended while no Lab
+    ran and printed only a number. It is not started again and nothing is assumed. The jobs its log names
+    are followed; when there is none, or all of them have ended, the owner gets one item, and `end` (start_over) says that the command is over."""
+    t = seen.get("t")
+    with EXP_LOCK:   # lab_launch holds it from the record to the process id: a launch being made now is not one left over
+        def now():
+            ln = (experiment.load().get(name) or {}).get("launch") or {}
+            return {} if name in EXP_PROCS or ln.get("t") != t or ln.get("exit_t") or ln.get("pid") != seen.get("pid") else ln
+        ln = now()
+        if ln.get("start_over"):
+            exp_exited(name, None, t, over=True)   # as for a command that ended while no Lab ran: its whole log is read once more
+            return
+        if ln:
+            exp_job_seen(name, t, 65536 if ln.get("jobs") or ln.get("start_unknown") else 0)
+            ln = now()
+        if not ln or ln.get("start_unknown") or experiment.followed(ln) and not ln.get("job_ended"):
+            return
+        tool, number = f"python3 {LABREL}/tools/experiment.py", exp_number_alone(name, ln)
+        what = (f"The Lab stopped while it was starting {name}, so it does not know whether the start command ran or still runs. " if not ln.get("pid") else
+                f"The Lab cannot tell whether the process {ln['pid']} is still the start command of {name}. " if not number else
+                f"The start command of {name} ended or cannot be looked at, and its exit code is not known. ")
+        experiment.item_wait(experiment.item_name(name, "Start unknown"), "main", f"experiments/{name}/index.md", "the start of an experiment is not known",
+                             what + (f"Its {experiment.job_words(ln)} ended. " if ln.get("job") else f"Its log holds the number {number} alone, which may be the id of its job. " if number else "Its log names no job. ")
+                             + f"Nothing is started again and nothing is scored until you say. Look at {os.path.relpath(experiment.run_log(name), ROOT)} and at the machine. "
+                             f"If it ran, wait until the command is over and record that: `{tool} end {name}`; the page is then scored when its jobs have ended, a number printed alone being taken for one. "
+                             f"If it never ran, launch it again, with its command (`{tool} status {name}` prints it): `{tool} relaunch {name} -- <command>`.")
+
+        def put(d):
+            x = (d.get(name) or {}).get("launch") or {}
+            if x.get("t") == t:
+                x["start_unknown"] = time.time()
+        experiment.change(put)
 
 
 def exp_tick():
@@ -4976,10 +5069,24 @@ def exp_tick():
                     experiment.settle(name)
                 except Exception as e:  # noqa: BLE001  the next look tries again
                     print(f"rules: settle {name}: {e!r}", flush=True)
-            if isinstance(ln, dict) and ln.get("by") == "lab" and not ln.get("job") and not ln.get("exit_t") and name in EXP_PROCS:
-                exp_job_seen(name, ln.get("t"))
-            if isinstance(ln, dict) and ln.get("by") == "lab" and ln.get("pid") and not ln.get("exit_t") and name not in EXP_PROCS and not pid_alive(ln["pid"], "LAB_EXPERIMENT=" + name):
-                exp_exited(name, None, ln.get("t"))   # started by a server before this one, and gone
+            if isinstance(ln, dict) and ln.get("by") == "lab" and not ln.get("exit_t"):
+                pid, closed = ln.get("pid") or 0, rec.get("scored") or rec.get("stopped") or rec.get("withdrawn")
+                # this server's, or one started by a server before it that still runs, or may: what cannot be told is asked again at the next look
+                here = True if name in EXP_PROCS else pid_state(pid, "LAB_EXPERIMENT=" + name, ln.get("pid_t")) if pid > 0 else None
+                if here is False and (closed or not exp_number_alone(name, ln)):
+                    exp_exited(name, None, ln.get("t"))   # started by a server before this one, and gone
+                else:
+                    if (here or pid > 0) and (ln.get("jobs") or not ln.get("job")):   # it may submit more
+                        exp_job_seen(name, ln.get("t"))
+                    if not closed and (here is False or here is None and not ln.get("pid_t")):
+                        exp_start_unknown(name, ln)
+            # its machine is named in lab.json now, and was not at the launch or the record does not say: kept, also before its job is known, so taking it out again does not make the run one without a followed job
+            if isinstance(ln, dict) and not ln.get("followed") and not ln.get("job_ended") and not rec.get("scored") and experiment.on_machine(ln.get("where")):
+                def put(d, name=name, t=ln.get("t")):
+                    now = (d.get(name) or {}).get("launch") or {}
+                    if now.get("t") == t:
+                        now["followed"] = True
+                experiment.change(put)
             # an ended run whose scoring could not be queued then, whoever recorded its end: queued now, once (queue_scoring)
             if isinstance(ln, dict) and not ln.get("scoring_queued") and experiment.may_score(rec, ln.get("t")):
                 experiment.queue_scoring(name, ln.get("exit"), ln.get("t"))
@@ -5709,7 +5816,7 @@ def exp_header(name):
     if ln:
         lend = ln["t"] + ln["minutes"] * 60 if ln.get("minutes") else None
         est = st["estimate"] if st["estimate"] and st["estimate"].get("t", 0) >= ln["t"] else None
-        t = (f"Attempt {st['attempt']}: launched " if st.get("earlier") else "Launched ") + f"{eu_when(ln['t'])}" + (f" on {ln['where']}" if ln.get("where") else "") + (f", job {ln['job']}" if ln.get("job") else "") + (f", by {'the Lab' if ln.get('by') == 'lab' else 'hand'}" if ln.get("by") else "")
+        t = (f"Attempt {st['attempt']}: launched " if st.get("earlier") else "Launched ") + f"{eu_when(ln['t'])}" + (f" on {ln['where']}" if ln.get("where") else "") + (f", {experiment.job_words(ln)}" if ln.get("job") else "") + (f", by {'the Lab' if ln.get('by') == 'lab' else 'hand'}" if ln.get("by") else "")
         if st["ended"]:
             t += f"; ended {eu_when(st['ended'])}, after {f_dur(st['ended'] - ln['t'])}" + (f" (expected {f_dur(ln['minutes'] * 60)})" if ln.get("minutes") else "") + (f"; {st['stopped']}" if st.get("stopped") else "")
         elif lend:

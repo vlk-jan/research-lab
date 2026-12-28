@@ -37,7 +37,9 @@ ready with the exact command that starts the run, from the top of the project:
 A start command that submits a job or starts a process in the background prints its id on a line of its own, as
 `Submitted batch job N` (`sbatch`), `job N` or `<tool>: job N ...`, which the Lab reads as soon as it is printed, or as
 the number alone, which it reads only when the command has ended (on a box, end it with `& echo $!`); only then does the
-Herald report the end of that job. The exit of the start command is the end of its run; a command that returns before the
+Herald report the end of that job.
+Every job on a submit line among the first 20 lines is followed, and the run ends with the last of them.
+The exit of the start command is the end of its run; a command that returns before the
 run is done and prints no id is given `--detaches` (add it after `--minutes`), and its end is recorded with `experiment.py end`.
 Several runs of the same shape go to a cluster as one array job (`--array`, each task picking its case from
 `$SLURM_ARRAY_TASK_ID`), not a loop of submits ("Where things run" in `{{LAB}}/pages/guide/experiments.md`).

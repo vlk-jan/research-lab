@@ -10,7 +10,8 @@ reads it at every run.
 1. Run `python3 {{LAB}}/tools/experiment.py status <folder>`. If the page is already scored, or its Scored section
    already holds the scoring of this run, report that with `work.py done` and stop. If `status` shows that further
    attempts are still declared possible, or that a run started by the Lab is still running, do not score: say so
-   with `work.py done` and stop. `score` refuses in both cases.
+   with `work.py done` and stop. `score` refuses in both cases, and for a run that was stopped, had a job that did not
+   complete, or has a job or start command not seen to end: report the reason it gives, and do not work around it.
 2. If the run ended with an error (the request says so, or the status shows a start command that ended with a code
    other than 0, or the log of the job ends with an error), do not score. Read the end of the output of the start
    command (`{{LAB}}/state/experiments/<folder>/run.log`) and the job's own log named in the page's Record section, and

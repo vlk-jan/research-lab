@@ -99,7 +99,8 @@ stopped only when the new one is launched.
 A repair that may need several attempts is declared with `--attempts` (or `attempts <page folder>` before its run
 ends): the end of an attempt then queues no scoring but an item for the Archmage, and the page is scored once, after
 `complete` names the last attempt, against the bars approved before the first. `score` refuses while further attempts
-are declared, and while a run the Lab started is still running. Every attempt stays in the record.
+are declared, while a run the Lab started or its start command is still running or not known to have ended, while a job the Lab
+follows has not been seen to end, and for a run that was stopped or had a job that did not complete. Every attempt stays in the record.
 
 A launch queues the Clockwright at once and the Vaultwarden a few minutes later; `score` queues the Judge and the
 Tracker. No reviewer and no rule stops a job.
@@ -506,9 +507,9 @@ RECORD = {"t": NUMBER, "command": str, "cwd": str, "machine": str, "host": str, 
           "diff_cut": bool, "diff_file": str, "script": str, "python": str, "packages": {"*": str}, "python_path": str, "packages_note": str,
           "setup": str, "setup_from": str, "error": str}
 LAUNCH = {"bars_hash": str, "setup_hash": str, "cost_hash": str, "bars": str, "setup": str, "t": TIME, "where": str, "job": str, "minutes": NUMBER, "forced": str, "followed": bool,
-          "missing": [str], "judge": bool, "seen": {"t": NUMBER, "of": str, "own": bool, "lowered": [str], "_need": ("t", "of")}, "note": str, "by": str, "pid": int, "command": str,
+          "missing": [str], "judge": bool, "seen": {"t": NUMBER, "of": str, "own": bool, "lowered": [str], "_need": ("t", "of")}, "note": str, "by": str, "pid": int, "pid_t": NUMBER, "command": str,
           "record": RECORD, "judge_notes": [NOTE], "cost": COST, "exit": int, "exit_t": NUMBER, "scoring_queued": NUMBER, "force_asked": str,
-          "until_exit": bool, "job_ended": NUMBER, "job_states": {"*": int}, "owner_stop": {"t": NUMBER, "label": str, "n": NUMBER}}
+          "until_exit": bool, "start_unknown": NUMBER, "start_over": NUMBER, "jobs": [str], "jobs_ended": {"*": {"*": int}}, "job_ended": NUMBER, "job_states": {"*": int}, "owner_stop": {"t": NUMBER, "label": str, "n": NUMBER}}
 RUN = {"launch": LAUNCH, "ended": NUMBER, "scored": NUMBER, "estimate": {"t": TIME, "ends": NUMBER, "by": str, "_need": ("ends",)}, "returns": [{"run": str, "who": str, "t": NUMBER, "action": str}], "stopped": str}
 WITHDRAWAL = {"t": NUMBER, "reason": str, "by": str, "ready": READY, "approval": APPROVAL, "until": NUMBER, "how": str}
 SHAPE = dict(RUN, history=[RUN], ready=READY, approval=APPROVAL, withdrawn=WITHDRAWAL, withdrawals=[WITHDRAWAL], family=str, approval_cut=NUMBER, offered=str,
@@ -956,7 +957,7 @@ def item_clear(name, note):
 def items_done(name, note):
     """Close everything that waited for a launch of this page."""
     item_clear(name, note)
-    for what in ("Request", "Attempt", "Approval cancelled", "Stuck"):
+    for what in ("Request", "Attempt", "Approval cancelled", "Stuck", "Start unknown"):
         item_close(item_name(name, what), note)
     for f in cards.all_flags():
         item_close(item_name(name, f"Flag {f['id']}"), note)
@@ -1259,29 +1260,61 @@ def scoring_ask(name, code=None, ended=None):
                if attempt_n(load().get(name) or {}) > 1 else ""))
 
 
-def may_score(rec, t):
-    """Whether a scoring of the launch recorded at t may exist, for the record rec read under change()'s lock: the one test
-    where a scoring is queued (queue_scoring) and where a waiting one is started (app/server.py rules_tick). Its run has
-    ended, the launch is still the record's current one, nothing stopped it (nor the owner from a machine's card), every
-    state of its followed job is completed (app/labjobs.py takes them only from an accounting answer that succeeded), no
-    further attempt is declared possible, and the page is not scored. A followed job must have been seen ended too: a run
+def unsafe(rec):
+    """Why the current run of the record rec, read under change()'s lock, may not be scored, in words, else None. Everything that
+    makes a scoring asks it: may_score for the rule "a run has ended", record_scoring for `score`. The run the Lab started has
+    ended and so has its start command (until then it may submit another job), nothing stopped it (nor the owner from a machine's card), every
+    state of each of its followed jobs is completed, also of those that ended while another runs (app/labjobs.py takes them only from an accounting answer that succeeded), and no
+    further attempt is declared possible. A followed job must have been seen ended too: a run
     ended by hand while its job still runs is scored once the job has ended and completed, and never when the Lab stopped following
     it without seeing its end (too old, or gone from queue and accounting): app/labjobs.py then records its state as unknown."""
     ln = rec.get("launch") or {}
-    return (bool(ln) and t is not None and ln.get("t") == t and bool(rec.get("ended")) and not rec.get("scored") and not rec.get("stopped")
-            and not ln.get("owner_stop") and not (rec.get("attempts") or {}).get("open") and all(s == "completed" for s in ln.get("job_states") or {})
-            and (bool(ln.get("job_ended")) or not followed(ln)))
+    bad = sorted({s for st in [ln.get("job_states"), *(ln.get("jobs_ended") or {}).values()] for s in st or {} if s != "completed"})
+    if (rec.get("attempts") or {}).get("open"):
+        return "further attempts were declared possible, and the last one has not been named. The page is scored once, after the last attempt: `complete` names it"
+    if rec.get("stopped") or ln.get("owner_stop"):
+        return f"its run was stopped ({rec.get('stopped') or 'by the owner'})"
+    if bad:
+        return f"not every job of its run completed ({', '.join(bad)})"
+    if ln.get("by") == "lab" and not rec.get("ended"):
+        return (f"a run of it (attempt {attempt_n(rec)}) is recorded as running since {when(ln['t'])}, started by the Lab. The page is scored after this run, not before it has ended "
+                "(the Lab records the end, or `end` does once the job has finished)")
+    if ln.get("by") == "lab" and not ln.get("exit_t"):
+        return "the start command of its run has not been seen to end, and may still submit a job"
+    if followed(ln) and not ln.get("job_ended"):
+        return f"the {job_words(ln)} of its run on {ln.get('where')} {'have' if len(job_ids(ln)) > 1 else 'has'} not been seen to end"
+    return None
+
+
+def may_score(rec, t):
+    """Whether the rule may score the launch recorded at t, for the record rec read under change()'s lock: the one test
+    where a scoring is queued (queue_scoring) and where a waiting one is started (app/server.py rules_tick). Its run has ended,
+    the launch is still the record's current one, the page is not scored, and nothing else is in the way (unsafe)."""
+    ln = rec.get("launch") or {}
+    return bool(ln) and t is not None and ln.get("t") == t and bool(rec.get("ended")) and not rec.get("scored") and not unsafe(rec)
 
 
 def followed(ln):
     """Whether the Herald follows the job of the launch ln, as app/labjobs.py followed does: a job on a machine that lab.json names, or
-    named at the launch (`followed`): taken out of it since, the machine still has the job, whose end is not known."""
-    return bool(str(ln.get("job") or "").strip()) and (bool(ln.get("followed")) or on_machine(ln.get("where")))
+    named at the launch or since (`followed`; a job's recorded end shows it too): taken out of it, the machine still has the job, whose end is not known."""
+    return bool(str(ln.get("job") or "").strip()) and (bool(ln.get("followed") or ln.get("jobs_ended")) or on_machine(ln.get("where")))
 
 
 def on_machine(where):
     import project
     return str(where or "").lower() in {str(m[k]).lower() for m in project.config()["machines"] for k in ("name", "label")}
+
+
+def job_ids(ln):
+    """Every job id of the launch ln, the first one first: a start command may have printed several (`jobs`); a launch by hand and an
+    older record have `job` alone. job_ended is set, and job_states summed, only once all of them have ended (jobs_ended)."""
+    job = str(ln.get("job") or "").strip()
+    return list(dict.fromkeys([job] + [j.strip() for j in ln.get("jobs") or [] if j.strip()])) if job else []
+
+
+def job_words(ln):
+    ids = job_ids(ln)
+    return ("jobs " if len(ids) > 1 else "job ") + ", ".join(ids)
 
 
 def queue_scoring(name, code, t):
@@ -1304,6 +1337,31 @@ def queue_scoring(name, code, t):
         # under the record's lock, so a queue that cannot be written leaves the run unmarked (app/server.py exp_tick queues it again)
         return rules.put("worker", RULE_ENDED, f"experiments/{name}/index.md", scoring_ask(name, code, rec.get("ended")), limit_s=SCORING_LIMIT_S, model="opus", launch=ln.get("t"))
     return change(put)
+
+
+def record_scoring(name, surprises=()):
+    """`score`: record that the page was scored now, and queue the two reviewers that look at a scoring. Returns None, or why the run may
+    not be scored, with nothing recorded: tested on the record as it is written, so a launch recorded meanwhile counts. A page scored
+    before may be scored again; a run started by hand that the Lab does not follow ends now. A Hand the rule "a run has ended" started
+    (LAB_RULE_RUN) scores only the launch its entry names: what it read is that run's."""
+    now, page = time.time(), f"experiments/{name}/index.md"
+    mine = next((i for i in rules.load() if i.get("id") == os.environ.get("LAB_RULE_RUN") and i.get("because") == RULE_ENDED), None)
+
+    def put(d):
+        r = d.get(name) or {}
+        why = "a later launch replaced the run this scoring was started for" if mine and mine.get("launch") != (r.get("launch") or {}).get("t") else unsafe(r)
+        if why:
+            return why
+        if r.get("launch") and not r.get("ended"):
+            r["ended"] = now
+        r["scored"] = now
+        r["surprises"] = [dict(text=x[:400], t=now) for x in surprises]   # the bars of this scoring that came out against the expectation
+        d[name] = r
+    why = change(put)
+    if not why:
+        rules.put("referee", RULE_AFTER, page, ask("after", name))
+        rules.put("audit", RULE_AFTER, page, ask("audit", name))
+    return why
 
 
 # ------------------------------------------------------------------ attempts: a repair that may need more than one run under the same bars
@@ -1589,16 +1647,25 @@ RUN_KEYS = ("launch", "ended", "scored", "estimate", "returns", "stopped")   # w
 
 
 def end_record(name, stopped=None):
-    """Record the end of the run now. Returns the time, or None when no run was open."""
+    """Record the end of the run now. Returns the time, or None when no run was open. For a launch the Lab does not know to have
+    started (start_open) it also states that the start command is over: the Lab then reads its log once more and records its exit (app/server.py exp_start_unknown)."""
     def put(d):
         rec = d.get(name) or {}
-        if not rec.get("launch") or rec.get("ended"):
+        ln = rec.get("launch")
+        if not ln or rec.get("ended") and not start_open(ln):
             return None
-        rec["ended"] = time.time()
+        if start_open(ln):
+            ln["start_over"] = time.time()
+        rec["ended"] = rec.get("ended") or time.time()
         if stopped:
             rec["stopped"] = stopped
         return rec["ended"]
     return change(put)
+
+
+def start_open(ln):
+    """Does the launch ln wait for someone to say that its start command is over: the Lab cannot tell, and asked (app/server.py exp_start_unknown)?"""
+    return bool(ln.get("start_unknown") and not ln.get("start_over") and not ln.get("exit_t"))
 
 
 def audit_marks():
@@ -1662,7 +1729,7 @@ def say(st):
     if st["request"]:
         out.append("  request:       more than the card says is needed: " + "; ".join(st["request"]))
     if ln:
-        out.append(f"  launched:      {when(ln['t'])}" + (f" on {ln['where']}" if ln.get("where") else "") + (f", job {ln['job']}" if ln.get("job") else "") + (", by the Lab" if ln.get("by") == "lab" else "")
+        out.append(f"  launched:      {when(ln['t'])}" + (f" on {ln['where']}" if ln.get("where") else "") + (f", {job_words(ln)}" if ln.get("job") else "") + (", by the Lab" if ln.get("by") == "lab" else "")
                    + (f", process {ln['pid']}" if ln.get("pid") else "") + (f", expected to take {ln['minutes']:g} min" if ln.get("minutes") else "") + (f"; {ln['note']}" if ln.get("note") else "")
                    + (f"; without approval: {ln['forced']}" if ln.get("forced") else ""))
         if ln.get("exit_t"):
@@ -2020,9 +2087,14 @@ def main():
     if a.verb == "end":
         if not rec.get("launch"):
             sys.exit(f"No launch of {name} is recorded, so there is no run to end. An experiment is started with:  {tool} ready {name} -- <command>")
-        if rec.get("ended"):
+        unknown = start_open(rec["launch"])
+        if rec.get("ended") and not unknown:
             sys.exit(f"The run of {name} is already recorded as ended at {when(rec['ended'])}.")
         end_record(name)
+        if unknown:
+            item_close(item_name(name, "Start unknown"), "its start command is over")
+            print(f"Recorded: the start command of {name} is over. The running Lab reads its output once more for the jobs it submitted; the page is scored when they have ended, or at once when there are none.")
+            return
         q = queue_scoring(name, rec["launch"].get("exit"), rec["launch"].get("t"))
         print(f"End of {name} recorded at {when(now)}, {(now - rec['launch']['t']) / 60:.0f} min after the launch."
               + (" A Hand that scores the page has been queued by the rule \"a run has ended\"; if you were sent to score it, say so in your report and do not score it twice." if q else "")
@@ -2033,22 +2105,9 @@ def main():
         bad = [x for x in surprises if ":" not in x or "expected" not in x.lower()]
         if bad:
             sys.exit(f"A surprise is written \"<bar>: expected holds, failed\" (or \"expected fails, held\"); not: {bad[0]}. Nothing was recorded.")
-        if (rec.get("attempts") or {}).get("open"):
-            sys.exit(f"Not scored: further attempts of {name} were declared possible, and the last one has not been named. The page is scored once, after the last attempt: "
-                     f"when it has ended, run `{tool} complete {name}`, which queues the scoring. Nothing was recorded.")
-        if running and rec["launch"].get("by") == "lab":
-            sys.exit(f"Not scored: a run of {name} (attempt {attempt_n(rec)}) is recorded as running since {when(rec['launch']['t'])}, started by the Lab. The page is scored after "
-                     f"this run, not before it has ended. Wait until it ends (the Lab records the end, or `{tool} end {name}` once the job has finished). Nothing was recorded.")
-
-        def put(d):
-            r = d.setdefault(name, {})
-            if r.get("launch") and not r.get("ended"):
-                r["ended"] = now
-            r["scored"] = now
-            r["surprises"] = [dict(text=x[:400], t=now) for x in surprises]   # the bars of this scoring that came out against the expectation
-        change(put)
-        rules.put("referee", RULE_AFTER, st["page"], ask("after", name))
-        rules.put("audit", RULE_AFTER, st["page"], ask("audit", name))
+        why = record_scoring(name, surprises)
+        if why:
+            sys.exit(f"Not scored: {name}: {why}. Nothing was recorded.")
         print(f"Scoring of {name} recorded at {when(now)}." + ("" if rec.get("launch") else " No launch of it was recorded.") + " The Judge and the Tracker have been queued by a rule; until the Tracker has ruled, "
               "the page and links to it are marked \"not yet audited\"."
               + (f" {len(surprises)} bar{'s' if len(surprises) != 1 else ''} came out against the expectation; the Lab asks the Duelist to test the conclusion." if surprises else ""))

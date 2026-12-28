@@ -75,7 +75,7 @@ def stop(handler, name, q):
             rec = d.get(x) or {}
             ln = rec.get("launch") or {}
             mark = ln.get("owner_stop") or {}
-            if f"{x}|{ln.get('t')}|{str(ln.get('job') or '').strip()}" == k and mark.get("t") == t:
+            if k in [f"{x}|{ln.get('t')}|{j}" for j in server.experiment.job_ids(ln)] and mark.get("t") == t:
                 mark["n"] = mark.get("n", 1) - 1
                 if mark["n"] > 0:   # another press is still out, or its machine said it stopped the job
                     continue

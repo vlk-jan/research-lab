@@ -348,6 +348,7 @@ class CommandBound(Base):
         self.relaunch("echo", "run")
         self.assertTrue(self.server.lab_launch(NAME))
         self.assertEqual(self.starts(), [["echo", "run"]] * 2)
+        self.assertLess(abs(X.load()[NAME]["launch"]["pid_t"] - time.time()), 60)   # when the process began: a server started later tells it by that
 
     def test_relaunch_header_starts_its_own_line(self):
         import labjobs
@@ -359,7 +360,7 @@ class CommandBound(Base):
         self.assertTrue(self.server.lab_launch(NAME))
         with open(X.run_log(NAME), "a", encoding="utf-8") as f:
             f.write("Submitted batch job 13\n")
-        self.assertEqual(labjobs.job_in_log(open(X.run_log(NAME), encoding="utf-8").read()), "13")
+        self.assertEqual(labjobs.job_in_log(open(X.run_log(NAME), encoding="utf-8").read()), ["13"])
 
     def test_cheaper_with_the_same_command_keeps_it(self):
         write_page(setup=CHEAP_SETUP)

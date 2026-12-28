@@ -3,8 +3,8 @@ agent started by itself with the Lab's mark (a cluster job named lab-<words>, a 
 Only these are news; every job of the owner still counts for capacity and is listed (app/server.py).
 
     base(i)        the leading digits of a Slurm job id: 123 of 123, 123_4, 123_[0-9], 123+0
-    own(m, d, old) the launches recorded for machine m: [(key, experiment, job)]; in d, the state already loaded, if given; those older
-                   than DAYS are left out, and added to the list old, if given
+    own(m, d, old) the jobs not yet ended of the launches recorded for machine m, one key each: [(key, experiment, job)];
+                   in d, the state already loaded, if given; those older than DAYS are left out, and added to the list old, if given
     followed(ln, ms) whether the Lab follows the job of a launch: it has one, on a machine of lab.json (ms)
     marked(name)   the words of a cluster job named lab-<words>, or None
     box_marks(out) the marks of a box's #marks block: {words: {pid, ...}}
@@ -20,7 +20,9 @@ Only these are news; every job of the owner still counts for capacity and is lis
                    on both, a launch older than DAYS that no check follows is in h["acct"] with the state UNKNOWN, after the machine's first answer
     ended(p, c, h) one sentence per launch or mark present at the last check (p) and gone now (c), and per launch in h["acct"]:
                    [(the launch's key, or None for a mark's, sentence)]
-    job_in_log(t, bare) the job id the Lab's start command printed in its run log, or None; a number alone only with bare
+    job_in_log(t, bare) the job ids the Lab's start command printed in its run log; a number alone only with bare
+    add(ln, ids, ms) records the ids a start command printed on its launch: the run then waits for each of them; and, in the same write,
+                   that lab.json (ms) names its machine
     load(ms, raw)  the last check before a restart, {machine: snapshot}, from state/herald_jobs.json (raw, its bytes); fills ANNOUNCED and HELD
     save(prev)     writes the last check, ANNOUNCED and HELD there
 """
@@ -53,20 +55,23 @@ def own(m, d=None, old=None):
     names, out = {str(m["name"]).lower(), str(m["label"]).lower()}, []
     for name, rec in (experiment.load() if d is None else d).items():
         ln = rec.get("launch") or {}
-        job = str(ln.get("job") or "").strip()
-        if not job or not experiment.NAME.fullmatch(name) or str(ln.get("where") or "").lower() not in names:
+        if not experiment.NAME.fullmatch(name) or str(ln.get("where") or "").lower() not in names:
             continue
         # ponytail: a box's process id can be reused; dropped once its end is seen (kept across a restart), but one reused
         # while the Lab was down is taken for the launch until it ends; start times in #pids would tell them apart
-        key = f"{name}|{ln.get('t')}|{job}"
         if ln.get("job_ended"):   # a run ended by hand is followed on: it is scored only once its job has ended (experiment.may_score)
             continue
-        (out if time.time() - (ln.get("t") or 0) <= DAYS * 86400 else [] if old is None else old).append((key, name, job))
+        (out if time.time() - (ln.get("t") or 0) <= DAYS * 86400 else [] if old is None else old).extend(
+            (f"{name}|{ln.get('t')}|{job}", name, job) for job in experiment.job_ids(ln) if job not in (ln.get("jobs_ended") or {}))
     return out
 
 
-def followed(ln, machines):   # also when lab.json named the machine only at the launch: taken out since, it still has the job
-    return bool(str(ln.get("job") or "").strip()) and (bool(ln.get("followed")) or str(ln.get("where") or "").lower() in {str(m[k]).lower() for m in machines for k in ("name", "label")})
+def named(ln, machines):
+    return str(ln.get("where") or "").lower() in {str(m[k]).lower() for m in machines for k in ("name", "label")}
+
+
+def followed(ln, machines):   # also when lab.json named the machine only at the launch or for a while since: taken out, it still has the job
+    return bool(str(ln.get("job") or "").strip()) and (bool(ln.get("followed") or ln.get("jobs_ended")) or named(ln, machines))
 
 
 def marked(name):
@@ -153,22 +158,33 @@ def mark(h, m, out="", p=None, launches=None, old=None):
     h["done"] = h["done"][:14]
 
 
+def so_far(k, name):
+    """" (1 of its 3 jobs so far)" for the job of the key k, when its launch has several; ANNOUNCED holds k already."""
+    ln = (experiment.load().get(name) or {}).get("launch") or {}
+    ids, key = experiment.job_ids(ln), lambda j: f"{name}|{ln.get('t')}|{j}"
+    if len(ids) < 2 or k not in map(key, ids):   # a launch that is no longer current is not counted
+        return ""
+    n = sum(j in (ln.get("jobs_ended") or {}) or key(j) in ANNOUNCED for j in ids)
+    more = n < len(ids) or ln.get("by") == "lab" and not ln.get("exit_t")   # a start command of the Lab that still runs may submit more
+    return f" ({n} of its {len(ids)} jobs so far)" if more else f" (the last of its {n} jobs)"
+
+
 def ended(p, c, h):
-    out = []
+    out = []   # of a job id only its digits are said: agents can write the files it comes from
     marks = sorted(k for k in p.get("lab") or {} if k.startswith("mark:") and k not in c.get("lab", {}) and k[5:] not in h.get("marks", []))
     # on a cluster by the accounting, not by a change of the queue: a check missed or misread hides no end and makes none; on a box only a launch too old to follow
     for k, (name, job, label, st, flags, *dropped) in (h.get("acct") or {}).items():
         if k in ANNOUNCED:   # its run's end was not recorded then: tried again (h["ends"]), not told again
             continue
         ANNOUNCED.add(k)
-        t = f"The job of the experiment {name} on {label} has ended" + (" (no longer its current launch)" if dropped else "") + ": " + ", ".join(s if n == 1 else f"{n} {s}" for s, n in st.items())
+        t = "The job" + (" " + base(job)).rstrip() + f" of the experiment {name} on {label} has ended" + (" (no longer its current launch)" if dropped else so_far(k, name)) + ": " + ", ".join(s if n == 1 else f"{n} {s}" for s, n in st.items())
         out.append((k, t + "." + (" It asked for more than it used (" + "; ".join(flags) + "). The Vaultwarden has the details." if flags else "")))
     if h.get("kind") != "slurm":
         for k, (name, job, label, *dropped) in (p.get("lab") or {}).items():
             if k in c.get("lab", {}) or k.startswith("mark:") or job in h.get("pids", []) or k in ANNOUNCED:
                 continue   # left the record (a relaunch, the 14 days, recorded as ended), not the machine; or told already
             ANNOUNCED.add(k)
-            out.append((k, f"The job of the experiment {name} on {label} has ended" + (" (no longer its current launch)." if dropped else ".")))
+            out.append((k, "The job" + (" " + base(job)).rstrip() + f" of the experiment {name} on {label} has ended" + (" (no longer its current launch)." if dropped else so_far(k, name) + ".")))
     # ponytail: at most MAX_MARKS sentences per machine and check, the rest counted; a mark's words, not its runs, are told apart
     for k in marks[:MAX_MARKS]:
         word, _, label = p["lab"][k]
@@ -188,14 +204,29 @@ JOB = re.compile(r"Submitted batch job (\d{1,20})(?: on cluster [\w.-]{1,40})?|[
 
 
 def job_in_log(text, bare=True):
-    """Among the first 20 non-empty lines after the last header, the first submit line ("Submitted batch job N", "job N",
-    "<tool>: job N ..."), else the first that is only a number (not with bare=False): what `sbatch`, `rci submit` and
+    """Among the first 20 non-empty lines after the last header, the id of every submit line ("Submitted batch job N", "job N",
+    "<tool>: job N ..."), each once, else of the first that is only a number (not with bare=False): what `sbatch`, `rci submit` and
     `nohup ... & echo $!` print."""
-    # ponytail: an agent may append to the run log, so a foreign id printed before the command ends is taken; a submit record from rci would replace this parse
+    # ponytail: an agent may append to the run log, so a foreign id printed before the command ends is taken, and a loop's submits after
+    # the 20 lines are not; a submit record from rci would replace this parse
     heads = list(HEADER.finditer(text))
     lines = [x.strip() for x in text[heads[-1].end():].splitlines() if x.strip()][:20] if heads else []
-    m = min((m for m in map(JOB.fullmatch, lines) if m and (bare or not m.group(0).isdigit())), key=lambda m: m.group(0).isdigit(), default=None)   # min keeps the first of equals
-    return m and next(g for g in m.groups() if g)
+    found = [m for m in map(JOB.fullmatch, lines) if m]
+    ids = [next(g for g in m.groups() if g) for m in found if not m.group(0).isdigit()]
+    return list(dict.fromkeys(ids)) or [m.group(0) for m in found if bare][:1]
+
+
+def add(ln, ids, machines):
+    if named(ln, machines):   # kept with the job, or before one is known: the machine may be taken out of lab.json before the next look
+        ln["followed"] = True
+    if ln.get("by") != "lab" or ln.get("job") and not ln.get("jobs"):   # an id given with the launch, or recorded before there was a list, stays the only one
+        return
+    new = [i for i in ids if i not in (ln.get("jobs") or [])]
+    if new:
+        ln["jobs"] = (ln.get("jobs") or []) + new
+        ln["job"] = ln["jobs"][0]
+        for k in ("job_ended", "job_states"):   # those known before had all ended: the run waits for the new ones too
+            ln.pop(k, None)
 
 
 def load(machines, raw):
