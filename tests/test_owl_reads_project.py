@@ -331,6 +331,20 @@ class OwnerOnly(unittest.TestCase):
         server.adv_change("citations", lambda s: s["threads"].remove(server.adv_thread(s, d["thread"])))
         self.assertEqual(self.adv_start.call_args[0][0], "citations")
 
+    def test_a_question_is_the_owners_only_with_the_session(self):
+        import owner
+        for by in ("you", "You", " y-o-u ", "owner", "The owner", "you, the owner"):
+            code, d = self.post("/api/advisor/citations/ask", dict(question="q", by=by), site=None)
+            self.assertIn("Only the owner", d.get("error", ""), by)
+        self.assertFalse(self.adv_start.called)
+        s = "a-session-of-this-test"
+        owner.SESSIONS.append(s); self.addCleanup(owner.SESSIONS.remove, s)
+        for by, site, session in (("you", "same-origin", s), ("archmage", None, None)):
+            code, d = self.post("/api/advisor/citations/ask", dict(question="q", by=by), site=site, owner=session)
+            self.assertEqual((code, d.get("ok")), (200, True), d)
+            self.assertEqual(self.adv_start.call_args[1]["by"], by)
+            server.adv_change("citations", lambda st: st["threads"].remove(server.adv_thread(st, d["thread"])))
+
 
 if __name__ == "__main__":
     unittest.main()

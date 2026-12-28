@@ -2783,17 +2783,26 @@ def adv_start(cid, tid, text, by="you", depth=None, consult=False):
 
 def adv_turn(cid, tid, *a):
     """adv_run as the target of its thread: a run that dies does not leave the thread busy and holding a place of run_limit."""
+    run = ADV_RUNS[tid]
     try:
         adv_run(cid, tid, *a)
     except Exception as e:  # noqa: BLE001
         print(f"advisor: run: {e!r}", flush=True)
-        ADV_RUNS[tid].update(busy=False, activity="", partial="", proc=None, trace=[])
-        adv_change(cid, lambda d: adv_thread(d, tid)["chat"].append(dict(role="advisor", text="I could not finish: " + str(e), error=True, t=time.time())))
+        try:
+            adv_change(cid, lambda d: adv_thread(d, tid)["chat"].append(dict(role="advisor", text="I could not finish: " + str(e), error=True, t=time.time())))
+        except Exception as e2:  # noqa: BLE001   its row in the log is closed all the same
+            print(f"advisor: chat: {e2!r}", flush=True)
+        try:
+            if run.get("log"):   # it may still say running; one that has ended stays as it is
+                castlib.log_change(cid, run["log"], lambda r: r if r.get("ended") else castlib.record(**dict(r, ended=time.time(), status="failed", result=str(e)[:400])))
+        finally:   # last: the next message may start only when this run is closed
+            run.update(busy=False, activity="", partial="", proc=None, trace=[])
 
 
 def adv_run(cid, tid, text, by, depth=None):
     """One run: Claude Code without a terminal, in the session of the thread, under the advisor's profile of the guard."""
     run, c, t0, turn = ADV_RUNS[tid], castlib.registry()[cid], time.time(), castlib.new_run()
+    run["turn"] = run["log"] = turn   # the row in the log that this run writes; "turn" is cleared when the command line has ended
 
     def begin(d):
         t = adv_thread(d, tid)
@@ -2829,7 +2838,9 @@ def adv_run(cid, tid, text, by, depth=None):
         env.update(LAB_SENT_BY=cid, LAB_TURN=turn, LAB_ADVISOR=cid, LAB_THREAD=tid, LAB_ASK_DEPTH="1" if t["kind"] == "consult" else "0")
         trace = Trace(turn, t0, owner=cid)
         name = "Consultation" if t["kind"] == "consult" else "Chat"
-        castlib.log_put(castlib.record(run=turn, who=cid, name=name, asked=text[:2000], started=t0, status="running", asked_by=by, thread=tid))
+        # why the row is there, on both writes of it (a record holds every field, so the second would blank them)
+        origin = dict(because="a consultation through ask.py", sent_by=by if by in castlib.SENT_BY else None) if run.get("consult") else dict(because="a chat with the owner")
+        castlib.log_put(castlib.record(run=turn, who=cid, name=name, asked=text[:2000], started=t0, status="running", asked_by=by, thread=tid, **origin))
         got = claude_follow(cmd, env, run, trace, notes,
                             f"The Lab's check of my steps could not be switched on (Claude Code did not load it), so I stopped before doing anything. This can happen after an update of Claude Code.")
     except BaseException:   # as in arch_run
@@ -2865,7 +2876,7 @@ def adv_run(cid, tid, text, by, depth=None):
     adv_change(cid, end)
     castlib.log_put(castlib.record(run=turn, who=cid, name=name, asked=text[:2000], started=t0, ended=time.time(), status="stopped" if stopped else "failed" if err else "done",
                                    result="stopped" if stopped else (str(err)[:400] if err else " ".join(answer.split())[:400]), model=got["model"], tokens_in=share["tin"], tokens_out=share["tout"],
-                                   cost_usd=share["cost"], blocked=len(refusals) or None, asked_by=by, thread=tid))
+                                   cost_usd=share["cost"], blocked=len(refusals) or None, asked_by=by, thread=tid, **origin))
     run.update(busy=False, activity="", partial="", proc=None, trace=[])
 
 
@@ -2995,8 +3006,9 @@ def advisors_now():
     return out
 
 
-def adv_post(cid, act, q):
-    """What the browser and tools/ask.py may ask of an advisor. Each returns a dict; {"error": ...} when refused."""
+def adv_post(cid, act, q, session=False):
+    """What the browser and tools/ask.py may ask of an advisor. Each returns a dict; {"error": ...} when refused.
+    session: whether the request came with the owner's session, which only the open route "ask" may lack."""
     import discuss
     c = talkers().get(cid)
     if not c:
@@ -3044,6 +3056,8 @@ def adv_post(cid, act, q):
         if cid not in castlib.advisors():   # the route is open without the session: the Writer's chat is the owner's
             return dict(error="Only an advisor can be consulted this way.")
         text, depth, by = str(q.get("question") or "").strip(), q.get("depth"), re.sub(r"[^a-z]", "", str(q.get("by") or "terminal").lower())[:20] or "terminal"
+        if (by == "you" or "owner" in by) and not session:   # the row and the advisor would take it for the owner's own question
+            return dict(error="Only the owner asks as “you”, in the advisor's chat on the Lab's page. Leave out --by, or give your id of the cast.")
         if not text:
             return dict(error="The question is empty.")
         page = os.path.normpath(str(q.get("page") or "").lstrip("/"))
@@ -10063,7 +10077,7 @@ class H(BaseHTTPRequestHandler):
             if m:
                 return self.send(json.dumps(cast_post(m.group(1), m.group(2), q if isinstance(q, dict) else {})), "application/json")
             if v:
-                return self.send(json.dumps(adv_post(v.group(1), v.group(2), q if isinstance(q, dict) else {})), "application/json")
+                return self.send(json.dumps(adv_post(v.group(1), v.group(2), q if isinstance(q, dict) else {}, session=not owner.refusal(self, ""))), "application/json")   # "": no open route, so the session is asked for
             if path == "/api/archmage":   # a message of the owner: a turn now, or it waits for the end of the current one
                 text = str(q.get("text") or "").strip()
                 if not text:
