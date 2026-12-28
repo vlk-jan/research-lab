@@ -14,9 +14,12 @@ prints it. When the answer takes longer, it prints the id of the thread and ends
 --depth is for the Librarian: shelf (only what is already in his Library, seconds), search (he may send one or two
 Searchers to the web, minutes), survey (several Searchers and a page, longer). Without it he starts at the shelf and
 goes as far as a search when the shelf does not answer.
---page names the page of the Lab the question is about (a path under pages/).
+--page names the page of the Lab the question is about: a path under pages/, or the folder name of an experiment. A page
+that does not exist is refused. When the question is whether a conclusion of that page holds, the advisor ends with a line
+"Ruling: fine", "Ruling: flag" or "Ruling: return", and an experiment's page shows it under its reviews as "consulted".
 --by says who asks, as an id of the cast (worker for a Hand, a reviewer's id). Without it the tool takes it from the
 environment the Lab gave the run: the Archmage's turn, a rule run, an advisor's run; from a terminal it is "terminal".
+"you" and "owner" are refused: the owner asks in the advisor's chat on the Lab's page.
 
 The Lab must be running (`<Lab folder>/lab serve`). A consultation cannot start another consultation.
 """

@@ -128,6 +128,7 @@ import json
 import os
 import re
 import shlex
+import stat
 import subprocess
 import sys
 import time
@@ -188,8 +189,9 @@ def page_text(page):
     if (name is not None and not NAME.fullmatch(name)) or not inside(os.path.join(PAGES, page), PAGES):   # a name from a state file or a log may lead out
         return None
     try:
-        return open(os.path.join(PAGES, page), encoding="utf-8").read()
-    except OSError:
+        with open(os.path.join(PAGES, page), encoding="utf-8", opener=lambda p, flags: os.open(p, flags | os.O_NONBLOCK)) as f:   # a pipe in its place is not waited on
+            return f.read() if stat.S_ISREG(os.fstat(f.fileno()).st_mode) else None
+    except (OSError, UnicodeDecodeError):
         return None
 
 
@@ -714,7 +716,7 @@ def status(name, d=None):
     # A page that was scored before the Lab kept runs (a Scored section with text, and no launch and no `ready` in the
     # record) is finished: it never asks for approval and raises no item, whatever reviews were logged on it since.
     scored_before = on_page and not launch and not rd and not scored and not wd   # a withdrawn page is not one scored before the record
-    older = scored_before or (not rec and not revs and (on_page or bool(section(text, "Results"))))
+    older = scored_before or (not rec and all(r.get("thread") for r in revs) and (on_page or bool(section(text, "Results"))))   # a consultation (it has a thread) is not a review of the run
     returned = []
     if launch:
         for who in ("speed", "resources"):

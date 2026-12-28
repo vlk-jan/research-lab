@@ -662,13 +662,16 @@ def fold_text(text, k=2, label="Read the whole reply"):
 
 def open_points(revs):
     """{reviewer id: points open} from each reviewer's latest ruling (fine, flag or return) on a page. A flag or a return is
-    open unless its note says fine or for next time; a Painter ruling that links a check counts the findings the owner has not answered."""
+    open unless its note says fine or for next time; a Painter ruling that links a check counts the findings the owner has not answered.
+    A consultation (a row with a thread) is counted beside the reviewer's own runs: it can open a point, never settle one a review left."""
     last = {}
     for r in sorted(revs, key=lambda r: r.get("ended") or 0):
         if r.get("ended") and r.get("ruling") in ("fine", "flag", "return"):
-            last[r.get("who")] = r
+            last[r.get("who"), bool(r.get("thread"))] = r
+            if not r.get("thread"):   # a review settles what was said in a consultation before it
+                last.pop((r.get("who"), True), None)
     out = {}
-    for who, r in last.items():
+    for (who, _), r in last.items():
         m = re.fullmatch(r"/look/([A-Za-z0-9]+)", str(r.get("link") or ""))
         c = checklib.load(m.group(1)) if m else None
         if c:   # a round-2 copy (of) is the same problem as its round-1 finding; any answer of the owner settles it; while the check is open, a finding without a status waits
@@ -676,7 +679,7 @@ def open_points(revs):
         else:
             n = int(r["ruling"] != "fine" and (ownernote.of(r, STATE) or {}).get("level") not in ("fine", "next"))
         if n:
-            out[who] = n
+            out[who] = max(n, out.get(who, 0))
     return out
 
 
@@ -2751,12 +2754,27 @@ def adv_prompt(cid, t, text):
         parts.append("This thread was opened from your list of things to discuss with the owner. The item, as it is shown to the owner as your first message:\n<<<\n" + t["preface"] + "\n>>>")
     if t.get("page"):
         parts.append(writer_about(t["page"]) if cid == WRITER else f"It is about this page of the Lab: {LABREL}/pages/{t['page']}\nRead it first.")
+        if t["kind"] == "consult" and castlib.registry()[cid].get("kind") == "reviewer":
+            parts.append("If this is about whether a conclusion of that page holds, end your answer with one line of its own, `Ruling: fine`, `Ruling: flag` or `Ruling: return`, "
+                         "as your brief defines them for a review, and one line `Reason: <one sentence>`. The Lab shows that line on the page as your consultation. "
+                         "Leave both out if the question is not of that kind.")
     if t.get("paper"):
         parts.append("This thread is the discussion of the paper of that note, shown at the end of the note's page in the Library; every later message of the owner "
                      "here is about this paper. Keep your note as it is unless the owner asks you to change it.")
     if t.get("quote"):
         parts.append("They selected this passage on the page:\n<<<\n" + t["quote"][:6000] + "\n>>>")
     return "\n\n".join(parts) + "\n\nTheir message:\n" + text
+
+
+def consult_ruling(answer):
+    """(ruling, reason) from the end of an advisor's answer about a page: one plain line `Ruling: fine|flag|return`, last
+    or before a last line `Reason: ...`. Any other form, or a second ruling line anywhere, gives no ruling: nothing is guessed."""
+    lns = [ln for ln in answer.splitlines() if ln.strip()]
+    why = lns.pop()[7:] if lns and lns[-1].startswith("Reason:") else ""
+    m = re.fullmatch(r"Ruling: (fine|flag|return)\s*", lns[-1]) if lns else None
+    if not m or sum(1 for ln in lns if re.match(r"\W*ruling\W*:", ln, re.I)) != 1:
+        return None, "The consultation gave no ruling line."
+    return m.group(1), " ".join(why.split())[:300] or None
 
 
 def adv_start(cid, tid, text, by="you", depth=None, consult=False):
@@ -2840,6 +2858,9 @@ def adv_run(cid, tid, text, by, depth=None):
         name = "Consultation" if t["kind"] == "consult" else "Chat"
         # why the row is there, on both writes of it (a record holds every field, so the second would blank them)
         origin = dict(because="a consultation through ask.py", sent_by=by if by in castlib.SENT_BY else None) if run.get("consult") else dict(because="a chat with the owner")
+        about = bool(run.get("consult") and t.get("page") and c.get("kind") == "reviewer")   # it fills the cell of its reviewer on that page
+        if about:
+            origin.update(page=t["page"])
         castlib.log_put(castlib.record(run=turn, who=cid, name=name, asked=text[:2000], started=t0, status="running", asked_by=by, thread=tid, **origin))
         got = claude_follow(cmd, env, run, trace, notes,
                             f"The Lab's check of my steps could not be switched on (Claude Code did not load it), so I stopped before doing anything. This can happen after an update of Claude Code.")
@@ -2874,6 +2895,10 @@ def adv_run(cid, tid, text, by, depth=None):
             th["usage"] = {k: v if v is not None else was.get(k) for k, v in use.items()}
             th["started"] = th.get("started") or not (err and not got["model"])   # a run that never began leaves no session to resume
     adv_change(cid, end)
+    if about:
+        origin.update(link=f"/cast/{cid}#consultations")
+        if not (stopped or err):
+            origin.update(zip(("ruling", "reason"), consult_ruling(answer)))
     castlib.log_put(castlib.record(run=turn, who=cid, name=name, asked=text[:2000], started=t0, ended=time.time(), status="stopped" if stopped else "failed" if err else "done",
                                    result="stopped" if stopped else (str(err)[:400] if err else " ".join(answer.split())[:400]), model=got["model"], tokens_in=share["tin"], tokens_out=share["tout"],
                                    cost_usd=share["cost"], blocked=len(refusals) or None, asked_by=by, thread=tid, **origin))
@@ -3060,9 +3085,12 @@ def adv_post(cid, act, q, session=False):
             return dict(error="Only the owner asks as “you”, in the advisor's chat on the Lab's page. Leave out --by, or give your id of the cast.")
         if not text:
             return dict(error="The question is empty.")
-        page = os.path.normpath(str(q.get("page") or "").lstrip("/"))
-        page = (page[len(LABREL) + 7:] if page.startswith(LABREL + "/pages/") else page[6:] if page.startswith("pages/") else page)
-        t = adv_new(cid, text[:80], kind="consult", by=by, depth=depth if depth in ADV_DEPTH else None, page=page if page.endswith(".md") and not page.startswith("..") and os.path.exists(os.path.join(PAGES, page)) and inside(os.path.join(PAGES, page), PAGES) else None)
+        page = None
+        if q.get("page"):
+            page = os.path.normpath(experiment.page_of(q["page"]) or "")   # page_of refuses a "..", which normpath would resolve
+            if experiment.page_text(page) is None:
+                return dict(error=f"There is no page {str(q['page'])[:200]} under pages/.")
+        t = adv_new(cid, text[:80], kind="consult", by=by, depth=depth if depth in ADV_DEPTH else None, page=page)
         err = adv_start(cid, t["id"], text[:20000], by=by, consult=True)
         if err:
             adv_change(cid, lambda d: d["threads"].remove(adv_thread(d, t["id"])))
@@ -5368,6 +5396,24 @@ def sr_summon(who, moment, name, c):
     return dict(who=who, text=SR_AGAIN[(who, moment)].format(page=page) + f". Name the page with --page experiments/{name} when you start and when you end.")
 
 
+def sr_shown(mine):
+    """The run the cell of a reviewer shows, of his runs on a page as they began: the last one while it runs, else the one
+    that ended last (as in open_points: a consultation and a review may overlap), but a run that ended without a ruling does
+    not hide the ruling before it, and a consultation does not hide a harsher ruling of a review, nor its "fine" a review
+    that failed after it."""
+    if mine and mine[-1].get("ended"):
+        mine = sorted((x for x in mine if x.get("ended")), key=lambda x: x["ended"])
+    r = mine[-1] if mine else None
+    ruled = next((x for x in reversed(mine) if x.get("ruling")), r) if r and r.get("ended") and not r.get("ruling") else r
+    if ruled and ruled.get("thread") and ruled.get("ruling") in ("fine", "flag"):
+        rv = next((x for x in reversed(mine) if x.get("ruling") and not x.get("thread")), None)
+        if rv and (ruled["ruling"] == "fine" or rv["ruling"] == "return" and (ownernote.of(rv, STATE) or {}).get("level") not in ("fine", "next")):   # a return the owner settled does not hide an open flag
+            return rv
+        if ruled["ruling"] == "fine" and not r.get("thread"):
+            return r
+    return ruled
+
+
 def sr_reviews(name, st, reg):
     """The reviews of one experiment page, as tags of the block: a dict each with its stage, key, name, who checked,
     mark (good, warn, bad, now, info, none), the verdict word, the finding in full and the link to the report."""
@@ -5375,6 +5421,8 @@ def sr_reviews(name, st, reg):
     expected_pairs = {(w, m) for w, m, _ in experiment.EXPECTED}
     waiting = [i for i in rules.load() if i.get("status") == "waiting" and i.get("page") == st["page"]]
     tags, text = [], read_text(os.path.join(PAGES, st["page"])) or ""
+    live = {r.get("turn") for r in list(ADV_RUNS.values()) if r.get("busy")}
+    revs = [r for r in st["reviews"] if not r.get("thread") or r.get("ended") or r.get("run") in live]   # a consultation that died, or that a restart of the Lab cut, is not running, also when its thread is used again
 
     def finding_of(r, url):
         return re.sub(r"\s+", " ", str(r.get("reason") or "")).strip() or (first_sentence_md(os.path.join(PAGES, url.lstrip("/"))) if url and url.endswith(".md") else "")
@@ -5383,25 +5431,24 @@ def sr_reviews(name, st, reg):
         c = reg.get(who)
         if not c:
             continue
-        mine = [r for r in st["reviews"] if r.get("who") == who]
+        mine = [r for r in revs if r.get("who") == who]
         expected = (who, moment) in expected_pairs
         if who == "referee":
             before = lambda r: r.get("ruling") in experiment.BEFORE or (not r.get("ruling") and (r.get("because") == experiment.RULE_BEFORE or not (ln and (r.get("started") or 0) >= ln["t"])))  # noqa: E731
             mine = [r for r in mine if before(r) == (moment == "before")]
         elif expected and ln:   # of this run
             mine = [r for r in mine if (r.get("started") or 0) >= ln["t"] - 5] or ([] if moment == "running" else mine)
-        r = mine[-1] if mine else None
-        if r and r.get("ended") and not r.get("ruling"):   # a run that ended without a ruling does not hide the ruling before it
-            r = next((x for x in reversed(mine) if x.get("ruling")), r)
+        r = sr_shown(mine)
         rep = REPORTS.get((who, moment))
         rep_url = f"/experiments/{name}/{rep[0]}" if rep and os.path.exists(os.path.join(PAGES, "experiments", name, rep[0])) else None
         link = str((r or {}).get("link") or "")
         url = on_site(link) or rep_url
         mark = word = finding = on = again = None
         past, can = sr_past(st, moment, text), SR_AGAIN.get((who, moment))
-        if who == "skeptic" and not r:
+        if who == "skeptic" and (not r or r.get("thread") and r.get("ended") and r.get("ruling") in (None, "fine")):   # her report, also one logged on another page, stays over a consultation that opens nothing
             du = duelist_reports([name])
             if du:
+                r = None
                 url, mark, word = du[0][0], "info", "report"
                 finding = re.sub(r"\s+", " ", str(du[0][2] or "")).strip() or first_sentence_md(os.path.join(PAGES, url.lstrip("/")))
         waits = next((i for i in waiting if i.get("who") == who), None) if expected and (r is None or r.get("ended")) else None
@@ -5420,6 +5467,9 @@ def sr_reviews(name, st, reg):
         elif r is not None:
             if not r.get("ended"):
                 mark, word, finding = "notyet", "running", f"Running since {exp_time(r.get('started'))}."
+            elif not r.get("ruling") and r.get("thread"):
+                mark, word, finding = "info", "consulted, no ruling", str(r.get("result") or "")
+                again = sr_summon(who, moment, name, c) if can and past else None
             elif not r.get("ruling"):   # failed, ran out of time, or ended without a ruling, and no earlier run ruled
                 why = " ".join(str(r.get("result") or r.get("note") or "it ended without a ruling").split())
                 mark, word = "failed", "review failed"
@@ -5436,15 +5486,16 @@ def sr_reviews(name, st, reg):
                     mark, word = sr_level(r, on, word)
                     if st["stale"] and moment == "before" and r is st["judge"] and not ln:
                         word += ", older text"
+                word += ", consulted" if r.get("thread") else ""
         tags.append(dict(stage=stage, key=sr_key(label), name=label, by=by or sr_the(c["name"]), mark=mark, word=word, finding=finding or "", url=url, on=on, again=again,
                          title=finding if mark in ("notyet", "never", "failed") else f"{label}, by {by or sr_the(c['name'])}: {word}"))
 
     # a reviewer the list does not hold: in the stage where it happened, by its plain name
     known = {w for w, *_ in SR_REVIEWS}
     last = {}
-    for r in st["reviews"]:
+    for r in revs:
         if r.get("who") not in known and r.get("who") in reg:
-            last[r["who"]] = r
+            last[r["who"]] = sr_shown([x for x in revs if x.get("who") == r["who"]])
     for who, r in last.items():
         c = reg[who]
         stage, label = SR_OTHER.get(who, (None, sr_the(c["name"])[4:] if c["name"].startswith("The ") else c["name"]))
@@ -5456,6 +5507,8 @@ def sr_reviews(name, st, reg):
         on = None
         if not r.get("ended"):
             mark, word, finding = "notyet", "running", f"Running since {exp_time(r.get('started'))}."
+        elif not r.get("ruling") and r.get("thread"):
+            mark, word, finding = "info", "consulted, no ruling", str(r.get("result") or "")
         elif not r.get("ruling") and r.get("status") != "done":
             why = " ".join(str(r.get("result") or "it ended without a ruling").split())
             mark, word, finding, url = "failed", "review failed", f"It failed on {eu_when(r.get('ended'))}: {why[:1].lower() + why[1:]}", f"/cast/{who}#run-{r.get('run')}"
@@ -5465,6 +5518,7 @@ def sr_reviews(name, st, reg):
             on = ownernote.of(r, STATE)
             if on:
                 mark, word = sr_level(r, on, word)
+            word += ", consulted" if r.get("thread") else ""
         tags.append(dict(stage=stage, key=sr_key(label), name=label, by=sr_the(c["name"]), mark=mark, word=word, finding=finding or "", url=url, on=on,
                          title=f"{label}, by {sr_the(c['name'])}: {word}"))
 
