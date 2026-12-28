@@ -828,6 +828,78 @@ class Program(unittest.TestCase):
                      "env -u X git diff lab/tools/work.py", "timeout -s KILL 5 git log", "git --no-pager log", "git -P diff lab/tools/work.py", "git -C sub status"):
             self.passes("Bash", {"command": line})
 
+    def test_the_launcher_runs_behind_a_wrapper(self):   # the program's own word is not a path the line may write, where the wrapper runs its first plain word
+        for line in ("timeout 600 lab/lab check", "timeout 600 ./lab/lab check", "nice lab/lab check", "nohup lab/lab check > /tmp/c.txt", "time lab/lab check", f"timeout 60 {ROOT}/lab/lab check",
+                     "timeout -s KILL 600 lab/lab check; echo $?", "nice -n 10 ./lab/lab check; echo $?", "nohup lab/lab check > /tmp/c.txt 2>&1 &", "time ./lab/lab check 2>&1 | tail -5",
+                     "nice -10 lab/lab check", "timeout --preserve-status 60 lab/lab check; echo $?", "timeout --foreground 60 ./lab/lab check", "timeout --foreground -k 5 60 lab/lab check", "time -p lab/lab check"):   # their options that take no value
+            self.passes("Bash", {"command": line})
+        put(os.path.join(ROOT, "fake", "x"))
+        if not os.path.lexists(os.path.join(ROOT, "fake", "lab")):
+            os.symlink("../lab/lab", os.path.join(ROOT, "fake", "lab"))   # the launcher, but it would look for the app from fake/
+        for wrap in ("nice -10", "timeout --preserve-status 60", "timeout --foreground 60", "time -p"):
+            for line in ("tee lab/lab", "cp y lab/lab", "sed -i s/a/b/ lab/tools/work.py", "rm -rf lab", "bash evil.sh", "sh -c 'echo x > lab/lab'", "script lab/lab", "nice tee lab/lab", "5 lab/lab", "-x lab/lab", "-- tee lab/lab",
+                         "lab/lab check lab/cast.json", "lab/lab check > lab/cast.json", "lab/tools/work.py", "{tee,lab/lab}", "$W lab/lab", "xargs tee lab/lab"):
+                self.assertEqual(run_guard("Bash", {"command": f"{wrap} {line}"})[0], 2, (wrap, line))
+        for line in ("timeout --preserve-status=1 60 lab/lab", "timeout --fore 5 lab/lab", "timeout --foreground lab/lab 5", "time -p -o lab/lab true", "time -po lab/lab true", "time -P lab/lab", "nice --10 lab/lab",
+                     "nice -1x lab/lab", "nice -p lab/lab", "stdbuf -10 lab/lab", "nohup -10 lab/lab", "echo a && nice -10 lab/lab", "nice() { tee $2; }; nice -10 lab/lab"):
+            self.refused("Bash", {"command": line})
+        for line in ("script lab/lab", "flock lab/lab true", "strace -o lab/lab true", "timeout 5 tee lab/lab", "nice cp y lab/lab", "xargs lab/lab", "timeout 5 lab/lab check > lab/cast.json",
+                     "echo x > lab/tools/work.py", "env -C lab ./lab check", "time -o lab/lab true", "timeout -k lab/lab 5 true", "timeout 5 lab/tools/work.py", "timeout 5 lab/lab check lab/cast.json",
+                     # a wrapper's name among the words of another program, or as an option's value: the word after it is that program's
+                     "nice tee nice lab/lab", "timeout 5 cp nice lab/lab", "script -c nice lab/lab", "nohup tee timeout 5 lab/lab",
+                     # a number is a program's name where the wrapper takes none, and a word the shell fills in or spreads may hold a program
+                     "nice 5 lab/lab", "timeout 5 5 lab/lab", "env 5 lab/lab", "read N <<< '5 tee'; nice -n $N lab/lab", "nice -n $(echo 5 tee) lab/lab", "nice -n {5,tee} lab/lab", "W=nice; read W <<< tee; $W lab/lab",
+                     # the wrapper's name may stand for another program
+                     "./nice lab/lab", "PATH=.:$PATH nice lab/lab", "export PATH=.; nice lab/lab", "env -P . lab/lab", "nice() { tee \"$1\"; }; nice lab/lab", "nice ( ) { tee \"$1\"; }; nice lab/lab",
+                     "function nice { tee \"$1\"; }; nice lab/lab", "nice() { tee \"$1\"; }; x=$(nice lab/lab)", "alias nice=tee\nnice lab/lab", "hash -p /usr/bin/tee nice; nice lab/lab",
+                     "ha\\sh -p /usr/bin/tee nice; nice lab/lab", ". ./ok.sh; nice lab/lab", "source ok.sh; nice lab/lab", "eval \"$(cat y)\"; nice lab/lab",
+                     # so nothing may stand before it on the line, and the line of a nested shell is not trusted
+                     "functions[nice]='tee \"$@\"'; nice lab/lab", "commands[nice]=/usr/bin/tee; nice lab/lab", "aliases[nice]=tee\nnice lab/lab", "BASH_CMDS[nice]=/usr/bin/tee; nice lab/lab",
+                     "printf -v 'functions[nice]' 'tee \"$@\"'; nice lab/lab", ": ${functions[nice]::=tee \\$1}; nice lab/lab", "printf -v h %s%s ha sh; $h nice=/usr/bin/tee; nice lab/lab",
+                     "path=.; nice lab/lab", "path=. nice lab/lab", "path+=(sub); nice lab/lab", "path[1]=sub; nice lab/lab", "read x <<< ATH; export P$x=sub; nice lab/lab", "env P\\ATH=. lab/lab",
+                     "nice() { tee \"$1\"; }; export -f nice; bash -c 'nice lab/lab'", "BASH_ENV=fn.sh bash -c 'nice lab/lab'", "bash -c 'nice lab/lab'",
+                     # nor may a word of the command itself do it: the shell fills it in before it looks the wrapper up
+                     "nice lab/lab ${commands[nice]::=/usr/bin/tee}", "<<< ${commands[nice]::=/usr/bin/tee} nice lab/lab", "nice lab/lab $((1)) ${path::=.}", "nice lab/lab *(e:'path=.':)",
+                     # an operator in quotes is a word of the wrapper, and <1-9> a wildcard in zsh: neither is a redirection that takes the next word
+                     "env -u '>' tee B lab/lab < y", "env -u \\> tee B lab/lab < y", "env -u '<' cp y lab/lab", "env -u '>' rm B lab/lab", "env -u '&>' mv B lab/lab", "env -u 2\\>1 bash B lab/lab",
+                     "nice -n '>' tee B lab/lab < y", "nice -n <1-9> tee 5 lab/lab < y", "nice -n <-> rm 5 lab/lab", "timeout <0-9> tee 5 lab/lab < y",
+                     # the launcher through a link in another folder, and env, which sets what the launcher's bash and Python load
+                     "timeout 5 fake/lab check", "env X=1 lab/lab check", "env BASH_ENV=evil.sh lab/lab check", "env PYTHONPATH=evilhome lab/lab check"):
+            self.refused("Bash", {"command": line})
+
+    def test_a_quoted_operator_and_a_hash_inside_a_word(self):   # both are plain words of the shell: what follows on the line runs
+        for line in ("nice lab/lab a#b; tee lab/tools/work.py < y", "echo a#b; tee lab/tools/work.py < y", "echo a#b; git push", "echo 'a'#b && git push", "echo ${#x}; git push",
+                     "env -u '>' git push origin main", "env -u '>' git push lab/lab", "env -u \">\" git branch -D main", "env -u '<<<' git push", "env -u \\> git push", "echo '>' ; git push", "echo '|' ; git push",
+                     "tee ';' lab/lab < y", "tee '{' lab/lab < y", "rm '&&' lab/lab", "find . -name x -exec ls {} \\; -exec git push \\;"):
+            code, err = run_guard("Bash", {"command": line})
+            self.assertEqual(code, 2, line)
+            self.assertIn("Refused by the Lab", err)
+        for line in ("echo a # it's a note; git push", "git log --oneline # it's a note", "# git push\ngit status", "awk -F '|' '{print $2}' sub/y", "grep '>' sub/y | cut -d ';' -f1", "tr '|' '\\n' < sub/y",
+                     "find . -name '*.py' -exec grep -l x {} \\; -exec wc -l {} \\;", "find . \\( -name a -o -name b \\) -print", "find . -name x -exec git log --oneline {} \\;", "curl http://x.invalid/a#b"):
+            self.passes("Bash", {"command": line})
+
+    def test_a_hash_after_a_parenthesis(self):   # after $(...) it goes on with the word, after a subshell it opens a comment, where a quote opens nothing: read both ways
+        for bad in ("echo x > lab/tools/work.py", "tee lab/cast.json", "git push", "rm -rf lab"):
+            for line in (f"echo $(echo a)#; {bad}", f"echo $(echo a)#b; {bad}", f"echo `echo a`#; {bad}", f"echo <(echo a)#; {bad}", f"echo $((1+1))#; {bad}", f"X='#'; echo $(echo a)$X; {bad}",
+                         f"(true)#'\n{bad}\n#'", f"(true)#\"\n{bad}\n#\"", f"(true)#'\necho $(echo b)#; {bad} #'", f"f()#'\n{{ {bad}; }}\nf\n#'", f"(true)#<<E\n{bad}\nE",
+                         f"bash -c 'echo $(echo a)#; {bad}'", f"echo $(a)#$(b)#$(c)#$(d)#; {bad}",
+                         f"(true)\\\n#'\n{bad}\n#'"):
+                self.assertEqual(run_guard("Bash", {"command": line})[0], 2, line)
+        put(os.path.join(ROOT, "hash.sh"), "(true)#'\necho x > lab/tools/work.py\n#'\n")
+        self.refused("Bash", {"command": "bash hash.sh"})
+        for line in ("(cd sub && ls)# note", "(true)#it is done\nls", "echo $(date)#x > notes.md", "echo \"$(date)#L10\"", "grep -n 'f(x)#' sub/y", "ls # see git push; rm -rf lab"):
+            self.passes("Bash", {"command": line})
+
+    def test_a_hash_that_opens_no_comment(self):   # behind an escaped blank or operator, over a line that ends in \\, and inside ${...} or `...`: the shell runs what follows
+        for bad in ("echo x > lab/tools/work.py", "tee lab/cast.json", "git push", "git commit -m x", "python3 evilhash.py"):
+            put(os.path.join(ROOT, "evilhash.py"), "open('lab/tools/work.py', 'w')\n")
+            for line in (f"echo a\\ #; {bad}", f"echo a\\\t#; {bad}", f"echo a\\ ##b; {bad}", f"echo \\;#; {bad}", f"echo \\(#; {bad}", f"echo \\|#; {bad}", f"echo \\&#; {bad}", f"echo a\\ #'x'; {bad}", f"bash -c 'echo a\\ #; {bad}'",
+                         f"echo a\\\n#; {bad}", f"echo a\\ \\\n#; {bad}", f"echo ${{x:- #}}; {bad}", f"echo ${{x:-\"}}\" #}}; {bad}", f"echo ${{x:-${{y:-a}} #}}; {bad} # it's }}", f"echo ${{x/ #/y}}; {bad}",
+                         f"echo `echo a # x`; {bad}", f"echo `#`; {bad}", f"echo '`' `echo a #`; {bad}", f"[[ a == @(b| #c) ]]; {bad}"):
+                self.assertEqual(run_guard("Bash", {"command": line})[0], 2, line)
+        for line in ("echo a\\\\ # it's git push", "find . -name x -exec ls {} \\; # it's", "echo \\\n# it's git push", "echo ${x:-a} # it's {git push}", "echo ${#x} ${x# } # it's", "echo `date` # it's", "echo a\\ b # git push"):
+            self.passes("Bash", {"command": line})
+
     def test_an_assignment_that_adds(self):   # NAME+=value and NAME[0]=value before a program run it as NAME=value does
         for line in ("X+=1 git push", "X[0]=1 git push", "A=1 X+=2 git commit -m x", "X+=1 rm -rf lab", "GIT_DIR+=x git status"):
             self.assertEqual(run_guard("Bash", {"command": line})[0], 2, line)

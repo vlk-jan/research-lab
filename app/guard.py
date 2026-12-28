@@ -579,22 +579,33 @@ def ansi_c(cmd):
     return "".join(out)
 
 
+OPERATOR_QUOTED = re.compile(r"""\\[;&|<>(){}]|(['"])[\d-]*[;&|<>(){}][\d;&|<>(){}-]*\1""")   # an operator in quotes or escaped: a plain word of the shell
+
+
 def tokens(cmd):
     """The words and operators of a shell line (shlex, with operators apart); raises ValueError on an open quote. A
     command that runs inside a word ($(...), `...`, <(...), >(...), also one in quotes) is put before the pipeline of the
     command that holds it, in parentheses of its own; the word keeps its $, and <(...) or >(...) becomes the word \\0,
-    which names no file. So the words after it stay the outer command's, and a redirection does not take it as its target."""
+    which names no file. An operator in quotes or escaped (env -u '>' tee x) is the word ./>, which names the same file and
+    is no operator, but for the \\; that ends find's -exec; a # opens a comment only where a word begins. So the words after it stay the outer command's, and a redirection does not take it as its target."""
     import shlex
     cmd = ansi_c(cmd)
     ticks = iter(("$(", ")") * cmd.count("`"))
     cmd = re.sub("`", lambda m: next(ticks), cmd)
     if "\\\n" in cmd:   # a line that ends in \ goes on in the next one, but not in single quotes, after \\ or in a comment
         cmd = QUOTED.sub(lambda q: re.sub(r"\\(.)", lambda e: "" if e.group(1) == "\n" else e.group(0), q.group(0), flags=re.S) if q.group(0)[0] in '\\"' else q.group(0), cmd)
+    cmd = QUOTED.sub(lambda q: "" if q.group(0)[0] == "#" else "\x01" * bool(OPERATOR_QUOTED.fullmatch(q.group(0))) + (q.group(0).replace("\n", "\x02") if q.group(0)[0] in "'\"" else q.group(0)), cmd)
     lx = shlex.shlex(cmd.replace("\n", "\n;\n"), posix=True, punctuation_chars=";&|()<>")
     lx.whitespace_split = True
+    lx.commenters = ""   # shlex would end the line at the # of a#b
     lx.whitespace = " \t\n"   # as bash splits words: a \r is part of one
     toks = []
-    for t in lx:   # a run of operators apart into its parentheses: ")<(" is ")" and "<(", ">>(" is ">" and ">("
+    for t in (t.replace("\x02", "\n") for t in lx):   # a new line in quotes ends no command; a run of operators apart into its parentheses: ")<(" is ")" and "<(", ">>(" is ">" and ">("
+        if "\x01" in t:
+            t = t.replace("\x01", "")
+            ends = t == ";" and next((x for x in reversed(toks) if x in SPLIT or x in ("-exec", "-execdir", "-ok", "-okdir")), "")[:1] == "-"
+            toks.append(t if ends or not (t in SPLIT or REDIR.match(t) or set(t) <= set(";&|()<>")) else "./" + t)
+            continue
         m = re.fullmatch(r"(\)*)(.*?)([<>]\(|\(*)", t) if t and set(t) <= set(";&|()<>") and set(t) & set("()") else None
         toks += [t] if not m else list(m.group(1)) + [m.group(2)] * bool(m.group(2)) + ([m.group(3)] if m.group(3)[:1] in ("<", ">") else list(m.group(3)))
 
@@ -2142,6 +2153,8 @@ WRAP_VALUE = {"env": ("-u", "--unset", "-P"), "timeout": ("-s", "--signal", "-k"
               "ionice": ("-c", "--class", "-n", "--classdata"), "stdbuf": ("-i", "--input", "-o", "--output", "-e", "--error"),
               "sudo": ("-u", "--user", "-g", "--group", "-p", "--prompt", "--host", "-r", "--role", "-t", "--type", "-U", "--other-user", "-C", "--close-from"),
               "doas": ("-u",), "xargs": ("-a", "-d", "-E", "-I", "-L", "-n", "-P", "-s", "--arg-file"), "strace": TRACE_VALUE, "ltrace": TRACE_VALUE}
+WRAP_PLAIN = {"nice": r"-\d+", "timeout": "--preserve-status|--foreground", "time": "-p"}   # their options that take no value: the next word is the program (or timeout's duration)
+RUNS_FIRST = {"timeout", "nice", "nohup", "time", "stdbuf", "ionice", "setsid", "command", "exec"}   # these run their first plain word (timeout: the one after its duration) and take no file
 COMPILERS = r"(?:cc|c\+\+|gcc|g\+\+|clang|clang\+\+)(?:-\d+)?"   # they only read the folders of their -I, -isystem and -L
 
 
@@ -2331,8 +2344,9 @@ def line_writes(raw, cwd, guarded, names, tools, root, depth=0, filled=False, pa
     guarded begin as program_refusal builds them). Running one of the Lab's tools writes nothing here: the script is not
     a path it may write, also after NAME=value words, a wrapper (`env`, `timeout`, `uv run`; the program after it is
     found by wrapped) and the interpreter's flags, and what such a tool is handed in a sentence (a brief, a note, a
-    question) or as commit.py's --include is not read as a path. A program that builds a path at run time gets past
-    this."""
+    question) or as commit.py's --include is not read as a path; nor is the
+    launcher (lab/lab) behind one wrapper of RUNS_FIRST that begins the line. A program that builds a path at run time
+    gets past this."""
     if depth > 6:
         return "it nests commands too deeply to be read"
     ways = [raw] if filled or read else hashes(raw)
@@ -2566,12 +2580,12 @@ def line_writes(raw, cwd, guarded, names, tools, root, depth=0, filled=False, pa
                     return why
             k = found = wrapped(w0, s[1:], False)   # not a word that holds a variable: it stays a word to read
             if k is None:   # a program the check does not read as code (mv, cat): the first word that is not the wrapper's option, a number or NAME=value
-                opts, j = WRAP_VALUE.get(w0, ()), 1
+                opts, j, mid = WRAP_VALUE.get(w0, ()), 1, []   # mid: the numbers and NAME=value words passed over
                 while j < len(s) and k is None:   # an option of the table skips its value too (env -u NAME, timeout -s KILL)
                     if s[j] in opts:
                         j += 2
                     elif re.fullmatch(r"-.*|[\d.]+[smhd]?|[A-Za-z_]\w*=.*", s[j], re.S):
-                        j += 1
+                        mid += [s[j]] * (s[j][:1] != "-"); j += 1
                     else:
                         k = j - 1
             own = s[1:k + 1] if k is not None else s[1:]
@@ -2594,9 +2608,16 @@ def line_writes(raw, cwd, guarded, names, tools, root, depth=0, filled=False, pa
                 if why:
                     return why
                 break
-            if any(p[:1] == "-" and not (p[:2] in opts if p[1:2] != "-" else p.split("=", 1)[0] in opts) for p in s[1:k + 1]):   # an option not in the table may take the next word as its value, so the line stays the wrapper's words, all read
+            if any(p[:1] == "-" and not (p[:2] in opts if p[1:2] != "-" else p.split("=", 1)[0] in opts) and not re.fullmatch(WRAP_PLAIN.get(w0, "(?!)"), p) for p in s[1:k + 1]):   # an option not in the table may take the next word as its value, so the line stays the wrapper's words, all read
                 break
-            pre += s[1:k + 2]; s = s[k + 1:]   # the program's own word stays a word to read: the first plain word of `script FILE` or `strace -o FILE` is a file it writes
+            # but for the Lab's launcher run by one wrapper that begins the line, written plainly: nothing before it, and no $ or ( of the line (zsh runs those of the command first), can make the
+            # wrapper's name stand for another program, no option value is spread into a program, no number is one (nice 5 FILE), and no word before the launcher is read as a redirection (nice -n <1-9>
+            # tee 5 FILE, a wildcard in zsh); the launcher is named in its own folder, as it finds the app from there. env is not among them: it sets what the launcher's shell and Python load
+            lab_ = depth == 0 and s is whole and not pre and toks[:k + 2] == s[:k + 2] and not re.search(r"\$(?!\?)|\(", raw) \
+                and s[0] in RUNS_FIRST and at is not None and not alt and all(re.fullmatch(r"[\w./:=+-]+", w) for w in s[:k + 2]) \
+                and len(mid) == (w0 == "timeout") and os.path.isfile(guarded[0]) \
+                and os.path.basename(s[k + 1]) == os.path.basename(guarded[0]) and os.path.realpath(os.path.dirname(os.path.join(at, s[k + 1]))) == os.path.realpath(os.path.dirname(guarded[0]))
+            pre += s[1:k + 1 if lab_ else k + 2]; s = s[k + 1:]   # the program's own word stays a word to read: the first plain word of `script FILE` or `strace -o FILE` is a file it writes
         # the program, one that find -exec runs, and after a wrapper each of its words but options (flock FILE make, env -i make, uv run make)
         lead = bool(whole) and os.path.basename(whole[0].lstrip("\\")).lower() in WRAPPERS | {"eval"}
         for k, a in enumerate(whole):
