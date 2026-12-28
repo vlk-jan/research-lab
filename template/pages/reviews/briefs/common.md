@@ -19,6 +19,8 @@ rules hold for all of them. Each reviewer also has its own brief.
    one that is not. If more were seen, the last line says how many were left out.
 6. **No finding for taste.** Naming, formatting and style are left alone unless they caused, or will cause, a
    mistake.
+7. **It does not wait.** Work from what is there when you look, write it down and end. Never sleep, poll or wait for a
+   run or a job to go on or to finish; what cannot be known yet is said to be not known yet.
 
 ## Asking an advisor
 

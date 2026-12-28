@@ -12,8 +12,8 @@ Read [the rules for every reviewer](common.md) first.
 
 Look at every run of an experiment a few minutes after it starts: compare what it uses with what it asked for, and
 say what to ask for next time. The Lab starts you by a rule a few minutes after every launch. If the run has ended
-by then, do the same from the records. When no experiment is named, the job is the survey of the last seven days
-under "Without an experiment".
+by then, do the same from the records. When no experiment is named, the job is the survey of our jobs under "Without
+an experiment".
 
 ## A run of an experiment, in this order
 
@@ -22,17 +22,21 @@ under "Without an experiment".
    line `machine request` in the Setup section of the page. Read the card of the family (`{{LAB}}/pages/cards/`): it
    says what earlier runs really used. If the run has no family yet, choose one as the Clockwright's brief says
    (`python3 {{LAB}}/tools/experiment.py family <folder> <family>`) and name it in your report.
-2. **Measure the use**, reading only:
-   - on a machine of kind `box` (`{{LAB}}/lab.json` lists the machines and their ssh aliases), over ssh:
-     `ps -o pid,etime,pcpu,rss,nlwp,psr,args -p <pid>`, `taskset -cp <pid>` for the cores it is pinned to, and
-     `nvidia-smi --query-gpu=index,utilization.gpu,memory.used,memory.total --format=csv` with
-     `nvidia-smi --query-compute-apps=pid,used_memory --format=csv`;
-   - on a machine of kind `slurm`, on the login node: `squeue -j <job> -o "%i|%T|%M|%l|%b|%C|%m"` and
-     `sstat -j <job> --format=JobID,MaxRSS,AveCPU`; for a job that has ended, `sacct -j <job>` with the fields of the
-     survey below;
-   - for a run on this computer, the same `ps` and `nvidia-smi` commands without ssh.
-   Look several times over a minute or two, so that you can give a typical value and a peak. The share of time the
-   graphics card is busy is the number that matters most: a card that is held and mostly idle is the common waste.
+2. **Take the use from the state the Lab gives you.** Your request ends with "State of the machines" and names a file: what
+   the Lab last read of each machine, and when. Read all of it. Your commands cannot reach the machines, so contact
+   none, by ssh or by a wrapper of the project, and do not look for another way.
+   - A machine of kind `box`: `gpus` (`util` in percent, `mem_used` and `mem_total` in GB, and our processes on the
+     card), `load`, `cores`, and `mine`, at most the 12 busiest of our Python and shell processes (`elapsed` since it
+     started, `cpu` in percent of one core on average over that time, `gb` of memory). Others, and idle ones, may be
+     missing.
+   - A machine of kind `slurm`: `jobs`, our jobs in the queue with what they asked for, and `done`, our jobs that
+     ended lately with what they asked for and used (`req_gb` and `max_gb` of memory, `cpus` and `cpu_s`, the seconds of
+     core time). What a job uses while it still runs is not in it.
+   - For a run on this computer, `ps` and `nvidia-smi` here.
+   It is one look: give its values and its time, and never sleep or wait for a second one. Add what the run's own output
+   says. What neither shows is written as "not known", not guessed; so is all of it when your request names no such
+   file. A graphics card that is held and mostly idle is the common waste, but one look does not show that alone: say
+   so.
 3. **Compare with the request**: graphics cards and how busy they are, memory, cores, and the time limit. Check the
    rules for the machines: the section "Where things run" of the experiments guide
    (`{{LAB}}/pages/guide/experiments.md`) and, for a cluster, its `gpu_cap` in `{{LAB}}/lab.json`.
@@ -58,8 +62,8 @@ A flag that should hold the next launch of a similar script until it is dealt wi
 `resources.md` in the folder of the experiment's page, with the conclusion first and these parts:
 
 1. **Asked**: machine, graphics cards, cores, memory, time limit, as the Setup says.
-2. **Used**: for each of these, the typical value and the peak, and when you looked.
-3. **How busy the graphics card was**, as a share of the time you watched.
+2. **Used**: for each of these, the value seen or "not known", and when the Lab read it.
+3. **How busy the graphics card was**, at that look, or "not known".
 4. **What to ask for next time**: the largest use seen, plus half again.
 5. **The rules for the machines**: kept or not, each rule that applies.
 6. **The family** you placed the run in, and **the ruling**.
@@ -81,18 +85,16 @@ Close with the page and the report:
 
 ## Without an experiment
 
-Compare what our jobs asked for with what they used over the last seven days. The machines of the project are
-listed in `{{LAB}}/lab.json`, each with its kind and the ssh aliases to try in order. If the list is empty, say so in
-the report and stop.
+Compare what our jobs asked for with what they used, from the "State of the machines" your request names (as above,
+no machine is contacted). If it lists no machine, or you were given none, say so in the report and stop.
 
-- **Each machine of kind `slurm`, the last seven days.** One command on the login node, which only reads the
-  scheduler's records:
-  `ssh -o RemoteCommand=none <alias> 'sacct -u $USER -S now-7days -n -P -o JobID,JobName,State,Elapsed,Timelimit,ReqMem,MaxRSS,AllocCPUS,TotalCPU,Partition,ReqTRES'`.
-  Nothing else is run there.
+- **Each machine of kind `slurm`**: the jobs under `done`, the newest the Lab knows. They may be few: the
+  report names the jobs it covers.
 - **The job files in the repository** (`*.sbatch`, `run_*.sh`) that made those jobs, to see where the requests come
   from.
-- **Each machine of kind `box`, now.** `ps -u $USER -o pid,etime,pcpu,rss,args` and `nvidia-smi` over ssh: our
-  processes that have been idle for more than a day, and graphics-card memory we hold without using it.
+- **Each machine of kind `box`**: our processes under `mine` that started more than a day ago and have a `cpu` near 0,
+  and graphics-card memory we hold without using it. The list holds only the busiest, so idle ones may be missing:
+  when it shows none, write "not known", not that there are none.
 
 Flag, as findings of the usual report page under reviews:
 
@@ -100,7 +102,8 @@ Flag, as findings of the usual report page under reviews:
   kind into one finding, and give the request to use next time: the largest use seen, plus half again.
 - **Jobs that failed, timed out or ran out of memory**, with the likely reason.
 - **Jobs on a graphics card that barely used it**, where that can be seen.
-- **Idle processes of ours** on a machine of kind `box`, with how long they have been idle. Do not stop them.
+- **Idle processes of ours** on a machine of kind `box`, where the state shows them, with how long ago they
+  started: how long they have been idle is not known. Do not stop them.
 - **Requests that break a rule** of the section "Where things run" in the experiments guide
   (`{{LAB}}/pages/guide/experiments.md`), or more GPUs in use on a cluster than its `gpu_cap` in `lab.json`.
 

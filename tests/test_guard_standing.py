@@ -26,7 +26,7 @@ shutil.copy(os.path.join(APP, "app", "guard.py"), GUARD)
 
 for d in ("pages/guide/lessons", "pages/guide/briefs", "pages/reviews/briefs", "pages/experiments"):
     os.makedirs(os.path.join(LAB, d))
-for rel, text in (("lab.json", "{}"), ("cast.json", '{"cast": []}'), ("pages/guide/lessons/worker.md", "- a lesson\n"),
+for rel, text in (("lab.json", "{}"), ("cast.json", '{"cast": [{"id": "look", "kind": "reviewer", "subagent": "my-look"}, {"id": "mend", "kind": "worker", "subagent": "fixer"}]}'), ("pages/guide/lessons/worker.md", "- a lesson\n"),
                   ("pages/guide/briefs/librarian.md", "brief\n"), ("pages/guide/writer.md", "writer\n")):
     with open(os.path.join(LAB, rel), "w", encoding="utf-8") as f:
         f.write(text)
@@ -126,6 +126,70 @@ class Standing(unittest.TestCase):
             self.assertEqual(run_guard("Write", write("lab/../x.md"))[0], 2)   # the system reads the .. from the folder the link leads to
             self.assertEqual(run_guard("Write", write(os.path.join(far, "x.md")))[0], 2)
 
+    def test_a_reviewers_editing_tools_write_where_its_commands_do(self):   # in its own run Claude Code names its agent in agent_type
+        for d in ("pages/reviews", "pages/cards", "state"):
+            os.makedirs(os.path.join(LAB, d), exist_ok=True)
+        os.symlink(ROOT, os.path.join(LAB, "pages", "reviews", "up"))
+        self.addCleanup(os.remove, os.path.join(LAB, "pages", "reviews", "up"))
+        for who in ("review-speed", "my-look"):
+            for path in ("src/a.py", "conftest.py", "lab/lines.json", "lab/pages/index.md", "lab/pages/library/x.md", "lab/pages/reviews/../index.md", "lab/pages/reviews/up/a.py", "lab/pages/reviews2/x.md", "lab/state/../x", " src/a.py"):
+                code, err = run_guard("Write", write(path), agent_type=who)
+                self.assertEqual((code, "a reviewer writes" in err), (2, True), (who, path, err))
+            for path in ("lab/pages/reviews/r.md", "lab/pages/experiments/e/speed.md", "lab/pages/cards/c.md", "lab/state/scratch/e/x.py"):
+                self.assertEqual(run_guard("Write", write(path), agent_type=who)[0], 0, (who, path))
+            for t in ("hand", "general-purpose", None):   # a helper would not be held
+                self.assertEqual(run_guard("Agent", {"subagent_type": t, "prompt": "x"}, agent_type=who)[0], 2, t)
+            self.assertEqual(run_guard("Agent", {"subagent_type": "Explore", "prompt": "x"}, agent_type=who)[0], 0)
+        with mock.patch.dict(os.environ, LAB_RULE_RUN="r1"):
+            self.assertEqual(run_guard("Write", write("src/a.py"))[0], 2)   # a rule's run that does not say who it is
+            self.assertEqual(run_guard("Write", write("src/a.py"), agent_type="hand")[0], 0)
+        self.assertEqual(run_guard("Write", write("src/a.py"), agent_type="fixer")[0], 0)
+        self.assertEqual(run_guard("Agent", {"subagent_type": "hand", "prompt": "x"})[0], 0)   # the Archmage who may do the work himself
+
+    def test_a_folder_above_a_link(self):   # the system reads .. from the folder the link leads to, the text from the one it stands in: both count, for every rule
+        out = os.path.join(TMP.name, "beside")
+        for d in (out, os.path.join(ROOT, ".claude", "agents"), os.path.join(ROOT, ".git", "hooks"), os.path.join(ROOT, "src"), os.path.join(LAB, "state"), os.path.join(LAB, "pages", "library")):
+            os.makedirs(d, exist_ok=True)
+        for name, to in (("lk", out), ("la", ".claude/agents"), ("lg", ".git/hooks"), ("lab/state/ls", "../../src"), ("lab/pages/library/ls", "../../../src")):
+            os.symlink(to, os.path.join(ROOT, name))
+            self.addCleanup(os.remove, os.path.join(ROOT, name))
+        for path, profile, who in (("lk/../x.txt", "open", {}), ("la/../settings.json", "open", {}), ("lg/../config", "open", {}), (" lk/../x.txt", "open", {}), ("lab/state/ls/../README.md", "open", dict(agent_type="review-speed")), ("lab/pages/library/ls/../README.md", "librarian", {})):
+            for tool, key in (("Write", "file_path"), ("Edit", "file_path"), ("NotebookEdit", "notebook_path")):
+                code, err = run_guard(tool, {key: path, "content": "x"}, profile, **who)
+                self.assertEqual((code, "failed (" in err), (2, False), (tool, path, profile))
+        self.assertEqual(run_guard("Write", write("src/../x.txt"))[0], 0)
+        self.assertEqual(run_guard("Write", write("lab/pages/library/x.md"), "librarian")[0], 0)
+
+    def test_a_reviewer_inside_another_turn_keeps_its_folders(self):   # by its agent type, as in its own run; its shell is that turn's, so its lines are read
+        for d in ("pages/reviews", "state/scratch"):
+            os.makedirs(os.path.join(LAB, d), exist_ok=True)
+        for p in ("inturn/a.py", "lab/state/scratch/own.py"):
+            os.makedirs(os.path.dirname(os.path.join(ROOT, p)), exist_ok=True)
+            with open(os.path.join(ROOT, p), "w", encoding="utf-8") as f:
+                f.write("open('inturn/a.py', 'w')\n")
+        lines = ("echo x > inturn/a.py", "rm -rf inturn", "sed -i s/a/b/ inturn/a.py", "cp lab/lab.json inturn/b", "cd inturn && echo x > b", "cd \"$X\" && echo x > b", "touch new.py", "bash -c 'rm inturn/a.py'", "ls inturn | xargs rm",
+                 "python3 -c \"open('inturn/a.py', 'w')\"", "python3 - <<'E'\nopen('inturn/a.py', 'w')\nE", "python3 lab/state/scratch/own.py", "echo x > lab/state/../../inturn/a.py",
+                 "python3 <<< \"open('inturn/a.py','w')\"", "python3 -c \"open('newfile', 'w')\"", "python3 -c \"from pathlib import Path; Path('newfile').write_text('y')\"", "python3 -c \"import os; os.system('rm -rf inturn')\"", "python3 -c \"import subprocess; subprocess.run(['touch', 'newfile'])\"", "python3 -c \"import sys; open(sys.argv[1], 'w')\" inturn/a.py",
+                 "perl -e 'open(F, \">newfile\")'", "git diff --output=inturn/b", "gcc x.c -o inturn/b", "tar cf inturn/b.tar x", "uniq x inturn/b", "busybox rm inturn/a.py", "trap 'rm inturn/a.py' EXIT", "python3 -m black inturn", "clang-format -i inturn/a.py",
+                 "black inturn", "black --include --check inturn", "black -- --check inturn", "isort --settings-path --diff inturn", "ruff check --fix inturn", "ruff check --config 'fix=true' inturn", "ruff --quiet format inturn", "python3 -c \"print(1, file=open('inturn/a.py', 'w'))\"")
+        for profile in ("archmage", "open"):
+            for who in ("review-speed", "Review-Speed ", "my-look", "review-steward", "Review-Steward"):
+                extra = dict(agent_id="a1", agent_type=who)
+                for path in ("inturn/a.py", "conftest.py", "lab/lines.json", "lab/state/../x"):
+                    self.assertEqual(run_guard("Write", write(path), profile, **extra)[0], 2, (profile, who, path))
+                self.assertEqual(run_guard("Agent", {"subagent_type": "hand", "prompt": "x"}, profile, **extra)[0], 2)
+        for who in ("review-speed", "review-steward"):
+            for line in lines:
+                code, err = run_guard("Bash", {"command": line}, "archmage", agent_id="a1", agent_type=who)
+                self.assertEqual((code, "failed (" in err), (2, False), (who, line))
+        for line in ("grep -rn 'a > b' inturn", "python3 inturn/a.py --config inturn/a.py", "git diff inturn", "echo x > lab/state/scratch/o.txt", "cp inturn/a.py lab/state/scratch/", "awk '$1 > 3' inturn/a.py", "make > /dev/null 2>&1", "ruff check inturn", "uvx ruff check .", "black --check inturn", "isort --check-only --diff inturn", "python3 -m black --check inturn",
+                     "python3 -c \"d = [1, 5]; print([k for k in d if k > 3], open('inturn/a.py').read())\"", "python3 - <<'E'\nd = open('inturn/a.py').read()\nprint(len(d) >= 3)\nE", "tar cf lab/state/scratch/b.tar inturn", "grep -o open inturn/a.py", "trap 'echo done' EXIT", "cat <<'E' > lab/pages/reviews/r.md\nsee inturn/a.py -> b\nE"):
+            self.assertEqual(run_guard("Bash", {"command": line}, "archmage", agent_id="a1", agent_type="review-speed")[0], 0, line)
+        self.assertEqual(run_guard("Write", write("lab/pages/reviews/r.md"), "archmage", agent_id="a1", agent_type="review-speed")[0], 0)
+        self.assertEqual(run_guard("Write", write("lab/pages/open-items.md"), "archmage", agent_id="a1", agent_type="review-steward")[0], 0)
+        self.assertEqual(run_guard("Write", write("src/a.py"), agent_type="review-steward")[0], 2)   # in her own run too, whatever its profile
+        for who in ("hand", "fixer", "general-purpose"):
+            self.assertEqual(run_guard("Bash", {"command": "echo x > inturn/a.py"}, "archmage", agent_id="a1", agent_type=who)[0], 0, who)
 
     def test_files_that_do_not_exist_yet(self):
         for path in ("lab/CLAUDE.block.md", ".claude/rules/x.md", ".claude/CLAUDE.md", "CLAUDE.local.md", "AGENTS.md"):

@@ -28,6 +28,8 @@ and the report is the usual page under reviews.
    work out how many minutes are left, and record it before anything else:
    `python3 {{LAB}}/tools/experiment.py estimate <folder> --minutes <minutes from now until the end> --by speed`.
    The bar of the Lab then shows it under "next ends". Record it again if it changes by more than a quarter.
+   Estimate from what is there now, write the estimate, and go on; never sleep or wait for the run to go on or to
+   finish. With no output yet, estimate from the card and the expected length, and say so.
 3. **Find the bottleneck.** Read the timings that exist (the run's output, logs, result files) before the code:
    they say where the time goes. Name the part that takes the largest share and how you know.
 4. **Rule**, as written under "The ruling".

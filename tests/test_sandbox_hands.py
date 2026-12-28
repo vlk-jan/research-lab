@@ -119,6 +119,32 @@ class Arguments(Base):
                 self.assertEqual(model in turn("hi"), given)
 
 
+    def test_a_rule_run(self):
+        c, item = cast.registry()["worker"], dict(id=cast.new_run(), who="worker", request="check - this", kind="job", session=str(uuid.uuid4()))
+        self.assertEqual(server.rule_cmd(item, c)[2], "check - this")
+        self.assertEqual(server.rule_cmd(dict(item, request="--invented-option=x"), c)[2], " --invented-option=x")
+        self.assertIn("zone.vendor/model-1@2:0", server.rule_cmd(dict(item, model="zone.vendor/model-1@2:0"), c))   # as cloud providers write them
+        for bad in (dict(session="--invented-option"), dict(session="../x"), dict(session=["x"]), dict(model="--invented-option"), dict(model="a b"), dict(model=["x"])):
+            for resume in (True, False):
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    server.rule_cmd(dict(item, resume=resume, **bad), c)
+
+    def test_a_thread_of_an_advisor(self):
+        for who in ("skeptic", server.WRITER):
+            t = server.adv_new(who, "t")
+            self.addCleanup(server.adv_change, who, lambda d, tid=t["id"]: d["threads"].remove(server.adv_thread(d, tid)))
+            server.ADV_RUNS[t["id"]] = dict(busy=True, who=who, activity="", partial="", proc=None, stopped=False, trace=[], refused=0)
+            self.addCleanup(server.ADV_RUNS.pop, t["id"], None)
+            got = dict(answer="Done.", err=None, model=None, tin=None, tout=None, cost=None)
+            with mock.patch.object(server, "adv_prompt", return_value="--invented-option=x"), mock.patch.object(server, "claude_follow", return_value=got) as follow:
+                server.adv_run(who, t["id"], "x", "you")
+                self.assertEqual(follow.call_args[0][0][2], " --invented-option=x")
+                server.adv_change(who, lambda d, tid=t["id"]: server.adv_thread(d, tid).update(session="--invented-option"))
+                with self.assertRaises(ValueError):
+                    server.adv_run(who, t["id"], "x", "you")
+                self.assertEqual(follow.call_count, 1)
+
+
 class Runs(Base):
     def turn(self):
         with mock.patch.object(server, "arch_save"), mock.patch.object(server, "arch_work"), mock.patch.object(server, "arch_inbox"):
@@ -142,8 +168,7 @@ class Runs(Base):
         c = cast.registry()["worker"]
         for item in (dict(id=cast.new_run(), who="worker", request="x", kind="job", session=str(uuid.uuid4())), dict(id=cast.new_run(), who="worker", request="score")):
             self.held(self.settings(server.rule_cmd(item, c)))
-        s = self.settings(server.rule_cmd(dict(id=cast.new_run(), who="example", request="check"), dict(c, id="example", kind="reviewer", subagent="review-example")))
-        self.assertEqual(list(s), ["hooks"])
+        self.held(self.settings(server.rule_cmd(dict(id=cast.new_run(), who="example", request="check"), dict(c, id="example", subagent="example"))))   # a worker of the owner's own
 
     def test_the_persons_sandbox_is_kept_and_cannot_loosen_it(self):
         self.user(dict(permissions=dict(deny=["Read(~/.example-keys/**)"]),
