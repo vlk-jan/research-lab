@@ -2324,6 +2324,26 @@ def program_refusal(d, root, labrel, app, notes):
     return None
 
 
+@functools.lru_cache(maxsize=1)
+def folders(top):
+    """Every folder of the project and of the folders its links lead to; None where those hold too many to look at."""
+    out, links, seen, far = [], [top], [], 0
+    while links:
+        start = links.pop()
+        real = os.path.realpath(start)
+        out.append(start)
+        if any(real == s or inside(real, s) for s in seen):   # walked already, also where links make a loop
+            continue
+        for up, ds, _ in os.walk(start):
+            out.append(up)
+            links += [os.path.join(up, n) for n in ds if os.path.islink(os.path.join(up, n))]
+            far += bool(seen)
+            if far > 5000:   # ponytail: a link to a data set or a home would take longer than the check has
+                return None
+        seen.append(real)
+    return out
+
+
 def line_writes(raw, cwd, guarded, names, tools, root, depth=0, filled=False, parts=(), read=False):
     """Why a shell line may write one of the guarded paths, or None. Only by its words: a redirection to a path that names
     one, or such a path given to a program that may write (sed -i, tee, cp, an interpreter's code, git apply among them;
@@ -2333,7 +2353,7 @@ def line_writes(raw, cwd, guarded, names, tools, root, depth=0, filled=False, pa
     (expansions, as the .git rule reads it), and a wildcard by what it matches now and by what it could match. A `cd` to
     a plain path is followed whether the folder is there or not (one that is not there is read from the old folder too,
     since a failed cd leaves the line there); after a `cd` that cannot be read (a variable, a substitution, `cd -`) a
-    relative word is read from the project and from each folder of it above a guarded path, and so is a folder above a
+    relative word is read from the project and from each folder of it above a guarded path (a script to run also from the folders the line's cd and pushd name), and so is a folder above a
     guarded path given to mv, rm, rmdir or ln. The words of echo and printf, and a here-document (heredocs), are text
     unless the line pipes them into a program that takes names from its input; the sources of cp are read, not written.
     A script that a shell or an interpreter runs, or one run by its path, is read when it exists (after such a cd, from
@@ -2341,7 +2361,7 @@ def line_writes(raw, cwd, guarded, names, tools, root, depth=0, filled=False, pa
     a guarded path, also as a relative literal, and holds a way to write (an open for writing, a delete, a rename, a
     copy, a program it runs), read from the folder it runs in and from that of the call; a run of the Lab itself in
     command position (lab/lab, python3 <tools>/x.py) is no part of that code where the line reads plainly (names and
-    guarded begin as program_refusal builds them). Running one of the Lab's tools writes nothing here: the script is not
+    guarded begin as program_refusal builds them). Running one of the Lab's tools (after a cd that cannot be read, only where twin finds no other file by its path) writes nothing here: the script is not
     a path it may write, also after NAME=value words, a wrapper (`env`, `timeout`, `uv run`; the program after it is
     found by wrapped) and the interpreter's flags, and what such a tool is handed in a sentence (a brief, a note, a
     question) or as commit.py's --include is not read as a path; nor is the
@@ -2456,6 +2476,10 @@ def line_writes(raw, cwd, guarded, names, tools, root, depth=0, filled=False, pa
     def holds(lit, at):   # a folder that holds a guarded path
         return any(g.startswith(f) for b in ([at] if at is not None else bases) for f in [fold(os.path.realpath(os.path.join(b, os.path.expanduser(lit)))).rstrip(os.sep) + os.sep] for g, _ in real)
 
+    @functools.lru_cache(maxsize=None)
+    def lands(b, w):   # one of the Lab's tools, read from the folder b (a .. after a link leaves the folder the link leads to, as the system reads it)
+        return bool(re.fullmatch(r"[\w-]+\.py", os.path.basename(w))) and fold(os.path.realpath(os.path.dirname(os.path.join(b, w)))) == fold(os.path.realpath(tools))
+
     def script_names(text, at, here, py):   # a script file: a figure script that puts the Lab's tools on its import path names them only there
         said = py and (named.search(fold(text)) or any(uses(lit, at, here) for lit in re.findall(r"""['"]([^'"\s]+)['"]""", text)))
         strings = figure_script(text) if said else None
@@ -2537,7 +2561,33 @@ def line_writes(raw, cwd, guarded, names, tools, root, depth=0, filled=False, pa
                         return True
         return False
 
+    def script_word(j):   # the word an interpreter runs, where the interpreter begins its command or follows wrappers and their numbers
+        k = j - 1
+        if k < 0 or not interp(toks[k]):
+            return False
+        while k and not (toks[k - 1] in SPLIT or toks[k - 1] and set(toks[k - 1]) <= set(";&|()")):
+            k -= 1
+            if not (toks[k] in WRAPPERS or re.fullmatch(r"-.*|[\d.]+[smhd]?|[A-Za-z_]\w*=.*", toks[k], re.S)):
+                return False
+        return True
+
+    def plain_tool(run):   # nothing else on the line names a file as the tool run here (cp p.py /x/tools/work.py), or has Python run other code in its place or beside it
+        name = fold(os.path.basename(run))
+        return not (alt or feeds or re.search(r"\bPYTHON[A-Z]|\bpython[\d.]*[ \t]*\(|\b(?:function|alias)\s[^\n;]*python", raw)
+                    or any(name in fold(x) for x in body) or any(name in fold(w) and not script_word(j) for j, w in enumerate(toks)))
+    def twin(run):   # whether a cd the check cannot follow may lead to another file by the path of the tool run here: one that a folder of the project holds, or that a folder put in place on this line may hold
+        def places(ws, own):   # own: the words of the tool's command, whose sentences are text
+            subs = [w for w in ws if re.search(r"\s", w) and not own]
+            try:
+                subs = [x for w in subs for x in segments(tokens(w))]
+            except ValueError:
+                return True
+            return any(unpacks(p, ws[j + 1:]) is not None for j, p in enumerate(os.path.basename(w).lower() for w in ws) if p not in ("rm", "rmdir")) \
+                or "git" in ws and bool({"clone", "checkout", "switch", "restore", "apply"} & set(ws)) or any(places(x, False) for x in subs)
+        all_ = folders(top)
+        return all_ is None or any(places(x, run in x) for x in segments(toks)) or any(os.path.isfile(os.path.join(x, run)) and not lands(x, run) for x in all_)
     red, hs, ends_ = None, [], 0   # ends_: the words of the command that are the 2 of 2>&1, a number that stands directly before a redirection
+    gone = {cwd} - {None}   # the folders the line's cd and pushd name: a cd that cannot be read (cd -, cd "$(pwd)", popd) may go back to one
     for i, t in enumerate(toks):
         if skip:
             skip = False; continue
@@ -2642,7 +2692,7 @@ def line_writes(raw, cwd, guarded, names, tools, root, depth=0, filled=False, pa
                 if kind == "unread":
                     return UNREAD % (prog, text, prog)
                 for v in took:   # a file an option names may be code it loads (--rcfile FILE, node -r FILE)
-                    for x in [None if prog in SHELLS else v] + [read_script(f, b) for b in ([at] if at is not None else sorted(bases)) for f in loads(prog, v, True)]:
+                    for x in [None if prog in SHELLS else v] + [read_script(f, b) for b in ([at] if at is not None else sorted(bases | gone)) for f in loads(prog, v, True)]:
                         if x is not None and (line_writes(x, at, guarded, names, tools, root, depth + 1) if prog in SHELLS else code_names(x, at, here)):
                             return f"{prog} is given {v}, which writes the Lab's own code, its check, a standing instruction, or the files that name which copy of it runs"
                 if kind == "code":   # a shell's is read as a line, below, and any other as code
@@ -2657,7 +2707,7 @@ def line_writes(raw, cwd, guarded, names, tools, root, depth=0, filled=False, pa
             script = 0 if prog in (".", "source") and args else script   # . and source run the file's commands in this shell: it is read below, not written
             run = args[script] if script is not None else s[0] if direct else ""
             # one of the Lab's tools: what it is handed in a sentence is a brief, a note or a question, not a path
-            tool = at is not None and bool(re.fullmatch(r"[\w-]+\.py", os.path.basename(run))) and fold(os.path.realpath(os.path.dirname(os.path.normpath(os.path.join(at, run))))) == fold(os.path.realpath(tools))
+            tool = at is not None and lands(at, run)
             said = lambda k, w: tool and (re.search(r"\s", w) or (os.path.basename(run) == "commit.py" and (w.startswith("--include=") or (k and args[k - 1] == "--include"))))  # noqa: E731
             # a name copied into a folder keeps its own name there (cp x/config ~/.ssh/)
             fds = next((k for k in range(len(args), 0, -1) if k <= len(args) - fds_ or not re.fullmatch(r"\d+|\{\w+\}", args[k - 1])), 0)   # the 2 of 2>&1 at the end arrives here as a word: the target may stand before it
@@ -2709,22 +2759,26 @@ def line_writes(raw, cwd, guarded, names, tools, root, depth=0, filled=False, pa
                 if why:
                     return why
             if run and not tool:   # a script that is there now is read; after a cd the check cannot follow, from each folder in bases
-                files, froms = module_files(module, args[script:] + [src] * bool(src)) if module else loads(prog, run), [at] if at is not None else sorted(bases)
+                files, froms = module_files(module, args[script:] + [src] * bool(src)) if module else loads(prog, run), [at] if at is not None else sorted(bases | gone)
                 if prog.startswith(("python", "pypy", "ipython")):   # the folders of PYTHONPATH, which Python searches too, and what it runs from them at every start
                     if module and (None in PYPATH or any(p and os.path.isfile(os.path.join(b, os.path.expanduser(p))) for v in PYPATH for p in v or () for b in froms)):
                         return "python -m may take its module from a part of PYTHONPATH (or from PYTHONHOME, PYTHONUSERBASE) that the check cannot read: write its folders out"
                     files = files + [os.path.join(p, f) for v in PYPATH for p in v or () for f in (files if module else []) + ["sitecustomize.py", "usercustomize.py"]]
+                found = [(b, x, f) for b in froms for f in files for x in [read_script(f, b)] if x is not None]
                 if module and module.split(".")[0] in RUNNERS:
                     fed.add((False, at, here))   # its words and its input may be code
-                texts = [(f, x) for b in froms for f in files for x in [read_script(f, b)] if x is not None]
-                anew = not texts or not module and not any(f == run for f, _ in texts) or overwritten(run, raw) or overwritten(run, CALL[0])
-                if (module or anew) and (code_names(code_, cwd, hit(cwd), cut=code_ != raw) or code_names(code_, at, here, cut=code_ != raw)):   # written on this line, then run
+                texts = [(b, x, f) for b, x, f in found if depth or back or script != 0 or not lands(b, run) or not plain_tool(run)]   # after such a cd the Lab's tool itself is not read, as no agent can write it (inside bash -c it is: the line around it is not seen there; so it is after env -C DIR)
+                if at is None and any(lands(b, run) for b, _, _ in found) and twin(run):
+                    return f"{run} after a cd that cannot be followed may be another file than the Lab's tool, as the project or this line has one more folder that may hold it: run it on a line of its own, without the cd"
+                # but the line may have put another script by that name where the cd went, so the line is still read
+                anew = not found or not module and not any(f == run for _, _, f in found) or overwritten(run, raw) or overwritten(run, CALL[0])
+                if (module or anew or len(texts) < len(found) or not any(f == run and (at is not None or b in bases) for b, _, f in found)) and (code_names(code_, cwd, hit(cwd), cut=code_ != raw) or code_names(code_, at, here, cut=code_ != raw)):   # written on this line, then run
                     return f"the script {run} writes the Lab's own code, its check, a standing instruction, or the files that name which copy of it runs"
                 if anew and (prog in SHELLS or prog in (".", "source") or direct) and written(at):
                     return f"{run} is not there yet, or is written on this line, and a text on this line, which may be that script, writes the Lab's own code, its check, a standing instruction or the project's .venv: write the script in one call and run it in another"
                 if anew and prog not in SHELLS and prog not in (".", "source") and any(code_names(x, a, hit(a)) for line in dict.fromkeys((raw, CALL[0])) for x in put_texts(line)[0] for a in {cwd, at or cwd}):
                     return f"{run} is not there yet, or is written on this line, and a text on this line, which may be that script, writes the Lab's own code, its check, a standing instruction or the project's .venv: write the script in one call and run it in another"
-                for _, text in texts:
+                for b, text, f in texts:
                     why = module and code_refusal(text)   # the git rule reads a module from the folder of the call only
                     if why:
                         return f"{run} is a module, and {why}"
@@ -2734,6 +2788,8 @@ def line_writes(raw, cwd, guarded, names, tools, root, depth=0, filled=False, pa
                             + (FIG_HINT if not sh and prog.startswith("python") and re.search(r"\btools\b", text) else "")
             if prog in ("cd", "pushd", "popd"):   # later relative paths are read from where it goes
                 to = next((a for a in args if a == "-" or a[:1] != "-"), "~") if prog != "popd" else "-"
+                if to != "-" and not set(to) & (GLOB | set("$`")):
+                    gone.add(os.path.normpath(os.path.join(at or cwd or top, os.path.expanduser(to))))
                 to = None if at is None or to == "-" or set(to) & (GLOB | set("$`")) else os.path.normpath(os.path.join(at, os.path.expanduser(to)))
                 # a folder not there yet is followed too (mkdir d && cd d); since a cd that fails leaves the line where it was, the old folder is read as well
                 was = None if to is None or os.path.isdir(to) else at
