@@ -115,7 +115,7 @@ class ModelNow(unittest.TestCase):
         self.assertEqual(self.now("herald", family="claude", settings=dict(model="", effort="low")), ("claude", project.CLAUDE_MODEL, "low"))
 
     def test_owl_on_chatgpt_with_a_model(self):
-        m = server.model_now(dict(self.reg["owl"], family="chatgpt", settings=dict(model="gpt-x", effort="medium")))
+        m = server.model_now(dict(self.reg["owl"], family="chatgpt", fallback=None, settings=dict(model="gpt-x", effort="medium")))
         self.assertEqual((m["engine"], m["family"], m["model"], m["effort"], m["fallback"]), ("codex", "chatgpt", "gpt-x", "medium", False))
 
     def test_fallback(self):
@@ -136,7 +136,7 @@ class ModelNow(unittest.TestCase):
 
     def test_a_broken_entry_says_unknown(self):
         for kw in (dict(settings="x"), dict(family=["x"]), dict(family="gemini"), dict(family=False), dict(family=0)):   # false or 0 is not a missing family
-            m = server.model_now(dict(self.reg["writer"], **kw))
+            m = server.model_now(dict(self.reg["writer"], fallback=None, **kw))
             self.assertEqual((m["model"], m["default"], m["fallback"]), (None, "unknown", False), kw)
         m = server.model_now(dict(self.reg["proof"], agent="../x.md"))
         self.assertEqual((m["model"], m["default"]), (None, "unknown"))

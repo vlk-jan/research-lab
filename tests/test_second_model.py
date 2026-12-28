@@ -1030,7 +1030,7 @@ class Voices(Base):
 
     def test_the_writer_on_metacentrum_stops_without_the_key(self):
         os.environ.pop("METACENTRUM_API_KEY", None)
-        herald("metacentrum", cid="writer")
+        herald("metacentrum", cid="writer"); fallback("writer", None)
         r = subprocess.run([sys.executable, os.path.join(APP, "tools", "write.py"), "Write one line.", "--quiet"], capture_output=True, text=True,
                            env=dict(os.environ, LAB_DIR=project.LAB))
         self.assertNotEqual(r.returncode, 0)   # the problem of the family that writes is asked, not ChatGPT's

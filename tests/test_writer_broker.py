@@ -9,6 +9,7 @@ named `claude`; each fails with the message in its file under LIMITS when there 
 """
 import atexit
 import http.client
+import io
 import json
 import os
 import runpy
@@ -164,6 +165,16 @@ class Broker(unittest.TestCase):
             code, d = self.post(dict(body, by="chatgpt", quiet=True))
             self.assertIn("Not written", d.get("error", ""), body)
         self.assertEqual(calls(), [])
+
+    def test_a_new_project_writer_falls_back_to_claude(self):
+        for cid in ("writer", "owl", "herald"):
+            self.assertEqual(next(c for c in json.load(open(os.path.join(APP, "template", "cast.json"), encoding="utf-8"))["cast"] if c["id"] == cid).get("fallback"), "claude", cid)
+        with mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+            try:
+                server.check()
+            except SystemExit:   # it exits with the count of problems, which other tests may have left
+                pass
+        self.assertNotIn("cast.json: writer", out.getvalue())
 
     def test_only_the_writer_of_the_project_writes(self):
         code, d = self.post(dict(task="Write.", by="opus", quiet=True))   # the project's Writer is on ChatGPT
