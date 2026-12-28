@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 APP = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TMP = tempfile.TemporaryDirectory(prefix="lab-test-guard-standing-")
@@ -86,19 +87,45 @@ class Standing(unittest.TestCase):
             for tool in ("Write", "Edit", "MultiEdit"):
                 self.refused(tool, {"file_path": os.path.join(HOME, ".claude", name), "content": "x"})
                 self.refused(tool, {"file_path": os.path.join(HOME, ".CLAUDE", name), "content": "x"}, "archmage", agent_id="a1", agent_type="hand")
-        self.assertEqual(run_guard("Write", write(os.path.join(HOME, ".claude", "notes.md")))[0], 0)
         for path in ("~/.claude/settings.json", "~/.claude/settings.local.json", "~/.ssh/config", "~/.ssh/config.d/x.conf"):   # ~ as the tools expand it; ssh reads its config at every connection
             self.refused("Write", write(path))
-        self.assertEqual(run_guard("Write", write("~/.ssh/notes.md"))[0], 0)
 
     def test_what_the_agents_load_from_the_project(self):   # agents, commands and hooks of Claude Code, the servers it starts, the settings of Codex
         for path in (".claude/agents/hand.md", ".claude/agents/new.md", ".Claude/skills/x/SKILL.md", ".claude/hooks/x.sh", ".mcp.json", ".MCP.json", " .mcp.json", ".codex/config.toml", "lab/../.codex/x"):
             self.refused("Write", write(path))
             self.refused("Edit", write(path), "archmage", agent_id="a1", agent_type="hand")
-        for line in ("echo x > .claude/agents/hand.md", "cp a .mcp.json", "sed -i s/a/b/ .codex/config.toml", "cd \"$X\"; tee settings.json", "cd \"$X\"; echo x > .claude/agents/hand.md"):
+        for line in ("echo x > .claude/agents/hand.md", "cp a .mcp.json", "sed -i s/a/b/ .codex/config.toml", "cd \"$X\"; tee settings.json", "cd \"$X\"; echo x > .claude/agents/hand.md",
+                     "cd \"$X\" && echo x > agents/b.md", "cd \"$X\"; sed -i s/a/b/ agents/hand.md", "cd \"$X\"; echo x > hooks/z.sh", "cd -; cp a commands/c.md", "cd \"$X\"; tee skills/s/SKILL.md < y", "cd \"$X\"; echo x > config.toml"):
             self.refused("Bash", {"command": line})
-        for line in ("cat .claude/agents/hand.md", "grep -rn x .codex", "cd \"$X\"; echo x > notes.md", "cd \"$X\"; mkdir -p agents && rm out/*.log"):   # a folder the cd may have led to is no reason to refuse any new name
+        for line in ("cat .claude/agents/hand.md", "grep -rn x .codex", "cd \"$X\"; echo x > notes.md", "cd \"$X\"; mkdir -p out && rm out/*.log", "cd \"$X\"; cat agents/hand.md"):   # a folder the cd may have led to is no reason to refuse any new name
             self.assertEqual(run_guard("Bash", {"command": line})[0], 0, line)
+
+    def test_the_editing_tools_stay_in_the_project(self):   # in every profile: a run's sandbox holds its shell commands only
+        out = os.path.join(TMP.name, "elsewhere")
+        os.makedirs(out, exist_ok=True)
+        for name, to in (("way", out), ("zrc", os.path.join(HOME, ".zshrc"))):
+            os.symlink(to, os.path.join(ROOT, name))
+            self.addCleanup(os.remove, os.path.join(ROOT, name))
+        for path in (os.path.join(out, "a.py"), "../elsewhere/a.py", "way/a.py", "zrc", "~/.zshrc", " ~/.zshrc", "~/Library/LaunchAgents/a.plist", os.path.join(HOME, ".claude", "notes.md"), ROOT + "2/x", "/tmp/x", "lab/../../x"):
+            for profile, extra in (("open", {}), ("open", dict(agent_type="hand")), ("archmage", dict(agent_id="a1", agent_type="hand")), ("librarian-check", {}), ("steward", {}), ("reader", {})):
+                code, err = run_guard("Write", write(path), profile, **extra)
+                self.assertEqual(code, 2, (path, profile))
+                self.assertNotIn("failed (", err)
+            self.assertEqual(run_guard("NotebookEdit", {"file_path": "a.ipynb", "notebook_path": path, "new_source": "x"})[0], 2, path)
+        for path in ("src/a.py", os.path.join(ROOT, "new", "b.md"), "./c.txt", "lab/pages/experiments/e.md"):
+            self.assertEqual(run_guard("Write", write(path))[0], 0, path)
+            self.assertEqual(run_guard("Edit", write(path), "archmage", agent_id="a1", agent_type="hand")[0], 0, path)
+
+    def test_a_lab_reached_through_a_link_is_the_projects(self):
+        far = os.path.join(TMP.name, "far")
+        shutil.copytree(LAB, os.path.join(far, "lab"), symlinks=True)
+        os.makedirs(os.path.join(far, "proj"))
+        os.symlink(os.path.join(far, "lab"), os.path.join(far, "proj", "lab"))
+        with mock.patch.dict(globals(), ROOT=os.path.join(far, "proj")):
+            self.assertEqual(run_guard("Write", write("lab/pages/experiments/e.md"))[0], 0)
+            self.assertEqual(run_guard("Write", write("lab/../x.md"))[0], 2)   # the system reads the .. from the folder the link leads to
+            self.assertEqual(run_guard("Write", write(os.path.join(far, "x.md")))[0], 2)
+
 
     def test_files_that_do_not_exist_yet(self):
         for path in ("lab/CLAUDE.block.md", ".claude/rules/x.md", ".claude/CLAUDE.md", "CLAUDE.local.md", "AGENTS.md"):

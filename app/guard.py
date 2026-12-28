@@ -2006,7 +2006,10 @@ def git_refuse(d, notes, labrel, why):
 # ------------------------------------------------------------------ the standing instructions are the owner's
 STANDING = ("pages/guide/lessons", "pages/guide/briefs", "pages/reviews/briefs", "cast.json", "pages/guide/writer.md", "lab.json", "CLAUDE.block.md")
 STANDING_ROOT = ("CLAUDE.md", "CLAUDE.local.md", ".claude/CLAUDE.md", ".claude/rules", ".claude/settings.json", ".claude/settings.local.json", "AGENTS.md",
-                 ".claude", ".mcp.json", ".codex")   # what Claude Code and Codex load as the project's own: agents, commands and hooks too, and the servers they start
+                 ".claude", ".mcp.json", ".codex",
+                 # by name too: after a cd that cannot be followed only the files named inside a folder count (closed, in line_writes)
+                 ".claude/agents", ".claude/commands", ".claude/hooks", ".claude/skills", ".claude/output-styles", ".claude/workflows", ".codex/config.toml", ".codex/hooks.json", ".codex/rules",
+                 ".codex/agents", ".codex/prompts", ".codex/skills")   # what Claude Code and Codex load as the project's own: agents, commands and hooks too, and the servers they start
 STANDING_HOME = tuple(os.path.join(os.path.expanduser("~"), ".claude", n) for n in ("settings.json", "settings.local.json"))   # the person's own: their hooks and rules reach every session of his
 STANDING_HOME += tuple(os.path.join(os.path.expanduser("~"), ".ssh", n) for n in ("config", "config.d"))   # ssh reads its config there by default: a ProxyCommand or Match exec in it runs here at every ssh
 
@@ -2305,6 +2308,13 @@ def unpacks(prog, args):
     if not args or args[-1][:1] == "-" or len(args) > 1 and args[-2][:1] == "-" and (args[-2][:2] == "--" and "=" not in args[-2] or args[-2][:2] != "--" and args[-2][-1] in vals):
         return args   # the last word may be an option's value: which word is the target is not plain
     return [a for k, a in enumerate(args) if k == len(args) - 1 or a[:1] == "-" or k and args[k - 1][:1] == "-" and (args[k - 1][:2] == "--" and "=" not in args[k - 1] or args[k - 1][:2] != "--" and args[k - 1][-1] in vals)]
+
+
+def outside_refusal(d, root, labrel):
+    """Why a call of an editing tool is refused because it writes outside the project (or the Lab's folder, which may be
+    a link), or None. For every profile and helper: the sandbox of a run holds its shell commands only."""
+    out = next((p for p, full in targets(d, root) if not (inside(full, root) or inside(full, os.path.join(root, labrel)))), None) if d.get("tool_name") in WRITE else None
+    return out and f"{out} is outside the project, and the editing tools write only inside it"
 
 
 def program_refusal(d, root, labrel, app, notes):
@@ -2966,6 +2976,16 @@ def main():
              **(dict(agent=str(d.get("agent_type") or "helper")) if d.get("agent_id") else {}))
         print(f"Refused by the Lab: {pwhy}{narrow}. The Lab's own code, {labrel}/lab, {labrel}/tools/, {labrel}/state/lab_home, the Lab's check, the standing instructions and the project's .venv are changed by the owner only "
               f"(where the project is the Lab itself, lab.json says \"lab_is_project\": true). Do not try another way to write them; say in your report what ought to change and why.", file=sys.stderr)
+        return 2
+    try:   # and the editing tools stay in the project
+        owhy = outside_refusal(d, root, labrel)
+    except Exception as e:  # noqa: BLE001
+        owhy = f"the Lab's check of where this call writes failed ({e!r})"
+    if owhy:
+        inp = d.get("tool_input") if isinstance(d.get("tool_input"), dict) else {}
+        note(notes, blocked=str(d.get("tool_name")), what=str(inp.get("file_path") or inp.get("notebook_path") or "")[:300], why=owhy[:300],
+             **(dict(agent=str(d.get("agent_type") or "helper")) if d.get("agent_id") else {}))
+        print(f"Refused by the Lab: {owhy}. Do not try another way to write it; say in your report what ought to change there and why. A file of your own goes under {labrel}/state/scratch/.", file=sys.stderr)
         return 2
     if profile == "open":   # a run that may do anything else: a reviewer started by a rule, the Archmage with "May do the work himself" on
         return 0

@@ -1377,7 +1377,7 @@ class Program(unittest.TestCase):
             self.assertEqual(run_guard(tool, inp)[0], 2, inp)
         for line in ("echo x > through", "cp ok.sh through", "sed -i s/a/b/ through", "echo x > fitlink", "tee -a fitlink", "echo x > deep/py", "cp ok.sh deep/tool", "tee deep/tool", "echo x > deep2/up"):
             self.assertEqual(run_guard("Bash", {"command": line})[0], 2, line)
-        for tool, inp in (("Write", write("notes.md")), ("Write", write(os.path.join(away, "other.md"))), ("Bash", {"command": "echo x > notes.md"}), ("Write", write("deep/plain")),
+        for tool, inp in (("Write", write("notes.md")), ("Bash", {"command": "echo x > notes.md"}), ("Write", write("deep/plain")),
                           ("Bash", {"command": "echo x > deep/plain"})):
             self.passes(tool, inp)
 

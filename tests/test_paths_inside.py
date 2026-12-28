@@ -37,7 +37,7 @@ server.castlib.USER_SETTINGS = os.path.join(os.path.dirname(os.path.abspath(__fi
 
 C = server.checklib
 SECRET = "the secret words stay here.\n"
-REFUSED = "Refused: the file of this check lies outside the project."
+REFUSED = "Refused: the file of this check lies outside the project or is one that only the owner changes."
 
 
 class PathsInside(unittest.TestCase):
@@ -80,7 +80,7 @@ class PathsInside(unittest.TestCase):
                 server.text_round1(c)
             self.unchanged()
             f = C.load(c["id"])["findings"][0]
-            self.assertEqual((f["status"], f["why"]), ("refused", "the file of this check lies outside the project, so nothing was changed"))
+            self.assertEqual((f["status"], f["why"]), ("refused", "the file of this check lies outside the project or is one that only the owner changes, so nothing was changed"))
             self.assertEqual(C.load(c["id"])["proposed"], [])
 
     def test_the_lab_folder_and_git_are_refused_for_a_prepared_change(self):
@@ -92,6 +92,58 @@ class PathsInside(unittest.TestCase):
         link = os.path.join(project.ROOT, "paths-link")
         os.symlink(self.out, link); self.addCleanup(os.remove, link)
         self.assertIsNone(server.check_file(dict(target="paths-link/secret.txt", apply=False)))
+
+    def test_the_projects_venv_is_never_the_file_of_a_check(self):
+        for t in (".venv/bin/tool", ".venv/pyvenv.cfg", ".VENV/lib/x.pth", "src/../.venv/x"):
+            for apply in (True, False):
+                self.assertIsNone(server.check_file(dict(target=t, apply=apply)), (t, apply))
+        venv, out = os.path.join(project.ROOT, ".venv"), os.path.join(project.ROOT, "paths-env")
+        os.mkdir(out); self.addCleanup(os.rmdir, out)
+        os.symlink("paths-env", venv); self.addCleanup(os.remove, venv)
+        self.assertIsNone(server.check_file(dict(target="paths-env/x.pth", apply=False)))   # the folder it leads to
+        self.assertTrue(server.check_file(dict(target="docs/venv.md", apply=False)))
+
+    def test_a_standing_instruction_is_never_the_file_of_a_check(self):
+        L = project.LABREL
+        for t in (f"{L}/pages/guide/briefs/hand.md", f"{L}/pages/guide/lessons/hand.md", f"{L}/pages/reviews/briefs/editor.md", f"{L}/pages/guide/writer.md", f"{L}/pages/GUIDE/Writer.md", f"{L}/cast.json", "CLAUDE.md",
+                  "claude.local.md", "AGENTS.md", ".claude/settings.json", ".claude/rules/x.md"):
+            for apply in (True, False):
+                self.assertIsNone(server.check_file(dict(target=t, apply=apply)), (t, apply))
+        self.assertIsNone(server.check_file(dict(target=f"{L}/pages/guide/notation.md", apply=True)))
+        self.assertTrue(server.check_file(dict(target=f"{L}/pages/guide/writing.md", apply=False)))   # the owner's click on the change he sees
+        link = os.path.join(project.PAGES, "paths-guide.md")
+        os.symlink(os.path.join("guide", "writer.md"), link); self.addCleanup(os.remove, link)
+        self.assertIsNone(server.check_file(dict(target=os.path.relpath(link, project.ROOT), apply=True)))
+
+    def test_no_check_changes_the_bars_or_the_setup(self):
+        d = os.path.join(project.PAGES, "experiments", "paths-bars"); os.makedirs(d); self.addCleanup(shutil.rmtree, d)
+        page, body = os.path.join(d, "index.md"), "# One\n\nThe lead here.\n\n## Bars\n\n- at least 5 units\n\n## Setup\n\nThe small machine.\n\n## Results\n\nThe rezult stands.\n"
+        rel, watched = os.path.relpath(page, project.ROOT), mock.patch.object(server, "watch_seen", lambda f: None)
+        watched.start(); self.addCleanup(watched.stop)
+
+        def fresh(**kw):
+            with open(page, "w", encoding="utf-8") as f:
+                f.write(body)
+            return self.text(kw.pop("apply", True), target=rel, **kw)
+        for old, new in (("at least 5", "at least 4"), ("small machine", "large machine"), ("The lead here.", "The lead.\n\n## Bars\n\n- at least 1 unit")):
+            c = fresh()
+            self.assertEqual(server.text_change(c, old, new, "mechanical", 1), ("refused", server.BARS))
+            c = fresh(applied=[dict(k=1, before=new, after=old, before_ctx=new, after_ctx=old, t=1)])
+            self.assertIn(server.BARS, server.text_undo(c["id"], 1).get("error", ""))
+            c = fresh(apply=False, state="closed", proposed=[dict(before=old, after=new)])
+            self.assertIn(server.BARS, server.text_apply_proposed(c["id"]).get("error", ""))
+            self.assertEqual(open(page, encoding="utf-8").read(), body)
+        for name in ("experiments", "EXPERIMENTS", "experiment\u017f"):   # the last with a long s, the same letter on a Mac volume
+            other = os.path.join(project.PAGES, name, "paths-bars", "index.md")
+            if os.path.exists(other):
+                c = fresh(); c["target"] = os.path.relpath(other, project.ROOT)
+                self.assertEqual(server.text_change(c, "at least 5", "at least 4", "mechanical", 1), ("refused", server.BARS), name)
+                self.assertEqual(server.rw_refusal(name + "/paths-bars/index.md", "at least 5", "at least 4")[0], server.BARS, name)
+                self.assertEqual(open(page, encoding="utf-8").read(), body)
+        c = fresh()
+        self.assertEqual(server.text_change(c, "rezult", "result", "mechanical", 1), ("applied", ""))
+        self.assertEqual(server.text_undo(c["id"], 1), dict(ok=True))
+        self.assertEqual(open(page, encoding="utf-8").read(), body)
 
     def test_writer_is_not_started_on_a_file_outside(self):
         c = self.text(False, state="writer", passages=[dict(k=1, finding=1, where="the secret words", rule="r", aim="a")])
@@ -301,7 +353,7 @@ class PathsInside(unittest.TestCase):
     def test_the_profile_comes_from_the_character(self):
         got = []
         reg = server.castlib.registry()
-        with mock.patch.object(server, "arch_guard", side_effect=lambda sid, profile: got.append(profile) or ([], None)), mock.patch.dict(os.environ, LAB_RULE_MODEL="m"):
+        with mock.patch.object(server, "arch_guard", side_effect=lambda sid, profile, role=None: got.append(profile) or ([], None)), mock.patch.dict(os.environ, LAB_RULE_MODEL="m"):
             for who in ("steward", "proof"):
                 server.rule_cmd(dict(id=cast.new_run(), who=who, request="r", profile="open"), reg[who])
         self.assertEqual(got, ["steward", "arithmancer-check"])

@@ -1040,8 +1040,16 @@ def in_pages(rel):
 def check_file(c):
     """The file of a check (its target, which an agent can write into the check's state file), or None when it lies
     outside where the check may change text: a page of the Lab for a check that applies its fixes; else a file of the
-    project that is neither the Lab's own (outside pages/) nor in a .git. Letter case is ignored there, as a Mac volume does."""
+    project that is neither the Lab's own (outside pages/) nor in a .git. Letter case is ignored there, as a Mac volume does.
+    Never a standing instruction, which only the owner changes (the guard's own lists), nor a file of the project's
+    .venv, whose Python the Lab runs, nor, for a check that applies its fixes, a page of the guide."""
     full = os.path.join(ROOT, str(c.get("target") or ""))
+    if "\0" in full:
+        return None
+    guard = guard_module()
+    held = [os.path.join(project.LAB, p) for p in guard.STANDING] + [os.path.join(ROOT, p) for p in (*guard.STANDING_ROOT, ".venv")] + ([os.path.join(PAGES, "guide")] if c.get("apply") else [])
+    if any(guard.may_be(full, h) for h in held):
+        return None
     if c.get("apply"):
         return full if inside(full, PAGES) else None
     if not inside(full, ROOT):
@@ -1053,7 +1061,7 @@ def check_file(c):
     return None if own or ".git" in [p.casefold() for p in full.split(os.sep) + os.path.realpath(full).split(os.sep)] else full
 
 
-OUTSIDE = "Refused: the file of this check lies outside the project."
+OUTSIDE = "Refused: the file of this check lies outside the project or is one that only the owner changes."
 LINKED = "Refused: the folder of this check is a link or lies outside the Lab's checks."
 LAB_OWN = ("state", "tools", "lab", "cast.json", "lab.json", "template.json", "lines.json", "findings.json", "claude.block.md")   # what the Lab keeps in its folder besides pages/, letter case folded
 
@@ -2349,14 +2357,48 @@ def guard_install():
     GUARD_HOOK["path"] = dst
 
 
-def arch_guard(sid, profile="archmage"):
+def sandbox_profile(role, root, labrel, app):
+    """The settings that hold the shell commands of a run in which a Hand works, on macOS; {} for any other role and
+    elsewhere. The commands write in the project and $TMPDIR only, and there not in .git, the Lab's code, the standing
+    instructions or the settings of the agents (the guard's own lists); they cannot leave the sandbox, and where it
+    cannot start the run does not start. Claude Code hands the Read deny rules to the sandbox too. The editing tools
+    run outside it: the guard holds them. Raises ValueError where the lists could not be trusted."""
+    if role != "hand" or sys.platform != "darwin":
+        return {}
+    guard = guard_module()
+    # .venv: the Lab runs its python outside any sandbox (a start command), so what lies in it is the owner's to change
+    deny = [os.path.join(root, p) for p in (".git", ".claude", ".mcp.json", ".codex", ".venv", *guard.STANDING_ROOT)]
+    deny += [os.path.join(root, labrel, p) for p in ("lab", "tools", os.path.join("state", "lab_home"), *guard.STANDING)]
+    code, common, _ = commitlib.git("-C", root, "rev-parse", "--git-common-dir")
+    if code == 0:   # in a linked worktree .git is a file, and the repository lies elsewhere
+        deny.append(os.path.join(root, os.fsdecode(common).rstrip("\n")))
+    elif os.path.isfile(os.path.join(root, ".git")):
+        raise ValueError(f"git does not say where the repository of {root} lies, so it cannot be kept from a Hand's commands")
+    if not (guard.same(app, root) and project.config().get("lab_is_project") is True):   # as guard.program_refusal
+        deny.append(app)
+    # the kernel checks the real path, so each is given by it too. ~/.cache/uv is not opened: the Lab runs what lies there
+    deny = list(dict.fromkeys(x for p in deny for x in (os.path.normpath(p), os.path.realpath(p))))
+    bad = next((p for p in deny if re.search(r"[*?\[\]]", p)), None)
+    if bad:   # it would not hold the folder it names
+        raise ValueError(f"{bad} has *, ?, [ or ] in its path, which the sandbox reads as a pattern, so no Hand is started; rename the folder")
+    return dict(sandbox=dict(enabled=True, failIfUnavailable=True, allowUnsandboxedCommands=False, filesystem=dict(disabled=False, denyWrite=deny), network=dict(allowLocalBinding=True)),
+                permissions=dict(deny=[f"Read({at})" for n in HOME_SECRETS for at in (f"~/{n}", f"~/{n}/**")] + [f"Read({at}/{n})" for at in ("**", "//**") for n in (".env", ".env.*", ".envrc")]))
+
+
+# sign-ins under the home that no work of the Lab reads, each a file or a folder
+HOME_SECRETS = (".ssh", ".gnupg", ".codex", ".claude/.credentials.json", ".claude.json", ".config/gh", ".config/gcloud", ".aws", ".azure", ".okta", ".vault-token", ".terraform.d", ".terraformrc", ".kube", ".docker",
+                ".netrc", ".git-credentials", ".config/git/credentials", ".npmrc", ".pypirc", "Library/Keychains")
+
+
+def arch_guard(sid, profile="archmage", role=None):
     """What is added to the command of Claude Code so that the Archmage cannot do the work himself: (arguments, notes
     file). A hook, given for this run only (in a file of the owner's folder, guard_home, and in no settings file of the
     project or the person), runs app/guard.py before every tool call.
     The guard lets the calls of subagents pass and refuses the main agent's own calls except reading, starting
     subagents and a few commands. It writes "armed" into the notes file when the session starts and one line for
     each call it refused. The run loads only the project's and the Lab's settings (--setting-sources project,local);
-    own_settings() carries over the person's deny and ask rules and a sandbox that is on."""
+    own_settings() carries over the person's deny and ask rules and a sandbox that is on. role "hand": a Hand can work
+    in the run, so sandbox_profile() is added to them."""
     if not rules.ID.fullmatch(str(sid)):   # it names a file that is removed: a session id comes from a state file
         raise ValueError("not a session id of the Lab")
     notes = os.path.join(guard_home(), f"guard_{sid}.jsonl")   # not in the project: an agent could write "armed" there itself
@@ -2366,7 +2408,13 @@ def arch_guard(sid, profile="archmage"):
     # hook says onFailure "block" (checked with Claude Code 2.1.332); the "|| exit 2" holds the same if that field is ever dropped
     if not os.path.isfile(GUARD_HOOK["path"]):   # the owner removed it while the server ran
         guard_install()
-    own = own_settings()
+    own, held = own_settings(), sandbox_profile(role, ROOT, LABREL, APP)
+    if held:
+        own = settings_merge(own, held)
+        sb, fs = own["sandbox"], own["sandbox"]["filesystem"]
+        if not (sb["failIfUnavailable"] is True and fs["disabled"] is False and isinstance(fs["denyWrite"], list)):   # settings_merge keeps an object or a list of his
+            raise ValueError(f"{castlib.USER_SETTINGS} gives a sandbox setting (failIfUnavailable, filesystem.disabled or filesystem.denyWrite) a value of the wrong kind, so no Hand is started")
+        sb.setdefault("autoAllowBashIfSandboxed", False)   # the permission mode still decides on each command, unless his file says otherwise
     # a command excluded from the sandbox runs outside it, and finds a program by name in .venv/bin, which an agent can
     # write, also when it is named by its path (/usr/bin/env, /bin/bash, make): with any excluded command, such a run's
     # shells do not get the venv first ("novenv" tells the guard's SessionStart). The project's files are loaded too
@@ -2479,6 +2527,30 @@ def guard_notes(notes):
     return armed, blocked
 
 
+MODEL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@\[\]-]*")   # with : / @, which the names of cloud providers hold
+
+
+def prompt_arg(text):
+    """A request as an argument of Claude Code. An agent may have written it, so it never begins with a dash: whatever
+    way the command line is read, it is then no option."""
+    return " " + text if text.startswith("-") else text
+
+
+def session_args(sid, resume):
+    """The options that name the session of a run; its id comes from a state file. Raises ValueError for one that is no
+    id of the Lab or that the command line could read as an option."""
+    if not rules.ID.fullmatch(str(sid)) or str(sid).startswith("-"):
+        raise ValueError("not a session id of the Lab")
+    return ["--resume" if resume else "--session-id", str(sid)]
+
+
+def model_args(m):
+    """The option that names the model; none for "inherit". Raises ValueError for a value that is no name of a model."""
+    if m != "inherit" and not MODEL_NAME.fullmatch(str(m)):
+        raise ValueError(f"{str(m)[:60]!r} is no name of a model, so the run is not started")
+    return [] if m == "inherit" else ["--model", str(m)]
+
+
 def arch_run(text, summon=None, rule=None, shown=None, headline=None):
     """One turn: run Claude Code without a terminal, in the lasting session of the Lab, and follow its steps.
     shown: the owner's messages as shown in the chat, when several waiting ones are delivered in this one turn;
@@ -2497,16 +2569,16 @@ def arch_run(text, summon=None, rule=None, shown=None, headline=None):
         sid, started = d["session"], d["started"]
     st = (castlib.registry().get("main") or {}).get("settings") or {}
     mode = st.get("permission_mode") if st.get("permission_mode") in ARCH_MODES else "auto"
-    cmd = ["claude", "-p", text, "--output-format", "stream-json", "--verbose", "--permission-mode", mode, "--append-system-prompt", with_lessons("main", brief("main"))]
-    if re.fullmatch(r"[A-Za-z0-9._\[\]-]+", str(st.get("model") or "")):
-        cmd += ["--model", st["model"]]
-    cmd += ["--resume", sid] if started else ["--session-id", sid]
+    cmd = ["claude", "-p", prompt_arg(text), "--output-format", "stream-json", "--verbose", "--permission-mode", mode, "--append-system-prompt", with_lessons("main", brief("main"))]
+    if MODEL_NAME.fullmatch(str(st.get("model") or "")):
+        cmd += model_args(st["model"])
+    cmd += session_args(sid, started)
     notes, blocked = None, None
     if not st.get("may_work"):   # the default: he plans and delegates, and the program holds him to it
-        extra, notes = arch_guard(sid)
+        extra, notes = arch_guard(sid, "archmage", "hand")   # his Hands run inside his turn, in the same sandbox
         cmd += extra
     else:   # his instruction says that the Lab refuses his own steps; with the setting on, only the steps of git that the owner takes are refused
-        extra, notes = arch_guard(sid, "open")
+        extra, notes = arch_guard(sid, "open", "hand")
         cmd += extra
         cmd[cmd.index("--append-system-prompt") + 1] += ("\n\nFor now the owner has switched on \u201cMay do the work himself\u201d on your page: you may edit files and run commands yourself where that is quicker than sending a Hand. "
                                                          "The Lab still refuses, for you and your helpers, every step of git that commits, pushes, stages files or throws work away: the owner commits on the commit page.")
@@ -3230,6 +3302,18 @@ def rw_sections(text, heads=("Bars", "Setup")):
     return out
 
 
+BARS = "the passage is in the Bars or the Setup of the experiment, which are never reworded"
+
+
+def bars_changed(full, old, new):
+    """Whether a change of this file's text from old to new touches the Bars or the Setup of an experiment's page, which
+    the Judge ruled on and the owner approved: no check rewords them, as the Writer's chat does not (rw_refusal). The names
+    are compared by casefold, as a Mac volume does: it also takes the long s for an s, which lower() leaves."""
+    names = [os.path.relpath(p, os.path.realpath(PAGES)).replace(os.sep, "/").casefold() for p in (os.path.realpath(full), os.path.join(os.path.realpath(PAGES), os.path.relpath(full, PAGES)))]
+    parts = lambda t: [t[a:b] for a, b in rw_sections(t)]  # noqa: E731
+    return any(re.fullmatch(r"experiments/[^/]+/index\.md", n) for n in names) and parts(old) != parts(new)
+
+
 def rw_refusal(rel, old, new):
     """Why this rewording may not be placed, as words for the card, or None. Returns (reason, text of the file, the old
     passage as it stands in the file, its start)."""
@@ -3239,8 +3323,8 @@ def rw_refusal(rel, old, new):
     full = os.path.realpath(os.path.join(PAGES, rel))
     if not inside(full, os.path.realpath(PAGES)) or inside(full, os.path.realpath(STATE)):
         return "only pages under lab/pages/ can be changed here", None, None, None
-    low = os.path.relpath(full, os.path.realpath(PAGES)).replace(os.sep, "/").lower()   # the file itself, as a file system that ignores case finds it
-    if low.split("/")[0] == "guide" or rel.lower().split("/")[0] == "guide":
+    low = os.path.relpath(full, os.path.realpath(PAGES)).replace(os.sep, "/").casefold()   # the file itself, as a file system that ignores case finds it
+    if low.split("/")[0] == "guide" or rel.casefold().split("/")[0] == "guide":
         return "the guide is not changed from a chat", None, None, None
     if not os.path.isfile(full):
         return "there is no such page", None, None, None
@@ -3252,8 +3336,8 @@ def rw_refusal(rel, old, new):
         n = checklib.occurrences(text, (old or "").strip())
         return (f"the passage occurs {n} times on the page as it is now, not once" if n > 1 else "the passage was not found on the page as it is now"), text, None, None
     at = text.find(found)
-    if (re.fullmatch(r"experiments/[^/]+/index\.md", low) or re.fullmatch(r"experiments/[^/]+/index\.md", rel.lower())) and any(at < e and at + len(found) > s for s, e in rw_sections(text)):
-        return "the passage is in the Bars or the Setup of the experiment, which are never reworded", text, found, at
+    if (re.fullmatch(r"experiments/[^/]+/index\.md", low) or re.fullmatch(r"experiments/[^/]+/index\.md", rel.casefold())) and any(at < e and at + len(found) > s for s, e in rw_sections(text)):
+        return BARS, text, found, at
     have = set(rw_numbers(found))
     fresh = [x for x in dict.fromkeys(rw_numbers(new)) if x not in have]
     if fresh:
@@ -3696,7 +3780,7 @@ def model_now(c, recs=None, chat=False):
             return out
         if c.get("kind") == "main":
             m = str(s.get("model") or "")
-            return dict(out, model=m if re.fullmatch(r"[A-Za-z0-9._\[\]-]+", m) else None, default="Claude Code's default")
+            return dict(out, model=m if MODEL_NAME.fullmatch(m) else None, default="Claude Code's default")
         if cid not in (WRITER, "herald", "owl"):   # the others run through Claude Code with the model line of their agent file
             m = agent_model(c)
             return dict(out, model=None if m == "inherit" else m, default="Claude Code's default")
@@ -4193,7 +4277,7 @@ def rule_cmd(item, c):
     # any other reviewer may do what its definition lets it do, except the steps of git that only the owner takes.
     # A job gets the same guard as a Hand the Archmage starts inside his turn: everything but those steps of git.
     # the steward keeps her own profile however she was queued (send.py hand --as steward carries none)
-    cmd += arch_guard("rule_" + item["id"], ("steward" if c.get("id") == "steward" else ADV_PROFILE[c["id"]] + "-check" if c.get("id") in ADV_PROFILE else "open"))[0]
+    cmd += arch_guard("rule_" + item["id"], ("steward" if c.get("id") == "steward" else ADV_PROFILE[c["id"]] + "-check" if c.get("id") in ADV_PROFILE else "open"), "hand" if c.get("subagent") == "hand" else None)[0]
     return cmd
 
 
@@ -8361,7 +8445,7 @@ def text_change(c, old, new, kind, ref):
     for the owner (a file that leaves the Lab). Returns (status, reason)."""
     full = check_file(c)
     if not full:
-        return "refused", "the file of this check lies outside the project, so nothing was changed"
+        return "refused", "the file of this check lies outside the project or is one that only the owner changes, so nothing was changed"
     text = read_text(full)
     if not c.get("apply"):
         cur, _ = proposed_text(c, text)
@@ -8379,6 +8463,8 @@ def text_change(c, old, new, kind, ref):
     if n != 1:
         return "refused", f"the text occurs {n} times, not once"
     i = span[0] + part.find(old)
+    if bars_changed(full, text, text[:i] + new + text[i + len(old):]):
+        return "refused", BARS
     pre, post = text[max(0, i - 50):i], text[i + len(old):i + len(old) + 50]
     castlib.write_atomic(full, text[:i] + new + text[i + len(old):])
     watch_seen(full)
@@ -8396,14 +8482,16 @@ def text_undo(cid, k):
         return dict(error="This change was already undone.")
     full = check_file(c)
     if not full:
-        return dict(error="The file of this check lies outside the project, so nothing was changed.")
-    text = read_text(full)
+        return dict(error="The file of this check lies outside the project or is one that only the owner changes, so nothing was changed.")
+    was = text = read_text(full)
     if checklib.occurrences(text, a["after_ctx"]) == 1:
         text = text.replace(a["after_ctx"], a["before_ctx"], 1)
     elif checklib.occurrences(text, a["after"]) == 1:
         text = text.replace(a["after"], a["before"], 1)
     else:
         return dict(error="The changed text is no longer in the file exactly once, so it was not undone. Change it by hand.")
+    if bars_changed(full, was, text):
+        return dict(error="Not undone: " + BARS + ".")
     castlib.write_atomic(full, text)
     watch_seen(full)
     checklib.change(cid, lambda d: next(x for x in d["applied"] if x["k"] == k).update(undone=time.time()))
@@ -8421,10 +8509,13 @@ def text_apply_proposed(cid):
         return dict(error="The check is not finished; wait until the Scribe's second look has ended.")
     full = check_file(c)
     if not full:
-        return dict(error="The file of this check lies outside the project, so nothing was changed.")
-    new, problems = proposed_text(c, read_text(full))
+        return dict(error="The file of this check lies outside the project or is one that only the owner changes, so nothing was changed.")
+    text = read_text(full)
+    new, problems = proposed_text(c, text)
     if problems:
         return dict(error="The file changed since the change was prepared, so nothing was applied: " + "; ".join(problems[:3]) + ".")
+    if bars_changed(full, text, new):
+        return dict(error="Nothing was applied: " + BARS + ".")
     castlib.write_atomic(full, new)
     watch_seen(full)
     checklib.change(cid, lambda d: d.update(owner_applied=time.time()))
@@ -9340,7 +9431,7 @@ def text_page(cid):
                  + (f'<p class="small">What still fails after the second look:</p><ul>{rest}</ul>' if rest else "") + "</section>")
     full = check_file(c)
     if not c.get("apply") and not full:
-        o.append(f'<h2>The proposed change to the file</h2><p class="bad">{E(str(c.get("target")))}: The file of this check lies outside the project, so nothing was changed.</p>')
+        o.append(f'<h2>The proposed change to the file</h2><p class="bad">{E(str(c.get("target")))}: The file of this check lies outside the project or is one that only the owner changes, so nothing was changed.</p>')
     elif not c.get("apply"):
         cur = read_text(full)
         new, problems = proposed_text(c, cur)

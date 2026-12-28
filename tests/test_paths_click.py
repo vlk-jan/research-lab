@@ -38,7 +38,7 @@ import server  # noqa: E402
 
 C = server.checklib
 SECRET = "the secret words stay here.\n"
-OUT = "The file of this check lies outside the project, so nothing was changed."
+OUT = "The file of this check lies outside the project or is one that only the owner changes, so nothing was changed."
 
 
 class PathsClick(unittest.TestCase):
