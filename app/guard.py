@@ -2068,7 +2068,8 @@ FIG_API = {"os": {"path", "makedirs", "mkdir", "listdir", "getcwd", "sep", "walk
            "glob": {"glob", "iglob"}, "random": {"random", "seed", "choice", "choices", "shuffle", "uniform", "randint", "sample", "gauss"},
            "datetime": {"datetime", "date", "timedelta", "timezone"}, "copy": {"copy", "deepcopy"}, "nbfig": {"Plot"}}   # a module's names a figure script may use (None: all but _ ones)
 FIG_HINT = ("; a figure script may put the Lab's tools on its import path only as a top-level sys.path.insert(0, os.path.join(D, \"../../../tools\"))"
-            " and use `from nbfig import Plot`, with json, os.path, math, statistics, csv, collections, re, glob, random, datetime and copy, and no other mention of the Lab's code")
+            " and use `from nbfig import Plot`, with json, os.path, math, statistics, csv, collections, re, glob, random, datetime and copy, and no other mention of the Lab's code"
+            "; or run it with lab/lab figure <its folder>, which runs it in a sandbox that writes only its fig/ folder, with any import")
 FIG_BAD = {"getattr", "setattr", "delattr", "vars", "globals", "locals", "dir", "eval", "exec", "compile", "__import__", "__builtins__", "breakpoint", "help", "format", "format_map"}
 
 

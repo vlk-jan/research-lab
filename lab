@@ -3,5 +3,6 @@
 # Runs with uv, which fetches the one package the app needs (a Markdown reader) outside any project environment.
 here="$(cd "$(dirname "$0")" && pwd)"
 [ "$1" = check ] && [ -n "$LAB_SENT_BY" ] && LAB_DIR="$2" exec python3 "$here/tools/pagecheck.py"   # an agent, whose sandbox may not run uv: the running Lab checks
+[ "$1" = figure ] && LAB_DIR="$2" exec python3 "$here/tools/figure.py" "$3"   # the running Lab runs the page's fig.py in a sandbox
 command -v uv >/dev/null || { echo "The Research Lab needs uv: https://docs.astral.sh/uv/" >&2; exit 1; }
 exec uv run --no-project --python '>=3.12' --with markdown==3.7 python "$here/lab.py" "$@"

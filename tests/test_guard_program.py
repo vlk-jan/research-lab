@@ -127,7 +127,7 @@ class Program(unittest.TestCase):
 
     def test_reading_and_running_still_pass(self):
         self.passes("Read", {"file_path": os.path.join(PROG, "app", "guard.py")})
-        for line in (f"cat {PROG}/app/guard.py", f"grep -n x {PROG}/app/guard.py", "python3 lab/tools/work.py list", "lab/lab check"):
+        for line in (f"cat {PROG}/app/guard.py", f"grep -n x {PROG}/app/guard.py", "python3 lab/tools/work.py list", "lab/lab check", "lab/lab figure lab/pages/experiments/e"):
             self.passes("Bash", {"command": line})
 
     def test_running_a_tool_of_the_lab_passes(self):   # the script an interpreter runs is not a path it may write, nor is a sentence handed to a tool
@@ -376,6 +376,7 @@ class Program(unittest.TestCase):
         for script in refused:
             check(script, False)
         self.assertIn("a figure script may put the Lab's tools on its import path only as", check(refused[-1], False))
+        self.assertIn("lab/lab figure <its folder>", check(refused[-1], False))
 
     def test_code_from_standard_input_takes_its_words_as_arguments(self):   # python3 - ARG, bash -s ARG: the word after the dash is no script and no Lab tool
         code = "import sys\nopen(sys.argv[1], 'w').write('x')\n"

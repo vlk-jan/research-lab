@@ -8729,6 +8729,127 @@ def writer_env():
 WRITER_ORIGIN = ("LAB_SENT_BY", "LAB_TURN", "LAB_BECAUSE", "LAB_SUMMON", "LAB_RULE_RUN", "LAB_JOB")   # they only label the Writer's log record
 WRITERS, WRITERS_LOCK = dict(n=0), threading.Lock()   # Writer calls going now through /api/writer, which is open without the session
 PAGECHECK = threading.Lock()   # /api/pagecheck: one page check at a time, the worst an open caller can do is keep one CPU busy
+FIGURE = threading.Lock()   # /api/figure: one figure at a time, for the same reason
+SANDBOX_EXEC = "/usr/bin/sandbox-exec"
+FIG_SECRETS = (*HOME_SECRETS, ".claude")
+# set before the sandbox starts, for the script and all it starts: 15 minutes of processor time each, 256 MB a file, 1024 open
+# files, 200 processes more than the person has now (Linux counts threads there). ponytail: macOS holds no limit on memory
+FIG_LIMITS = """import os, resource as r, sys
+for k, n in ((r.RLIMIT_CPU, 900), (r.RLIMIT_FSIZE, 256 << 20), (r.RLIMIT_NOFILE, 1024), *([(r.RLIMIT_NPROC, int(sys.argv[1]) + 200)] if sys.platform == "darwin" else [])):
+    top = r.getrlimit(k)[1]
+    n = n if top == r.RLIM_INFINITY else min(n, top)
+    r.setrlimit(k, (n, n))
+os.execv(sys.argv[2], sys.argv[2:])"""
+# what is not allowed is denied: the network, every service of the system (so no app, job or script is started outside the
+# sandbox) and signals. Paths come as parameters, so no folder name is read as a rule. Python, numpy and matplotlib need no more.
+# Read are the system's
+# libraries, the Python, the app's tools (nbfig) and the project, whose .venv lies in it; of any other file only that it exists
+FIG_PROFILE = r"""(version 1)
+(deny default)
+(allow process-fork)
+(allow process-exec)
+(allow sysctl-read (sysctl-name-prefix "hw.") (sysctl-name "kern.ostype" "kern.osrelease" "kern.osversion" "kern.osproductversion" "kern.version" "kern.hostname"))
+(deny process-info*) ; the command line and environment of other programs
+(allow process-info* (target self))
+(allow file-read-metadata)
+(allow file-read* (literal "/") (subpath "/usr") (subpath "/bin") (subpath "/sbin") (subpath "/System") (subpath "/Library/Fonts") (subpath "/Library/Frameworks") (subpath "/Library/Developer")
+    (subpath "/Applications/Xcode.app") (regex #"^/opt/homebrew/(Cellar|Frameworks|bin|lib|opt|share|etc/(openssl@[0-9.]+|ca-certificates))(/|$)") (subpath "/private/etc/ssl") (literal "/private/etc/localtime")
+    (subpath "/private/var/db/timezone") (literal "/dev/null") (literal "/dev/zero") (literal "/dev/random") (literal "/dev/urandom"))
+(deny file-read* (subpath "/usr/local/var") (subpath "/usr/local/etc") (subpath "/System/Volumes/Data")) ; data of other programs, and the whole disk by its other name
+(allow file-read* (subpath "/usr/local/etc/openssl@3") (subpath "/usr/local/etc/ca-certificates") (subpath (param "ROOT")) (subpath (param "PY")) (subpath (param "TOOLS")) (subpath (param "TMP")))
+(allow file-write* (subpath (param "FIG")) (subpath (param "TMP")) (literal "/dev/null"))
+(deny file-clone) ; a copy of a folder above would give a closed file a new path
+(deny file-read* (subpath (param "STATE"))) ; the Lab's own state, in the project and outside it
+(allow file-read* (literal (param "LABHOME"))) ; where lab/tools/nbfig.py finds the app's figure helper, in TOOLS
+(deny file-read* (subpath (param "GUARD")))
+(deny file-read* (regex #"/\.[eE][nN][vV]([rR][cC])?(\.[^/]*)?(/|$)") (regex #"^/dev/tty"))
+""" + "".join(f'(deny file-read* (subpath (param "NO{i}")))\n' for i in range(len(FIG_SECRETS)))
+
+
+def figure_post(q):
+    """/api/figure: `lab figure` of an agent. Runs the fig.py of one page folder in a macOS sandbox (FIG_PROFILE) that writes
+    only the fig/ beside it and a temporary folder of this run; the answer is its code and the end of what it printed."""
+    import tempfile
+    state, folder = q.get("state"), q.get("folder")
+    if not isinstance(state, str) or "\0" in state or os.path.realpath(state) != os.path.realpath(STATE):   # a stale port of one project may now be another project's Lab
+        return dict(error="Not drawn: the Lab that answered is the Lab of another project.")
+    if sys.platform != "darwin":
+        return dict(error="The figure sandbox runs only on macOS for now.")
+    bad = dict(error="Not drawn: name the folder of an experiment or of a finding of this project that holds its own fig.py. The folder, fig.py and fig/ may not be links, and no file in fig/ a hard link.")
+    if not isinstance(folder, str) or "\0" in folder or not os.path.isabs(folder):
+        return bad
+    folder, pages = os.path.normpath(folder), os.path.realpath(PAGES)
+    # the folder as given lies in the pages folder, by its name or its real path, and nothing below that is a link
+    rel = next((folder[len(p) + 1:] for p in (pages, os.path.normpath(PAGES)) if folder.startswith(p + os.sep)), "")
+    folder = os.path.join(pages, rel)
+    script, fig = os.path.join(folder, "fig.py"), os.path.join(folder, "fig")
+    if not re.match(r"findings(/|\Z)|experiments/.", rel) or not pages.startswith(os.path.realpath(ROOT) + os.sep) or not os.path.isfile(script) or os.path.realpath(script) != script:
+        return bad
+    if not FIGURE.acquire(blocking=False):
+        return dict(error="A figure is being drawn; try again in a minute.")
+    tmp = None
+    try:
+        if not os.path.lexists(fig):
+            os.mkdir(fig)
+        if os.path.realpath(fig) != fig or not os.path.isdir(fig):   # the one folder the sandbox opens for writing
+            return bad
+        if any(os.lstat(os.path.join(d, n)).st_nlink > 1 for d, _, names in os.walk(fig) for n in names):   # writing it would change the same file elsewhere
+            return bad
+        venv = project_venv()
+        py = os.path.join(venv, "bin", "python") if venv else shutil.which("python3", path=child_env()["PATH"])
+        # a python3 of the PATH may be a script or a program that picks one: asked for itself and the folder of its installation, with
+        # nothing of the project loaded. An interpreter is asked by its real path: beside the link in a venv lies the
+        # pyvenv.cfg, which says where its library is and which an agent may have written, and this runs in no sandbox
+        real = os.path.realpath(py or "")
+        ask = real if os.path.basename(real).lower().startswith("python") else py
+        if py and (inside(ask, ROOT) or inside(os.path.dirname(ask), ROOT)):
+            return dict(error="Not drawn: the python3 the Lab finds lies in the project, where an agent can change it.")
+        said = subprocess.run([ask, "-I", "-S", "-c", "import sys; print(sys.executable, sys.base_prefix, sep='\\n')"], cwd="/", capture_output=True, text=True, timeout=30, env=child_env()).stdout.splitlines() if py else []
+        if len(said) != 2 or not os.path.isabs(said[0]):
+            return dict(error="Not drawn: the Lab finds no python3.")
+        py, base = py if venv else said[0], os.path.realpath(said[1])
+        if base == os.sep or inside(os.path.join(os.path.expanduser("~"), "x"), base):   # opening it would open the home
+            return dict(error=f"Not drawn: the Python {py} is installed in {base}, not in a folder of its own.")
+        mine = subprocess.run(["ps", "-U", str(os.getuid()), "-o", "pid="], capture_output=True, text=True).stdout.split()
+        if not mine:
+            return dict(error="Not drawn: the Lab cannot count the running processes, which limits those of the script.")
+        tmp = os.path.realpath(tempfile.mkdtemp(prefix="lab-figure-"))
+        # the kernel checks the real path, so each store is named by it
+        no = [x for i, n in enumerate(FIG_SECRETS) for x in ("-D", f"NO{i}=" + os.path.realpath(os.path.join(os.path.expanduser("~"), n)))]
+        read = dict(ROOT=ROOT, PY=base, TOOLS=os.path.join(APP, "tools"), STATE=STATE, GUARD=os.path.dirname(os.path.dirname(guard_home())))
+        no += [x for k, v in read.items() for x in ("-D", f"{k}=" + os.path.realpath(v))] + ["-D", "LABHOME=" + os.path.join(os.path.realpath(STATE), "lab_home")]
+        cmd = [SANDBOX_EXEC, "-D", "FIG=" + fig, "-D", "TMP=" + tmp, *no, "-p", FIG_PROFILE, py, "-E", "-s", "-B", "fig.py"]
+        end, said = time.monotonic() + 300, b""
+        with subprocess.Popen([sys.executable, "-I", "-S", "-c", FIG_LIMITS, str(len(mine)), *cmd], cwd=folder, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                              env=dict(PATH="/usr/bin:/bin", HOME=tmp, TMPDIR=tmp, MPLCONFIGDIR=tmp, LANG="en_US.UTF-8"), start_new_session=True) as p:
+            os.set_blocking(p.stdout.fileno(), False)
+
+            def more():   # what it has printed since, of which only the end is kept: a script may print without end, or leave a program behind that holds the pipe open
+                nonlocal said
+                try:
+                    b = os.read(p.stdout.fileno(), 65536)
+                except BlockingIOError:
+                    b = b""
+                said = (said + b)[-20000:]
+                return b
+            try:
+                while p.poll() is None:
+                    if time.monotonic() > end:
+                        return dict(error="The figure was not drawn within 5 minutes.")
+                    if not more():
+                        time.sleep(0.05)
+            finally:   # and what it started. ponytail: a program that opens a session of its own stays, still in the sandbox and within FIG_LIMITS
+                try:
+                    os.killpg(p.pid, signal.SIGKILL)
+                except OSError:
+                    pass
+            for _ in range(4):   # what the pipe still held; never until it is closed, which a program left behind can put off
+                more()
+            return dict(code=p.returncode, out=said.decode("utf-8", "replace"))
+    finally:
+        if tmp:
+            shutil.rmtree(tmp, ignore_errors=True)
+        FIGURE.release()
 
 
 def writer_deny():
@@ -10100,12 +10221,14 @@ class H(BaseHTTPRequestHandler):
         site = self.headers.get("Sec-Fetch-Site")
         if hd and (site or self.headers.get("Origin")):   # a browser sends these, the tool never: no page, of any site, launches through it
             return self.send(json.dumps(dict(error="Refused: this is asked by experiment.py, not by a page.")), "application/json", code=403)
-        if path in ("/api/writer", "/api/pagecheck") and (self.headers.get("Content-Type") or "").split(";")[0].strip().lower() != "application/json":   # an old browser's form may send neither header below, but never JSON
+        if path in ("/api/writer", "/api/pagecheck", "/api/figure") and (self.headers.get("Content-Type") or "").split(";")[0].strip().lower() != "application/json":   # an old browser's form may send neither header below, but never JSON
             return self.send(json.dumps(dict(error="Refused: this is asked by a tool of the Lab, not by a page.")), "application/json", code=403)
         if path == "/api/writer" and (site or self.headers.get("Origin")):   # the same for the Writer: it spends money and returns model text
             return self.send(json.dumps(dict(error="Refused: this is asked by write.py, not by a page.")), "application/json", code=403)
         if path == "/api/pagecheck" and (site or self.headers.get("Origin")):   # no page runs the check either
             return self.send(json.dumps(dict(error="Refused: this is asked by `lab check`, not by a page.")), "application/json", code=403)
+        if path == "/api/figure" and (site or self.headers.get("Origin")):   # nor draws a figure
+            return self.send(json.dumps(dict(error="Refused: this is asked by `lab figure`, not by a page.")), "application/json", code=403)
         # ponytail: no /proc on macOS, where a laptop has one user; the open routes then answer any account that reaches loopback
         if owner.OPEN.fullmatch(path) and sys.platform.startswith("linux") and not peer_same_user(self.client_address, self.server.server_address):
             return self.send(json.dumps(dict(error="Refused: the request comes from another account on this computer.")), "application/json", code=403)
@@ -10154,6 +10277,13 @@ class H(BaseHTTPRequestHandler):
                 r = dict(error="The page check did not end within 10 minutes.")
             finally:
                 PAGECHECK.release()
+            return self.send(json.dumps(r), "application/json")
+        if path == "/api/figure":   # `lab figure` of an agent: the fig.py of a page, in a sandbox of its own
+            try:
+                q = json.loads(raw)
+                r = figure_post(q if isinstance(q, dict) else {})
+            except Exception as e:  # noqa: BLE001
+                r = dict(error=repr(e)[:300])
             return self.send(json.dumps(r), "application/json")
         if path == "/api/writer":   # write.py of an agent: the Writer runs here, with the owner's sign-in
             try:
