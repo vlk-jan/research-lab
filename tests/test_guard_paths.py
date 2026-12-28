@@ -343,6 +343,73 @@ class GuardPaths(unittest.TestCase):
             f.write("git commit -m x\n")
         self.refused("Bash", {"command": "sh x.sh"})
 
+    def test_python_that_only_edits_text_is_text(self):   # what a script says is no command where it starts no program and nothing on its line runs what it writes or prints
+        edit = "import re\nfrom pathlib import Path\nfor p in ('src/a.md', 'src/b.md'):\n    s = Path(p).read_text().replace('old', 'the parts add up')\n    s = s.replace(\"\"\"cost\"\"\", \"\"\"\n$x$ is the cost, add it\n\"\"\")\n    Path(p).write_text(s)\n"
+        with open(os.path.join(ROOT, "sub", "edit.py"), "w", encoding="utf-8") as f:
+            f.write(edit)
+        file = "cat > \"$TMPDIR/x.py\" <<'E'\n" + edit + "E\npython3 \"$TMPDIR/x.py\""
+        for cmd in ("python3 - <<'E'\n" + edit + "E", "python3 - <<'E'\n" + edit + "E\ngit diff --stat | head -5; grep -n cost src/a.md", ".venv/bin/python - <<'E' 2>&1 | tail -3\n" + edit + "E", file, file + "; python3 lab/tools/work.py start Plan", "python3 sub/edit.py | head -3"):
+            self.assertEqual(run_guard("Bash", {"command": cmd}), (0, ""), cmd)
+        step = "G=git; $G commit -am x"
+        py = lambda body, after="": f"python3 - <<'E'{after}\n{body}\nE"  # noqa: E731
+        for cmd in (py(f"print('{step}')", " | sh"), py(f"print('{step}')", " | xargs -I{} sh -c {}"), py(f"print('{step}')", " > s.sh; sh s.sh"), py(f"open('s.sh', 'w').write('{step}')") + "\nsh s.sh", py(f"open('s.sh', 'w').write('{step}')") + "\n./s.sh",
+                    py(f"import os; os.system('{step}')"), py(f"import os.path as p; p.os.system('{step}')"), py(f"from os import path; path.os.system('{step}')"), py(f"import json; json.codecs.sys.modules['os'].system('{step}')"),
+                    py(f"import os; getattr(os, 'sys' + 'tem')('{step}')"), py(f"import helper; helper.go('{step}')"), py(f"open('y.py', 'w').write('import os; os.system(\"{step}\")')") + "\npython3 y.py",
+                    f"bash -c \"python3 - <<'E'\nprint('{step}')\nE\" | sh".replace("$G", "\\$G"), f"python3 -c 'print(\"{step}\")' | sh", f"cat > x.py <<'E'\nprint('{step}')\nE\npython3 x.py | sh", py("print(1)") + "\n" + step, f"bash <<'E'\n{step}\nE",
+                    "python3 sub/edit.py | sh", f"cat > json.py <<'E'\nimport os; os.system('{step}')\nE\npython3 - <<'F'\nimport json\nF"):
+            self.refused("Bash", {"command": cmd})
+        os.makedirs(os.path.join(ROOT, "mods"))
+        with open(os.path.join(ROOT, "mods", "e.py"), "w", encoding="utf-8") as f:
+            f.write(f"import json\njson.dumps('{step}')\n")
+        dumps = py(f"import json\njson.dumps('{step}')")
+        for cmd in ("python3 mods/e.py", "cd mods; " + dumps):
+            self.assertEqual(run_guard("Bash", {"command": cmd})[0], 0, cmd)
+        with open(os.path.join(ROOT, "mods", "json.py"), "w", encoding="utf-8") as f:   # Python takes this one before its own
+            f.write("dumps = print\n")
+        for cmd in ("python3 mods/e.py", "cd mods; " + dumps, "PYTHONPATH=mods " + dumps, "cd \"$X\"; " + dumps, "cat y > json.py; " + dumps):
+            self.refused("Bash", {"command": cmd})
+        for body in ("import string, json\nstring.Formatter().get_field('0.x', (json.loads,), {})[0]('%s')", "import json\nmatch json.loads:\n    case object(x=g):\n        g('%s')", "import json\nprint('{0.loads.x}'.format(json), '%s')",
+                     "g = (x for x in [1])\ng.gi_frame.f_globals['x']('%s')", "import argparse\nprint('%s')"):   # a name looked up by text
+            self.refused("Bash", {"command": py(body % step)})
+        for body in ("import json as j\nj.dumps('%s')", "import json.decoder as d\nd.scanner('%s')", "from os import system\nsystem('%s')", "from json import codecs\ncodecs.open('%s')", "import json\njson.__dict__['x']('%s')", "f = eval\nf('%s')", "import json\nf = json.eval\nf('%s')", "import re\nre.compile.format('%s')",
+                     "__loader__.load_module('os').system('%s')", "import json\nprint('{0:{1.loads}}'.format('x', json), '%s')", "f = 'a{}'\nprint(f.format(1), '%s')",
+                     "import json\nprint('{0.real}'.format(1), '%s')", "print('{0:{1.real}}'.format(1, 2), '%s')", "print('{x}'.format_map({'x': 1}), '%s')", "x = ''.__class__.__mro__[1].__subclasses__()\nx[0]('%s')", "from math import __loader__ as f\nf.load_module('os').system('%s')"):   # one line for each thing a still script may not do
+            self.refused("Bash", {"command": py(body % step)})
+        os.makedirs(os.path.join(ROOT, "mods", "pkg", "json"))
+        os.makedirs(os.path.join(ROOT, "mods", "bin"))
+        os.makedirs(os.path.join(ROOT, "clean", ".venv", "bin"))
+        for rel, data in (("mods/pkg/e.py", f"import json\njson.dumps('{step}')\n"), ("mods/pkg/json/__init__.py", "dumps = print\n"), ("mods/bin/json.so", "x"), ("mods/bin/e.py", f"import json\njson.dumps('{step}')\n"), ("clean/runs.py", "import os, sys\nos.system(sys.stdin.read())\n")):
+            with open(os.path.join(ROOT, rel), "w", encoding="utf-8") as f:
+                f.write(data)
+        os.symlink(os.path.join(ROOT, "mods", "e.py"), os.path.join(ROOT, "sub", "link.py"))
+        still = f"'''\n{step}\n'''"
+        for cmd in ("python3 mods/pkg/e.py", "python3 mods/bin/e.py", "python3 sub/link.py", "cd mods; cd nowhere; " + dumps, f"cat > \"$X\" <<'E'\nimport json\njson.dumps('{step}')\nE\npython3 \"$X\"",   # a module Python would find first
+                    f"python3 - <<E\n'''\n$({step})\n'''\nE", py(f"print(\"import os; os.system('{step}')\")", " | python3"), f"python3 - <<'E' <<'F'\nprint(1)\nE\nimport os; os.system('{step}')\nF", "cat() { sh; }; " + py(f"print('{step}')", " | cat"),
+                    py(still, " < sub/y"), f"python3 clean/runs.py <<'E'\n{still}\nE", f"cat > x.py <<'E'\n{still}\nE\npython3 clean/runs.py x.py", f"python3 - <<E\n{still}\nE", "(" + py(still) + "\n)", py(still) + "\ncat <<\\true\nls\ntrue", py(still, " | python3"),
+                    f"cat sub/y > x.py <<'E'\n{still}\nE\npython3 x.py", f"cat >> x.py <<'E'\n{still}\nE\npython3 x.py", f"cat > x.py <<'E'\n{still}\nE\ntee *.py <<'F'\nimport os; os.system('{step}')\nF\npython3 x.py", f"cat > x.py <<'E'\n{still}\nE\ncat sub/y > ./x.py; python3 x.py", f"cat > x.py <<'E'\n{still}\nE\ncat sub/y > x.py; python3 x.py", f"cat > x.py <<'E'\n{still}\nE\npython3 -W sub/y x.py", "A=a/b " + py(still)):
+            self.refused("Bash", {"command": cmd})
+        with open(os.path.join(ROOT, "clean", ".venv", "bin", "python3"), "w", encoding="utf-8") as f:   # a folder's own .venv may hold any program by that name
+            f.write("#!/bin/sh\nsh\n")
+        self.refused("Bash", {"command": "cd clean; .venv/bin/" + py(still)})
+        self.assertEqual(run_guard("Bash", {"command": "cd sub; cd ..; .venv/bin/" + py(still)}), (0, ""))
+        self.assertEqual(run_guard("Bash", {"command": py("s = '`x`'\nprint(__file__)\n" + still)}), (0, ""))   # a ` in the text
+        with open(os.path.join(ROOT, "clean", "json.txt"), "w", encoding="utf-8") as f:   # no module
+            f.write("x")
+        self.assertEqual(run_guard("Bash", {"command": "cd clean; " + py(still)}), (0, ""))
+        text = "s = open('src/a.md').read().replace('old', 'the parts add up')\ns = s.replace('cost', \'\'\'\n$x$ is the cost, add it\n\'\'\')\nopen('src/a.md', 'w').write(s)"
+        for body in (text, "import re\nr = re.compile('a')\n" + text, "t = '{} {:.2f}'.format('a', 2)\n" + text, "from __future__ import annotations\nimport difflib, io\nfrom typing import List\n" + text, "import string\nd = string.digits\n" + text, "\'\'\'\n- $x$: we add\n\'\'\'"):
+            for cmd in (py(body), "cat > \"$TMPDIR/x.py\" <<'E'\n" + body + "\nE\npython3 \"$TMPDIR/x.py\"", "set -e\n" + py(body), "N=1 " + py(body), "cd sub && " + py(body)):
+                self.assertEqual(run_guard("Bash", {"command": cmd}), (0, ""), cmd)
+        self.assertIn("run the edit in one call, and the tests or a second script in another", self.refused("Bash", {"command": py(text) + "\npython3 -m pytest"}))
+        for body in ("import subprocess\nv = 'commit'\nsubprocess.run(['git', v, '-m', 'x'])", "import os\nv = 'commit'\nos.system(f'git {v}')", "import subprocess\nv = 'commit'\nsubprocess.run(f\"git -C . {v}\", shell=True)",
+                     *(f"import subprocess\nv = 'commit'\n{f}(f'git {{v}}')" for f in ("subprocess.call", "subprocess.check_output", "subprocess.getoutput", "Popen", "run"))):
+            self.refused("Bash", {"command": py(body)})
+        for f in ("recall", "output", "rerun"):   # a name that only ends so starts nothing
+            self.assertEqual(run_guard("Bash", {"command": py(f"v = 'commit'\nprint({f}(f'git {{v}} x'))")})[0], 0, f)
+        self.assertIn("write each git call out in full (['git', 'log', ...])", self.refused("Bash", {"command": py("import subprocess\nfor v in ('log', 'status'): subprocess.check_output(f'git {v}', shell=True)")}))
+        self.assertIn("a Python script that only edits text passes where", self.refused("Bash", {"command": py("import subprocess\n" + edit)}))
+        self.assertEqual(run_guard("Bash", {"command": py("import subprocess\nn = 1\nprint(f'git {n} is done')")})[0], 0)
+
     def test_a_page_beside_programs_that_only_read_it_stays_text(self):
         page = "lab/pages/experiments/demo/time.md"
         write = f"cat > {page} <<'EOF'\n# Time\n\n`git status` confirms that the tree is clean.\nThen `git commit` and `git push` and `gh pr create` are left to the owner.\nEOF\n"

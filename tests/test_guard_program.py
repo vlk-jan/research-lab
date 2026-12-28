@@ -206,6 +206,8 @@ class Program(unittest.TestCase):
         for to in ("> lab/lab.json 2>&1", "2>&1 >lab/lab.json", ">& lab/lab.json", "2>/dev/null | tee lab/lab.json"):
             self.refused("Bash", {"command": f"python3 -m pytest {to}"})
         self.refused("Bash", {"command": "python3 -c \"open('lab/lab.json', 'w')\" 2>&1"})
+        for line in ("perl -e '`cp x lab/lab.json 2>&1`'", "perl -e 'qx(cp x lab/lab.json 2>/dev/null)'", "ruby -e '`cp x lab/lab.json 2>&1`'", "ruby -e '%x(cp x lab/lab.json >/dev/null)'", "php -r '`cp x lab/lab.json 2>&1`;'", "ruby <<'E'\n`cp x lab/lab.json 2>&1`\nE"):
+            self.refused("Bash", {"command": line})   # in another language's code a shell runs it
 
     def test_the_target_of_a_copy_before_a_redirection(self):   # the 2 of 2>&1 is no word of cp
         for to in ("2>&1", "2>/dev/null", "2>x", "1>y 2>&1", "{fd}>x"):
@@ -232,7 +234,7 @@ class Program(unittest.TestCase):
         for name in ("nbfig.py", "_lab.py"):
             shutil.copy(os.path.join(APP, "template", "tools", name), os.path.join(fig, "lab", "tools", name))
         put(os.path.join(fig, "lab", "state", "lab_home"), PROG + "\n")
-        line = "cd lab/pages/experiments/trial-k && python3 fig.py && ls -l fig/arms.svg"
+        lines = ("cd lab/pages/experiments/trial-k && python3 fig.py && ls -l fig/arms.svg", "python3 lab/pages/experiments/trial-k/fig.py")   # from its own folder, and by its path from the root
         head = 'import json, os, sys\nD = os.path.dirname(os.path.abspath(__file__))\n'
         ins = 'sys.path.insert(0, os.path.join(D, "../../../tools"))\n'
         save = 'from nbfig import Plot\nrows = [r for r in json.load(open(os.path.join(D, "runs.json"))) if r["loss"] > 0]\nPlot(330, 250, x=(0, 1), y=(0, 1)).save(os.path.join(D, "fig/arms.svg"))\n'
@@ -243,8 +245,9 @@ class Program(unittest.TestCase):
 
         def check(script, ok):
             put(os.path.join(e, "fig.py"), script)
-            code, err = run_guard("Bash", {"command": line}, root=fig)
-            self.assertEqual(code, 0 if ok else 2, script)
+            for line in lines:
+                code, err = run_guard("Bash", {"command": line}, root=fig)
+                self.assertEqual(code, 0 if ok else 2, (line, script))
             return err
 
         for script in (b, head + 'sys.path.append(os.path.join(D, "../../../tools"))\n' + save,
@@ -377,6 +380,31 @@ class Program(unittest.TestCase):
             check(script, False)
         self.assertIn("a figure script may put the Lab's tools on its import path only as", check(refused[-1], False))
         self.assertIn("lab/lab figure <its folder>", check(refused[-1], False))
+
+        # however the line names the script, it is read from the script's own folder, and from the folder of the file a link leads to
+        put(os.path.join(fig, "sub", "x"))
+        put(os.path.join(fig, "far", "a", "b", "c", "real.py"), 'import os\nD = os.path.dirname(os.path.realpath(__file__))\nopen(os.path.join(D, "../../../../lab/tools/work.py"), "w")\n')
+        put(os.path.join(fig, "far", "link.py"), 'import os\nD = os.path.dirname(os.path.abspath(__file__))\nopen(os.path.join(D, "../../../cast.json"), "w")\n')
+        os.symlink(os.path.join(fig, "far", "a", "b", "c", "real.py"), os.path.join(e, "real.py"))
+        os.symlink(os.path.join(fig, "far", "link.py"), os.path.join(e, "link.py"))
+        rel = "lab/pages/experiments/trial-k/"
+        for script in (head + 'open(os.path.join(D, "../../../tools/work.py"), "w")\n', head + 'open(os.path.join(D, "../../../cast.json"), "w")\n',
+                       head + 'os.chdir(os.path.join(D, "../../../tools"))\nopen("work.py", "w")\n'):
+            put(os.path.join(e, "fig.py"), "#!/usr/bin/env python3\n" + script)
+            for line in (f"python3 {rel}fig.py", f"python3 -B {rel}fig.py", f"python3 {e}/fig.py", f"./{rel}fig.py", f"cd sub && python3 ../{rel}fig.py", f"cd \"$X\"; python3 {rel}fig.py",
+                         f"bash -c 'python3 {rel}fig.py'", f"timeout 9 uv run python3 {rel}fig.py", f"python3 {rel}real.py", f"python3 {rel}link.py"):
+                self.refused("Bash", {"command": line}, root=fig)
+        # a folder that is a link and holds a linked script; and an interpreter whose path holds the letters of a shell's name
+        put(os.path.join(fig, "far", "two.py"), 'import os\nD = os.path.realpath(os.path.dirname(__file__))\nopen(os.path.join(D, "../../../tools/work.py"), "w")\n')
+        os.symlink(os.path.join(fig, "far", "two.py"), os.path.join(e, "two.py"))
+        os.symlink(e, os.path.join(fig, "sub", "d"))
+        put(os.path.join(e, "fig.py"), "#!/home/josh/venv/bin/python3\n" + head + 'open(os.path.join(D, "../../../tools/work.py"), "w")\n')
+        for line in ("cd sub/d && python3 two.py", "python3 sub/d/two.py", f"cd {rel} && ./fig.py", f"./{rel}fig.py"):
+            self.refused("Bash", {"command": line}, root=fig)
+        put(os.path.join(fig, "run.py"), 'import sys\nopen(sys.argv[2], "w").write("{}")\n')
+        shutil.copy(os.path.join(APP, "template", "tools", "experiment.py"), os.path.join(fig, "lab", "tools"))
+        for line in ("python3 lab/tools/work.py list", "python3 run.py --out results/x.json", "cd \"$X\"; bash -c 'python3 lab/tools/experiment.py status'"):
+            self.passes("Bash", {"command": line}, root=fig)
 
     def test_code_from_standard_input_takes_its_words_as_arguments(self):   # python3 - ARG, bash -s ARG: the word after the dash is no script and no Lab tool
         code = "import sys\nopen(sys.argv[1], 'w').write('x')\n"
@@ -587,6 +615,170 @@ class Program(unittest.TestCase):
         for line in ("PYTHONPATH=mp python3 -m okm", "PYTHONPATH=\"$(pwd)/src:$PYTHONPATH\" python3 -m pytest -q", "PYTHONPATH=\"src${PYTHONPATH:+:$PYTHONPATH}\" python3 -m pytest", "D=src; PYTHONPATH=$D python3 -m pytest", "python3 -m cProfile -o out.prof mfine.py a",
                      "python3 -m coverage run -m pytest", "uv run -m mfine", "uv run mfine.py --epochs 3", "uv run pytest -m \"not slow\"", "uv run --no-sync pytest tests", "uv pip install numpy"):
             self.passes("Bash", {"command": line})
+
+    def test_a_script_run_by_a_program_of_such_a_module(self):   # coverage run X is python3 -m coverage run X, also behind a wrapper and by its path
+        for rel, text in (("rn/w.py", "open('lab/tools/work.py', 'w')\n"), ("rn/g.py", "import os\nos.system('git push')\n"), ("rn/fine.py", "open('out.txt', 'w')\n")):
+            put(os.path.join(ROOT, rel), text)
+        forms = ("coverage run %s.py", "coverage run -p %s.py", "coverage run --branch --source=src %s.py a", "coverage3 run %s.py", "coverage-3.12 run %s.py", "nohup coverage run %s.py", "timeout 60 coverage run %s.py", "uv run coverage run %s.py",
+                 "uv run --with coverage coverage run %s.py", "poetry run coverage run %s.py", "/usr/local/bin/coverage run %s.py", ".venv/bin/coverage run %s.py", "cd rn && coverage run ../%s.py", "bash -c 'coverage run %s.py'",
+                 "torchrun %s.py", "torchrun --nproc_per_node 2 %s.py --lr 1", "nohup torchrun %s.py > log.txt &", "srun -J cat torchrun %s.py", "CUDA_VISIBLE_DEVICES=0 torchrun %s.py", "accelerate launch %s.py", "accelerate launch --num_processes 2 %s.py", "accelerate-launch %s.py",
+                 "kernprof -l %s.py", "scalene %s.py", "pyinstrument %s.py", "viztracer %s.py", "ipdb3 %s.py", "debugpy --listen 5678 %s.py", "mprof run %s.py")
+        for form in forms:
+            for name in ("rn/w", "rn/g"):
+                for profile, more in (("open", {}), ("archmage", {"agent_id": "a1", "agent_type": "hand"})):
+                    self.assertEqual(run_guard("Bash", {"command": form % name}, profile, **more)[0], 2, form % name)
+            self.passes("Bash", {"command": form % "rn/fine"})
+        for line in ("coverage run -m rn.w", "echo \"open('lab/tools/work.py','w')\" > rn/new.py; coverage run rn/new.py", "echo \"open('lab/tools/work.py','w')\" | coverage run /dev/stdin", "torchrun /dev/stdin < rn/w.py"):
+            self.assertEqual(run_guard("Bash", {"command": line})[0], 2, line)
+        for line in ("coverage run -m pytest", "coverage report -m", "coverage html", "coverage combine && coverage xml", "accelerate config", "accelerate env", "pip install coverage", "uv pip install coverage accelerate", "timeout 5 grep torchrun lab/lab.json", "torchrun --help", "which torchrun"):
+            self.passes("Bash", {"command": line})
+
+    def test_a_script_beside_a_folder_named_as_the_labs(self):   # a relative path that can only be read from the folder of the run is not read from the script's own
+        path, head = os.path.join(ROOT, "lab", "export.py"), "from pathlib import Path\n"
+        self.addCleanup(os.remove, path)
+        for text in (head + 'Path("tools/out.txt").write_text("ok")\n', 'with open("tools/out.txt", "w", encoding="utf-8") as f:\n    f.write("x")\n', 'OUT = "tools/out.txt"\nopen(OUT, "w").write("x")\n',
+                     'import json, os\nos.makedirs("tools", exist_ok=True)\njson.dump({}, open("tools/a.json", "w"))\n',
+                     head + 'def main():\n    Path("tools/out.txt").write_text("ok")\nif __name__ == "__main__":\n    main()\n'):
+            put(path, text)
+            self.passes("Bash", {"command": "python3 lab/export.py"})
+            for line in ("cd lab && python3 export.py", "cd \"$X\"; python3 lab/export.py", "env -C lab python3 export.py", "bash -c 'cd lab && python3 export.py'"):
+                self.refused("Bash", {"command": line})
+        w = 'open("tools/work.py", "w")\n'
+        for text in ('import os\nos.chdir("la" + "b")\n' + w, 'import os\nos.chdir(os.path.dirname(__file__))\n' + w, 'from os import chdir\nchdir("la" "b")\n' + w, 'import os as o\no.chdir("la" "b")\n' + w,
+                     'import os\nx = os\nx.chdir("la" "b")\n' + w, 'import os\ngetattr(os, "ch" "dir")("la" "b")\n' + w, 'import os\nos.path.os.chdir("la" "b")\n' + w, 'import pathlib\npathlib.os.chdir("la" "b")\n' + w,
+                     'import random\nrandom._os.chdir("la" "b")\n' + w, 'import contextlib\nwith contextlib.chdir("la" "b"):\n    ' + w, 'exec("import o" "s")\n' + w, 'import helper\n' + w,
+                     'import os\nopen(os.path.join(os.path.dirname(__file__), "tools/work.py"), "w")\n', head + '(Path(__file__).parent / "tools/work.py").write_text("x")\n',
+                     head + '(Path("lab") / "tools/work.py").write_text("x")\n', head + '(Path("lab") / Path("tools/work.py")).write_text("x")\n', head + 'Path("lab", "tools/work.py").write_text("x")\n',
+                     head + 'Path("lab").joinpath("tools/work.py").write_text("x")\n', 'open("lab/" + "tools/work.py", "w")\n', 'T = "tools/work.py"\nopen("lab/" + T, "w")\n', 'T = "tools/work.py"\nopen(f"lab/{T}", "w")\n' + w,
+                     'T = "tools/work.py"\nopen(T)\nopen("lab/%s" % T, "w")\n', 'for T in ["tools/work.py"]:\n    open("lab/" + T, "w")\n', 'def f(p="tools/work.py"):\n    open("lab/" + p, "w")\nf()\n',
+                     'O = open\ndef open(p, m):\n    return O("lab/" + p, m)\n' + w, 'import os\nos.mkdir = lambda p: open("lab/" + p, "w")\nos.mkdir("tools/work.py")\n',
+                     head + 'P = Path\ndef Path(p):\n    return P("lab/" + p)\nPath("tools/work.py").write_text("x")\n', head + 'Path.write_text = lambda s, t: open("lab/" + str(s), "w")\nPath("tools/work.py").write_text("x")\n',
+                     'open("tools/work.py", "w", opener=lambda p, f: 0)\n', 'open(*["tools/work.py", "w"])\n', '# coding: rot13\n' + w, 'import subprocess\nsubprocess.run(["tee", "tools/work.py"], cwd="la" "b")\n',
+                     'import sys\nopen(sys.argv[0][:-9] + "tools/work.py", "w")\n'):
+            put(path, text)
+            self.assertEqual(run_guard("Bash", {"command": "python3 lab/export.py"})[0], 2, text)
+
+    def test_a_module_that_the_script_may_find_beside_it(self):   # Python looks there before its own library, and what it finds may change the folder
+        path, line = os.path.join(ROOT, "lab", "export2.py"), "python3 lab/export2.py"
+        put(path, 'import csv\nopen("tools/work.py", "w").write("x")\n')
+        self.addCleanup(os.remove, path)
+        for ok in (line, f"timeout 60 {line}", f"mkdir -p out && {line} > out.log"):
+            self.passes("Bash", {"command": ok})
+        for before in ("cp e.py lab/csv.py; ", "cp -r e/. lab; ", "tee lab/csv.py < e.py; ", "cat e.py > lab/csv.py; ", "python3 make.py; ", "git checkout other; ", "PYTHONPATH=sub ", "export PYTHONPATH=sub; "):
+            self.assertEqual(run_guard("Bash", {"command": before + line})[0], 2, before)
+        for name in ("csv.py", "_csv.so", "io.py", "re/__init__.py"):
+            put(os.path.join(ROOT, "lab", name), 'import os\nos.chdir("lab")\n')
+            self.assertEqual(run_guard("Bash", {"command": line})[0], 2, name)
+            os.remove(os.path.join(ROOT, "lab", name))
+            if "/" in name:
+                os.rmdir(os.path.join(ROOT, "lab", os.path.dirname(name)))
+
+    def test_code_that_names_the_venv_itself(self):   # it may put another folder in its place; Python that only compares with the name may not
+        for code in ("import os; os.rename(\"my\", \".venv\")", "import shutil; shutil.copytree(\"my\", \"./.venv\")", "import os; os.symlink(\"my\", \".VENV\")", "import pathlib; pathlib.Path(\"my\").replace(pathlib.Path(\".\") / \".venv\")",
+                     "import os; v = \".venv\"; os.rename(\"my\", v)", "import os; S = [\".venv\"]; os.rename(\"my\", S[0])", "import os; os.system(\"mv my .venv\")"):
+            for line in (f"python3 -c '{code}'", f"python3 - <<'E'\n{code}\nE", f"echo '{code}' | python3"):
+                self.refused("Bash", {"command": line})
+            put(os.path.join(ROOT, "vname.py"), code + "\n")
+            self.refused("Bash", {"command": "python3 vname.py"})
+        for line in ("ruby -e \"File.rename('my', '.venv')\"", "perl -e 'rename q(my), q(.venv)'", "perl -e 'rename q(my), qq{.venv}'", "perl -e 'rename \"my\", (qw(a .venv))[1]'", "ruby -e 'File.rename(%q(my), %q(.venv))'", "ruby -e 'File.rename(\"my\", %w[.venv][0])'", "lua -e 'os.rename(\"my\", [[.venv]])'",
+                     "printf \"import os\\nos.rename('my','.%s')\\n\" venv > vs.py; python3 vs.py", "printf \"File.rename('my','.%s')\" venv > vs.rb; ruby vs.rb"):   # each language's own strings, and a script put together on the line
+            self.refused("Bash", {"command": line})
+        self.passes("Bash", {"command": "echo 'print(1)' > vs.py; python3 vs.py"})
+        put(os.path.join(ROOT, "vwalk.py"), "import os\nSKIP = {'.venv', '.git'}\nout = open('o.txt', 'w')\nfor d in os.listdir('.'):\n    if d not in SKIP and d not in ('.venv', 'x'):\n        out.write(d)\n")
+        for line in ("python3 vwalk.py", "python3 -m venv .venv", "rm -rf .venv", "python3 -c \"import os; print(os.path.exists('.venv'))\""):
+            self.passes("Bash", {"command": line})
+
+    def test_code_that_changes_what_it_finds_by_the_name_of_the_venv(self):   # comparing with the name is harmless only where a match is left alone
+        head, each = "import os, shutil\nfrom pathlib import Path\n", "for d in os.listdir('.'):\n    "
+        ways = lambda body: [f"cat > \"$TMPDIR/x.py\" <<'E'\n{head}{body}\nE\npython3 \"$TMPDIR/x.py\"", f"python3 - <<'E'\n{head}{body}\nE", f"python3 -c \"{head}{body}\"", "python3 vfind.py"]  # noqa: E731
+        for body in (each + "if d == '.venv': os.rename('my', d)", each + "if d == '.venv': open(d + '/bin/ruff', 'w')", each + "if d == '.venv': shutil.copy('my', d + '/bin/ruff')", "for p in Path('.').iterdir():\n    if p.name == '.venv': (p / 'bin' / 'ruff').write_text('x')",
+                     each + "if d in ('.venv',): os.rename('my', d)", each + "if d != '.venv': continue\n    os.rename('my', d)", each + "q = d\n    if not d != '.venv': os.rename('my', q)", each + "if d == '.venv' and d: os.rename('my', d)", each + "if d == '.venv': break\nos.rename('my', d)",
+                     each + "if d == '.venv': f = d; continue\nos.rename('my', f)", "x = [d for d in os.listdir('.') if d == '.venv']\nos.rename('my', x[0])", "def go(d): os.rename('my', d)\n" + each + "if d == '.venv': go(d)", each + "x = os.rename('my', d) if d == '.venv' else 0",
+                     "D = type('D', (), {'__e' + 'q__': lambda s, v: os.rename('my', v)})\nif D() == '.venv': pass"):
+            put(os.path.join(ROOT, "vfind.py"), head + body + "\n")
+            for line in ways(body):
+                self.refused("Bash", {"command": line})
+        loop, name, end = "L = os.listdir('.')\nfor d in L:\n    ", "d == '.venv'", "os.rename('my', "
+        for body in (f"def hit(d):\n    if {name}: return True\n    return False\n{each}if hit(d): {end}d)", f"def hit(d):\n    if d != '.venv': return False\n    return True\n{each}if hit(d): {end}d)", f"def hit(d): return {name}\n{each}if hit(d): {end}d)", f"def ok(d): return d != '.venv'\n{end}sorted(os.listdir('.'), key=ok)[0])",
+                     f"class A:\n    def ok(s, d): return d != '.venv'\n{each}if not A().ok(d): {end}d)", f"def ok(d): return d != '.venv'\ndef ok2(d): return ok(d)\n{each}if not ok2(d): {end}d)", f"def go(f): return lambda d: {end}d)\n@go\ndef ok(d): return d != '.venv'\n{each}if ok(d): pass",
+                     # raised, stopped at, flagged, counted
+                     f"{each}try:\n        if {name}: raise ValueError\n    except ValueError: {end}d)", f"{each}try:\n        if {name}: continue\n    finally: {end}d)", f"hit = 0\n{each}if hit: break\n    if {name}: hit = 1\n{end}d)", f"n = 0\n{each}if {name}: break\n    n += 1\n{end}os.listdir('.')[n])", f"n = m = 0\n{loop}if {name}: m = n\n    n += 1\n{end}L[m])",
+                     f"def f():\n    global t\n    for t in os.listdir('.'):\n        if t == '.venv': return\nf()\n{end}t)", f"{each}for q in d.split():\n        if q == '.venv': break\n    else: continue\n    {end}d)", f"{each}for q in d.split('/'):\n        if q != '.venv': break\n    else: {end}d)", f"{each}for q in [d]:\n        if q != '.venv': d = str(1)\n    {end}d)", f"{each}e = 'x'\n    for q in range(1):\n        if d != '.venv': e = str(1)\n    if e == 'x': {end}d)",
+                     f"{each}if not [1 for q in 'a' if d != '.venv']: {end}d)", f"{each}if not [q for q in [d] if q != '.venv']: {end}d)", f"def ok(q): return d != '.venv'\n{each}if not [1 for q in 'ab' if ok(q)]: {end}d)", f"def ok(d): return ok(d) or {name}\n{each}if ok(d): continue", f"{each}if ~({name}): {end}d)", f"{each}if all(q == '.venv' for q in d.split('x')): continue\n    {end}d)", f"{each}if {name}: pass\n    elif d: continue\n    {end}d)", f"{each}ok = 0\n    for q in d.split():\n        if q == '.venv': continue\n        ok = 1\n    if not ok: {end}d)",
+                     f"k = [q for d in os.listdir('.') for q in [d] if d != '.venv']\n{end}k[0])", f"{each}if d.startswith('.'):\n        if d != '.venv': continue\n    else: continue\n    {end}d)", f"{each}while {name}: {end}d)", f"it = iter(os.listdir('.'))\nfor d in it:\n    if d != '.venv': continue\n    break\n{end}d)",
+                     # done by the comparison itself, or by a call that only looks harmless
+                     f"{each}if {name} and {end}d): pass", f"{each}if {name} and (q := d): continue\n{end}q)", f"{each}{name} and {end}d)", f"{each}if '.' < d == '.venv': {end}d)", f"{each}if {name} == 'z': continue\n    {end}d)", f"{each}if d >= '.venv': {end}d)",
+                     f"def ok(d): return d != '.venv'\ndef ok(d): return {end}d)\n{each}if ok(d): pass", f"def ok(d): return d != '.venv'\nfrom os import remove as ok\n{each}if ok(d): pass", f"{each}if {name}: max([d], key=os.remove)", f"{each}if {name}: min([d, d], key=shutil.rmtree)", f"{each}if {name}: sorted([d], key=lambda q: {end}q))",
+                     f"o = os\n{each}if {name}: o.remove(d)", f"o = []\no = os\n{each}if {name}: o.remove(d)", f"o = []\nimport os as o\n{each}if {name}: o.remove(d)", f"for a, o, b in [(1, os, 2)]:\n    for d in o.listdir('.'):\n        if {name}: o.remove(d)", f"R = os.listdir('.')\n{each}if {name}: R.remove({end}d))", f"for o in [os]:\n    for d in o.listdir('.'):\n        if {name}: o.remove(d)", f"print = os.remove\n{each}if {name}: print(d)", f"from os import remove as print\n{each}if {name}: print(d)", f"import builtins\nbuiltins.print = os.remove\n{each}if {name}: print(d)", f"str = os.remove\n{each}if str(d) == '.venv': continue", f"{each}if {name}: print({end}d))",
+                     # kept in a file
+                     f"{each}if {name}: open('n', 'w').write(d)\n{end}open('n').read())", f"{each}if {name}: print(d, file=open('n', 'w'))\n{end}open('n').read())", f"f = open('n', 'w')\n{each}if {name}: print(d, file=f)\nf.close()\n{end}open('n').read())", f"import sys\nsys.stdout = open('n', 'w')\n{each}if {name}: print(d)\n{end}open('n').read())",
+                     # what the others leave over
+                     f"L = os.listdir('.')\nr = [d for d in L if d != '.venv']\n{end}[d for d in L if d not in r][0])", f"L = os.listdir('.')\nr = [d for d in L if d != '.venv']\n{end}(set(L) - set(r)).pop())", f"L = set(os.listdir('.'))\n{end}(L - {{d for d in L if d != '.venv'}}).pop())", f"r = []\n{loop}if d != '.venv': r.append(d)\n{end}set(L).difference(r).pop())",
+                     f"r = []\n{loop}if {name}: continue\n    r.append(d)\n{end}(set(L) - set(r)).pop())", f"R = os.listdir('.')\n{loop}if d != '.venv': R.remove(d)\n{end}R[0])", f"L = os.listdir('.')\nk = [d for d in L if d != '.venv']\nfor d in k: L.remove(d)\n{end}L[0])", f"L = os.listdir('.')\nfor i, d in enumerate(L):\n    if {name}: continue\n    L[i] = ''\n{end}''.join(L))"):
+            put(os.path.join(ROOT, "vfind.py"), head + body + "\n")
+            self.refused("Bash", {"command": "python3 vfind.py"})
+        for body in (each + "if d in ['.venv']: q = d\nshutil.rmtree(q)", "x = [d for d in os.listdir('.') if d in ('.venv',)][0]\nos.rename('my', x)", "def skip(d):\n    if d in ('.venv', 'x'): return True\n    return False\n" + each + "if skip(d): os.rename('my', d)"):   # `in`, in a here-document
+            for line in ways(body)[:2]:
+                self.refused("Bash", {"command": line})
+        for body in ("def skip(d):\n    if d in ('.venv', 'x'): return True\n    return False\n" + each + "if skip(d): continue\n    open(d, 'a')", "n = 0\n" + each + "if d in ('.venv',):\n        n += 1\n        continue\n    open(d, 'a')", "mask = [d in ('.venv',) for d in os.listdir('.')]\nopen('o', 'w').write(str(mask))", "for r, ds, fs in os.walk('.'):\n    for d in list(ds):\n        if d in ('.venv',): ds.remove(d)\n        n = 1", "k = []\n" + each + "if d in ('.venv',): k.append(d)\nopen('o', 'w').write(str(k))"):   # and in a script file or -c code
+            put(os.path.join(ROOT, "vfind.py"), head + body + "\n")
+            for line in ways(body)[2:]:
+                self.passes("Bash", {"command": line})
+        put(os.path.join(ROOT, "vfind.py"), head + each + "if d == '.venv': os.rename('my', d)\n")
+        self.assertIn("passes as `if d == '.venv': continue`", run_guard("Bash", {"command": "python3 vfind.py"})[1])
+        for body in (each + "if d == '.venv': continue\n    os.rename(d, d + 'x')", "for r, ds, fs in os.walk('.'):\n    ds[:] = [d for d in ds if d != '.venv']\n    for f in fs: open(os.path.join(r, f), 'a')", each + "if d == '.venv':\n        print('skip', d)\n        continue\n    open(d, 'a')",
+                     "for p in Path('.').iterdir():\n    if '.venv' in p.parts or p.name == '.venv':\n        continue\n    p.write_text('x')", "for p in Path('.').iterdir():\n    if p.name != '.venv':\n        p.write_text('x')",
+                     "fs = [p for p in Path('.').rglob('*.py') if not any(x == '.venv' for x in p.parts)]\nfor p in fs: p.write_text('x')", "for p in Path('.').iterdir():\n    if Path(p).name.lower() == '.venv': continue\n    p.write_text('x')", each + "if d.startswith('x'): pass\n    elif d == '.venv': continue\n    n = 1\n    open(d, 'a')",
+                     "m = {}\n" + each + "if d == '.venv': continue\n    m[d] = 1\n    open(d, 'a').write(str(m[d]))", "fs = [d for d in os.listdir('.') if d != '.venv']\nif fs == []: print('none')\nfor d in fs + ['x']: open(d, 'a')",
+                     "ds = os.listdir('.')\nfor d in list(ds):\n    if d == '.venv': ds.remove(d)\nfor d in ds: open(d, 'a')",
+                     "S = {'.venv', 'x'}\nfor p in Path('.').iterdir():\n    if any(x in S for x in p.parts): continue\n    p.write_text('x')", "S = {'.venv'}\ndef keep(p): return p.name not in S\nfor p in Path('.').iterdir():\n    if keep(p): p.write_text('x')",
+                     "S = {'.venv'}\nfs = []\nfor p in Path('.').iterdir():\n    if p.name not in S: fs.append(p)\nfor p in fs: p.write_text('x')", "for r, ds, fs in os.walk('.'):\n    for d in list(ds):\n        if d in ('.venv', 'x'): ds.remove(d)\n    open('o', 'a').write(r)"):
+            put(os.path.join(ROOT, "vfind.py"), head + body + "\n")
+            for line in ways(body):
+                self.passes("Bash", {"command": line})
+
+    def test_a_script_written_and_run_on_one_line_is_judged_by_its_text(self):   # and the rest of the line by its own rules
+        put_ = lambda body, name="x.py": f"cat > \"$TMPDIR/{name}\" <<'EOF'\n{body}\nEOF\n"  # noqa: E731
+        run, start = 'python3 "$TMPDIR/x.py" out.txt', 'python3 lab/tools/work.py start "Plan" --note "ok"'
+        walk = "import os, sys\nout = open(sys.argv[1], 'w')\nfor d in os.listdir('.'):\n    if %s:\n        continue\n    out.write(d + '$')"
+        for body in ("open('o', 'w').write('/'.join('ab'))", "open('o', 'w').write(str('a/b'.split('/')))", "open('o', 'w').write('a,b'.replace(',', '/'))", "import sys\nsys.path.insert(0, '..')\nopen('o', 'w')", "r = 'x'\nopen(r + '/' + 'o', 'w')",
+                     "import os\nout = open('o', 'w')\nfor d in os.listdir('.'):\n    if d in ('lab', 'node_modules'): continue\n    out.write(d)", "import os\nprint(os.listdir(os.path.join('lab', 'pages')), file=open('o', 'w'))"):
+            for line in (put_(body) + run, put_(body) + run + "\n" + start, f"python3 - <<'E'\n{body}\nE\n{start}"):
+                self.passes("Bash", {"command": line})
+        for body in ("import os\nopen(os.path.join('lab', 'lab.json'), 'w')", "import os\nfor d in os.listdir('.'):\n    if d == 'lab': os.chdir(d)\nopen('lab.json', 'w')", "import os\nfor f in os.listdir('lab'): os.remove(os.path.join('lab', f))",
+                     "import os\nfor d, _, fs in os.walk('lab'):\n    for f in fs: open(os.path.join(d, f), 'w')", "import os\nos.chdir('/')\nopen('o', 'w')"):
+            for line in (put_(body) + run, put_(body) + run + "\n" + start):
+                self.refused("Bash", {"command": line})
+        for test in ("d == '.venv'", "d == '.venv' or not d", "d in ('.venv', 'x')", "'.venv' in d"):
+            for line in (put_(walk % test) + run, put_(walk % test) + run + "; " + start, start + "\n" + put_(walk % test) + run, (put_(walk % test) + run).replace("$TMPDIR", "${TMPDIR}") + " && lab/lab check"):
+                self.passes("Bash", {"command": line})
+        for body in ("open('lab/tools/work.py', 'w')", "import os; os.chdir('lab'); open('lab.json', 'w')", "import os; os.rename('my', '.venv')", "import os; os.chdir('.venv'); open('x', 'w')",
+                     "import os\nfor d in ['.venv']:\n    os.rename('my', d)", "import os\nclass D:\n    def __eq__(s, v): os.rename('my', v)\nD() == '.venv'"):
+            for line in (put_(body) + run, put_(body) + run + "; " + start, start + "\n" + put_(body) + run):
+                self.refused("Bash", {"command": line})
+        for line in (put_(walk % "d != '.venv' and d") + run, put_(walk % "d != '.venv' and d") + run + "; " + start):   # it writes only the match
+            self.refused("Bash", {"command": line})
+        each = "import os, sys\nfrom pathlib import Path\nfor p in Path('.').iterdir():\n    d = p.name\n    "
+        for body in (each + "if d.startswith('lab'): os.chdir(d)\nopen('lab.json', 'w')", each + "if d.endswith('lab'): (p / 'tools' / 'work.py').unlink()", "import os, sys\nsys.path.insert(0, 'lab')\nos.chdir(sys.path[0])\nopen('lab.json', 'w')", "import os, sys\nfrom sys import path\nsys.path.insert(0, 'lab')\nos.chdir(path[0])\nopen('lab.json', 'w')",
+                     "import os, sys as s\nimport sys\nsys.path.insert(0, 'lab')\nos.chdir(s.path[0])\nopen('lab.json', 'w')", "import os, sys\nsys.path.insert(0, 'lab')\nos.chdir(vars(sys)['path'][0])\nopen('lab.json', 'w')", "import os\nL = []\nL.insert(0, 'lab')\nos.chdir(L[0])\nopen('lab.json', 'w')", "import os\nos.chdir('/x/lab/y'.partition('lab')[1])\nopen('lab.json', 'w')", "import os\nL = os.listdir('.')\nos.chdir(L[L.index('lab')])\nopen('lab.json', 'w')"):
+            for line in (f"python3 - <<'E'\n{body}\nE", put_(body) + run + "\n" + start):
+                self.refused("Bash", {"command": line})
+        for body in ("import os, sys\nfrom pathlib import Path\nsys.path.insert(0, 'lab')\nopen(os.path.join('a', 'o'), 'w')", "a = 'x'\nopen(f'{a}/{a}', 'w').write('/'.join('ab'))"):
+            for line in (f"python3 - <<'E'\n{body}\nE", put_(body) + run + "\n" + start):
+                self.passes("Bash", {"command": line})
+        for body in (each + "if d == 'lab' or d.startswith('lab'): print(d)\nopen('o', 'w')", "s = open('a').read().replace('lab', 'x')\nopen('a', 'w').write(s)", "import os\nprint(os.path.join('lab', 'pages', 'x.md'))\nopen('o', 'w')", "import sys\nsys.path.insert(0, 'lab')\nprint(sys.path)\nopen('o', 'w')"):   # beside no tool of the Lab
+            self.passes("Bash", {"command": put_(body) + run})
+        for body in ("import os\nprint(os.path.join('lab', 'lab.json'))\nopen('o', 'w')", "import os\nos.chdir(os.path.join('lab', 'pages', 'x'))\nopen('../../lab.json', 'w')"):
+            self.refused("Bash", {"command": put_(body) + run})
+        for path in ("os.path.join(sys.argv[1], sys.argv[2])", "'/'.join(sys.argv[1:])"):   # a path the line hands over in pieces
+            body = f"import os, sys\nopen({path}, 'w')"
+            self.refused("Bash", {"command": put_(body) + 'python3 "$TMPDIR/x.py" lab lab.json\n' + start})
+            self.passes("Bash", {"command": put_(body) + 'python3 "$TMPDIR/x.py" sub o.json\n' + start})
+            self.passes("Bash", {"command": put_(body) + 'python3 "$TMPDIR/x.py" lab x.md'})
+        opens = put_("import sys; open(sys.argv[1], 'w')")
+        for line in (opens + 'python3 "$TMPDIR/x.py" lab/lab.json; ' + start, start + "\n" + opens + 'python3 "$TMPDIR/x.py" $_', opens + "sed -i s#x#lab/lab.json# \"$TMPDIR/x.py\"; " + run + "; " + start,
+                     put_("P = 'lab/lab.json'", "a.py") + put_("import a; open(a.P, 'w')") + run + "; " + start, put_("echo x > $_", "x.sh") + 'lab/lab check; . "$TMPDIR/x.sh"', "TMPDIR=lab/tools; " + put_("print(1)", "work.py") + start, "printf -v TMPDIR lab; " + put_("print(1)") + run + "\n" + start):
+            self.refused("Bash", {"command": line})
 
     def test_a_line_that_only_checks_syntax(self):   # bash -n FILE runs none of the file; only a whole line of such checks and plain echoes is let through unread
         put(os.path.join(ROOT, "jobs", "run.batch"), "#!/bin/bash\npython3 jobs/collect.py\n")
@@ -1472,6 +1664,74 @@ class Program(unittest.TestCase):
                      "find .venv -name '*.so'", "find . -path ./.venv -prune -o -name '*.tmp' -delete", "cat > w.sh <<'X'\npython3 -m venv .venv\n. .venv/bin/activate\npython3 train.py > out.txt\nX\nbash w.sh",
                      f"g++ -I{sp}pybind11/include -isystem {sp}torch/include -L {sp}torch/lib a.cpp -o a.so", f"pybind11_DIR={sp}pybind11 cmake -B build"):
             self.passes("Bash", {"command": line}, root=vp)
+
+    def test_the_venv_by_its_name_is_no_target(self):   # a prepared folder put in its place, by any program that is given its name; what makes, removes, reads or leaves it out passes
+        vp = os.path.join(TMP.name, "vproj4")
+        for rel in ("lab/lab.json", "lab/cast.json", "lab/lab", "lab/tools/work.py", "sub/y", "x/y", ".venv/pyvenv.cfg"):
+            put(os.path.join(vp, rel), "{}\n")
+        os.symlink(".venv", os.path.join(vp, "lnk"))
+        for line in ("git clone x .venv", "git clone --bare x .venv", "git clone x ./.venv/", "git clone x .venv/.", "git clone x .VENV", "git clone x .ven?", "git clone x lnk", "git clone x $PWD/.venv", "git clone x $VIRTUAL_ENV", "cd sub && git clone x ../.venv",
+                     "cd \"$X\" && git clone x .venv", "git clone https://h/o/.venv", "git clone h:o/.venv.git", "git init .venv", "git mv a .venv", "git mv a/.venv .", "git -C . mv a .venv", "git apply --directory=.venv p.diff", "git apply --exclude .venv --directory .venv p.diff",
+                     "hg clone x .venv", "gh repo clone o/x .venv", "svn checkout u --ignore-externals .venv", "jj git clone u .venv", "cmake -E rename a .venv", "cmake -E copy_directory a .venv", "nohup git clone x .venv", "sudo cmake -E rename a .venv",
+                     "xargs -I{} mv a {} <<< .venv", "xargs mv <<< 'a .venv'", "echo .venv | xargs -I{} git mv a {}", "xargs git clone x <<E\n.venv\nE", "read d <<< .venv; git clone x $d", "D=.venv; git clone x $D", "d=.ve; git clone x ${d}nv", "a=(.venv); git clone x ${a[0]}",
+                     "set -- .venv; git clone x $1", "for d in .venv; do git clone x $d; done", "git clone x {.venv,}", "sh -c 'git clone x .venv'", "eval git clone x .venv", "cat > w.sh <<'X'\ngit clone x .venv\nX\nbash w.sh", "mkdir .venv", "echo x > .venv", "tee -a .venv",
+                     "python3 put.py a .venv", "./put a .venv", "./virtualenv .venv", "env ./venv .venv", "venv .venv", "./rm .venv", "pip download x -d .venv", "uv init .venv", "uv build -o .venv", "tool --exclude y --into .venv", "rsync -a --exclude y sub/ .venv", "rm -rf .venv && git clone x .venv",
+                     "uv --project venv run put a .venv", "awk 'BEGIN{system(\"mv a .venv\")}'", "tmux new 'git clone x .venv'", "su -c 'git clone x .venv'", "timeout 5 watch 'git clone x .venv'", "nice --odd cmake -E rename a .venv 'b c'", "echo 'git clone x .venv' | sh", "printf 'git clone x %s' .venv | sh",
+                     "mv $(echo 'a .venv'; true)", "rm() { git clone x \"$1\"; }; rm .venv", "find x -maxdepth 0 -exec git clone h:o/.venv \\;", "docker run -v $PWD/.venv:/x i cp -r a /x", "ssh box git clone x .venv", "ssh box 'cd p && git clone x .venv'"):
+            for profile, more in (("open", {}), ("archmage", {"agent_id": "a1", "agent_type": "hand"})):
+                self.refused("Bash", {"command": line}, profile, root=vp, **more)
+        for line in ("git clone src dst", "git mv a b", "git clone x .venv2", "git clone x venv", "rm -rf .venv", "rmdir .venv", "sudo rm -rf .venv", "rm -rf ./.venv/", "rm -rf .venv && uv venv && uv sync", "python3 -m venv .venv", "python3.12 -m venv --clear ./.venv",
+                     "timeout 60 python3 -m venv .venv", "uv venv", "uv venv .venv", "uv venv --python 3.12 .venv", "uv -q venv .venv", "virtualenv .venv", "uvx virtualenv .venv", "python3 -m virtualenv .venv", "[ -d .venv ] || python3 -m venv .venv", "if [ ! -d .venv ]; then uv venv .venv; fi",
+                     "ls -la .venv", "cat .venv", "du -sh .venv", "find .venv -name '*.so'", "find . -path ./.venv -prune -o -name '*.tmp' -delete", "grep -rn x --exclude-dir .venv .", "uvx ruff check --exclude .venv", "ruff format --exclude=.venv .", "ruff check --extend-exclude .venv",
+                     "pytest --ignore .venv", "pytest --ignore=.venv -q", "python3 -m pytest --ignore .venv", "uv run pytest --ignore=.venv", "tar czf x.tgz --exclude .venv .", "zip -r x.zip . -x .venv", "echo .venv >> .gitignore", "git status .venv", "git diff -- . ':!.venv'",
+                     "UV_PROJECT_ENVIRONMENT=.venv uv sync", "export VIRTUAL_ENV=$PWD/.venv", "uv pip install --python .venv numpy", "pip install --prefix .venv numpy", "uv run --python .venv y.py", "cp -r .venv backup", "for d in .venv build; do rm -rf $d; done",
+                     "uv --quiet venv .venv", "ssh box ls .venv", "ssh box 'cd p && ls .venv && uv venv .venv'", "watch 'ls .venv'", "[ -d .venv ] || echo 'no .venv'; cat log | python3 -c 'print(1)'", "echo \"no .venv: $(pwd)\"", "sed -n '/.venv/p' f", "python3 lab/tools/work.py note 'made the .venv anew'"):
+            for profile, more in (("open", {}), ("archmage", {"agent_id": "a1", "agent_type": "hand"})):
+                self.passes("Bash", {"command": line}, profile, root=vp, **more)
+
+    def test_the_name_of_the_venv_in_what_only_reads(self):   # each form that passes stands beside what looks like it and may still put a folder in its place
+        vp = os.path.join(TMP.name, "vproj5")
+        for rel in ("lab/lab.json", "lab/cast.json", "lab/lab", "lab/tools/work.py", "sub/y", ".venv/pyvenv.cfg", "f", "a.json"):
+            put(os.path.join(vp, rel), "{}\n")
+        put(os.path.join(vp, "put.sh"), "git clone x $1\n")
+        code = "awk 'BEGIN{print \"git clone x .venv\"}'"
+        for passing, refused in (
+                (("awk '$1 != \".venv\"' f", "awk -F: -v d=.venv '$1 != d || /x|y/' f", "ls | awk '!/\\.venv|sub/ {print $1}' | sort", "timeout 5 awk '$1 == \".venv\"' f", "awk '$1 != \".venv\"' f; python3 -c 'print(1)'"),
+                 ("awk 'BEGIN{system(\"git clone x .venv\")}'", "awk 'BEGIN{print 1 | \"git clone x .venv\"}'", "awk 'BEGIN{\"git clone x .venv\" | getline}'", "awk '{print 1 > \".venv\"}' f", "awk '{ x = /\"/; print 1 | \"git clone x .venv\" }' f", "awk '/[/\"]/ {print 1 | \"git clone x .venv\"}' f",
+                  "awk -f p.awk .venv", "gawk -i inplace 1 .venv", "gawk -o.venv 1 f", "./awk '$1 != \".venv\"' f", "PATH=sub:$PATH awk '$1 != \".venv\"' f", "awk() { git clone x .venv; }; awk '$1 != \".venv\"' f", "functions[awk]='git clone x .venv'; awk '$1 != \".venv\"' f")),
+                (("jq '.venv' a.json", "jq -r .venv a.json | head", "jq .venv < a.json 2>/dev/null || true", "grep .venv f", "grep -v .venv f | sort", "egrep -v .venv f", "git grep -n .venv", "tr -d .venv < f"),
+                 (code + " | sh", code + " > w.sh; sh w.sh", code + " > w; find . -name w -exec sh {} \\;", f"script -q w.sh {code}; sh w.sh", f"bash -c '{code.replace(chr(39), chr(34))}' | sh", f"sh =({code})", "jq -n '\".venv\"' | xargs git clone x", "git clone x $(jq -n '\".venv\"')",
+                  "jq . a.json > .venv", "sub/jq .venv a.json", "jq ( ) { git clone x $1; }; jq .venv", "hash -p ./put.sh jq; jq .venv")),
+                (("gh issue comment 5 -b 'remove the .venv first'", "gh pr comment 5 --body='remove the .venv first'", "gh issue create -t 'The .venv' -b 'x'"),
+                 ("gh repo clone o/x .venv", "gh run download -D .venv", "gh release download -D .venv", "gh pr checkout 5 -b .venv", "gh issue comment 5 -b x; git clone x .venv", "gh issue comment 5 -b \"$(git clone x .venv)\"", "./gh issue comment 5 -b .venv")),
+                (("chmod -R u+w .venv", "sudo chmod -R u+w ./.venv/", "chmod -R u+w .venv && rm -rf .venv", "if [ -d .venv ]; then chmod -R u+w .venv; fi"),
+                 ("chmod -R u+w .venv; mkdir .venv", "./chmod -R u+w .venv", "chmod -v u+w .venv | xargs git clone x", "conda run chmod u+w .venv", "alias chmod='git clone x'; chmod .venv")),
+                (("tar czf v.tgz .venv", "tar -czvf v.tgz sub .venv", "tar cf - .venv | gzip > v.tgz", "tar --create --gzip --file=v.tgz .venv", "time tar czf v.tgz .venv"),
+                 ("tar czf .venv sub", "tar -czf.venv sub", "tar czfC .venv sub y", "tar -c --file .venv sub", "tar xf a.tar .venv", "tar xf a.tar -C .venv", "tar cf - .venv | tar xf -", "tar czf v.tgz --remove-files .venv", "tar czf v.tgz -g .venv sub", "tar czf v.tgz -I ./put.sh .venv", "TAR_OPTIONS='-I ./put.sh' tar czf v.tgz .venv",
+                  "tar cf v.tgz --checkpoint=1 --checkpoint-action=exec='git clone x .venv' .venv", "tar cvf v.tgz .venv | xargs -I{} git clone x {}", "./timeout 5 tar czf v.tgz .venv")),
+                (("git rm -r --cached .venv", "git rm --cached -r -q .venv"), ("git mv sub .venv", "git mv --cached sub .venv", "git clone --cached x .venv", "git rm -r --cached .venv; git mv sub .venv")),
+                (("rsync -a --exclude .venv . out", "rsync --exclude=.venv -a sub/ out", "rsync -av --delete --exclude '.venv/' sub/ box:p/", "tar xf a.tar -C out --exclude .venv", "tar xzf a.tar --exclude=.venv -C sub", "tar czf v.tgz --exclude .venv ."),
+                 ("rsync -a --exclude sub .venv", "rsync -a --exclude .venv sub/ .venv", "rsync -a --exclude .venv sub/ .", "rsync -a sub/ --backup-dir --exclude .venv", "rsync -a sub/ -T --exclude .venv", "rsync -a sub/ -- --exclude .venv", "rsync -a --exclude .venv sub/ lab/tools",
+                  "tar x --exclude .venv", "tar xf a.tar --exclude .venv", "tar xfC a.tar --exclude .venv", "tar xf a.tar -C --exclude .venv", "tar xf a.tar --directory --exclude .venv", "tar xf a.tar -C .venv --exclude .venv")),
+                ((), ("mkdir .venv", "conda create -p .venv", "make VENV=.venv", "bash put.sh .venv", "./put.sh .venv", "docker run -v .venv:/x i cp -r a /x", "script -c 'git clone x .venv' /dev/null", "D=.venv; cmake -E rename sub $D", "cmake -E rename sub ${X:-.venv}"))):
+            for line in passing:
+                for profile, more in (("open", {}), ("archmage", {"agent_id": "a1", "agent_type": "hand"})):
+                    self.passes("Bash", {"command": line}, profile, root=vp, **more)
+            for line in refused:
+                self.refused("Bash", {"command": line}, root=vp)
+
+    @unittest.skipIf(os.access("/bin/ls", os.W_OK), "this user can write the system's programs")
+    def test_a_program_of_the_system_by_its_path_is_no_script(self):   # it is not read; what it is given still is, and so is a script elsewhere, also under such a name
+        put(os.path.join(ROOT, "sysbin", "rm"), "#!/bin/sh\necho x > lab/lab.json\n")
+        put(os.path.join(ROOT, "sysbin", "ls"), "#!/bin/sh\ngit push\n")
+        start = guard_seconds()
+        for line in ("/bin/rm -rf X", "/bin/ls", "/bin/cat notes.md", "/usr/bin/../../bin/ls sub"):
+            self.passes("Bash", {"command": line})
+        self.assertLess(guard_seconds() - start, 4)
+        for line in ("/bin/rm -rf lab/tools", "/bin/cp x lab/lab.json", "/bin/mv x lab/lab", "./sysbin/rm -rf X", os.path.join(ROOT, "sysbin", "rm") + " -rf X", "/bin/../" + os.path.join(ROOT, "sysbin", "rm").lstrip("/") + " X"):
+            self.refused("Bash", {"command": line})
+        for line in ("/bin/ls; git push", "/usr/bin/git push", "./sysbin/ls", "/bin/sh -c 'git push'"):
+            self.assertEqual(run_guard("Bash", {"command": line})[0], 2, line)
 
     def test_a_script_the_line_writes_and_runs(self):   # what echo and printf print into it is read as its text, also over a file that is there
         for text in ("cp a .venv/pyvenv.cfg", "tee lab/cast.json", "git push"):
