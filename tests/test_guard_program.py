@@ -213,7 +213,7 @@ class Program(unittest.TestCase):
                 self.refused("Bash", {"command": f"cp x {place} {to}"})
             for line in (f"cp lab/lab.json sub/ {to}", f"cp lab/lab.json sub/copy.json {to}", f"cp a b {to}"):
                 self.passes("Bash", {"command": line})
-        for line in ("cp x/settings.json ~/.claude/ 2>&1", "cp x/config ~/.ssh/ 2>&1", "mv x/config ~/.ssh/ 2>&1", "cp x lab/lab.json 2>a 3>b", "cp x lab/lab.json; cp a 2 2>&1"):
+        for line in ("cp x/settings.json ~/.claude/ 2>&1", "cp x/config ~/.ssh/ 2>&1", "mv x/config ~/.ssh/ 2>&1", "cp x lab/lab.json 2\\\n>&1", "cp x lab/lab.json 2>a 3>b", "cp x lab/lab.json; cp a 2 2>&1"):
             self.refused("Bash", {"command": line})
         for line in ("cp lab/lab.json 2", "cp lab/tools/work.py 3 2>&1", "cp -r lab/pages 2 > x", "cp lab/lab.json 2; cp a b 2>&1"):   # a file named by a number
             self.passes("Bash", {"command": line})

@@ -189,13 +189,31 @@ class GuardPaths(unittest.TestCase):
                     "git fetch --prune-t", "git fetch --prune-", "git fetch --prune-tag", "git fetch -P", "git fetch -pP", "git fetch --prune origin '+refs/tags/*:refs/tags/*'",
                     "git fetch --prune origin a:b", "git fetch --prune --force",
                     "echo '+HEAD:refs/heads/evil' | git fetch --prune --stdin .", "echo '+HEAD:refs/heads/evil' | git fetch --stdin .",
-                    "git fetch . --stdin < refs.txt", "git fetch --stdi origin <<< 'a:b'", "git fetch -p --std=x ."):
+                    "git fetch . --stdin < refs.txt", "git fetch --stdi origin <<< 'a:b'", "git fetch -p --std=x .",
+                    "git branch --sort -D topic", "git branch --sort x -D topic", "git branch --merged -d x", "git tag --sort -d v1", "git branch --format -m new",
+                    "git branch --sort -committerdate -D topic", "git branch --sort -committerdate topic", "git tag --sort -taggerdate v1",   # a sort key hides neither a write option nor a name
+                    "git branch --sort --sort -D --sort --sort topic", "git branch --so --sort -D --so --sort topic", "git branch --sort --sort -utopic",   # the first --sort takes the second as its key
+                    "git tag --cleanup --sort -d --cleanup --sort v1", "git branch --sort --sort -authordate",
+                    # -authordate is a key only right after the verb and --sort: elsewhere it is -a -u thordate, which sets an upstream
+                    "git branch -authordate", "git branch --format --sort -authordate", "git tag --points-at --sort -authordate", "git branch -- --sort -authordate", "git branch --sort=x -authordate",
+                    "git branch --sort -authordate -authordate", "git branch --sort -authordate topic", "git branch --sort -authordate -D topic", "git branch --list --sort -authordate", "git branch --sort -authordates",
+                    "echo topic | xargs git branch --sort -authordate", "bash -c 'git branch --merged --sort -authordate'",
+                    # nor what xargs adds from its input, or a line that goes on after a backslash
+                    "echo '-D topic' | xargs git branch --sort -committerdate", "echo v2 | xargs git tag --sort -taggerdate", "echo '-D topic' | xargs git branch", "echo topic | xargs -n 1 git -P branch",
+                    "cat <<E | xargs git branch --sort -committerdate\n-D topic\nE", "echo v2 | parallel git tag --sort -taggerdate", "echo '-D topic' | xargs timeout 5 git branch --sort -refname",
+                    "git branch --sort -committerdate \\\n -D topic", "git branch --sort -committerdate \\\n topic", "git branch \\\n -D topic", "gi\\\nt push", "git \"pu\\\nsh\"",
+                    # which it does not in a comment, in single quotes or after an escaped backslash
+                    "echo x # y \\\ngit push", "echo \\\\\ngit push", "echo 'a\\\nb'\ngit push", "echo `# x \\\ngit push`"):
             self.refused("Bash", {"command": cmd})
         for cmd in ("git fetch", "git fetch origin", "git fetch origin main", "git remote", "git remote -v", "git remote show origin", "git remote get-url origin",
                     "git branch", "git branch -a", "git branch --list 'f*'", "git branch --contains HEAD", "git tag", "git tag -l 'v*'", "git stash list", "git stash show -p",
                     "git worktree list", "git config --get user.name", "git hash-object x.txt", "git log --output=out.txt", "git format-patch -o patches HEAD~1",
                     "git init newrepo", "git mv a b", "git rm --cached a", "git restore --staged a", "git bisect log",
-                    "git fetch --prune", "git fetch --prune origin main", "git fetch -p origin", "git fetch --prune --tags origin", "echo main | git fetch origin main"):
+                    "git fetch --prune", "git fetch --prune origin main", "git fetch -p origin", "git fetch --prune --tags origin", "echo main | git fetch origin main",
+                    "git branch --sort -committerdate", "git branch --list --sort -committerdate", "git branch --sort -creatordate --format '%(refname)'",
+                    "git branch --sort -refname", "git tag --sort -taggerdate", "git tag --sort -creatordate -l 'v*'",
+                    "git branch --sort -authordate", "git tag --sort -authordate | head -3", "git branch --sort -authordate --format '%(refname)'",
+                    "git branch \\\n  --sort -committerdate", "git log --oneline \\\n  -5 | head", "git ls-files | xargs git log --oneline --"):
             self.assertEqual(run_guard("Bash", {"command": cmd})[0], 0, cmd)
 
     def test_a_long_option_cut_to_its_first_letter_is_read(self):   # git takes any unique start: --t is --template, --f is --force

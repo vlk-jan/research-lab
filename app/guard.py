@@ -587,7 +587,10 @@ def tokens(cmd):
     import shlex
     cmd = ansi_c(cmd)
     ticks = iter(("$(", ")") * cmd.count("`"))
-    lx = shlex.shlex(re.sub("`", lambda m: next(ticks), cmd).replace("\n", "\n;\n"), posix=True, punctuation_chars=";&|()<>")
+    cmd = re.sub("`", lambda m: next(ticks), cmd)
+    if "\\\n" in cmd:   # a line that ends in \ goes on in the next one, but not in single quotes, after \\ or in a comment
+        cmd = QUOTED.sub(lambda q: re.sub(r"\\(.)", lambda e: "" if e.group(1) == "\n" else e.group(0), q.group(0), flags=re.S) if q.group(0)[0] in '\\"' else q.group(0), cmd)
+    lx = shlex.shlex(cmd.replace("\n", "\n;\n"), posix=True, punctuation_chars=";&|()<>")
     lx.whitespace_split = True
     lx.whitespace = " \t\n"   # as bash splits words: a \r is part of one
     toks = []
@@ -1064,6 +1067,9 @@ def git_verb(args, cwd):
     if verb == "stash":
         return None if plain[:1] in (["list"], ["show"]) else "it makes a stash commit or throws stashed work away (only git stash list and show are allowed)"
     if verb in ("branch", "tag"):   # listing only: a name without --list (or tag --verify) makes one
+        # the key of --sort as a word of its own; read as short options these are a usage error in git, so leaving them out hides no write (-authordate would be -a -u thordate)
+        # so that one is a key only right after the verb and --sort: anywhere else another option may have taken --sort as its value
+        opts = [r for k, r in enumerate(rest) if r.startswith("-") and r not in ("-committerdate", "-creatordate", "-taggerdate", "-refname") and not (r == "-authordate" and rest[:k] == ["--sort"])]
         listing = ("--contains", "--no-contains", "--merged", "--no-merged", "--points-at", "--sort", "--format")
         names = [r for k, r in enumerate(rest) if not r.startswith("-") and not (k and rest[k - 1] in listing)]
         writes = "dDmMcCfut" if verb == "branch" else "asumFfde"
@@ -1399,6 +1405,10 @@ def shell_refusal(cmd, cwd, depth=0, read=False):
             raw = heredocs(raw)[0]
     except ValueError:
         pass
+    if "\\\n" in raw:   # tokens() joins a line that ends in \ to the next; read each line on its own too, should a quote have been paired otherwise than the shell does
+        why = shell_refusal(raw.replace("\\\n", "\n"), cwd, depth + 1)
+        if why:
+            return why
     if braced(raw) != raw:   # bash spreads a brace list into words before it runs them: {git,push} is git push
         why = shell_refusal(braced(raw), cwd, depth + 1)
         if why:
@@ -1907,6 +1917,8 @@ def words_refusal(words, cwd, raw, depth):
         g = prog in ("xargs", "parallel") and j < len(rest) and os.path.basename(rest[j].lstrip("\\")).lower() == "git"
         if g and GIT_VERB_WORD.search(unquoted(raw)):   # xargs adds words from its input that the check cannot see
             return "xargs hands git words the check cannot see, and the line names a refused step of git"
+        if g and {"branch", "tag"} & set(rest[j + 1:]):   # a name or -D from the input
+            return "xargs hands git branch or git tag words the check cannot see, which may make or delete one"
         if g and git_verb(rest[j + 1:] + ["commit"], cwd) == GIT_NEVER["commit"]:   # a word put in place of the verb becomes it
             return "xargs hands git its verb from the input, which the check cannot see"
         return words_refusal(rest[k:], cwd, raw, depth + 1)
