@@ -10548,6 +10548,11 @@ class H(BaseHTTPRequestHandler):
                 got = notation_web.get(path, qs)
                 if got:
                     return self.send(got[0], code=got[1])
+            if path.startswith(("/run/", "/api/run/")):   # what one job or rule run did (app/runview.py)
+                import runview
+                got = runview.get(path, qs)
+                if got:
+                    return self.send(got[0], got[2], code=got[1])
             fp = re.fullmatch(r"/flag/([a-z0-9][a-z0-9_-]*-\d+)/?", path)
             if fp:   # the page of one flag of a card: what it is, what it cost, the owner's decision
                 page = flag_page(fp.group(1))

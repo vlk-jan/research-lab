@@ -228,6 +228,11 @@ details.trace .no { color: var(--bad); }
 .steps .pill { font-size: .66rem; padding: .05rem .45rem; }
 .ico { width: 24px; height: 24px; border-radius: 6px; display: grid; place-items: center; font-size: 12px; background: var(--rule); color: var(--fg3); font-style: normal; } .ico.no { background: var(--badbg); color: var(--bad); }
 .owl-a .steps img { width: 24px; height: 24px; border-radius: 6px; object-fit: cover; display: block; } .owl-a .steps img.gpt { border-radius: 50%; }
+/* the page of one run (app/runview.py): a step is a line that unfolds, and what a helper did lies under the call that started it */
+details.rv { border-left: 2px solid var(--rule); padding: .15rem 0 .15rem .7rem; } details.rv > summary { font-size: .88rem; overflow-wrap: anywhere; }
+details.rv > :not(summary) { margin: .4rem 0; } details.rv > details:not(.rv) > summary { font-size: .8rem; color: var(--fg2); }
+details.rv pre.chk-t { max-height: 32rem; overflow: auto; }
+.rv-m { white-space: pre-wrap; overflow-wrap: anywhere; margin: .8rem 0; } .rv-end { font-variant-numeric: tabular-nums; }
 /* the header of an experiment page: its state as a row of steps, what waits for the owner, and its reviews */
 .prose > .exp-head { max-width: none; display: flex; flex-direction: column; gap: .7rem; margin: 0 0 1.4rem; } .prose > .exp-head:not(.xt) + p { font-size: 1.07rem; color: var(--fg2); }
 .state { display: flex; gap: .4rem; flex-wrap: wrap; align-items: baseline; font-size: .8rem; color: var(--fg3); } .state i { font-style: normal; }

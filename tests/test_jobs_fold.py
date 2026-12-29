@@ -47,7 +47,7 @@ DRIVE = """<script>(async () => {
   await sleep(300);
   openDrawer("archmage"); await sleep(500);
   let d = box().querySelector("details.jobs-fold");
-  got.start = {has: !!d, open: !!d && d.open, text: d ? d.querySelector("summary").textContent : "", rows: rows()};
+  got.start = {has: !!d, open: !!d && d.open, text: d ? d.querySelector("summary").textContent : "", rows: rows(), link: box().querySelector(".job a") && box().querySelector(".job a").getAttribute("href")};
   d.querySelector("summary").click(); await sleep(200);
   got.clicked = {open: d.open, store: localStorage.getItem("nb-fold"), rows: rows()};
   A.jobs[0].step = "writing"; await archLoad(); await sleep(100);
@@ -85,6 +85,7 @@ class JobsFold(unittest.TestCase):
         self.assertTrue(s["has"]); self.assertFalse(s["open"])
         self.assertIn("3 jobs", s["text"]); self.assertIn("longest 12 min", s["text"])
         self.assertEqual(s["rows"], [False, False, True])   # only the stopping one shows when folded
+        self.assertEqual(s["link"], "/run/a")
         self.assertTrue(got["clicked"]["open"])
         self.assertEqual(json.loads(got["clicked"]["store"]), {"arch-jobs": True})
         self.assertEqual(got["clicked"]["rows"], [True, True, True])

@@ -115,7 +115,7 @@ function workItems() {
     const kids = r.children || [], its = a => (!a.who || a.who === r.who) && (r.kind === "job" ? a.job === r.id : r.kind === "rule" ? a.rule_run === r.id : r.kind === "chat" && a.who === "main" && a.name === "Archmage" && !a.ended);
     const w = live.filter(a => a.kind === "agent" && its(a) && (!a.who || a.who === r.who)).pop();   // the newest comes first: the run's own entry, not one of a helper it sent
     if (w) Object.assign(w, {step: r.step, children: kids});
-    else if ((r.kind === "job" || r.kind === "rule" || kids.length) && CAST[r.who] && !(S.agents || []).some(its)) live.push({children: kids, kind: "agent", who: r.who, name: r.name || r.because || "a Hand", status: r.state, since: typeof r.since === "number" ? ago(r.since) : "", started: r.since, note: r.step || "", task: r.task, sent_by: r.sent_by, because: r.because});
+    else if ((r.kind === "job" || r.kind === "rule" || kids.length) && CAST[r.who] && !(S.agents || []).some(its)) live.push({children: kids, kind: "agent", who: r.who, name: r.name || r.because || "a Hand", status: r.state, job: r.kind === "job" && r.id, rule_run: r.kind === "rule" && r.id, since: typeof r.since === "number" ? ago(r.since) : "", started: r.since, note: r.step || "", task: r.task, sent_by: r.sent_by, because: r.because});
   }
   return {live, done, idle};
 }
@@ -175,6 +175,8 @@ const sentMark = w => w.sent_by === "archmage" ? `<span class="corner" title="Se
   : isAdvisor(w.sent_by) ? `<span class="corner adv" title="Sent by ${esc(CAST[w.sent_by].name.replace(/^T/, "t"))}">${esc(shortName(CAST[w.sent_by])[0])}</span>` : "";
 const sentWords = w => w.sent_by === "rule" ? "started by a rule" + (w.because ? ": " + w.because : "") : w.sent_by === "archmage" ? "sent by the Archmage" + (w.because ? ": " + w.because : "") : w.sent_by === "you" ? "you asked for it"
   : isAdvisor(w.sent_by) ? "sent by " + CAST[w.sent_by].name.replace(/^T/, "t") : "";
+// The page of a job or a rule run (app/runview.py): the events of a rule run that ended well are not kept, so it has none. The id is an agent's text: only one of the Lab's form is a link.
+const runPage = (job, rule, status) => { const id = job || (/done/.test(status) ? "" : rule); return typeof id === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(id) ? "/run/" + id : ""; };
 // A helper inside a run, under its parent. It has no Stop: only the parent can be stopped.
 const kid = c => `<li>${CAST[c.who] ? pic(faceOf(c), 24, 'alt=""') : '<span class="ico">◇</span>'}<div>${esc(c.who || c.sub ? helperName(c) : "In the background")}${c.name ? ": " + esc(c.name) : ""}${c.state === "waiting" ? ' <span class="pill warn">waiting</span>' : ""}
     <div class="muted small">${[typeof c.since === "number" ? mins(c.since) : "", c.step ? mdi(c.step) : ""].filter(Boolean).join(" · ")}</div></div></li>`;
@@ -183,7 +185,7 @@ function item(w) {
   const name = onSite(w.link) ? `<a href="${esc(w.link)}">${esc(w.name)}</a>` : esc(w.name);
   const face = CAST[w.who] ? `<button type="button" class="face" data-say="${esc(sayKey(w))}" title="${esc(CAST[w.who].name)}${w.say ? ": hear the message again" : ""}">${pic(faceOf(w), 36)}</button>` : "";
   return `<li>${face}<div class="w-h">${sentMark(w)}<span class="tag">${esc(w.kind)}</span><span class="mono w-n">${name}</span><span class="pill ${cls}">${esc(w.status)}</span></div>
-    <div class="muted small">${esc(w.where || "")}${w.since ? " · " + esc(w.since) : ""}${w.note ? " · " + mdi(noteOf(w.note)) : ""}${w.step && w.step !== w.note ? " · " + mdi(w.step) : ""}</div>${sentWords(w) ? `<div class="why">${mdi(sentWords(w))}</div>` : ""}
+    <div class="muted small">${esc(w.where || "")}${w.since ? " · " + esc(w.since) : ""}${w.note ? " · " + mdi(noteOf(w.note)) : ""}${w.step && w.step !== w.note ? " · " + mdi(w.step) : ""}${runPage(w.job, w.rule_run, w.status) ? ` · <a href="${runPage(w.job, w.rule_run, w.status)}">activity</a>` : ""}</div>${sentWords(w) ? `<div class="why">${mdi(sentWords(w))}</div>` : ""}
     ${(w.flags || []).length ? `<div class="flags">${w.flags.map(f => `<span class="pill warn">${esc(f)}</span>`).join(" ")}</div>` : ""}${(w.children || []).length ? `<ul class="kids">${w.children.map(kid).join("")}</ul>` : ""}</li>`;
 }
 function workDetail() {
@@ -324,7 +326,7 @@ function jobsHtml() {
     const run = j.status === "running", face = pic(faceOf({who: "worker", task: j.task}), 24, 'alt=""');
     const st = run ? `running <span data-since="${Number(j.started) || 0}">${mins(Number(j.started) || 0)}</span>` : `waiting to start · <span data-since="${Number(j.queued) || 0}">${mins(Number(j.queued) || 0)}</span>`;
     const step = j.stopping ? "stopping…" : run && j.step ? `${esc(j.step)}${j.step_t ? ` · <span data-since="${Number(j.step_t) || 0}">${mins(Number(j.step_t) || 0)}</span>` : ""}` : "";
-    return `<div class="job" data-job="${esc(j.id)}">${face}<div class="job-t"><b>${esc(j.name || j.id)}</b> <span class="muted">${st}</span>${step ? `<div class="job-s"><i class="ring on"></i> ${step}</div>` : ""}</div>`
+    return `<div class="job" data-job="${esc(j.id)}">${face}<div class="job-t"><b>${runPage(j.id) ? `<a href="${runPage(j.id)}">${esc(j.name || j.id)}</a>` : esc(j.name || j.id)}</b> <span class="muted">${st}</span>${step ? `<div class="job-s"><i class="ring on"></i> ${step}</div>` : ""}</div>`
       + (j.stopping ? "" : `<button type="button" class="quiet job-stop" data-stop="${esc(j.id)}" title="Stop this job; the Archmage is told that you stopped it">${JOB_SURE.has(j.id) ? "Stop it? Press again" : "Stop"}</button>`) + `</div>`;
   }, T = Math.min(...J.map(j => Number(j.started) || Number(j.queued) || 0).filter(Boolean), Infinity);
   return `<details class="jobs-fold"${objGet("nb-fold")["arch-jobs"] ? " open" : ""}><summary title="He is woken when ${J.length === 1 ? "it ends" : "each ends"}">${plural(J.length, "job")} he sent${T < Infinity ? ` · longest <span data-since="${T}">${mins(T)}</span>` : ""}</summary>${J.filter(j => !j.stopping).map(row).join("")}</details>` + J.filter(j => j.stopping).map(row).join("");

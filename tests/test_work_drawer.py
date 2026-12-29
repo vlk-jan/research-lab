@@ -91,6 +91,14 @@ class WorkDrawer(unittest.TestCase):
         self.assertEqual(len(live([RULE])), 1)
         self.assertEqual(len(live([RULE], [{"rule_run": "r1", "status": "running", "name": "n"}])), 1)
 
+    def test_a_job_and_a_rule_run_lead_to_the_page_of_the_run(self):
+        self.assertIn('href="/run/j1"', drawn([JOB])); self.assertIn('href="/run/r1"', drawn([RULE]))
+        entry = {"who": "worker", "name": "n", "run": "w1"}
+        self.assertIn('href="/run/j1"', drawn([], [dict(entry, job="j1", status="done")]))
+        self.assertIn('href="/run/r1"', drawn([], [dict(entry, rule_run="r1", status="failed")]))
+        for w in (dict(entry, rule_run="r1", status="done"), dict(entry, job="../api/x", status="running"), dict(entry, status="running")):   # its events are gone, no id of the Lab, no run
+            self.assertNotIn('href="/run', drawn([], [w]))
+
     def test_other_states_and_kinds_are_not_added(self):
         rows = [dict(JOB, state="waiting")] + [dict(JOB, kind=k) for k in ("chat", "advisor", "experiment", "voice", "work")]
         self.assertEqual(live(rows), [])
