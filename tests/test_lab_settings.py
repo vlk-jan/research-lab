@@ -210,7 +210,7 @@ class Settings(unittest.TestCase):
         server.ADV_RUNS[t["id"]] = dict(busy=True, who=server.WRITER, activity="", partial="", proc=None, stopped=False, trace=[], refused=0)
         self.addCleanup(server.ADV_RUNS.pop, t["id"], None)
         for fails in (mock.patch.object(server, "claude_follow", side_effect=Stop), mock.patch.object(server, "Trace", side_effect=Stop)):
-            with mock.patch.object(server, "arch_guard", guard), fails:
+            with mock.patch.object(server, "arch_guard", guard), mock.patch.object(cast, "claude_problem", return_value=None), fails:   # his fallback: there is no Codex here
                 with self.assertRaises(Stop):
                     server.adv_run(server.WRITER, t["id"], "Hello.", "you")
             self.assertFalse(os.path.exists(made[-1][made[-1].index("--settings") + 1]))

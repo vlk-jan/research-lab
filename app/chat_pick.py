@@ -2,8 +2,17 @@
 
     choices(cid)             what the menu shows: the default, the providers (each with its models, or why it cannot be chosen), the efforts
     pick_problem(cid, pick)  None when the pick {family, model, effort} may run, else a sentence; an empty model or effort is the default
+    settings(c, pick)        the settings a character runs on under a pick
+    mine(key)                what the Lab keeps of a chat out of the reach of agents: {pick, seen}; key is "main" or "<id>/<thread>"
+    put(key, **more)         change it; None drops a value
+    short(pick)              a pick without its empty names, as it is kept; None is the default
+    now(cid, key)            the pick of a chat as its menu shows it and as its next run takes it, or None
 """
+import json
+import os
 import re
+import tempfile
+import threading
 
 import cast as castlib
 import project
@@ -27,10 +36,60 @@ def models(family):
 def choices(cid):
     def one(family):
         why = castlib.family_problem(family) if family in CHAT_FAMILIES[cid] else None
-        short = "not yet" if family not in CHAT_FAMILIES[cid] else next((s for w, s in SHORT if w in why), "cannot be used now") if why else None
+        short = ("not for the Writer" if cid == "writer" else "not yet") if family not in CHAT_FAMILIES[cid] else next((s for w, s in SHORT if w in why), "cannot be used now") if why else None
         return dict(id=family, name=NAMES[family], why=short, more=why, models=[] if short else models(family))
     families = [one(f) for f in NAMES]   # before the default: family_now's answer about Codex is then fresh
     return dict(default=server.model_now(castlib.registry().get(cid) or {}), families=families, efforts=list(castlib.EFFORTS))
+
+
+def settings(c, pick):
+    """With the own family of the character its settings stay under the pick; another family does not know its model."""
+    return dict((c.get("settings") or {}) if pick["family"] == (c.get("family") or "chatgpt") else {}, **{k: pick[k] for k in ("model", "effort") if pick.get(k)})
+
+
+# The choice of a conversation decides where its text goes, so it is not kept with the messages, whose file agents write,
+# but beside the notes of the guard (server.guard_home); so is `seen`, how many messages the Writer's Claude session holds.
+LOCK = threading.Lock()
+CHANGED = "The provider, model or effort of this conversation was changed since the menu here showed it, so nothing was sent. Look at the menu and send again."
+
+
+def path():
+    return os.path.join(server.guard_home(), "chats.json")
+
+
+def read():
+    try:
+        with open(path(), encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def mine(key):
+    return read().get(key) or {}
+
+
+def put(key, **more):
+    with LOCK:
+        d = read()
+        d[key] = {k: v for k, v in dict(d.get(key) or {}, **more).items() if v is not None}
+        if not d[key]:
+            del d[key]
+        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path()))   # made for this account only (0600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(d, f, indent=1)
+        os.replace(tmp, path())
+
+
+def short(pick):
+    return {k: pick[k] for k in ("family", "model", "effort") if pick.get(k)} if isinstance(pick, dict) else pick
+
+
+def now(cid, key):
+    """Judged at each use, since the settings may forbid it by now. The Writer's stands all the same, and his run says why it
+    is refused: his text must not go to another provider instead. Elsewhere, on Claude only, the default takes its place."""
+    pick = mine(key).get("pick")
+    return pick if pick is None or cid == server.WRITER or not pick_problem(cid, pick) else None
 
 
 def pick_problem(cid, pick):

@@ -43,7 +43,8 @@ FIELDS = ("run", "who", "name", "asked", "started", "ended", "seconds", "status"
           "ruling", "reason",                                # how a review ended (see RULINGS in experiment.py), with one sentence of reason
           "blocking", "to_fix",                              # the Judge before a launch: the points that block it, and the notes to fix that do not
           "owner_note",                                      # the note for the owner: verdict, effect, todo, level (see ownernote.py)
-          "asked_by", "thread")                              # an advisor's run: who asked (you, archmage, worker, a reviewer's id, terminal) and in which thread
+          "asked_by", "thread",                              # an advisor's run: who asked (you, archmage, worker, a reviewer's id, terminal) and in which thread
+          "handoff")                                         # the Writer's chat: how much of the thread his provider was given as text, in words
 EFFORTS = ("low", "medium", "high")
 ADVISORS = {"librarian": "citations", "arithmancer": "proof", "duelist": "skeptic"}   # the name an advisor is asked by: its id in cast.json
 SENT_BY = ("you", "archmage", "rule") + tuple(ADVISORS.values())   # an advisor sends Searchers

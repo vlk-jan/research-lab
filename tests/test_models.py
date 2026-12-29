@@ -1,4 +1,4 @@
-"""Test of the model the Writer's chat runs on: his chat is always Claude, so it is given a Claude model name only.
+"""Test of the model the Writer's chat runs on: that of his page, with the command line of its family.
 And of model_now, the model and effort a character's next run gets: the same as in the command that starts it.
 
     python3 -m unittest discover -s tests        (from the top of the app; no model is called)
@@ -53,10 +53,11 @@ class WriterModel(unittest.TestCase):
         server.ADV_RUNS[t["id"]] = dict(busy=True, who=server.WRITER, activity="", partial="", proc=None, since=0, stopped=False, trace=[], refused=0)
         self.addCleanup(server.ADV_RUNS.pop, t["id"], None)
         self.addCleanup(self.close_runs, t["id"])   # adv_run logged a running Writer and was interrupted before it could end it
-        with mock.patch.object(cast, "registry", return_value=reg), mock.patch.object(server, "claude_follow", side_effect=Stop) as follow:
+        with mock.patch.object(cast, "registry", return_value=reg), mock.patch.object(*((server, "claude_follow") if family == "claude" else (server.subprocess, "Popen")), side_effect=Stop) as start, \
+                mock.patch.object(cast, "family_problem", return_value=None):
             with self.assertRaises(Stop):
                 server.adv_run(server.WRITER, t["id"], "hello", "you")
-        return follow.call_args[0][0]
+        return start.call_args[0][0]
 
     def close_runs(self, tid, who=server.WRITER):
         for r in cast.log_read(who):
@@ -65,11 +66,6 @@ class WriterModel(unittest.TestCase):
 
     def model(self, cmd):
         return cmd[cmd.index("--model") + 1]
-
-    def test_chatgpt_writer_gets_opus(self):
-        cmd = self.argv("chatgpt", dict(model="gpt-x", effort="high"))
-        self.assertEqual(self.model(cmd), "opus")
-        self.assertNotIn("--effort", cmd)
 
     def test_claude_writer_keeps_his_model(self):
         cmd = self.argv("claude", dict(model="sonnet", effort="high"))
@@ -91,8 +87,8 @@ class ModelNow(unittest.TestCase):
         path = mock.patch.dict(os.environ, {"PATH": "/usr/bin:/bin"}); path.start(); self.addCleanup(path.stop)   # no real claude
         self.reg = cast.registry()
 
-    def now(self, cid, chat=False, recs=None, **kw):
-        m = server.model_now(dict(self.reg[cid], **kw), recs, chat)
+    def now(self, cid, recs=None, **kw):
+        m = server.model_now(dict(self.reg[cid], **kw), recs)
         return m["engine"], m["model"], m["effort"]
 
     def test_archmage(self):
@@ -106,10 +102,9 @@ class ModelNow(unittest.TestCase):
         self.assertEqual((m["model"], m["default"]), (None, "Claude Code's default"))
 
     def test_writer_on_each_family(self):
-        for family, model, tool, chat in (("claude", "sonnet", "claude", "sonnet"), ("chatgpt", "gpt-x", "codex", "opus"), ("metacentrum", "gpt-x", "codex", "opus")):
+        for family, model, tool in (("claude", "sonnet", "claude"), ("chatgpt", "gpt-x", "codex"), ("metacentrum", "gpt-x", "codex")):
             s = dict(model=model, effort="high")
             self.assertEqual(self.now("writer", family=family, settings=s), (tool, model, "high"), family)
-            self.assertEqual(self.now("writer", True, family=family, settings=s), ("claude", chat, "high" if family == "claude" else None), family)
 
     def test_herald_on_claude_without_a_model(self):
         self.assertEqual(self.now("herald", family="claude", settings=dict(model="", effort="low")), ("claude", project.CLAUDE_MODEL, "low"))
@@ -191,7 +186,7 @@ class ModelNowIsWhatRuns(unittest.TestCase):
                     mock.patch.object(server, "claude_follow", side_effect=Stop) as follow:
                 with self.assertRaises(Stop):
                     server.arch_run("hello")
-            self.assertEqual(self.flag(follow.call_args[0][0], "--model"), server.model_now(reg["main"], chat=True)["model"])
+            self.assertEqual(self.flag(follow.call_args[0][0], "--model"), server.model_now(reg["main"])["model"])
 
     def test_advisor_thread_and_rule_run(self):
         for line in ("model: sonnet\n", ""):
@@ -204,7 +199,7 @@ class ModelNowIsWhatRuns(unittest.TestCase):
             with mock.patch.object(cast, "registry", return_value=reg), mock.patch.object(server, "claude_follow", side_effect=Stop) as follow:
                 with self.assertRaises(Stop):
                     server.adv_run("proof", t["id"], "hello", "you")
-            want = server.model_now(reg["proof"], chat=True)["model"]
+            want = server.model_now(reg["proof"])["model"]
             self.assertEqual(self.flag(follow.call_args[0][0], "--model"), want)
             with mock.patch.dict(os.environ):
                 os.environ.pop("LAB_RULE_STUB", None); os.environ.pop("LAB_RULE_MODEL", None)
@@ -213,8 +208,13 @@ class ModelNowIsWhatRuns(unittest.TestCase):
     def test_writer_thread_on_each_family(self):
         for family in ("claude", "chatgpt", "metacentrum"):
             s = dict(model="sonnet" if family == "claude" else "gpt-x", effort="high")
-            cmd, want = self.argv(family, s), server.model_now(dict(cast.registry()[server.WRITER], family=family, settings=s), chat=True)
-            self.assertEqual((self.flag(cmd, "--model"), self.flag(cmd, "--effort")), (want["model"], want["effort"]), family)
+            cmd, want = self.argv(family, s), server.model_now(dict(cast.registry()[server.WRITER], family=family, settings=s))
+            if family == "claude":
+                self.assertEqual((self.flag(cmd, "--model"), self.flag(cmd, "--effort")), (want["model"], want["effort"]))
+            else:
+                self.assertEqual(self.flag(cmd, "-m"), want["model"])
+                self.assertIn(f'model_reasoning_effort="{want["effort"]}"', cmd)
+                self.assertEqual('model_provider="metacentrum"' in cmd, family == "metacentrum")
 
     def test_owl(self):
         for family, s in (("claude", dict(model="", effort="low")), ("chatgpt", dict(model="gpt-x", effort="medium"))):
@@ -256,9 +256,9 @@ class ChatShowsNextModel(unittest.TestCase):
         self.assertEqual(self.thread("proof", agent=agent(self, "model: sonnet\n"))["model"], "sonnet")
         self.assertIsNone(self.thread("proof", agent=agent(self, ""))["model"])
 
-    def test_chatgpt_writer_chat_is_claude_opus(self):
+    def test_writer_chat_follows_his_page(self):
         m = self.thread("writer", family="chatgpt", settings=dict(model="gpt-x", effort="high"))
-        self.assertEqual((m["engine"], m["model"]), ("claude", "opus"))
+        self.assertEqual((m["engine"], m["model"]), ("codex", "gpt-x"))
 
 
 class Shown(unittest.TestCase):

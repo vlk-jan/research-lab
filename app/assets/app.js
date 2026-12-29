@@ -227,7 +227,7 @@ function pickMenu(box, id, get, set) {
       set(fam.value === def.family && !model.value && !effort.value ? null : {family: fam.value, model: model.value, effort: effort.value}); show(); };
   });
   show();
-  return () => { box.open = false; show(); };
+  return keep => { if (!keep) box.open = false; show(); };
 }
 // ---- the owl: questions answered by the model of her settings (Claude or Codex, by her family in cast.json). The conversation lives in this browser tab only and is not saved.
 let OWL = [], OWL_QUOTE = "", OWL_BUSY = false, OWL_DRAFT = "";   // what is typed in the owl's box, kept when the panel is built again
@@ -367,7 +367,7 @@ function sinceTick(root) { (root || document).querySelectorAll("[data-since]").f
 // Your message, written by the app when you clicked "Have it finished" on the list of what needs you.
 const finishQ = m => `<div class="owl-q by-button"><div class="why"><span class="corner btn" title="Written by the app from the item you clicked">✓</span> Sent by your click on <b>Have it finished</b></div>${esc(m.headline || "")}<details class="rule-text"><summary>The message</summary>${esc(m.text)}</details></div>`;
 // Under an answer, outside what the agent wrote: the model that wrote it (or is writing it) and how long it took.
-const modelLine = (m, s) => m ? `<div class="small muted">${esc(m)}${s != null ? " · " + secs(s) : ""}</div>` : "";
+const modelLine = (m, s, more) => m ? `<div class="small muted">${esc(m)}${s != null ? " · " + secs(s) : ""}${more ? " · " + esc(more) : ""}</div>` : "";
 // By the input, outside what the agent wrote: the model and effort the next message gets (from the Lab's settings), linked to where they are changed.
 const nextModel = (m, id) => m ? `Model: ${esc(m.model || m.default)}; effort: ${esc(m.effort || (m.engine === "codex" ? "Codex" : "Claude Code") + "'s default")} · <a href="/cast/${esc(id)}#settings">change</a>` : "";
 function archLog(sent) {
@@ -438,10 +438,10 @@ function advListHtml(id) {
 }
 function advLog(id, sent) {
   const a = advSt(id), T = a.thread, l = $("adv-log"), c = CAST[id]; if (!l || !T) return;
-  const sig = T.chat.length + "|" + JSON.stringify(T.chat[T.chat.length - 1] || 0) + "|" + T.busy + "|" + T.activity + "|" + (T.partial || "").length + "|" + JSON.stringify(T.trace || []) + "|" + l.querySelectorAll(".prop .pill.good").length + "|" + T.title + "|" + T.chat.map(m => (m.html || "").length).join(",") + "|" + T.run_model + "|" + JSON.stringify(T.model) + "|" + T.discuss;
+  const sig = T.chat.length + "|" + JSON.stringify(T.chat[T.chat.length - 1] || 0) + "|" + T.busy + "|" + T.activity + "|" + (T.partial || "").length + "|" + JSON.stringify(T.trace || []) + "|" + l.querySelectorAll(".prop .pill.good").length + "|" + T.title + "|" + T.chat.map(m => (m.html || "").length).join(",") + "|" + T.run_model + "|" + JSON.stringify(T.model) + "|" + T.discuss + "|" + JSON.stringify(T.pick);
   if (l.dataset.n === sig) { const w = $("arch-since"); if (w && T.busy) w.textContent = mins(T.since); return; }
   const follow = sent || logEnd(l); l.dataset.n = sig;
-  if ($("adv-model")) $("adv-model").innerHTML = nextModel(T.model, id);
+  if ($("adv-model")) $("adv-model").innerHTML = nextModel(T.model, id); else if (a.pickShow) a.pickShow(true);
   const face = pic(c.img, 30), tk = (m, i) => T.id + ":" + (m.turn || i);
   const live = () => { const rows = T.trace || [], now = `<li><span class="k">now</span><span class="ico"><i class="ring on"></i></span><span class="t">${esc(T.activity || "Thinking")} · <span id="arch-since">${mins(T.since)}</span></span></li>`;
     return `<details class="trace live" data-tk="live"${LIVE_SHUT ? "" : " open"}><summary><i class="ring on"></i> ${rows.length ? traceSum(rows) : "working"}</summary><ul class="steps">${rows.map(r => traceRow(r, id)).join("")}${now}</ul></details>`; };
@@ -451,8 +451,8 @@ function advLog(id, sent) {
       : "The Librarian answers what is known, checks what a cited work says, and tests whether an idea is new. He marks every claim as read or from memory, says how deep he looked, and keeps a note in the <a href=\"/library/index.md\">Library</a> for each work he reads. His web searches are read by the Lab before they leave."} This thread is kept and continues.</p>`)
     + (T.kind === "consult" ? `<p class="why">A consultation: asked by ${esc(T.by || "someone")} with ask.py.</p>` : "")
     + T.chat.map((m, i) => m.role === "you" ? `<div class="owl-q">${m.quote ? `<blockquote>${esc(m.quote)}</blockquote>` : ""}${m.page ? `<span class="why">on ${esc(m.page)}</span>` : ""}${esc(m.text)}</div>`
-      : `<div class="owl-a${m.error ? " err" : ""}">${face}<div><div class="prose">${m.html || esc(m.text)}</div>${modelLine(m.model, m.seconds)}${traceHtml(m.trace, tk(m, i), TRACE_ASK || TRACE_OPEN.has(tk(m, i)), id, m.turn)}</div></div>`).join("")
-    + (T.busy ? `<div class="owl-a">${face}<div>${T.partial ? `<div class="prose muted">${T.partial}</div>` : ""}${modelLine(T.run_model)}${live()}</div></div>` : "");
+      : `<div class="owl-a${m.error ? " err" : ""}">${face}<div><div class="prose">${m.html || esc(m.text)}</div>${modelLine([FAMILY[m.family], m.model !== m.family && m.model].filter(Boolean).join(" · "), m.seconds, m.handoff)}${traceHtml(m.trace, tk(m, i), TRACE_ASK || TRACE_OPEN.has(tk(m, i)), id, m.turn)}</div></div>`).join("")
+    + (T.busy ? `<div class="owl-a">${face}<div>${T.partial ? `<div class="prose muted">${T.partial}</div>` : ""}${modelLine(FAMILY[T.run_model] || T.run_model)}${live()}</div></div>` : "");
   logAfter(l, follow);
   if (typeof window.renderMathInElement === "function") renderMathInElement(l, MATH_D);
   const q = $("adv-quote"); if (q) { q.hidden = !T.pending; q.innerHTML = T.pending ? `<span>${T.pending.quote ? esc(T.pending.quote.slice(0, 220)) + (T.pending.quote.length > 220 ? "…" : "") : ""}${T.pending.page ? `<i class="why">on ${esc(T.pending.page)}</i>` : ""}</span>` : ""; }
@@ -469,10 +469,12 @@ async function advLoad(id) {
   } catch (e) {}
   if (advHere(id, tid)) a.t = setTimeout(() => advLoad(id), a.thread && a.tid && a.thread.busy ? 1500 : 8000);
 }
+const PICKING = {};   // per thread: the picks on their way to the server, one after the other; a message waits for them, and is not sent when the last was refused
 async function advSend(id) {
   const a = advSt(id), tid = a.tid, th = a.thread, t = $("adv-in"), typed = t.value, text = typed.trim(); if (!text || !a.thread || a.thread.busy) return;
+  const shown = {pick: th.pick || null, family: (CAST[id].now || {}).family};   // what the menu says at this press: the server sends the message nowhere else
   t.value = ""; a.draft[tid] = draftDrop(advKey(id, tid), typed); a.thread.chat.push(Object.assign({role: "you", text}, a.thread.pending || {})); a.thread.pending = null; a.thread.busy = true; a.thread.since = Date.now() / 1000; a.thread.activity = ""; a.thread.partial = ""; a.thread.trace = []; advLog(id, true);
-  const d = await advPost(id, "send", {thread: tid, text}), here = advHere(id, tid), m = here && own("#adv-form .form-msg"); if (m) { m.textContent = d.error || ""; m.classList.toggle("bad", !!d.error); }   // beside Send, where advLoad does not wipe it
+  const ag = pressed(), d = await PICKING[advKey(id, tid)] || await advPost(id, "send", {thread: tid, text, ...shown}, ag), here = advHere(id, tid), m = here && own("#adv-form .form-msg"); if (m) { m.textContent = d.error || ""; m.classList.toggle("bad", !!d.error); }   // beside Send, where advLoad does not wipe it
   if (d.error) {   // late: the panel may have been built again, the owner may have typed more or left; newer text wins
     th.busy = false; if (!a.draft[tid]) { a.draft[tid] = typed; if (!draftGet(advKey(id, tid))) draftSet(advKey(id, tid), typed); const n = here && $("adv-in"); if (n && !n.value) n.value = typed; }
     if (here) advLog(id);
@@ -484,12 +486,19 @@ function advBuild(id) {
   if (!a.tid) { $("drawer-b").innerHTML = full ? `<div class="adv-cols">${list}<div class="adv-none">Choose a thread, or start one.</div></div>` : list; advLoad(id); return; }
   const conv = `<div class="owl adv" data-adv-panel="${id}"><div class="adv-head">${full ? "" : '<button type="button" id="adv-back" title="All threads">‹ Threads</button>'}<b id="adv-title"></b><span><button type="button" id="adv-done" class="quiet" hidden>Done</button><button type="button" id="adv-ren" class="quiet">Rename</button><button type="button" id="adv-arch" class="quiet">Archive</button></span></div>
     <div id="adv-log" class="owl-log"></div><div id="adv-quote" class="owl-quote" hidden></div>
-    <form id="adv-form"><textarea id="adv-in" rows="3" placeholder="${id === "writer" ? "Ask what the page says, or name a passage that is unclear…" : id === "skeptic" ? "A conclusion to test, or a question about one…" : id === "proof" ? "Ask about a formula, a symbol, a derivation…" : "Ask what is known, what a work says, whether an idea is new…"}"></textarea><div class="owl-f"><span class="form-msg"></span><span id="adv-model" class="small muted"></span><span><button type="button" id="adv-stop" hidden>Stop</button> <button type="submit" id="adv-send">Send</button></span></div></form></div>`;
+    <form id="adv-form"><textarea id="adv-in" rows="3" placeholder="${id === "writer" ? "Ask what the page says, or name a passage that is unclear…" : id === "skeptic" ? "A conclusion to test, or a question about one…" : id === "proof" ? "Ask about a formula, a symbol, a derivation…" : "Ask what is known, what a work says, whether an idea is new…"}"></textarea><div class="owl-f"><span class="form-msg"></span>${id === "writer" ? '<details class="pick"></details>' : '<span id="adv-model" class="small muted"></span>'}<span><button type="button" id="adv-stop" hidden>Stop</button> <button type="submit" id="adv-send">Send</button></span></div></form></div>`;
   $("drawer-b").innerHTML = full ? `<div class="adv-cols">${list}${conv}</div>` : conv;
   $("adv-form").addEventListener("submit", e => { e.preventDefault(); advSend(id); });
   $("adv-in").value = a.draft[a.tid] || (a.draft[a.tid] = draftGet(advKey(id, a.tid))); $("adv-in").addEventListener("input", e => { a.draft[a.tid] = draftSet(advKey(id, a.tid), e.target.value); });   // a rebuild of the panel keeps what was typed
   $("adv-in").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); advSend(id); } });
   histKeys($("adv-in"), () => (advSt(id).thread ? advSt(id).thread.chat : []).filter(m => m.role === "you" && !m.by && m.text).map(m => m.text));
+  if (id === "writer") a.pickShow = pickMenu($("adv-form").querySelector(".pick"), id, () => a.thread && a.thread.pick, p => {   // kept on the thread by the server
+    const key = advKey(id, tid), ag = pressed(), put = () => { if (a.thread && advHere(id, tid)) a.thread.pick = p; }; put();
+    const now = PICKING[key] = Promise.resolve(PICKING[key]).then(() => advPost(id, "pick", {thread: tid, pick: p}, ag)).then(async d => {
+      const m = advHere(id, tid) && own("#adv-form .form-msg"); if (m) { m.textContent = d.error || ""; m.classList.toggle("bad", !!d.error); }
+      if (d.error) { if (advHere(id, tid)) { a.thread = null; $("adv-log").dataset.n = ""; } await advLoad(id); }   // what the server holds, not what was refused; until that is known nothing can be sent
+      if (PICKING[key] === now) { delete PICKING[key]; if (!d.error) put(); if (advHere(id, tid)) a.pickShow(!d.error); }
+      return d.error ? d : null; }); });
   if ($("adv-back")) $("adv-back").addEventListener("click", () => advOpen(id, null));
   $("adv-stop").addEventListener("click", async () => { const d = await advPost(id, "stop", {thread: tid}); if (!advHere(id, tid)) return; if (d.error) return alert(d.error); advLoad(id); });
   $("adv-arch").addEventListener("click", async () => { const d = await advPost(id, "archive", {thread: tid, archived: !(a.thread && a.thread.archived)}); if (!advHere(id, tid)) return; if (d.error) return alert(d.error); advOpen(id, null); });

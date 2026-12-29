@@ -1479,8 +1479,7 @@ def ask_owl(page, selection, question, history, about=None, pick=None, ran=None)
         problem = chat_pick.pick_problem("owl", pick)
         if problem:
             return None, problem
-        family = pick["family"]   # with her own family her settings stay under the pick; another does not know her model
-        s = dict((her.get("settings") or {}) if family == (her.get("family") or "chatgpt") else {}, **{k: pick[k] for k in ("model", "effort") if pick.get(k)})
+        family, s = pick["family"], chat_pick.settings(her, pick)
     parts = [with_lessons("owl", brief("owl"))]
     if page:
         parts.append(f"The scientist is reading this page of the Lab: {LABREL}/pages/{page}\nRead it first.")
@@ -2863,7 +2862,7 @@ def arch_view():
         activity, act_t = f"waiting for {who}" + (f": {r['desc']}" if r.get("desc") else "") + (f" ({r['doing']})" if r.get("doing") else ""), r.get("t") or act_t
     return dict(chat=chat, busy=busy, activity=activity, activity_t=act_t, since=ARCH_RUN["since"], trace=trace,
                 partial=md_chat(ARCH_RUN["partial"]) if busy and ARCH_RUN["partial"] else "", waiting=d.get("waiting") or [], jobs=jobs_view(), now=time.time(),
-                run_model=ARCH_RUN.get("model") if busy else None, model=model_now(castlib.registry().get("main") or {}, chat=True))
+                run_model=ARCH_RUN.get("model") if busy else None, model=model_now(castlib.registry().get("main") or {}))
 
 
 def arch_refused():
@@ -3035,24 +3034,31 @@ def consult_ruling(answer):
     return m.group(1), " ".join(why.split())[:300] or None
 
 
-def adv_start(cid, tid, text, by="you", depth=None, consult=False):
+def adv_start(cid, tid, text, by="you", depth=None, consult=False, shown=None):
     """Start one run of an advisor in a thread, in the background. Returns a sentence when it cannot start, else None.
-    depth: for this message only, one of ADV_DEPTH (a paper's thread in the Library chooses it per message)."""
+    depth: for this message only, one of ADV_DEPTH (a paper's thread in the Library chooses it per message).
+    shown: for a message from the box, what the menu beside it said: {pick, family: that of the default}. It goes nowhere
+    else: another tab may have changed the choice since."""
+    import chat_pick
     c = talkers().get(cid)
     if not c:
         return "There is no such advisor."
+    family = castlib.family_now(c)[0] if shown and cid == WRITER and shown.get("pick") is None else None   # before the lock: Codex may be asked whether it is signed in
     with ADV_LOCK:
         t = adv_thread(adv_state(cid), tid)
         if t is None:
             return "There is no such thread."
         if adv_busy(tid):
             return f"{c['name']} is still working on the last message of this thread."
+        pick = chat_pick.now(cid, f"{cid}/{tid}")
+        if shown and (chat_pick.short(shown.get("pick")) != pick or family in castlib.CODEX_FAMILIES and shown.get("family") != family):   # to Claude instead of the default shown is his fallback
+            return chat_pick.CHANGED
         limit = project.config()["run_limit"]   # not for a question of ask.py (consult): whoever asks already holds a place
         if not consult and sum(1 for r in ADV_RUNS.values() if r.get("busy")) + sum(1 for i in rules.load() if i.get("status") == "running") >= limit:
             return f"{limit} runs are going at once, which is the most (run_limit in lab.json). Try again when one has ended."
         if consult and sum(1 for r in ADV_RUNS.values() if r.get("busy") and r.get("consult")) >= limit:   # the route is open without the session: consultations have a limit of their own
             return f"{limit} consultations are going at once, which is the most (run_limit in lab.json). Try again when one has ended."
-        ADV_RUNS[tid] = dict(busy=True, who=cid, activity="", partial="", proc=None, since=time.time(), stopped=False, trace=[], refused=0, consult=consult)
+        ADV_RUNS[tid] = dict(busy=True, who=cid, activity="", partial="", proc=None, since=time.time(), stopped=False, trace=[], refused=0, consult=consult, pick=pick, family=family)   # pick: a later change of the menu is for the next message; family: of the default as it was accepted here
     threading.Thread(target=adv_turn, args=(cid, tid, text, by, depth if depth in ADV_DEPTH else None), daemon=True).start()
     return None
 
@@ -3075,33 +3081,96 @@ def adv_turn(cid, tid, *a):
             run.update(busy=False, activity="", partial="", proc=None, trace=[])
 
 
+def writer_prompt(t, text, family):
+    """What the Writer's provider is told for the newest message of the thread t: (the prompt, what the answer's line says
+    of the earlier messages, or None). Claude knows what its session holds and is told only what was said since; Codex
+    keeps nothing and is told the whole conversation each time."""
+    import handoff
+    before = t["chat"][:-1]
+    since = min(t["seen"], len(before)) if family == "claude" and t.get("started") else 0
+    prompt = adv_prompt(WRITER, dict(t, started=since > 0, quote=None if any(m["role"] == "you" for m in before) else t.get("quote")), text)   # the passage goes with the first message
+    # ponytail: Linux takes an argument of 128 KB at most, and Claude is given the prompt as one
+    told, kept, total = handoff.history_text(before, since, f"{LABREL}/state/advisors/{WRITER}.json, thread {t['id']}", min(64000, 120000 - len(prompt.encode("utf-8"))))
+    if not total:
+        return prompt, None
+    n, s = f"{kept} of {total}" if kept < total or not since else str(kept), "" if total == 1 else "s"
+    return told + "\n\n" + prompt, f"caught up on {n} message{s}" if since else f"given {n} earlier message{s} as text"
+
+
+def writer_codex(system, prompt, family, s, run, turn):
+    """One turn of the Writer's chat through Codex: read-only, nothing kept on the other side, no steps shown. Returns what
+    claude_follow returns; the model is None when nothing ran. Codex does not say which model it chose: with none named it is called by its family."""
+    import tempfile
+    got, model = dict(answer="", err=castlib.forbidden(family), model=None, tin=None, tout=None, cost=None), castlib.codex_model(WRITER, s) or family
+    if got["err"]:   # set while Codex was asked for its models
+        return got
+    fd, out = tempfile.mkstemp(prefix="lab-writer-", suffix=".md"); os.close(fd)
+    try:
+        proc = subprocess.Popen(["codex", "exec", "-s", "read-only", "--ephemeral", "--color", "never", "--json", "-c", "mcp_servers={}", "-c", "project_doc_max_bytes=0", "-C", ROOT,
+                                 *castlib.codex_args(WRITER, s=s, family=family), "-o", out, "-"], cwd=ROOT, env=castlib.codex_env(family), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                encoding="utf-8", errors="replace", start_new_session=True)
+        run.update(proc=proc, turn=turn, model=model)
+        if run.get("stopped"):   # Stop came before there was a process to signal
+            threading.Thread(target=stop_group, args=(proc.pid,), daemon=True).start()
+        said, side = proc.communicate(system + "\n\nIn this chat you read and search the files with shell commands that only read; Read, Grep and Glob are not offered.\n\n" + prompt)
+        with open(out, encoding="utf-8", errors="replace") as f:
+            answer = f.read().strip()
+        tin, tout = castlib.codex_usage(said)
+        got.update(answer=answer, err=None if answer else castlib.codex_error(said, side), model=model, tin=tin, tout=tout)
+    except OSError as e:
+        got["err"] = castlib.codex_problem(fresh=True) or f"Codex could not be started ({type(e).__name__})."
+    finally:
+        os.remove(out)
+        run.update(turn=None, model=None)
+    return got
+
+
 def adv_run(cid, tid, text, by, depth=None):
-    """One run: Claude Code without a terminal, in the session of the thread, under the advisor's profile of the guard."""
+    """One run: Claude Code without a terminal, in the session of the thread, under the advisor's profile of the guard.
+    The Writer's runs on the provider picked in the thread, else on that of his entry in cast.json."""
     run, c, t0, turn = ADV_RUNS[tid], castlib.registry()[cid], time.time(), castlib.new_run()
+    import chat_pick
+    key = f"{cid}/{tid}"
     run["turn"] = run["log"] = turn   # the row in the log that this run writes; "turn" is cleared when the command line has ended
+    family, why, handoff, notes = "claude", None, None, None
 
     def begin(d):
         t = adv_thread(d, tid)
+        seen = chat_pick.mine(key).get("seen")
+        if cid == WRITER and type(seen) is not int:   # a thread of before there was a choice: its session holds all of it so far
+            seen = len(t["chat"]) if t.get("started") else 0
+            chat_pick.put(key, seen=seen)
         prompt = adv_prompt(cid, t, text)
         if depth:
             prompt += "\n\nDepth asked for this message: " + ADV_DEPTH[depth]
-        t["chat"].append({k: v for k, v in dict(role="you", text=text, t=t0, by=None if by == "you" else by, quote=None if t.get("started") else t.get("quote"),
-                                                page=None if t.get("started") else t.get("page"), depth=depth).items() if v})
+        told = t.get("started") or cid == WRITER and any(m["role"] == "you" for m in t["chat"])   # a thread on Codex never starts a session
+        t["chat"].append({k: v for k, v in dict(role="you", text=text, t=t0, by=None if by == "you" else by, quote=None if told else t.get("quote"),
+                                                page=None if told else t.get("page"), depth=depth).items() if v})
         t["updated"] = t0
-        return dict(t), prompt
+        return dict(t, seen=seen), prompt
     t, prompt = adv_change(cid, begin)
     if cid == WRITER:   # the tools that only read, as for the owl, and the guard keeps them inside the project
         chat_brief = next((cast_path(c, x["path"]) for x in c.get("also") or [] if str(x.get("path", "")).endswith("/writer_chat.md")), WRITER_BRIEF)   # editable on his page
         system = (WRITER_FRAME.format(date=eu_date(time.localtime()), lab=LABREL) + read_text(chat_brief).strip() + "\n\n" + with_lessons(cid, brief(cid))
                   + "\n\n" + read_text(os.path.join(PAGES, "guide", "writing.md")).strip())
-        cmd = ["claude", "-p", prompt_arg(prompt), "--output-format", "stream-json", "--verbose", "--tools", "Read,Grep,Glob", "--allowed-tools", "Read,Grep,Glob",
-               "--permission-mode", "dontAsk", "--append-system-prompt", system]
-        family, s = castlib.family_now(c)   # his chat is always Claude: another family's model name would be refused
-        s = s if family == "claude" else {}
-        cmd += model_args(s.get("model") or "opus") + (["--effort", s["effort"]] if s.get("effort") in castlib.EFFORTS else [])
-        cmd += session_args(t["session"], t.get("started"))
-        extra, notes = arch_guard(t["session"], "reader", "reader")
-        cmd += extra + ["--safe-mode"]
+        pick = run["pick"] if "pick" in run else chat_pick.now(cid, key)   # judged again here: the settings may forbid it since
+        if pick is None:
+            family, s = castlib.family_now(c)
+            why = None if family == "claude" else castlib.family_problem(family)   # claude_follow says what is wrong with Claude
+            if not why and run.get("family") and family in castlib.CODEX_FAMILIES and family != run["family"]:   # his page was changed since adv_start compared it with the menu
+                why = chat_pick.CHANGED
+        else:
+            why = chat_pick.pick_problem(cid, pick)
+            family, s = (family, {}) if why else (pick["family"], chat_pick.settings(c, pick))
+        if not why:
+            prompt, handoff = writer_prompt(t, text, family)
+        if not why and family == "claude":
+            cmd = ["claude", "-p", prompt_arg(prompt), "--output-format", "stream-json", "--verbose", "--tools", "Read,Grep,Glob", "--allowed-tools", "Read,Grep,Glob",
+                   "--permission-mode", "dontAsk", "--append-system-prompt", system]
+            cmd += model_args(s.get("model") or "opus") + (["--effort", s["effort"]] if s.get("effort") in castlib.EFFORTS else [])
+            cmd += session_args(t["session"], t.get("started"))
+            extra, notes = arch_guard(t["session"], "reader", "reader")
+            cmd += extra + ["--safe-mode"]
     else:
         frame = ADV_FRAME.format(name=c["name"], date=eu_date(time.localtime()), can=ADV_CAN.get(cid, "").format(lab=LABREL))
         cmd = ["claude", "-p", prompt_arg(prompt), "--output-format", "stream-json", "--verbose", "--permission-mode", "auto", "--append-system-prompt", frame + with_lessons(cid, brief(cid))]
@@ -3120,10 +3189,16 @@ def adv_run(cid, tid, text, by, depth=None):
         if about:
             origin.update(page=t["page"])
         castlib.log_put(castlib.record(run=turn, who=cid, name=name, asked=text[:2000], started=t0, status="running", asked_by=by, thread=tid, **origin))
-        got = claude_follow(cmd, env, run, trace, notes,
+        if why:   # nothing is called
+            got = dict(answer="", err=why, model=None, tin=None, tout=None, cost=None)
+        elif family != "claude":
+            got = writer_codex(system, prompt, family, s, run, turn)
+        else:
+            got = claude_follow(cmd, env, run, trace, notes,
                             f"The Lab's check of my steps could not be switched on (Claude Code did not load it), so I stopped before doing anything. This can happen after an update of Claude Code.")
     except BaseException:   # as in arch_run
-        drop_notes(notes)
+        if notes:
+            drop_notes(notes)
         raise
     answer, err, stopped = got["answer"], got["err"], run.get("stopped")
     refusals = guard_notes(notes)[1]
@@ -3134,6 +3209,9 @@ def adv_run(cid, tid, text, by, depth=None):
     except Exception:  # noqa: BLE001
         pass
     kept = dict(trace=trace.rows(), refused=trace.refused(), turn=turn, seconds=round(time.time() - t0, 1), role="advisor", t=time.time(), **(dict(model=got["model"]) if got["model"] else {}))
+    handoff = handoff if got["model"] else None   # nothing ran: nothing was given
+    if cid == WRITER and got["model"]:
+        kept.update(family=family, **(dict(handoff=handoff) if handoff else {}))
     if stopped:
         kept.update(stopped=True, text="Stopped." + (" Before stopping I had written:\n\n" + run["partial"] if run["partial"] else ""))
     elif err:
@@ -3143,23 +3221,27 @@ def adv_run(cid, tid, text, by, depth=None):
 
     # Claude Code counts tokens and cost over the whole session of a thread; this run's share is the growth since the last one
     use = dict(tin=got["tin"], tout=got["tout"], cost=got["cost"])
-    was = t.get("usage") or {}
+    was = t.get("usage") or {} if family == "claude" else {}   # a run of Codex counts itself alone
     share = {k: (v - was[k] if was.get(k) is not None and v >= was[k] else v) if v is not None else None for k, v in use.items()}
 
     def end(d):
         th = adv_thread(d, tid)
         if th is not None:
             th["chat"].append(kept); th["updated"] = time.time()
-            th["usage"] = {k: v if v is not None else was.get(k) for k, v in use.items()}
-            th["started"] = th.get("started") or not (err and not got["model"])   # a run that never began leaves no session to resume
-    adv_change(cid, end)
+            if family == "claude":
+                th["usage"] = {k: v if v is not None else was.get(k) for k, v in use.items()}
+                th["started"] = th.get("started") or not (err and not got["model"])   # a run that never began leaves no session to resume
+        return len(th["chat"]) if th is not None else None
+    n = adv_change(cid, end)
+    if cid == WRITER and family == "claude" and n and not (err or stopped):   # only an answer shows that the session holds what it was given; else it is given again
+        chat_pick.put(key, seen=n)
     if about:
         origin.update(link=f"/cast/{cid}#consultations")
         if not (stopped or err):
             origin.update(zip(("ruling", "reason"), consult_ruling(answer)))
     castlib.log_put(castlib.record(run=turn, who=cid, name=name, asked=text[:2000], started=t0, ended=time.time(), status="stopped" if stopped else "failed" if err else "done",
                                    result="stopped" if stopped else (str(err)[:400] if err else " ".join(answer.split())[:400]), model=got["model"], tokens_in=share["tin"], tokens_out=share["tout"],
-                                   cost_usd=share["cost"], blocked=len(refusals) or None, asked_by=by, thread=tid, **origin))
+                                   cost_usd=share["cost"], blocked=len(refusals) or None, asked_by=by, thread=tid, handoff=handoff, **origin))
     run.update(busy=False, activity="", partial="", proc=None, trace=[])
 
 
@@ -3257,6 +3339,7 @@ def adv_view(cid):
 
 
 def adv_thread_view(cid, tid):
+    import chat_pick
     import discuss
     t = adv_thread(adv_state(cid), tid)
     if t is None:
@@ -3270,7 +3353,7 @@ def adv_thread_view(cid, tid):
                 discuss=next((i["id"] for i in discuss.open_items(cid) if isinstance(i.get("id"), str) and (i.get("thread") == tid or i["id"] == t.get("discuss"))), None),
                 pending=None if t.get("started") or t["chat"] and t["chat"][0]["role"] == "you" else {k: t[k] for k in ("quote", "page") if t.get(k)} or None,
                 busy=busy, activity=run.get("activity") or "" if busy else "", since=run.get("since") or 0, trace=run.get("trace") or [] if busy else [],
-                partial=md_chat(run["partial"]) if busy and run.get("partial") else "", run_model=run.get("model") if busy else None, model=model_now(c, chat=True))
+                partial=md_chat(run["partial"]) if busy and run.get("partial") else "", run_model=run.get("model") if busy else None, model=model_now(c), pick=chat_pick.now(cid, f"{cid}/{tid}"))
 
 
 def advisors_now():
@@ -3365,8 +3448,18 @@ def adv_post(cid, act, q, session=False):
         text = str(q.get("text") or "").strip()
         if not text:
             return dict(error="The message is empty.")
-        err = adv_start(cid, tid, text[:20000])
+        err = adv_start(cid, tid, text[:20000], shown=dict(pick=q.get("pick"), family=q.get("family")))
         return dict(error=err) if err else dict(ok=True, thread=tid)
+    if act == "pick":   # the menu in the Writer's box: the provider, model and effort of this thread; null is the default
+        if cid != WRITER:
+            return dict(error="Only the Writer's chat can be given another provider.")
+        import chat_pick
+        pick = q.get("pick")
+        err = chat_pick.pick_problem(cid, pick) if pick is not None else None
+        if err:
+            return dict(error=err)
+        chat_pick.put(f"{cid}/{tid}", pick=chat_pick.short(pick))
+        return dict(ok=True)
     if act == "stop":
         run = ADV_RUNS.get(tid) or {}
         if run.get("busy"):
@@ -3704,7 +3797,7 @@ def color_of(c):
 def cast_client():
     """The cast as the browser needs it (assets/app.js): name, short label, the name of the portrait, color, by id."""
     return {cid: dict(name=c["name"], job=c.get("label", ""), img=face_name(c["portrait"]), col=color_of(c), plain=bool(c.get("plain")),
-                      gpt=c.get("family") in castlib.CODEX_FAMILIES, does=c.get("job", ""), kind=c.get("kind", ""), tier=castlib.tier(c), **(dict(now=model_now(c)) if cid == "owl" else {})) for cid, c in castlib.registry().items()}
+                      gpt=c.get("family") in castlib.CODEX_FAMILIES, does=c.get("job", ""), kind=c.get("kind", ""), tier=castlib.tier(c), **(dict(now=model_now(c)) if cid in ("owl", WRITER) else {})) for cid, c in castlib.registry().items()}
 
 
 def cast_files(c):
@@ -3907,7 +4000,7 @@ def run_html(c, r):
     tried = f'<p class="run-r small">{pill_raw("warn", ("tried to do the work himself: " if c["id"] == "main" else "steps off the list: ") + str(nb) + (" time" if nb == 1 else " times"))} The Lab refused each of these steps.{shown}</p>' if nb else ""
     lesson = f"About the run of {f_when(r.get('started'))}" + (f' ("{" ".join(str(asked).split())[:70]}")' if asked and c["id"] != "owl" else "") + ": "
     return (f'<li class="run" id="run-{E(r.get("run") or "")}" data-run="{E(r.get("run") or "")}"><div class="run-h"><span class="num muted">{f_when(r.get("started"))}</span><b>{E(r.get("name") or "")}</b>{pill(r.get("status"))}'
-            f'<span class="muted small num run-n">{f_dur(r.get("seconds"))} · {tokens_of(r)}{" · " + E(str(r["model"])) if r.get("model") else ""}</span></div>{ask_h}{f"<p class=\'run-r small\'>{res}</p>" if res else ""}{tried}'
+            f'<span class="muted small num run-n">{f_dur(r.get("seconds"))} · {tokens_of(r)}{" · " + E(str(r["model"])) if r.get("model") else ""}{" · " + E(str(r["handoff"])) if r.get("handoff") else ""}</span></div>{ask_h}{f"<p class=\'run-r small\'>{res}</p>" if res else ""}{tried}'
             + verdict_html(r.get("verdict"), r.get("verdict_note"), lesson) + "</li>")
 
 
@@ -3953,12 +4046,14 @@ def model_words(c, recs):
     return "Claude: " + ("the same model as the session that starts it." if m == "inherit" else f"{E(m)}.")
 
 
-def model_now(c, recs=None, chat=False):
+def model_now(c, recs=None):
     """What the next run of a character is given, as the code that starts it passes it (arch_run, adv_run, rule_cmd,
     herald_once, ask_owl, tools/write.py): engine ("claude" or "codex"), family, model (None when none is passed),
     default (what None means), effort, fallback (True on its fallback, None when Codex has not answered within the
-    minute), and the model and time of the last run in recs. chat: the Writer's chat, which is always Claude.
-    Starts no command line and never raises: on a broken entry the model is None and the default "unknown"."""
+    minute), and the model and time of the last run in recs.
+    Never raises, and starts no command line but for a character on Claude while Claude is missing: whether Codex can
+    take over is then asked, at most once a minute, since the menu must name what a message will run on.
+    On a broken entry the model is None and the default "unknown"."""
     last = next((r for r in reversed(recs or []) if isinstance(r, dict) and isinstance(r.get("model"), str) and r["model"]), {})   # the log is written by agents: a model that is not text counts as none
     out = dict(engine="claude", family="claude", model=None, default="unknown", effort=None, fallback=False, last=last.get("model"), last_t=last.get("ended") or last.get("started"))
     try:
@@ -3971,14 +4066,12 @@ def model_now(c, recs=None, chat=False):
         if cid not in (WRITER, "herald", "owl"):   # the others run through Claude Code with the model line of their agent file
             m = agent_model(c)
             return dict(out, model=None if m == "inherit" else m, default="Claude Code's default")
-        if c.get("fallback") in castlib.FAMILIES and c["fallback"] != own and time.time() - castlib._CODEX["t"] > 60 and not castlib.forbidden(own):
+        if own in castlib.CODEX_FAMILIES and c.get("fallback") in castlib.FAMILIES and c["fallback"] != own and time.time() - castlib._CODEX["t"] > 60 and not castlib.forbidden(own):
             family, fb = own, None   # family_now would ask Codex whether it is signed in, which takes seconds
         else:
             family, s = castlib.family_now(c); fb = family != own and family in castlib.FAMILIES
         out.update(family=family, fallback=fb)
         eff = s.get("effort") if s.get("effort") in castlib.EFFORTS else None
-        if chat and cid == WRITER and family != "claude":
-            return dict(out, family="claude", model="opus")
         if family in castlib.CODEX_FAMILIES:
             m = str(s.get("model") or "")
             return dict(out, engine="codex", model=m if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", m) else None, default="Codex's default", effort=eff)
@@ -4032,7 +4125,7 @@ def settings_html(c):
         o.append(f'<label class="check"><input type="checkbox" name="may_interrupt"{" checked" if s.get("may_interrupt", True) else ""}> may interrupt me</label>')
         note += " When “may interrupt me” is off, the Herald keeps this character's messages for later and never shows them at once."
     if c.get("id") in ("owl", WRITER):
-        note += " The provider is the default of every new conversation." + (" It also moves his tool (<code>tools/write.py</code>); his chat about a page still runs on Claude." if c["id"] == WRITER else "")
+        note += " The provider is the default of every new conversation." + (" It holds for his chat about a page and for his tool (<code>tools/write.py</code>)." if c["id"] == WRITER else "")
     return f'<form id="settings-form" class="cform" data-was="{E(str(c.get("family") or "chatgpt"))}">{"".join(o)}<div class="cform-f"><button type="submit">Save settings</button><span class="form-msg muted small"></span></div></form><p class="muted small">{note}</p>'
 
 
@@ -10680,9 +10773,9 @@ class H(BaseHTTPRequestHandler):
                     return self.send(json.dumps(dict(STATUS, machines=machines_client(), agents=[dict(w, link=on_site(w.get("link"))) for w in work_file()], news=news_today(), digest=herald_view(nv := needs_view()), needs=nv, handed=needs_handed(), arch=dict(busy=ARCH_RUN["busy"], activity=ARCH_RUN["activity"], since=ARCH_RUN["since"], refused=arch_refused()), experiments=exp_running(), rules=rules_view(), cast_now=cast_now(), advisors=advisors_now(), running=runlist.running(), now=time.time())), "application/json")
             if path == "/api/archmage":
                 return self.send(json.dumps(arch_view()), "application/json")
-            if path == "/api/choices/owl":   # the menu of her box, asked for when it is opened: Codex is asked for its models
+            if path in ("/api/choices/owl", "/api/choices/writer"):   # the menu of a chat's box, asked for when it is opened: Codex is asked for its models
                 import chat_pick
-                return self.send(json.dumps(chat_pick.choices("owl")), "application/json")
+                return self.send(json.dumps(chat_pick.choices(path[13:])), "application/json")
             v = re.fullmatch(r"/api/advisor/([a-z]+)(?:/thread/([a-z0-9]+))?", path)
             if v:
                 if v.group(1) not in talkers():
