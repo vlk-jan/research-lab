@@ -36,6 +36,7 @@ if "project" not in sys.modules:   # the tools read LAB_DIR once: with the other
 import cast  # noqa: E402
 import project  # noqa: E402
 import rules  # noqa: E402
+import runview  # noqa: E402
 import server  # noqa: E402
 server.castlib.USER_SETTINGS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "no-user-settings.json")   # never the developer's own settings
 import work  # noqa: E402
@@ -58,6 +59,8 @@ time.sleep(float(os.environ.get("FAKE_SLEEP", "30")))
 print(json.dumps(dict(type="result", is_error=False, result="done")), flush=True)
 """
 UNARMED = "could not be switched on"
+RUNS = os.path.join(project.STATE, "runs")
+FOLLOW = server.claude_follow   # the real one, where a class stands in for it
 
 
 class Runs(unittest.TestCase):
@@ -311,6 +314,239 @@ class ChatModel(unittest.TestCase):
         self.assertIn("12345", server.run_html(cast.registry()["main"], dict(run="bad1", who="main", name="Chat", status="done", started=time.time(), model=12345)))
         self.assertIn("12345", server.msg_html(dict(run="r1", importance="now", t=time.time(), headline="x"), {"r1": dict(model=12345)}, cast.registry()))
         self.assertIn("12345", server.paper_msgs(dict(chat=[dict(role="advisor", text="hi", t=time.time(), model=12345)]), False))
+
+
+class Kept(unittest.TestCase):
+    """The stream of every turn stays in state/runs/<turn>.jsonl."""
+    def setUp(self):
+        Runs.setUp(self)
+        os.environ.update(FAKE_ARM="0", FAKE_SLEEP="0")
+        shutil.rmtree(RUNS, True); self.addCleanup(shutil.rmtree, RUNS, True)
+
+    def turn(self, turn="t1"):
+        return server.claude_follow(["claude", "-p", "hi"], dict(os.environ), dict(partial=""), server.Trace(turn, time.time()), None, "UNARMED")
+
+    def old(self, folder, n):
+        os.makedirs(folder, exist_ok=True)
+        for i in range(n):
+            p = os.path.join(folder, f"old{i}.jsonl")
+            open(p, "w").close(); os.utime(p, (1e9 + i, 1e9 + i))
+
+    def test_the_stream_of_a_turn_is_kept(self):
+        self.assertEqual(self.turn()["answer"], "done")
+        with open(os.path.join(RUNS, "t1.jsonl"), encoding="utf-8") as f:
+            self.assertEqual([json.loads(ln)["type"] for ln in f], ["system", "assistant", "result"])
+
+    def test_events_of_another_form_cost_only_their_own_step(self):
+        evs = [json.dumps(e) for e in (dict(type="assistant", message="x"), dict(type="user", message=["x"]), dict(type="assistant", message=dict(content=["x", dict(type="text", text=5), dict(type="tool_use", name=7, input="x")])),
+                                       dict(type="system", subtype="task_started", task_id=[]), dict(type="system", subtype="task_notification", task_id={}),
+                                       dict(type="assistant", message=dict(content=[dict(type="text", text="half")])), dict(type="result", result="three pears", usage="x", total_cost_usd="x"))]
+        evs.insert(0, '{"type": "assistant", "message": ' + "[" * 100000 + "]" * 100000 + "}")
+        with open(os.path.join(BIN, "claude"), "w", encoding="utf-8") as f:
+            f.write(f"#!{sys.executable}\nprint({chr(10).join(evs)!r})\n")
+        got = self.turn()
+        self.assertEqual((got["answer"], got["err"], got["tin"], got["cost"]), ("three pears", None, None, None))
+
+    def test_the_newest_sixty_that_ended_are_kept(self):
+        self.old(RUNS, 61)
+        self.turn()
+        self.assertEqual(set(os.listdir(RUNS)), {"t1.jsonl"} | {f"old{i}.jsonl" for i in range(1, 61)})
+
+    def test_the_streams_of_what_still_goes_are_never_removed(self):
+        self.old(RUNS, 70)
+        with mock.patch.dict(server.ARCH_RUN, busy=True, log="old0"), mock.patch.dict(server.ADV_RUNS, x=dict(busy=True, log="old1"), y=dict(busy=False, log="old2")):
+            self.turn()
+        self.assertEqual(set(os.listdir(RUNS)), {"t1.jsonl", "old0.jsonl", "old1.jsonl"} | {f"old{i}.jsonl" for i in range(10, 70)})
+
+    def test_what_is_no_regular_file_is_neither_counted_nor_removed(self):
+        self.old(RUNS, 60)
+        os.mkdir(os.path.join(RUNS, "a.jsonl")); os.utime(os.path.join(RUNS, "a.jsonl"), (1, 1))
+        os.symlink("nowhere", os.path.join(RUNS, "b.jsonl"))
+        self.turn()
+        self.assertEqual(set(os.listdir(RUNS)), {"t1.jsonl", "a.jsonl", "b.jsonl"} | {f"old{i}.jsonl" for i in range(60)})
+
+    def test_turns_that_start_at_once_leave_sixty_that_ended(self):
+        self.old(RUNS, 90)
+        logs = []
+        ths = [threading.Thread(target=lambda n=n: logs.append(server.turn_log(f"t{n}"))) for n in range(8)]
+        with mock.patch.dict(server.ADV_RUNS, {f"x{n}": dict(busy=True, log=f"t{n}") for n in range(8)}):
+            [t.start() for t in ths]; [t.join(30) for t in ths]
+        self.assertNotIn(None, logs); [f.close() for f in logs]
+        self.assertEqual(set(os.listdir(RUNS)), {f"t{n}.jsonl" for n in range(8)} | {f"old{i}.jsonl" for i in range(30, 90)})
+
+    def test_a_stream_is_for_this_account_only_and_goes_through_no_link(self):
+        out = os.path.join(TMP, "their.txt")
+        with open(out, "w") as f:
+            f.write("theirs")
+        self.addCleanup(os.remove, out)
+        os.makedirs(RUNS)
+        for n, link in enumerate((os.symlink, os.link)):
+            p = os.path.join(RUNS, f"t{n}.jsonl")
+            link(out, p)
+            self.assertEqual(self.turn(f"t{n}")["answer"], "done")
+            self.assertEqual((stat.S_IMODE(os.lstat(p).st_mode), os.path.islink(p)), (0o600, False))
+            with open(out) as f:
+                self.assertEqual(f.read(), "theirs")
+
+    def test_a_job_that_ends_prunes_only_jobs_that_ended_and_still_wakes_the_archmage(self):
+        d = server.joblib.DIR
+        shutil.rmtree(d, True); self.addCleanup(shutil.rmtree, d, True)
+        kept = open(rules.FILE, encoding="utf-8").read() if os.path.exists(rules.FILE) else None
+        self.addCleanup(lambda: cast.write_atomic(rules.FILE, kept) if kept is not None else os.path.exists(rules.FILE) and os.remove(rules.FILE))
+        self.old(d, 70)
+        os.rename(os.path.join(d, "old0.jsonl"), os.path.join(d, "j0000001.jsonl"))   # goes, and has written nothing for long
+        with open(os.path.join(d, "old1.jsonl.err"), "w"):
+            pass
+        for f in ("a.jsonl", "j0000002.jsonl.err"):
+            os.mkdir(os.path.join(d, f)); os.utime(os.path.join(d, f), (1, 1))
+        now = time.time()
+        cast.write_atomic(rules.FILE, json.dumps([dict(id=f"j000000{n}", kind="job", who="worker", name="x", status="running", queued=now, started=now) for n in (1, 2)]))
+        out = os.path.join(d, "j0000002.jsonl")
+        with open(out, "w") as f:
+            f.write(json.dumps(dict(type="result", result="done")) + "\n")
+        with mock.patch.object(server, "arch_inbox") as woken:
+            server.job_close(server.joblib.find("j0000002"), out, False, None)
+        self.assertTrue(woken.called)
+        self.assertEqual({f for f in os.listdir(d) if f.startswith(("old", "j0")) and "2" != f[7:8]}, {"j0000001.jsonl"} | {f"old{i}.jsonl" for i in range(11, 70)})
+
+    def test_streams_that_other_accounts_could_read_are_closed_to_them(self):
+        self.old(RUNS, 2); out = os.path.join(TMP, "theirs"); self.addCleanup(os.remove, out)
+        with open(out, "w"), open(os.path.join(RUNS, "old1.jsonl.err"), "w"):
+            pass
+        os.symlink(out, os.path.join(RUNS, "l.jsonl")); os.symlink(out, os.path.join(RUNS, "old0.jsonl.err")); os.link(out, os.path.join(RUNS, "h.jsonl"))
+        own = [os.path.join(RUNS, f) for f in ("old0.jsonl", "old1.jsonl", "old1.jsonl.err")]
+        for f in (out, *own):
+            os.chmod(f, 0o644)
+        server.prune_streams(RUNS, 60)
+        self.assertEqual([stat.S_IMODE(os.stat(f).st_mode) for f in (out, *own)], [0o644, 0o600, 0o600, 0o600])   # what a link or a second name leads to stays
+
+    def test_the_streams_of_a_rule_run_are_for_this_account_only(self):
+        os.environ.update(FAKE_ARM="1")
+        seen, wait = [], server.job_watch
+        def watch(rid, out):
+            seen.append([stat.S_IMODE(os.stat(f).st_mode) for f in (out, out + ".err")]); wait(rid, out)
+        with mock.patch.object(server, "job_watch", watch):
+            Runs.rule(self, "1", "1")
+        self.assertEqual(seen[0], [0o600, 0o600])
+
+    def test_the_oldest_failed_rule_runs_go_past_a_folder_of_that_name(self):
+        shutil.rmtree(server.RULE_DIR, True); self.old(server.RULE_DIR, 0)
+        self.addCleanup(lambda: [shutil.rmtree(p) if os.path.isdir(p) else os.remove(p) for f in os.listdir(server.RULE_DIR) for p in [os.path.join(server.RULE_DIR, f)] if f.startswith(("a.", "old"))])
+        for i in range(30):
+            for s in ("", ".err"):
+                p = os.path.join(server.RULE_DIR, f"old{i:02}.failed.jsonl{s}")
+                open(p, "w").close(); os.utime(p, (1e9 + i, 1e9 + i))
+        os.mkdir(os.path.join(server.RULE_DIR, "a.failed.jsonl")); os.utime(os.path.join(server.RULE_DIR, "a.failed.jsonl"), (1, 1))
+        Runs.rule(self, "0")
+        self.assertEqual({f for f in os.listdir(server.RULE_DIR) if f.startswith("old")}, {f"old{i:02}.failed.jsonl{s}" for i in range(11, 30) for s in ("", ".err")})
+
+    def test_a_link_in_place_of_the_folder_is_not_followed(self):
+        out = os.path.join(TMP, "elsewhere"); self.old(out, 61)
+        os.symlink(out, RUNS); self.addCleanup(os.remove, RUNS)
+        self.assertEqual(self.turn()["answer"], "done")
+        self.assertEqual(len(os.listdir(out)), 61)
+
+    def test_a_turn_goes_on_when_its_stream_cannot_be_written(self):
+        class Full:
+            def write(self, b):
+                raise OSError("no space left")
+            def close(self):
+                pass
+        with mock.patch.object(server, "turn_log", return_value=Full()):
+            self.assertEqual((self.turn()["answer"], self.turn()["err"]), ("done", None))
+        open(RUNS, "w").close(); self.addCleanup(os.remove, RUNS)   # a file where the folder should be
+        self.assertEqual(self.turn()["answer"], "done")
+
+
+class TurnPage(unittest.TestCase):
+    """The page /run/<turn> of a turn of the Archmage or of an advisor, while it goes and afterwards."""
+    def setUp(self):
+        ChatModel.setUp(self)
+        p = mock.patch.object(server, "claude_follow", FOLLOW); p.start(); self.addCleanup(p.stop)
+        shutil.rmtree(RUNS, True); self.addCleanup(shutil.rmtree, RUNS, True)
+        os.environ.update(FAKE_ARM="1", FAKE_SLEEP="2")
+
+    def follow(self, run, target, *args):
+        """(turn, what its page shows while the turn goes)"""
+        th = threading.Thread(target=target, args=args, daemon=True); th.start(); self.addCleanup(th.join, 30)
+        turn = live = None
+        for _ in range(300):
+            turn = turn or run.get("turn")
+            live = turn and runview.parts(turn)
+            if live and live["at"] != "0":
+                break
+            time.sleep(0.05)
+        th.join(30)
+        return turn, live
+
+    def check(self, turn, live, request):
+        self.assertEqual((live["live"], live["state"], live["request"]), (True, "running", request))
+        d = runview.parts(turn)
+        self.assertEqual((d["live"], d["state"], d["request"]), (False, "done", request))
+        self.assertIn("claude-fake-1", d["head"]); self.assertIn("answered", d["log"])
+        os.remove(os.path.join(RUNS, turn + ".jsonl"))
+        self.assertIn("No events are kept", runview.parts(turn)["log"])
+
+    def test_a_turn_of_the_archmage(self):
+        server.arch_save(dict(session=None, started=False, chat=[]))
+        server.ARCH_RUN.update(busy=True, since=time.time())
+        self.check(*self.follow(server.ARCH_RUN, server.arch_run, "do <b>x"), "do <b>x")
+
+    def test_a_turn_of_an_advisor(self):
+        t = server.adv_new(server.WRITER, "a <b>x test")
+        run = server.ADV_RUNS[t["id"]] = dict(busy=True, who=server.WRITER, activity="", partial="", proc=None, since=time.time(), stopped=False, trace=[], refused=0)
+        self.addCleanup(server.ADV_RUNS.pop, t["id"], None)
+        self.check(*self.follow(run, server.adv_run, server.WRITER, t["id"], "do <b>x", "you"), "do <b>x")
+
+    def test_a_turn_is_live_until_its_reply_is_saved(self):   # its process has ended: the open page must go on asking
+        server.arch_save(dict(session="s", started=True, chat=[dict(role="you", text="one"), dict(role="you", text="two")]))
+        server.ARCH_RUN.update(busy=True, since=time.time(), turn=None, log="aa11")
+        d = runview.parts("aa11")
+        self.assertEqual((d["live"], d["request"]), (True, "one\n\ntwo"))   # waiting messages are delivered together
+
+    def test_how_a_turn_ended(self):
+        server.arch_save(dict(session="s", started=True, chat=[dict(role="you", text="a"), dict(role="archmage", text="I could not finish: <i>no", error=True, turn="bb11", t="x"),
+                                                               dict(role="you", text="b"), dict(role="archmage", text="Stopped.", stopped=True, turn="bb12", t=time.time())]))
+        server.ARCH_RUN.update(busy=False)
+        self.assertEqual([(d["state"], d["request"]) for d in map(runview.parts, ("bb11", "bb12"))], [("failed", "a"), ("stopped", "b")])
+        self.assertIn("&lt;i&gt;no", runview.parts("bb11")["head"])
+        self.assertIsNone(runview.parts("bb13"))
+
+    def test_a_reply_saved_while_the_page_asks_is_not_missed(self):   # the open page would stop asking
+        old = dict(session="s", started=True, chat=[dict(role="you", text="a")])
+        server.arch_save(old); server.ARCH_RUN.update(busy=True, since=time.time(), turn=None, log="ee11")
+
+        def read():   # the chat as it was a moment before the reply was saved
+            server.arch_save(dict(old, chat=old["chat"] + [dict(role="archmage", text="b", turn="ee11", t=time.time())])); server.ARCH_RUN.update(busy=False)
+            return old
+        with mock.patch.object(server, "arch_state", read):
+            self.assertTrue(runview.parts("ee11")["live"])
+        self.assertEqual(runview.parts("ee11")["state"], "done")
+        t = server.adv_new(server.WRITER, "a test")
+        server.ADV_RUNS[t["id"]] = dict(busy=True, who=server.WRITER, since=time.time(), log="ee12"); self.addCleanup(server.ADV_RUNS.pop, t["id"], None)
+        state = server.adv_state
+
+        def read_adv(cid):
+            d = state(cid)
+            server.ADV_RUNS[t["id"]]["busy"] = False
+            return d
+        with mock.patch.object(server, "adv_state", read_adv):
+            self.assertTrue(runview.parts("ee12")["live"])
+
+    def test_a_turn_no_chat_holds_is_not_shown(self):   # after New conversation
+        server.arch_save(dict(session=None, started=False, chat=[])); server.ARCH_RUN.update(busy=False)
+        os.makedirs(RUNS)
+        with open(os.path.join(RUNS, "cc11.jsonl"), "w") as f:
+            f.write(json.dumps(dict(type="assistant", message=dict(content=[dict(type="text", text="kept <b>words")]))) + "\n")
+        self.assertIsNone(runview.parts("cc11"))
+        os.symlink("cc11.jsonl", os.path.join(RUNS, "cc12.jsonl"))
+        self.assertIsNone(runview.parts("cc12"))
+
+    def test_no_model_is_named_before_the_events_name_one(self):
+        server.arch_save(dict(session="s", started=True, chat=[dict(role="you", text="a")]))
+        server.ARCH_RUN.update(busy=True, since=time.time(), model=None, log="dd11")
+        with mock.patch.object(server, "agent_model", return_value="inherit"):
+            self.assertNotIn("inherit", runview.parts("dd11")["head"])
 
 
 if __name__ == "__main__":

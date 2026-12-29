@@ -193,6 +193,94 @@ class Page(unittest.TestCase):
         os.remove(failed)
         self.assertIn("No events are kept", self.shown(rid))
 
+    def refuse(self, rid, *calls):
+        """The notes of a run in which the guard itself refused these calls."""
+        notes = os.path.join(server.guard_home(), f"guard_rule_{rid}.jsonl")
+        self.addCleanup(lambda: [os.remove(p) for p in (notes, server.refused_file(rid)) if os.path.exists(p)])
+        for tool, inp, *who in calls:
+            r = subprocess.run([sys.executable, os.path.join(APP, "app", "guard.py"), server.ROOT, server.LABREL, notes, "open", APP], input=json.dumps(dict(tool_name=tool, tool_input=inp, cwd=server.ROOT, **(who[0] if who else {}))), capture_output=True, text=True)
+            self.assertEqual(r.returncode, 2, r.stderr)
+        return notes
+
+    def test_the_refused_steps_of_a_rule_run_that_ended_well_are_kept(self):
+        rid, run = "0a1b2c3d4e60", cast.new_run()
+        self.queue(id=rid, status="running")
+        kept = cast.log_read("maintainability")
+        self.addCleanup(lambda: cast.write_atomic(cast.log_path("maintainability"), "".join(json.dumps(r) + "\n" for r in kept)))
+        cast.log_put(cast.record(run=run, who="maintainability", name="Look", started=time.time() - 8, ended=time.time(), status="done", rule_run=rid))
+        out = os.path.join(server.RULE_DIR, rid + ".jsonl"); self.put(out, STREAM)
+        long = "git push # <b>" + "x" * 3000
+        notes = self.refuse(rid, ("Bash", dict(command=long)), ("Bash", dict(command=f"echo hello > {server.LABREL}/pages/guide/briefs/hand.md")), *[("Bash", dict(command="git push"))] * 20)
+        item = rules.load()[0]
+        with mock.patch.dict(os.environ):
+            os.environ.pop("LAB_RULE_STUB", None); os.environ.pop("LAB_RULE_KEEP", None)
+            server.rule_close(item, cast.registry()["maintainability"], out, False, None)
+        self.assertFalse(os.path.exists(out)); self.assertFalse(os.path.exists(notes))
+        n, steps = server.refused_of(rid)
+        self.assertEqual((n, len(steps)), (22, 20))
+        self.assertEqual(steps[0]["what"], long[:2000]); self.assertIn("git", steps[0]["why"])
+        self.assertIn("echo hello", steps[1]["what"]); self.assertTrue(steps[1]["why"])
+        page = self.shown(rid)
+        for x in ("refused 22 of its steps", "git push # &lt;b&gt;xxx", "echo hello", "2 more"):
+            self.assertIn(x, page)
+        self.assertNotIn("<b>xxx", page)
+        rec = next(r for r in cast.log_read("maintainability") if r["run"] == run)
+        self.assertEqual(rec["blocked"], 22)
+        self.assertNotIn("echo hello", json.dumps(rec))   # the log lies in the project; what was refused does not
+        self.assertIn(f'href="/run/{rid}"', server.run_html(cast.registry()["maintainability"], rec))
+        self.assertEqual(self.get("/api/run/" + rid)[0], 403)
+        self.queue(id="0a1b2c3d4e61", status="running")   # the queue no longer has the first run
+        server.refused_keep("0a1b2c3d4e61", None)
+        self.assertEqual(server.refused_of(rid), (0, []))
+        self.assertNotIn("/run/", server.run_html(cast.registry()["maintainability"], rec))
+
+    def test_the_refused_steps_of_a_job_are_kept(self):
+        jid = "j0123abe"
+        self.queue(id=jid, kind="job", who="worker", name="Count", request="x", status="running", pid=None, limit_s=60)
+        notes = self.refuse(jid, ("Bash", dict(command="git push")))
+        with mock.patch.dict(os.environ), mock.patch.object(server, "job_close") as close, mock.patch.object(server, "pid_state", return_value=False):
+            os.environ.pop("LAB_RULE_STUB", None)
+            server.rule_follow(rules.load()[0], adopt=True)
+        close.assert_called_once(); self.assertFalse(os.path.exists(notes))
+        self.queue(id=jid, kind="job", who="worker", name="Count", status="done", ended=time.time())
+        self.assertIn("refused 1 of its steps", self.shown(jid)); self.assertIn("git push", self.shown(jid))
+
+    def test_the_line_refused_to_a_reviewer_who_is_a_helper_is_kept(self):
+        jid, helper = "j0123abf", dict(agent_id="a1", agent_type="review-maintainability")
+        self.queue(id=jid, kind="job", who="worker", name="Count", status="running")
+        notes = self.refuse(jid, ("Bash", dict(command="echo hello > notes.txt"), helper), ("Bash", dict(command="rm results.csv"), helper),
+                            ("Write", dict(file_path=os.path.join(server.ROOT, "pears.txt"), content="x"), helper), ("Agent", dict(subagent_type="fruit-hand", prompt="x"), helper))
+        self.assertEqual(server.refused_keep(jid, notes), 4)
+        steps = server.refused_of(jid)[1]
+        self.assertEqual([os.path.basename(d["what"]) for d in steps], ["echo hello > notes.txt", "rm results.csv", "pears.txt", "fruit-hand"])
+        self.assertNotIn("The Lab refused", self.shown(jid))   # while it goes, the list is not closed
+        self.queue(id=jid, kind="job", who="worker", name="Count", status="done", ended=time.time())
+        page = self.shown(jid)
+        for x in ("refused 4 of its steps", "Bash of a helper (review-maintainability)", "<pre class=chk-t>echo hello &gt; notes.txt</pre>"):
+            self.assertIn(x, page)
+
+    def test_what_a_refusal_says_is_shown_as_text_and_a_full_disk_stops_nothing(self):
+        jid = "j0123ac0"
+        self.queue(id=jid, kind="job", who="worker", name="Count", status="done", ended=time.time())
+        notes = self.refuse(jid)
+        self.put(notes, json.dumps(dict(blocked="Bash", what="an older line", why="x")) + "\n")
+        self.assertEqual(server.refused_keep(jid, notes), 1)
+        self.put(notes, json.dumps(dict(blocked="<u>tool", what="<u>line" + "x" * 3000, why="<u>why", agent="<u>who")) + "\n")
+        self.assertEqual(server.refused_keep(jid, notes), 1)
+        page = self.shown(jid)
+        for x in ("tool", "line", "why", "who"):
+            self.assertIn("&lt;u&gt;" + x, page)
+        self.assertNotIn("<u>", page); self.assertNotIn("an older line", page)
+        self.assertEqual(len(server.refused_of(jid)[1][0]["what"]), 2000)
+        with mock.patch.object(server, "refused_file", return_value=os.path.join(server.guard_home(), "missing", "x.json")):
+            self.assertEqual(server.refused_keep(jid, notes), 1)   # it is counted, and the run is closed
+
+    def test_the_chat_keeps_the_start_of_a_refusal(self):
+        t = server.Trace("t", time.time(), owner="skeptic")
+        t.items.append(dict(k="refused", by="lab", tool="Bash", what="x", t=1))
+        t.close([dict(blocked="Bash", what="a" * 900, why="b" * 900), dict(blocked="Bash", what="c" * 900, why="d" * 900, agent="hand")])
+        self.assertEqual([t.items[0]["why"], t.items[1]["what"], t.items[1]["why"]], ["b" * 300, "c" * 300, "d" * 300])
+
     def test_a_line_separator_inside_a_message_does_not_end_its_line(self):
         jid = "j0123abc"
         self.queue(id=jid, kind="job", who="worker", name="Count", status="done", ended=time.time())

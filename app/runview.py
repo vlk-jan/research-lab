@@ -1,8 +1,9 @@
-"""The page of one run (/run/<id>): what a job of send.py or a rule run did, from the events Claude Code wrote.
+"""The page of one run (/run/<id>): what a job of send.py, a rule run or a turn of a chat did, from the events Claude Code wrote.
 
-    get(path, qs)      the answer to a GET under /run/ or /api/run/: (body, status, content type), or None for a path not known here
-    parts(rid, at)     what the page and its script show of a run, or None when the queue has no such run
-    page(rid)          the page, or None
+    get(path, qs, h)   the answer to the GET h under /run/ or /api/run/: (body, status, content type), or None for a path not known here
+    parts(rid, at)     what the page and its script show of a run, or None when there is no such run
+    turn(rid)          a turn of the Archmage or of an advisor in the form of an entry of the queue, or None
+    page(rid)          the page before its script has asked for what the run did
     timeline(lines)    the lines of Claude Code's stream-json as rows, those of a helper under the call that started it
     draw(rows)         the rows as HTML
 
@@ -11,6 +12,9 @@ session, and again every 2 s while the run goes (app.js).
 
 A job's events are kept in state/jobs/<id>.jsonl (the newest 60 ended jobs). A rule run's are in state/rules/<id>.jsonl
 while it goes and in <id>.failed.jsonl when it failed; those of one that ended well are removed (rule_close in server.py).
+The steps the Lab refused in an ended rule run or job are shown under its state as long as the queue has the run (refused_keep there).
+Those of a turn of the Archmage or of an advisor are in state/runs/<turn>.jsonl (the newest 60 that
+ended; turn_log in server.py), and are shown while a chat holds the turn.
 They hold whatever the agent read, so every string is shown as text.
 """
 import json
@@ -114,6 +118,32 @@ def draw(rows):
     return "".join(out)
 
 
+def turn(rid):
+    """What was asked and how it ended stand in the chat; a turn that goes has no reply there yet."""
+    import server as S
+    main, runs = dict(S.ARCH_RUN), {k: dict(v) for k, v in list(S.ADV_RUNS.items())}   # before the chats: a reply is saved before its run counts as ended, so a turn is found in one of the two
+    try:
+        chats = [("main", main, "Chat with the Archmage", S.arch_state()["chat"])]
+    except ValueError:   # a broken chat file: the chat page says so
+        chats = []
+    chats += [(cid, runs.get(t["id"]) or {}, t["title"], t["chat"]) for cid in S.talkers() for t in S.adv_state(cid)["threads"]]
+    for who, run, name, chat in chats:
+        n = next((i for i, m in enumerate(chat) if m.get("turn") == rid), None)
+        live = n is None and run.get("busy") and run.get("log") == rid
+        if n is None and not live:
+            continue
+        m, asked = {} if live else chat[n], []
+        for q in reversed(chat[:n]):   # several messages that waited are delivered in one turn
+            if q["role"] != "you":
+                break
+            asked.insert(0, q["text"])
+        ended = None if live else S.rules.num(m.get("t"))
+        return dict(id=rid, who=who, name=name, request="\n\n".join(asked), model_used=run.get("model") if live else m.get("model"), stop=live and run.get("stopped"),
+                    started=run.get("since") if live else ended - S.rules.num(m.get("seconds")), ended=ended, note=m["text"] if m.get("error") else None,
+                    status="running" if live else "failed" if m.get("error") else "stopped" if m.get("stopped") else "done")
+    return None   # also when its events are still on disk: a chat that was cleared is not shown by another way
+
+
 def parts(rid, at=""):
     """name, request, state, live, at (the mark of the events: the file, its size and its time), head, log (None when the
     reader's own, of the mark at, is still the one to show) and report: the last three as HTML."""
@@ -122,10 +152,13 @@ def parts(rid, at=""):
     E, job = S.E, S.joblib.given(rid)
     st, mark, raw, skip = None, "0", b"", 0
     it = S.joblib.find(rid) if job else next((i for i in S.rules.load() if i.get("id") == rid and i.get("kind") != "job"), None)
+    folder = S.joblib.DIR if job else S.RULE_DIR
+    if not it and not job:
+        it, folder = turn(rid), S.RUN_DIR
     if not it:
         return None
     c, live = S.castlib.registry().get(str(it.get("who"))) or {}, it.get("status") in S.joblib.LIVE
-    files, size, raw = [os.path.join(S.joblib.DIR if job else S.RULE_DIR, rid) + s for s in (".jsonl", ".failed.jsonl")], 0, b""
+    files = [os.path.join(folder, rid) + s for s in (".jsonl", ".failed.jsonl")]
     for f in files:
         try:
             now = os.lstat(f)
@@ -150,15 +183,25 @@ def parts(rid, at=""):
         log += draw(timeline(lines[1:] if skip else lines))
         log = log or f'<p class="muted">{"No events yet." if live else "No events are kept for this run."}</p>'
     state = "stopping" if live and (it.get("stop") or S.JOB_STOP.get(rid)) else str(it.get("status"))
-    model = it.get("model_used") or runlist.model(S, c, it)
+    model = it.get("model_used") or (None if folder == S.RUN_DIR else runlist.model(S, c, it))   # of a turn only what its events named
     head = " · ".join(E(str(x)) for x in (c.get("name") or it.get("who"), model, ("since " if live else "started ") + S.f_when(it["started"]) if it.get("started") else "not started",
                                           "ran " + S.f_dur(S.rules.num(it["ended"]) - S.rules.num(it["started"])) if it.get("started") and it.get("ended") else "") if x)
     head = (f'<p>{S.pill_raw({"running": "mid", "done": "good", "waiting": "warn"}.get(state, "bad"), state)} <span class="muted">{head}</span></p>'
-            + (f'<p>{E(str(it["note"]))}</p>' if it.get("note") else ""))
+            + (f'<p>{E(str(it["note"]))}</p>' if it.get("note") else "") + ("" if live else refused(rid)))
     report = S.read_inside(S.joblib.report_file(rid), S.STATE, REPORT) if job and not live else None   # written a moment before the job is marked as ended
     cut = '<p class="muted">Only the end of it is shown.</p>' if report and len(report) == REPORT else ""
     return dict(name=str(it.get("name") or it.get("because") or "A run"), request=str(it.get("request") or ""), state=state, live=live, at=mark, head=head, log=log,
                 report=f'<h2>Its final report</h2>{cut}{S.agent_box(report_html(report.decode("utf-8", "replace")))}' if report and report.strip() else "")
+
+
+def refused(rid):
+    """The steps of a rule run or a job that the Lab refused, each with its reason (refused_keep in server.py): they stay when the events go."""
+    import server as S
+    E, (n, steps) = S.E, S.refused_of(rid)
+    if not n:
+        return ""
+    rows = "".join(f'<li>{E(d["tool"])}{" of a helper (" + E(d["agent"]) + ")" if d["agent"] else ""}: {E(d["why"] or "no reason was noted")}{"<pre class=chk-t>" + E(d["what"]) + "</pre>" if d["what"] else ""}</li>' for d in steps)
+    return f'<details><summary>The Lab refused {n} of its steps</summary><ol>{rows}</ol>{f"<p class=muted>and {n - len(steps)} more</p>" if n > len(steps) else ""}</details>'
 
 
 def report_html(text):

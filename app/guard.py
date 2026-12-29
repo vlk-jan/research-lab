@@ -2160,8 +2160,7 @@ def git_refusal(d, root):
 
 
 def git_refuse(d, notes, labrel, why):
-    inp = d.get("tool_input") if isinstance(d.get("tool_input"), dict) else {}
-    note(notes, blocked=str(d.get("tool_name")), what=str(inp.get("command") or inp.get("file_path") or "")[:300], why=("git: " + why)[:300], git=True,
+    note(notes, blocked=str(d.get("tool_name")), what=asked(d), why=("git: " + why)[:KEPT], git=True,
          **(dict(agent=str(d.get("agent_type") or "helper")) if d.get("agent_id") else {}))
     print(f"Refused by the Lab: {why}. In the Lab only the owner commits, by pressing Commit on the commit page; no agent commits, pushes, stages files or throws work away. "
           f"Do not try another way. To prepare a commit, write the message to a file and run: python3 {labrel}/tools/commit.py propose --message-file <file> "
@@ -3595,6 +3594,15 @@ def line_writes(raw, cwd, guarded, names, tools, root, depth=0, filled=False, pa
     return None
 
 
+KEPT = 2000   # characters of a refused call and of its reason in the notes, which the page of the run shows (server.py refused_keep)
+
+
+def asked(d):
+    """What a refused call was to do, for the notes: its line, or the file, the helper or the search it names."""
+    inp = d.get("tool_input") if isinstance(d.get("tool_input"), dict) else {}
+    return str(next((inp[k] for k in ("command", "file_path", "notebook_path", "path", "subagent_type", "query", "url") if inp.get(k)), ""))[:KEPT]
+
+
 def note(path, **kw):
     try:   # never through a link: a link put at its name would have this append to a file elsewhere
         with os.fdopen(os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600), "a", encoding="utf-8") as f:
@@ -3675,7 +3683,7 @@ def main():
         why, call = f"the check did not finish reading this call in {SECONDS} seconds", d if isinstance(d, dict) else {}
         try:
             os.write(2, f"Refused by the Lab: {why}. Write it shorter, or as several calls; do not try another way around the check.\n".encode())
-            note(notes, blocked=str(call.get("tool_name")), why=why, **(dict(agent=str(call.get("agent_type") or "helper")) if call.get("agent_id") else {}))
+            note(notes, blocked=str(call.get("tool_name")), what=asked(call), why=why, **(dict(agent=str(call.get("agent_type") or "helper")) if call.get("agent_id") else {}))
         finally:
             os._exit(2)
     signal.signal(signal.SIGALRM, late)
@@ -3725,8 +3733,7 @@ def main():
     except Exception as e:  # noqa: BLE001
         swhy = f"the Lab's check of the standing instructions failed ({e!r})"
     if swhy:
-        inp = d.get("tool_input") if isinstance(d.get("tool_input"), dict) else {}
-        note(notes, blocked=str(d.get("tool_name")), what=str(inp.get("file_path") or inp.get("notebook_path") or "")[:300], why=swhy[:300],
+        note(notes, blocked=str(d.get("tool_name")), what=asked(d), why=swhy[:KEPT],
              **(dict(agent=str(d.get("agent_type") or "helper")) if d.get("agent_id") else {}))
         print(f"Refused by the Lab: {swhy}. The owner changes it on the character's page /cast/<id> or by hand. Do not try another way; "
               "say in your report what ought to change and why.", file=sys.stderr)
@@ -3736,8 +3743,7 @@ def main():
     except Exception as e:  # noqa: BLE001
         pwhy = f"the Lab's check of its own code failed ({e!r})"
     if pwhy:
-        inp = d.get("tool_input") if isinstance(d.get("tool_input"), dict) else {}
-        note(notes, blocked=str(d.get("tool_name")), what=str(inp.get("command") or inp.get("file_path") or inp.get("notebook_path") or "")[:300], why=pwhy[:300],
+        note(notes, blocked=str(d.get("tool_name")), what=asked(d), why=pwhy[:KEPT],
              **(dict(agent=str(d.get("agent_type") or "helper")) if d.get("agent_id") else {}))
         print(f"Refused by the Lab: {pwhy}{narrow}. The Lab's own code, {labrel}/lab, {labrel}/tools/, {labrel}/state/lab_home, the Lab's check, the standing instructions and the project's .venv are changed by the owner only "
               f"(where the project is the Lab itself, lab.json says \"lab_is_project\": true). Do not try another way to write them; say in your report what ought to change and why.", file=sys.stderr)
@@ -3747,15 +3753,13 @@ def main():
     except Exception as e:  # noqa: BLE001
         owhy = f"the Lab's check of where this call writes failed ({e!r})"
     if owhy:
-        inp = d.get("tool_input") if isinstance(d.get("tool_input"), dict) else {}
-        note(notes, blocked=str(d.get("tool_name")), what=str(inp.get("file_path") or inp.get("notebook_path") or inp.get("subagent_type") or "")[:300], why=owhy[:300],
+        note(notes, blocked=str(d.get("tool_name")), what=asked(d), why=owhy[:KEPT],
              **(dict(agent=str(d.get("agent_type") or "helper")) if d.get("agent_id") else {}))
         print(f"Refused by the Lab: {owhy}. Do not try another way to write it; say in your report what ought to change there and why. A file of your own goes under {labrel}/state/scratch/.", file=sys.stderr)
         return 2
     if profile == "open":   # a run that may do anything else: a reviewer started by a rule, the Archmage with "May do the work himself" on
         return 0
-    inp = d.get("tool_input") if isinstance(d.get("tool_input"), dict) else {}
-    what = str(inp.get("command") or inp.get("file_path") or inp.get("subagent_type") or inp.get("query") or inp.get("url") or "")[:300]
+    what = asked(d)
     if profile.partition("-")[0] in ADVISOR and profile.partition("-")[2] in ("", "check"):
         try:
             verdict, why, kind = judge_advisor(dict(d, agent_id=None) if as_ and as_ != "librarian" else d, root, labrel, profile)   # the advisor himself, though he runs as a helper here
@@ -3766,7 +3770,7 @@ def main():
         if verdict == "allow":
             return allow("on the list of this advisor in the Lab")
         p, helper = ADVISOR[profile.partition("-")[0]], bool(d.get("agent_id")) and as_ in (None, "librarian")
-        note(notes, blocked=str(d.get("tool_name")), what=what, why=why[:300], **(dict(private=True) if kind == "private" else {}),
+        note(notes, blocked=str(d.get("tool_name")), what=what, why=why[:KEPT], **(dict(private=True) if kind == "private" else {}),
              **(dict(agent=str(d.get("agent_type") or "helper")) if d.get("agent_id") else {}))
         tools = ", ".join(f"python3 {labrel}/tools/{t} ..." for t in p["tools"])
         print(f"Refused by the Lab: {why}. " + ("" if kind == "private" else f"In the Lab {p['does']}. ") + "Do not try another way. "
@@ -3782,7 +3786,7 @@ def main():
             return 0
         if verdict == "allow":
             return allow("on the Chatelaine's list in the Lab")
-        note(notes, blocked=str(d.get("tool_name")), what=what, why=why[:300])
+        note(notes, blocked=str(d.get("tool_name")), what=what, why=why[:KEPT])
         print(f"Refused by the Lab: {why}. The Chatelaine keeps the list and does none of the items. Do not try another way. "
               f"She may write {labrel}/pages/open-items.md and the section \"{ATTENTION}\" of {labrel}/pages/index.md, and run, each as one plain command: "
               f"python3 {labrel}/tools/work.py ..., python3 {labrel}/tools/chatelaine.py check|list, python3 {labrel}/tools/line.py list, python3 {labrel}/tools/commit.py status, "
@@ -3795,7 +3799,7 @@ def main():
             why = f"the Lab's check failed ({e!r})"
         if why is None:
             return 0
-        note(notes, blocked=str(d.get("tool_name")), what=what, why=why[:300])
+        note(notes, blocked=str(d.get("tool_name")), what=what, why=why[:KEPT])
         print(f"Refused by the Lab: {why}. Here you may only read and search the files of the project. Do not try another way; say in your answer what you could not read.", file=sys.stderr)
         return 2
     if profile != "archmage":
@@ -3812,7 +3816,7 @@ def main():
         return 0
     if verdict == "allow":   # one of his few commands: approved here, so that it runs in every permission mode
         return allow("a command the Archmage may run in the Lab's chat")
-    note(notes, blocked=str(d.get("tool_name")), what=str(inp.get("command") or inp.get("file_path") or inp.get("subagent_type") or "")[:300])
+    note(notes, blocked=str(d.get("tool_name")), what=asked(d))
     print(f"Refused by the Lab: in the Lab's chat the Archmage does not do the work himself; {why}. "
           f"Do not try another way. To read or search files, use the Read and Grep tools. For any change or any command, send a Hand with a complete brief (as a job: python3 {labrel}/tools/send.py hand \"<name>\" '<brief>'); for text, use the Writer. "
           f"What you may run yourself, as one plain command each: python3 {labrel}/tools/work.py ..., python3 {labrel}/tools/write.py ... "

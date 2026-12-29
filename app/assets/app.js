@@ -114,8 +114,8 @@ function workItems() {
   for (const r of (S.running || [])) if (/^(running|stopping)$/.test(r.state)) {
     const kids = r.children || [], its = a => (!a.who || a.who === r.who) && (r.kind === "job" ? a.job === r.id : r.kind === "rule" ? a.rule_run === r.id : r.kind === "chat" && a.who === "main" && a.name === "Archmage" && !a.ended);
     const w = live.filter(a => a.kind === "agent" && its(a) && (!a.who || a.who === r.who)).pop();   // the newest comes first: the run's own entry, not one of a helper it sent
-    if (w) Object.assign(w, {step: r.step, children: kids});
-    else if ((r.kind === "job" || r.kind === "rule" || kids.length) && CAST[r.who] && !(S.agents || []).some(its)) live.push({children: kids, kind: "agent", who: r.who, name: r.name || r.because || "a Hand", status: r.state, job: r.kind === "job" && r.id, rule_run: r.kind === "rule" && r.id, since: typeof r.since === "number" ? ago(r.since) : "", started: r.since, note: r.step || "", task: r.task, sent_by: r.sent_by, because: r.because});
+    if (w) Object.assign(w, {step: r.step, children: kids, chat_turn: r.kind === "chat" && r.id});
+    else if ((r.kind === "job" || r.kind === "rule" || kids.length) && CAST[r.who] && !(S.agents || []).some(its)) live.push({children: kids, kind: "agent", who: r.who, name: r.name || r.because || "a Hand", status: r.state, job: r.kind === "job" && r.id, rule_run: r.kind === "rule" && r.id, chat_turn: (r.kind === "chat" || r.kind === "advisor") && r.id, since: typeof r.since === "number" ? ago(r.since) : "", started: r.since, note: r.step || "", task: r.task, sent_by: r.sent_by, because: r.because});
   }
   return {live, done, idle};
 }
@@ -175,7 +175,7 @@ const sentMark = w => w.sent_by === "archmage" ? `<span class="corner" title="Se
   : isAdvisor(w.sent_by) ? `<span class="corner adv" title="Sent by ${esc(CAST[w.sent_by].name.replace(/^T/, "t"))}">${esc(shortName(CAST[w.sent_by])[0])}</span>` : "";
 const sentWords = w => w.sent_by === "rule" ? "started by a rule" + (w.because ? ": " + w.because : "") : w.sent_by === "archmage" ? "sent by the Archmage" + (w.because ? ": " + w.because : "") : w.sent_by === "you" ? "you asked for it"
   : isAdvisor(w.sent_by) ? "sent by " + CAST[w.sent_by].name.replace(/^T/, "t") : "";
-// The page of a job or a rule run (app/runview.py): the events of a rule run that ended well are not kept, so it has none. The id is an agent's text: only one of the Lab's form is a link.
+// The page of a job, a rule run or a turn of a chat (app/runview.py): the events of a rule run that ended well are not kept, so it has none. The id is an agent's text: only one of the Lab's form is a link.
 const runPage = (job, rule, status) => { const id = job || (/done/.test(status) ? "" : rule); return typeof id === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(id) ? "/run/" + id : ""; };
 // A helper inside a run, under its parent. It has no Stop: only the parent can be stopped.
 const kid = c => `<li>${CAST[c.who] ? pic(faceOf(c), 24, 'alt=""') : '<span class="ico">◇</span>'}<div>${esc(c.who || c.sub ? helperName(c) : "In the background")}${c.name ? ": " + esc(c.name) : ""}${c.state === "waiting" ? ' <span class="pill warn">waiting</span>' : ""}
@@ -185,7 +185,7 @@ function item(w) {
   const name = onSite(w.link) ? `<a href="${esc(w.link)}">${esc(w.name)}</a>` : esc(w.name);
   const face = CAST[w.who] ? `<button type="button" class="face" data-say="${esc(sayKey(w))}" title="${esc(CAST[w.who].name)}${w.say ? ": hear the message again" : ""}">${pic(faceOf(w), 36)}</button>` : "";
   return `<li>${face}<div class="w-h">${sentMark(w)}<span class="tag">${esc(w.kind)}</span><span class="mono w-n">${name}</span><span class="pill ${cls}">${esc(w.status)}</span></div>
-    <div class="muted small">${esc(w.where || "")}${w.since ? " · " + esc(w.since) : ""}${w.note ? " · " + mdi(noteOf(w.note)) : ""}${w.step && w.step !== w.note ? " · " + mdi(w.step) : ""}${runPage(w.job, w.rule_run, w.status) ? ` · <a href="${runPage(w.job, w.rule_run, w.status)}">activity</a>` : ""}</div>${sentWords(w) ? `<div class="why">${mdi(sentWords(w))}</div>` : ""}
+    <div class="muted small">${esc(w.where || "")}${w.since ? " · " + esc(w.since) : ""}${w.note ? " · " + mdi(noteOf(w.note)) : ""}${w.step && w.step !== w.note ? " · " + mdi(w.step) : ""}${runPage(w.job || w.chat_turn, w.rule_run, w.status) ? ` · <a href="${runPage(w.job || w.chat_turn, w.rule_run, w.status)}">activity</a>` : ""}</div>${sentWords(w) ? `<div class="why">${mdi(sentWords(w))}</div>` : ""}
     ${(w.flags || []).length ? `<div class="flags">${w.flags.map(f => `<span class="pill warn">${esc(f)}</span>`).join(" ")}</div>` : ""}${(w.children || []).length ? `<ul class="kids">${w.children.map(kid).join("")}</ul>` : ""}</li>`;
 }
 function workDetail() {
@@ -307,9 +307,9 @@ function traceSum(rows) {
 }
 const TRACE_OPEN = new Set(), TRACE_ASK = /[?&]trace=open/.test(location.search);   // which traces the reader unfolded; ?trace=open unfolds the newest
 let LIVE_SHUT = false;
-function traceHtml(rows, key, open, adv) {
+function traceHtml(rows, key, open, adv, turn) {
   if (!rows || !rows.length) return "";
-  return `<details class="trace" data-tk="${esc(key)}"${open ? " open" : ""}><summary>${traceSum(rows)}</summary><ul class="steps">${rows.map(r => traceRow(r, adv)).join("")}</ul></details>`;
+  return `<details class="trace" data-tk="${esc(key)}"${open ? " open" : ""}><summary>${traceSum(rows)}</summary><ul class="steps">${rows.map(r => traceRow(r, adv)).join("")}${runPage(turn) ? `<li><span class="k"></span><span></span><span class="t"><a href="${runPage(turn)}">all steps</a></span></li>` : ""}</ul></details>`;
 }
 function traceLive() {   // the step he is on, for how long, and how long the turn has run
   const rows = ARCH.trace || [], at = ARCH.activity_t || ARCH.since, long = Date.now() / 1000 - at > 20;
@@ -349,7 +349,7 @@ function archLog(sent) {
   const last = ARCH.chat.length - 1, tk = (m, i) => m.turn || "m" + i;
   if (TRACE_ASK && !ARCH.busy && last >= 0 && !l.dataset.asked) { l.dataset.asked = 1; TRACE_OPEN.add(tk(ARCH.chat[last], last)); }
   l.innerHTML = (ARCH.chat.length ? "" : `<p class="muted small">The Archmage is the main agent. He can read and change the project, run commands, use the machines and start the reviewers. Nobody approves his steps here; he works in the permission mode set on <a href="/cast/main#settings">his page</a>. This conversation is kept and continues until you press New conversation. He does not know what was said in the terminal.</p>`)
-    + ARCH.chat.map((m, i) => m.role === "you" ? (m.rule ? `<div class="owl-q by-rule"><div class="why"><span class="corner rule">§</span> Started by a rule, not written by you: <b>${esc(m.rule)}</b></div>${m.headline ? `${esc(m.headline)}<details class="rule-text"><summary>What the Lab told him</summary>${esc(m.text)}</details>` : esc(m.text)}</div>` : m.via === "finish" ? finishQ(m) : `<div class="owl-q">${esc(m.text)}</div>`) : `<div class="owl-a${m.error ? " err" : ""}">${pic(CAST.main ? CAST.main.img : "archmage", 30)}<div><div class="prose">${m.html || esc(m.text)}</div>${modelLine(m.model, m.seconds)}${traceHtml(m.trace, tk(m, i), TRACE_OPEN.has(tk(m, i)))}</div></div>`).join("")
+    + ARCH.chat.map((m, i) => m.role === "you" ? (m.rule ? `<div class="owl-q by-rule"><div class="why"><span class="corner rule">§</span> Started by a rule, not written by you: <b>${esc(m.rule)}</b></div>${m.headline ? `${esc(m.headline)}<details class="rule-text"><summary>What the Lab told him</summary>${esc(m.text)}</details>` : esc(m.text)}</div>` : m.via === "finish" ? finishQ(m) : `<div class="owl-q">${esc(m.text)}</div>`) : `<div class="owl-a${m.error ? " err" : ""}">${pic(CAST.main ? CAST.main.img : "archmage", 30)}<div><div class="prose">${m.html || esc(m.text)}</div>${modelLine(m.model, m.seconds)}${traceHtml(m.trace, tk(m, i), TRACE_OPEN.has(tk(m, i)), null, m.turn)}</div></div>`).join("")
     + (ARCH.busy ? `<div class="owl-a">${pic(CAST.main ? CAST.main.img : "archmage", 30)}<div>${ARCH.partial ? `<div class="prose muted">${ARCH.partial}</div>` : ""}${modelLine(ARCH.run_model)}${traceLive()}</div></div>` : "")
     + (ARCH.waiting || []).map(w => `<div class="owl-q waiting"><div class="why"><span class="pill warn">waiting</span> delivered when he ends ${ARCH.busy ? "this turn" : "what he is doing"} <button type="button" class="quiet" data-unwait="${esc(w.id || "")}" title="Take this message back; it has not been delivered">Remove</button></div>${w.via === "finish" ? `${esc(w.headline || "")}<details class="rule-text"><summary>The message</summary>${esc(w.text)}</details>` : esc(w.text)}</div>`).join("");
   logAfter(l, follow);
@@ -419,7 +419,7 @@ function advLog(id, sent) {
       : "The Librarian answers what is known, checks what a cited work says, and tests whether an idea is new. He marks every claim as read or from memory, says how deep he looked, and keeps a note in the <a href=\"/library/index.md\">Library</a> for each work he reads. His web searches are read by the Lab before they leave."} This thread is kept and continues.</p>`)
     + (T.kind === "consult" ? `<p class="why">A consultation: asked by ${esc(T.by || "someone")} with ask.py.</p>` : "")
     + T.chat.map((m, i) => m.role === "you" ? `<div class="owl-q">${m.quote ? `<blockquote>${esc(m.quote)}</blockquote>` : ""}${m.page ? `<span class="why">on ${esc(m.page)}</span>` : ""}${esc(m.text)}</div>`
-      : `<div class="owl-a${m.error ? " err" : ""}">${face}<div><div class="prose">${m.html || esc(m.text)}</div>${modelLine(m.model, m.seconds)}${traceHtml(m.trace, tk(m, i), TRACE_ASK || TRACE_OPEN.has(tk(m, i)), id)}</div></div>`).join("")
+      : `<div class="owl-a${m.error ? " err" : ""}">${face}<div><div class="prose">${m.html || esc(m.text)}</div>${modelLine(m.model, m.seconds)}${traceHtml(m.trace, tk(m, i), TRACE_ASK || TRACE_OPEN.has(tk(m, i)), id, m.turn)}</div></div>`).join("")
     + (T.busy ? `<div class="owl-a">${face}<div>${T.partial ? `<div class="prose muted">${T.partial}</div>` : ""}${modelLine(T.run_model)}${live()}</div></div>` : "");
   logAfter(l, follow);
   if (typeof window.renderMathInElement === "function") renderMathInElement(l, MATH_D);

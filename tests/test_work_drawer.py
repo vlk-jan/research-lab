@@ -99,6 +99,24 @@ class WorkDrawer(unittest.TestCase):
         for w in (dict(entry, rule_run="r1", status="done"), dict(entry, job="../api/x", status="running"), dict(entry, status="running")):   # its events are gone, no id of the Lab, no run
             self.assertNotIn('href="/run', drawn([], [w]))
 
+    def test_a_turn_leads_to_its_page(self):
+        main = {"who": "main", "name": "Archmage", "status": "running", "turn": "t0"}
+        self.assertIn('href="/run/t1"', drawn([CHAT], [main]))
+        self.assertIn('href="/run/t2"', drawn([dict(CHAT, id="t2", kind="advisor", who="librarian")]))
+        self.assertIn('href="/run/t1"', drawn([CHAT]))   # his own entry is missing
+        for r in ([], [dict(CHAT, id=None)], [dict(CHAT, id="../api/x")]):   # no process yet, or no id of the Lab
+            self.assertNotIn('href="/run', drawn(r, [main]))
+
+    def test_the_trace_of_a_reply_leads_to_all_its_steps(self):
+        if not NODE:
+            self.skipTest("node is not installed: what app.js builds was not run")
+        code = ("const esc = s => String(s), traceSum = () => '', traceRow = () => '';\n" + JS[JS.index("const runPage"):].split("\n")[0] + "\n" + JS[JS.index("function traceHtml"):JS.index("function traceLive")]
+                + "\nconsole.log(JSON.stringify([\"t1\", undefined, '\"><b>'].map(t => traceHtml([{}], 'k', false, null, t))));")
+        one, *rest = json.loads(subprocess.run([NODE, "-e", code], capture_output=True, text=True, check=True).stdout)
+        self.assertIn('<a href="/run/t1">all steps</a>', one)
+        for h in rest:
+            self.assertNotIn("all steps", h)
+
     def test_other_states_and_kinds_are_not_added(self):
         rows = [dict(JOB, state="waiting")] + [dict(JOB, kind=k) for k in ("chat", "advisor", "experiment", "voice", "work")]
         self.assertEqual(live(rows), [])

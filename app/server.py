@@ -1882,6 +1882,7 @@ def herald_loop():
 
 # ------------------------------------------------------------------ the Archmage: a chat with Claude Code
 ARCH_FILE = os.path.join(STATE, "archmage.json")
+RUN_DIR = os.path.join(STATE, "runs")   # the events of the turns of his chat and of the advisors' threads
 ARCH_LOCK = threading.Lock()
 ARCH_RUN = dict(busy=False, activity="", partial="", proc=None, since=0, trace=[], activity_t=0)
 ARCH_MODES = ("auto", "acceptEdits", "plan")
@@ -2151,9 +2152,9 @@ class Trace:
         seen = sum(1 for r in self.items if r.get("k") == "refused" and r.get("by") == "lab")
         mine = [d for d in notes if not d.get("agent")]
         for row, d in zip([r for r in self.items if r.get("k") == "refused" and r.get("by") == "lab"], mine):   # the reason, as the check wrote it down
-            row.update({k: d[k] for k in ("why", "private") if d.get(k)})
+            row.update({k: d[k][:300] if k == "why" else d[k] for k in ("why", "private") if d.get(k)})
         for d in mine[seen:] + [d for d in notes if d.get("agent")]:   # a helper's refused step shows in no event of the turn itself
-            self.items.append({k: v for k, v in dict(k="refused", by="lab", tool=d.get("blocked"), what=d.get("what"), t=d.get("t"), why=d.get("why"), agent=d.get("agent"), private=d.get("private")).items() if v is not None})
+            self.items.append({k: v for k, v in dict(k="refused", by="lab", tool=d.get("blocked"), what=str(d.get("what") or "")[:300] or None, t=d.get("t"), why=str(d.get("why") or "")[:300] or None, agent=d.get("agent"), private=d.get("private")).items() if v is not None})
         for row in self.items:
             if row.get("k") in ("sent", "writer") and row.get("status") == "running":
                 row["status"] = "still working" if row.get("bg") else "not finished"
@@ -2209,13 +2210,72 @@ def searcher_end(row, status, note=None, tokens=None):
         pass
 
 
+STREAM_LOCK = threading.Lock()
+
+
+def stream_open(path):
+    """A new file for the events of a run, as a descriptor: only this account can read it, since it holds whatever the run
+    reads. Agents write in state/: what already stands at the name goes, and nothing is written through a link."""
+    if os.path.islink(os.path.dirname(path)):
+        raise OSError(f"{os.path.dirname(path)} is a link")
+    if os.path.lexists(path):
+        os.remove(path)
+    return os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+
+
+def prune_streams(folder, keep, end=".jsonl"):
+    """Remove the events of runs that ended (<id> + end, and its .err) but for the newest keep. Those of a run that still
+    goes neither count nor go, however long it has written nothing; nor does anything that is no regular file. Those kept
+    from a version that let other accounts read them are closed to them."""
+    with STREAM_LOCK:
+        try:
+            live = {str(i.get("id")) for i in rules.load() if i.get("status") in joblib.LIVE} | set(JOB_LIVE) | {r.get("log") for r in [ARCH_RUN, *ADV_RUNS.values()] if r.get("busy")}
+            if os.path.islink(folder):
+                return
+            old = [e.path for e in os.scandir(folder) if e.name.endswith(end) and e.name[:-len(end)] not in live and e.is_file(follow_symlinks=False)]
+        except (OSError, RuntimeError):   # RuntimeError: a run came or went while they were listed
+            return
+        old.sort(key=_mt)
+        for f in old[:-keep]:
+            for g in (f, f + ".err"):
+                try:
+                    os.remove(g)
+                except OSError:
+                    pass
+        for f in old[-keep:]:
+            for g in (f, f + ".err"):
+                try:
+                    fd = os.open(g, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)   # agents write here: the mode of what a link leads to stays
+                except OSError:
+                    continue
+                try:
+                    st = os.fstat(fd)
+                    if stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and st.st_mode & 0o077:
+                        os.fchmod(fd, 0o600)
+                except OSError:
+                    pass
+                finally:
+                    os.close(fd)
+
+
+def turn_log(turn):
+    """The file that keeps the events of one turn, state/runs/<turn>.jsonl, opened for writing (unbuffered: its page reads
+    it while the turn goes), or None when it cannot be made. The newest JOB_KEEP of the turns that ended are kept."""
+    try:
+        os.makedirs(RUN_DIR, exist_ok=True)
+        prune_streams(RUN_DIR, JOB_KEEP)
+        return open(stream_open(os.path.join(RUN_DIR, turn + ".jsonl")), "wb", buffering=0)
+    except OSError:
+        return None
+
+
 def claude_follow(cmd, env, run, trace, notes, unarmed):
     """Run Claude Code for one turn of a chat and follow its events to the end. `run` is the dict the browser is shown
     from while the turn goes (activity, partial, trace, refused, proc). `notes` is the notes file of the guard, or None
     when the turn runs without it; `unarmed` is what to say when Claude Code did not load the guard, in which case the
     turn is stopped before its first step. Returns dict(answer, err, model, tin, tout, cost)."""
     answer, err, checked = "", None, False
-    dump = open(os.environ["LAB_STREAM_DUMP"], "a", encoding="utf-8") if os.environ.get("LAB_STREAM_DUMP") else None   # for looking at the events
+    dump = None
     model, tin, tout, cost, tasks = None, None, None, None, {}
     if project.config()["private_images"]: return dict(answer="", err=project.IMAGES, model=None, tin=None, tout=None, cost=None)   # a turn of the Archmage or an advisor: nothing starts
     try:
@@ -2223,14 +2283,18 @@ def claude_follow(cmd, env, run, trace, notes, unarmed):
             raise FileNotFoundError("claude")
         proc = subprocess.Popen(cmd, cwd=ROOT, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
         run.update(proc=proc, turn=trace.turn)
+        dump = turn_log(trace.turn)
         if run.get("stopped"):   # Stop came before there was a process to signal
             threading.Thread(target=stop_group, args=(proc.pid,), daemon=True).start()
         for ln in proc.stdout:
             if dump:
-                dump.write(ln); dump.flush()
+                try:
+                    dump.write(ln.encode("utf-8"))
+                except OSError:   # a full disk costs the page of the turn, not its answer
+                    dump.close(); dump = None
             try:
                 ev = json.loads(ln)
-            except ValueError:
+            except (ValueError, RecursionError):
                 continue
             if not isinstance(ev, dict):
                 continue
@@ -2258,34 +2322,36 @@ def claude_follow(cmd, env, run, trace, notes, unarmed):
                         pass
                     break
             if ev.get("type") == "assistant" and not ev.get("parent_tool_use_id"):
-                for b in ev.get("message", {}).get("content", []):
-                    if b.get("type") == "text" and b.get("text", "").strip():
-                        run.update(partial=b["text"])
+                for b in joblib.blocks(ev):
+                    if b.get("type") == "text" and str(b.get("text") or "").strip():
+                        run.update(partial=str(b["text"]))
                     elif b.get("type") == "tool_use":
-                        i = b.get("input") or {}
+                        i = b["input"] if isinstance(b.get("input"), dict) else {}
                         what = i.get("description") or i.get("file_path") or i.get("pattern") or i.get("query") or i.get("url") or i.get("command") or i.get("subagent_type") or i.get("summary") or ""
-                        run.update(activity=(b.get("name", "") + ": " + str(what))[:140], activity_t=time.time())
-            elif ev.get("type") == "user" and not ev.get("parent_tool_use_id") and not ev.get("agent_id") and isinstance((ev.get("message") or {}).get("content"), list) \
-                    and any(isinstance(b, dict) and b.get("type") == "tool_result" for b in ev["message"]["content"]):
+                        run.update(activity=(str(b.get("name") or "") + ": " + str(what))[:140], activity_t=time.time())
+            elif ev.get("type") == "user" and not ev.get("parent_tool_use_id") and not ev.get("agent_id") and any(b.get("type") == "tool_result" for b in joblib.blocks(ev)):
                 run.update(activity="thinking", activity_t=time.time())   # his step came back: he is no longer on it
             elif ev.get("type") == "system" and ev.get("subtype") == "init":
                 model = ev.get("model") or model
                 run["model"] = model   # the chat and the list of running work name it while the turn goes
             elif ev.get("type") == "system" and ev.get("subtype") == "task_started":
-                tasks[ev.get("task_id")] = (ev.get("subagent_type"), time.time())
-            elif ev.get("type") == "system" and ev.get("subtype") == "task_notification" and ev.get("task_id") in tasks:
+                tasks[str(ev.get("task_id"))] = (ev.get("subagent_type"), time.time())
+            elif ev.get("type") == "system" and ev.get("subtype") == "task_notification" and str(ev.get("task_id")) in tasks:
                 try:
-                    if tasks[ev["task_id"]][0] != "searcher":   # a Searcher's tokens are put on its record by the trace
-                        subagent_tokens(*tasks[ev["task_id"]], (ev.get("usage") or {}).get("total_tokens"))
+                    if tasks[str(ev["task_id"])][0] != "searcher":   # a Searcher's tokens are put on its record by the trace
+                        subagent_tokens(*tasks[str(ev["task_id"])], (ev.get("usage") or {}).get("total_tokens"))
                 except Exception:  # noqa: BLE001
                     pass
             elif ev.get("type") == "result":
-                # the numbers of the last result event count the whole turn, the subagents included
-                tin, tout = claude_usage(ev)
-                cost = ev.get("total_cost_usd", cost)
-                answer = ev.get("result") or ""
+                answer = str(ev.get("result") or "")
                 if ev.get("is_error"):
-                    err = answer or ev.get("subtype") or "ended with an error"
+                    err = answer or str(ev.get("subtype") or "ended with an error")
+                cost = event_cost(ev) if "total_cost_usd" in ev else cost
+                # the numbers of the last result event count the whole turn, the subagents included
+                try:
+                    tin, tout = claude_usage(ev)
+                except Exception:  # noqa: BLE001  counts of another form: the answer stands without them
+                    pass
         proc.wait()
         if not answer and not err:
             err = (proc.stderr.read() or "no answer").strip().splitlines()[-1][:300] if proc.returncode else (run["partial"] and None)
@@ -2592,6 +2658,43 @@ def guard_notes(notes):
     return armed, blocked
 
 
+REFUSED_MAX, REFUSED_CUT = 20, 2000   # the refused steps kept of a run, and the characters of each and of its reason
+
+
+def refused_file(rid):
+    return os.path.join(guard_home(), f"refused_{rid}.json")   # not in the log or the project: a refused line may hold a private word, and agents read there
+
+
+def refused_keep(rid, notes):
+    """Keep for the page of the run what the check refused in a rule run or job that ended, from the guard's notes, which go
+    with it; what is kept of runs that the queue has dropped goes too. Returns how many steps were refused. Never raises
+    for the disk: the run is closed all the same."""
+    steps = guard_notes(notes)[1]
+    cut = lambda v: str(v or "")[:REFUSED_CUT]  # noqa: E731
+    try:
+        if steps:
+            if os.path.lexists(refused_file(rid)):
+                os.remove(refused_file(rid))
+            with os.fdopen(os.open(refused_file(rid), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600), "w", encoding="utf-8") as f:
+                json.dump(dict(n=len(steps), steps=[dict(tool=cut(d["blocked"]), what=cut(d.get("what")), why=cut(d.get("why")), agent=cut(d.get("agent"))) for d in steps[:REFUSED_MAX]]), f)
+        there = {f"refused_{i.get('id')}.json" for i in rules.load()}
+        for n in os.listdir(guard_home()):
+            if n.startswith("refused_") and n not in there:
+                os.remove(os.path.join(guard_home(), n))
+    except OSError as e:
+        print(f"rules: the refused steps of {rid}: {e!r}", flush=True)
+    return len(steps)
+
+
+def refused_of(rid):
+    """(how many steps of the run the check refused, the first of them): (0, []) when none is kept."""
+    try:
+        d = json.loads(read_inside(refused_file(rid), guard_home()) or b"")
+        return d["n"], d["steps"]
+    except (ValueError, KeyError, TypeError):
+        return 0, []
+
+
 MODEL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@\[\]-]*")   # with : / @, which the names of cloud providers hold
 
 
@@ -2650,7 +2753,7 @@ def arch_run(text, summon=None, rule=None, shown=None, headline=None):
     try:
         env = child_env()
         t0 = time.time()
-        turn = castlib.new_run()
+        turn = ARCH_RUN["log"] = castlib.new_run()   # its page /run/<turn> is live until the reply is saved
         trace = Trace(turn, t0, summon)
         # every tool a helper runs in this turn sees who started it (tools/cast.py, origin)
         env.update(LAB_SENT_BY="archmage", LAB_TURN=turn, LAB_SUMMON=summon or "")
@@ -2685,7 +2788,7 @@ def arch_run(text, summon=None, rule=None, shown=None, headline=None):
         if d.get("session") == sid:
             d["usage"] = dict({k: v if v is not None else was.get(k) for k, v in use.items()}, session=sid)
         if stopped:
-            d["chat"].append(dict(kept, role="archmage", text="Stopped." + (" Before stopping I had written:\n\n" + ARCH_RUN["partial"] if ARCH_RUN["partial"] else ""), t=time.time()))
+            d["chat"].append(dict(kept, role="archmage", stopped=True, text="Stopped." + (" Before stopping I had written:\n\n" + ARCH_RUN["partial"] if ARCH_RUN["partial"] else ""), t=time.time()))
         elif err:
             d["chat"].append(dict(kept, role="archmage", text="I could not finish: " + str(err), error=True, t=time.time()))
         else:
@@ -3014,7 +3117,7 @@ def adv_run(cid, tid, text, by, depth=None):
         pass
     kept = dict(trace=trace.rows(), refused=trace.refused(), turn=turn, seconds=round(time.time() - t0, 1), role="advisor", t=time.time(), **(dict(model=got["model"]) if got["model"] else {}))
     if stopped:
-        kept.update(text="Stopped." + (" Before stopping I had written:\n\n" + run["partial"] if run["partial"] else ""))
+        kept.update(stopped=True, text="Stopped." + (" Before stopping I had written:\n\n" + run["partial"] if run["partial"] else ""))
     elif err:
         kept.update(text="I could not finish: " + str(err), error=True)
     else:
@@ -3781,8 +3884,9 @@ def run_html(c, r):
         if r.get("asked_by"):
             ask_h = f'<p class="why">Asked by {E(who_words(r["asked_by"]))}</p>' + ask_h
     res = (md_inline(r["result"]) + ("…" if len(r["result"]) >= 400 and not r["result"].rstrip().endswith((".", "!", "?", "…")) else "") if r.get("result") else "") + (f' <a href="{E(lu)}">Open the result</a>' if (lu := on_site(r.get("link"))) else "")   # results are kept to 400 characters
-    nb = r.get("blocked") or 0
-    tried = f'<p class="run-r small">{pill_raw("warn", ("tried to do the work himself: " if c["id"] == "main" else "steps off the list: ") + str(nb) + (" time" if nb == 1 else " times"))} The Lab refused each of these steps.</p>' if nb else ""
+    nb, rid = r.get("blocked") or 0, str(r.get("rule_run") or "")
+    shown = f' <a href="/run/{E(rid)}">Which, and why</a>' if nb and rules.ID.fullmatch(rid) and os.path.exists(refused_file(rid)) else ""
+    tried = f'<p class="run-r small">{pill_raw("warn", ("tried to do the work himself: " if c["id"] == "main" else "steps off the list: ") + str(nb) + (" time" if nb == 1 else " times"))} The Lab refused each of these steps.{shown}</p>' if nb else ""
     lesson = f"About the run of {f_when(r.get('started'))}" + (f' ("{" ".join(str(asked).split())[:70]}")' if asked and c["id"] != "owl" else "") + ": "
     return (f'<li class="run" id="run-{E(r.get("run") or "")}" data-run="{E(r.get("run") or "")}"><div class="run-h"><span class="num muted">{f_when(r.get("started"))}</span><b>{E(r.get("name") or "")}</b>{pill(r.get("status"))}'
             f'<span class="muted small num run-n">{f_dur(r.get("seconds"))} · {tokens_of(r)}{" · " + E(str(r["model"])) if r.get("model") else ""}</span></div>{ask_h}{f"<p class=\'run-r small\'>{res}</p>" if res else ""}{tried}'
@@ -4215,7 +4319,7 @@ def child_env(venv=False):
     passes it: a program found by name in `.venv/bin` (`claude`, `git`, `node`) would run outside the sandbox, and a
     Hand may write there. An agent's own shell gets the venv from the guard's SessionStart instead."""
     mine = {os.path.realpath(sys.prefix)} | {os.path.realpath(p).split(os.sep + "lib" + os.sep)[0] for p in sys.path if os.sep + "lib" + os.sep in p and "site-packages" in p}
-    env = {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE") and k not in ("UV_RUN_RECURSION_DEPTH", "LAB_RULE_STUB", "LAB_RULE_KEEP", "LAB_STREAM_DUMP", "LAB_DEV", "LAB_RULE_MODEL", "METACENTRUM_API_KEY")}   # the key is for Codex only
+    env = {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE") and k not in ("UV_RUN_RECURSION_DEPTH", "LAB_RULE_STUB", "LAB_RULE_KEEP", "LAB_DEV", "LAB_RULE_MODEL", "METACENTRUM_API_KEY")}   # the key is for Codex only
     env["PATH"] = os.pathsep.join(d for d in env.get("PATH", "").split(os.pathsep) if os.path.realpath(os.path.dirname(d.rstrip(os.sep))) not in mine)
     if os.path.realpath(env.get("VIRTUAL_ENV") or os.sep) in mine:
         env.pop("VIRTUAL_ENV", None); env.pop("VIRTUAL_ENV_PROMPT", None)
@@ -4379,7 +4483,7 @@ def rule_notes(item, c):
 # state/jobs/<id>.jsonl; the current step shown in the chat is read from them while it runs. When it ends, its final
 # report is kept in state/jobs/<id>.md and the entry is marked wake="pending"; arch_inbox() then starts a turn of the
 # Archmage with the reports of all jobs that ended, as soon as he is not in a turn (after the owner's waiting messages).
-JOB_KEEP = 60        # the event files of this many ended jobs are kept
+JOB_KEEP = 60        # the event files of this many ended jobs are kept, and of as many turns
 JOB_LIVE = {}        # id of a running job or rule run: {step, step_t, pos} read from its events
 JOB_STOP = {}        # id of a job: who stopped it ("the owner")
 RULE_JOB_END = "a job he sent ended"
@@ -4432,15 +4536,13 @@ def job_close(item, out, timeout, err):
             if w.get("job") == jid and w.get("ended") is None:
                 w.update(ended=now, status="failed" if status != "done" else "done", note=why or "ended with its job")
         worklib.save(items)
-    for f in (out, out + ".err"):
-        if os.path.exists(f) and not os.environ.get("LAB_RULE_KEEP") and f.endswith(".err") and status == "done":
-            os.remove(f)
-    old = sorted((os.path.join(joblib.DIR, f) for f in os.listdir(joblib.DIR) if f.endswith(".jsonl")), key=_mt)
-    for f in old[:-JOB_KEEP]:
-        for g in (f, f + ".err"):
-            if os.path.exists(g):
-                os.remove(g)
+    if not os.environ.get("LAB_RULE_KEEP") and status == "done":
+        try:
+            os.remove(out + ".err")
+        except OSError:   # none, or something an agent put there: the Archmage is told all the same
+            pass
     JOB_LIVE.pop(jid, None)
+    prune_streams(joblib.DIR, JOB_KEEP)
     try:
         arch_inbox()
     except Exception as e:  # noqa: BLE001  the next look of the rules loop tries again
@@ -4589,7 +4691,7 @@ def rule_follow(item, adopt=False):
                     env.update(LAB_SENT_BY="rule", LAB_BECAUSE=str(item.get("because") or ""), LAB_RULE_RUN=rid, **(dict(LAB_ADVISOR=c["id"]) if c.get("id") in ADV_PROFILE else {}))
                 if engines.off_claude(item, c) and castlib.family_now(c)[0] == "metacentrum":   # child_env strips it; Codex on MetaCentrum needs it
                     env.update((k, v) for k, v in castlib.codex_env("metacentrum").items() if k == "METACENTRUM_API_KEY")
-                with open(out, "w") as fo, open(out + ".err", "w") as fe:
+                with open(stream_open(out), "w") as fo, open(stream_open(out + ".err"), "w") as fe:
                     proc = subprocess.Popen(rule_cmd(item, c), cwd=ROOT, env=env, stdin=subprocess.DEVNULL, stdout=fo, stderr=fe, start_new_session=True)
                 pid = proc.pid
                 rules.change(lambda items: [i.update(pid=pid) for i in items if i.get("id") == rid])
@@ -4634,6 +4736,7 @@ def rule_follow(item, adopt=False):
         if job:
             notes = rule_notes(item, c)
             if notes:
+                refused_keep(rid, notes)
                 drop_notes(notes)
             job_close(item, out, timeout, err)
         else:
@@ -4714,8 +4817,8 @@ def rule_close(item, c, out, timeout, err):
     why = f"ran out of time: stopped after {limit}, the limit of a rule run" if timeout else (f"did not finish: {err}" if err else None)
     use = {k: got[k] for k in ("model", "tokens_in", "tokens_out", "cost_usd") if got[k] is not None}
     notes = rule_notes(item, c)
-    if notes:   # an advisor's run: how many of its steps the guard refused
-        nb = len(guard_notes(notes)[1])
+    if notes:   # how many of its steps the guard refused; the steps themselves are kept for its page
+        nb = refused_keep(rid, notes)
         use.update(dict(blocked=nb) if nb else {})
         drop_notes(notes)
     rec = next((r for r in reversed(castlib.log_read(who)) if r.get("rule_run") == rid), None) if re.fullmatch(r"[a-z]+", who or "") else None
@@ -4753,9 +4856,8 @@ def rule_close(item, c, out, timeout, err):
             os.remove(f)
         else:   # kept, to read why it failed: <id>.failed.jsonl and <id>.failed.jsonl.err, the newest few
             os.replace(f, f.replace(".jsonl", ".failed.jsonl"))
-    kept = sorted((os.path.join(RULE_DIR, f) for f in os.listdir(RULE_DIR) if ".failed.jsonl" in f), key=_mt) if os.path.isdir(RULE_DIR) else []
-    for f in kept[:-2 * RULE_KEEP_FAILED]:
-        os.remove(f)
+    JOB_LIVE.pop(rid, None)
+    prune_streams(RULE_DIR, RULE_KEEP_FAILED, ".failed.jsonl")
 
 
 def rules_tick():
@@ -10548,7 +10650,7 @@ class H(BaseHTTPRequestHandler):
                 got = notation_web.get(path, qs)
                 if got:
                     return self.send(got[0], code=got[1])
-            if path.startswith(("/run/", "/api/run/")):   # what one job or rule run did (app/runview.py)
+            if path.startswith(("/run/", "/api/run/")):   # what one job, rule run or turn of a chat did (app/runview.py)
                 import runview
                 got = runview.get(path, qs, self)
                 if got:

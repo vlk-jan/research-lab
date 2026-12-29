@@ -65,7 +65,7 @@ STATUS = {"M": "modified", "A": "added", "D": "deleted", "R": "renamed", "C": "c
 
 
 # ------------------------------------------------------------------ git, run by the Lab itself
-DENIED = ("UV_RUN_RECURSION_DEPTH", "LAB_RULE_STUB", "LAB_RULE_KEEP", "LAB_STREAM_DUMP", "LAB_DEV", "LAB_RULE_MODEL", "METACENTRUM_API_KEY")   # as the server's child_env
+DENIED = ("UV_RUN_RECURSION_DEPTH", "LAB_RULE_STUB", "LAB_RULE_KEEP", "LAB_DEV", "LAB_RULE_MODEL", "METACENTRUM_API_KEY")   # as the server's child_env
 
 
 def git(*args, input=None, timeout=60, env=None):

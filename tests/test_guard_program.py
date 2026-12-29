@@ -1831,7 +1831,8 @@ class Program(unittest.TestCase):
             self.assertEqual((p.returncode, p.stdout), (2, ""), p.stderr)
             self.assertIn("did not finish", p.stderr)
             self.assertLess(time.monotonic() - t, 15)
-            self.assertIn("did not finish", json.loads(open(NOTES, encoding="utf-8").read().splitlines()[-1])["why"])
+            last = json.loads(open(NOTES, encoding="utf-8").read().splitlines()[-1])
+            self.assertIn("did not finish", last["why"]); self.assertEqual(last["what"], "echo hi")
         r, wr = os.pipe()   # a call that never comes to its end
         p = subprocess.run([sys.executable, "-c", slow % "0", GUARD, ROOT, "lab", NOTES, "open", PROG], text=True, capture_output=True, timeout=60, stdin=r)
         os.close(r); os.close(wr)
