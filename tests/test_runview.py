@@ -3,10 +3,13 @@
     python3 -m unittest discover -s tests        (from the top of the app; no model is called)
 
 fixtures/run_stream.jsonl is an invented stream in the form Claude Code prints.
+The browser test runs only with LAB_CHROMIUM (a chromium or chrome-headless-shell).
 """
 import atexit
+import html
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -34,12 +37,35 @@ if "project" not in sys.modules:   # the tools read LAB_DIR once: with the other
 
 with mock.patch.dict(os.environ, {"PATH": "/usr/bin:/bin"}):   # no real claude
     import cast  # noqa: E402
+    import owner  # noqa: E402
     import rules  # noqa: E402
     import runview  # noqa: E402
     import server  # noqa: E402
 
 with open(os.path.join(APP, "tests", "fixtures", "run_stream.jsonl"), encoding="utf-8") as f:
     STREAM = f.read()
+
+# runs in the page after app.js, with a stand-in fetch that gives the server's own answers one after another
+DRIVE = """<script>(async () => {
+  const sleep = ms => new Promise(r => setTimeout(r, ms)), got = [], asked = [], end = document.scrollingElement;
+  window.LAB_OWNER = "run-test";
+  window.fetch = (u, o) => { if (!u.startsWith("/api/run/")) return Promise.resolve({ok: true, json: async () => ({})});
+    asked.push(u + " " + (o && o.headers || {})["X-Lab-Owner"]); const a = ANSWERS.shift(); return a ? Promise.resolve({ok: true, json: async () => a}) : Promise.reject(new Error("down")); };
+  const box = document.querySelector("[data-run] > [data-agent]"), fold = t => [...box.querySelectorAll("details")].find(d => d.querySelector("summary").textContent.includes(t));
+  const snap = () => got.push({text: box.textContent, open: [...box.querySelectorAll("details[open] > summary")].map(s => s.textContent), same: fold("pears.txt") === first, atEnd: end.scrollHeight - end.scrollTop - end.clientHeight < 2, top: end.scrollTop, inner: fold("fruit/plums.txt").querySelector("pre").scrollTop,
+    head: document.querySelector("[data-run-head]").textContent, report: document.querySelector("[data-run]").lastElementChild.textContent});
+  await sleep(500);   // app.js has run
+  const said = {title: document.title, name: document.querySelector("[data-run] > h1").innerHTML, task: document.querySelector("[data-run-task]").textContent, top: end.scrollTop};
+  const first = fold("pears.txt");
+  document.head.insertAdjacentHTML("beforeend", "<style>[data-run] { padding-top: 3000px; } [data-run] details > pre { max-height: 12px !important; }</style>");
+  fold("pears.txt").open = true; fold("Weigh").open = true; end.scrollTop = end.scrollHeight;
+  await sleep(2300); snap();
+  fold("fruit/plums.txt").open = true; fold("fruit/plums.txt").querySelector("pre").scrollTop = 5; end.scrollTop = 100;
+  await sleep(2000); snap();
+  await sleep(2000); snap();
+  await sleep(6000);
+  document.body.insertAdjacentHTML("beforeend", "<pre id=res></pre>"); document.getElementById("res").textContent = JSON.stringify({got, asked, said});
+})()</script>"""
 
 
 class Timeline(unittest.TestCase):
@@ -92,6 +118,10 @@ class Timeline(unittest.TestCase):
         rows = runview.timeline([self.call(2, "c1"), self.call(3, "c1"), self.call(4)])
         self.assertEqual([[k["what"] for k in r["rows"]] for r in rows], [["plum 2.", "plum 3."], []])
 
+    def test_a_very_long_result_is_cut(self):
+        page = runview.draw(runview.timeline([self.call(0), json.dumps({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "c0", "content": "a" * 100000}]}})]))
+        self.assertLess(len(page), 30000); self.assertIn("80000 more", page)
+
 
 class Page(unittest.TestCase):
     def setUp(self):
@@ -100,6 +130,7 @@ class Page(unittest.TestCase):
         self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.H)
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
         self.addCleanup(lambda: (self.httpd.shutdown(), self.httpd.server_close()))
+        p = mock.patch.object(owner, "SESSIONS", ["run-test"]); p.start(); self.addCleanup(p.stop)
 
     def put(self, path, text):
         os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -111,9 +142,9 @@ class Page(unittest.TestCase):
         now = time.time()
         cast.write_atomic(rules.FILE, json.dumps([dict(dict(who="maintainability", because="a rule", request="Look <b>here</b>.", queued=now - 9, started=now - 8), **entry)]))
 
-    def get(self, path):
+    def get(self, path, **headers):
         try:
-            r = urllib.request.urlopen(f"http://127.0.0.1:{self.httpd.server_address[1]}{path}")
+            r = urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{self.httpd.server_address[1]}{path}", headers={k.replace("_", "-"): v for k, v in headers.items()}))
         except urllib.error.HTTPError as e:
             r = e
         with r:
@@ -125,37 +156,48 @@ class Page(unittest.TestCase):
         cut = {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t9", "content": "\ud83d" + "a" * 2500 + "<b>end"}]}}   # half of an emoji, where Claude Code cut the text
         self.put(server.joblib.log_file(jid), STREAM + json.dumps({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t9", "name": "<u>odd", "input": {"query": "<u>q"}}]}}) + "\n" + json.dumps(cut) + "\n")
         self.put(server.joblib.report_file(jid), "The **report** <script>alert(3)</script>\n")
-        code, page = self.get("/run/" + jid)
-        self.assertEqual(code, 200)
-        for s in ("three pears &lt;script&gt;alert(1)&lt;/script&gt; &lt;img src=x onerror=alert(2)&gt;", "Count &lt;i&gt;fruit", "Look &lt;b&gt;here", "&lt;u&gt;odd", "&lt;u&gt;q", "&lt;b&gt;end",
+        page = self.shown(jid)
+        for s in ("three pears &lt;script&gt;alert(1)&lt;/script&gt; &lt;img src=x onerror=alert(2)&gt;", "&lt;u&gt;odd", "&lt;u&gt;q", "&lt;b&gt;end",
                   "<strong>report</strong> &lt;script&gt;alert(3)", "$0.250", "2.0k", "the rest"):
             self.assertIn(s, page)
-        for s in ("<script>alert", "<img src=x", "<i>fruit", "<b>here", "<u>"):
+        for s in ("<script>alert", "<img src=x", "<u>"):
             self.assertNotIn(s, page)
+        d = self.ask(jid)
+        self.assertEqual((d["name"], d["request"]), ("Count <i>fruit</i>", "Look <b>here</b>."))   # plain data: the page sets them as text
+
+    def test_only_the_owners_session_is_told_what_a_run_did(self):
+        jid = "j0123aba"
+        self.queue(id=jid, kind="job", who="worker", name="Count fruit", status="running")
+        self.put(server.joblib.log_file(jid), STREAM)
+        for h in ({}, dict(X_Lab_Owner="wrong", Sec_Fetch_Site="same-origin"), dict(X_Lab_Owner="run-test"), dict(X_Lab_Owner="run-test", Sec_Fetch_Site="cross-site")):
+            code, d = self.get("/api/run/" + jid, **h)
+            self.assertEqual((code, list(json.loads(d))), (403, ["error"]), h)
+        code, page = self.get("/run/" + jid)
+        self.assertEqual(code, 200)
+        for s in ("pears", "Count fruit", "b&gt;here", "<b>here"):
+            self.assertNotIn(s, page)
+        self.assertEqual(self.get("/run/j0000000")[0], 200)   # the page alone does not say whether there is such a run
 
     def test_a_rule_run_while_it_goes_and_after_it_failed(self):
         rid = "0a1b2c3d4e5f"
         self.queue(id=rid, status="running")
         log = os.path.join(server.RULE_DIR, rid + ".jsonl")
         self.put(log, STREAM)
-        code, page = self.get("/run/" + rid)
-        self.assertEqual(code, 200)
-        self.assertIn("I count the pears first.", page)
+        self.assertIn("I count the pears first.", self.shown(rid))
         self.queue(id=rid, status="failed", ended=time.time(), note="no <ruling>")
         failed = os.path.join(server.RULE_DIR, rid + ".failed.jsonl")
         self.addCleanup(lambda: os.path.exists(failed) and os.remove(failed))
         os.replace(log, failed)
-        code, page = self.get("/run/" + rid)
-        self.assertEqual(code, 200)
+        page = self.shown(rid)
         self.assertIn("I count the pears first.", page); self.assertIn("no &lt;ruling&gt;", page)
         os.remove(failed)
-        self.assertIn("No events are kept", self.get("/run/" + rid)[1])
+        self.assertIn("No events are kept", self.shown(rid))
 
     def test_a_line_separator_inside_a_message_does_not_end_its_line(self):
         jid = "j0123abc"
         self.queue(id=jid, kind="job", who="worker", name="Count", status="done", ended=time.time())
         self.put(server.joblib.log_file(jid), json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": "pears\u2028and plums\x85too"}]}}, ensure_ascii=False) + "\n")
-        self.assertIn("pears\u2028and plums\x85too", self.get("/run/" + jid)[1])
+        self.assertIn("pears\u2028and plums\x85too", self.shown(jid))
 
     def test_a_stream_or_a_report_with_a_second_name_is_not_shown(self):
         jid = "j0123abd"
@@ -165,7 +207,7 @@ class Page(unittest.TestCase):
                 self.put(os.path.join(d, "out"), STREAM); os.makedirs(server.joblib.DIR, exist_ok=True)
                 os.link(os.path.join(d, "out"), f)
                 try:
-                    self.assertNotIn("pears", self.get("/run/" + jid)[1])
+                    self.assertNotIn("pears", self.shown(jid))
                 finally:
                     os.remove(f)
 
@@ -176,12 +218,173 @@ class Page(unittest.TestCase):
             f.write(STREAM); f.flush()
             os.makedirs(server.joblib.DIR, exist_ok=True)
             os.symlink(f.name, server.joblib.log_file(jid)); self.addCleanup(os.remove, server.joblib.log_file(jid))
-            self.assertNotIn("pears", self.get("/run/" + jid)[1])
+            self.assertNotIn("pears", self.shown(jid))
+
+    def ask(self, rid, at=""):
+        code, d = self.get(f"/api/run/{rid}?at={at}", X_Lab_Owner="run-test", Sec_Fetch_Site="same-origin")
+        self.assertEqual(code, 200)
+        return json.loads(d)
+
+    def shown(self, rid):
+        d = self.ask(rid)
+        return d["head"] + d["log"] + d["report"]
+
+    def grow(self, jid, *lines):
+        """The answers of a job whose stream grows to each number of lines and then ends."""
+        self.queue(id=jid, kind="job", who="worker", name="Count", status="running")
+        out, at = [], ""
+        for n in lines:
+            self.put(server.joblib.log_file(jid), "\n".join(STREAM.split("\n")[:n]) + "\n")
+            out.append(self.ask(jid, at)); at = out[-1]["at"]
+        self.put(server.joblib.log_file(jid), STREAM); self.put(server.joblib.report_file(jid), "The report\n")
+        self.queue(id=jid, kind="job", who="worker", name="Count", status="done", ended=time.time())
+        return out + [self.ask(jid, at)]
+
+    def test_the_answer_grows_with_the_stream_and_says_when_the_run_ended(self):
+        jid = "j0123abe"
+        first, more, last = self.grow(jid, 4, 11)
+        self.assertIn("three pears", first["log"]); self.assertNotIn("plum 40 g", first["log"])
+        self.assertEqual((more["state"], more["live"], more["report"]), ("running", True, ""))
+        self.assertIn("plum 40 g", more["log"]); self.assertNotIn("one plum.", more["log"])
+        self.assertIn("three pears &lt;script&gt;", more["log"]); self.assertNotIn("<script", more["log"])
+        self.assertEqual((last["state"], last["live"]), ("done", False))
+        self.assertIn("one plum.", last["log"]); self.assertIn("The report", last["report"]); self.assertIn("done", last["head"])
+
+    def test_a_long_stream_is_read_from_a_place_near_its_end(self):
+        jid = "j0123ab0"
+        self.queue(id=jid, kind="job", who="worker", name="Count", status="running")
+        line = lambda n: json.dumps({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": f"c{n}", "name": "Bash", "input": {"command": f"plum {n}."}}]}, "pad": "a" * 9800}) + "\n"  # noqa: E731
+        self.put(server.joblib.log_file(jid), "".join(map(line, range(700))))
+        with mock.patch.object(server, "read_inside", side_effect=server.read_inside) as read:
+            d = self.ask(jid)
+        self.assertLessEqual(max(c.args[2] for c in read.call_args_list if c.args[0] == server.joblib.log_file(jid)), runview.WINDOW)
+        self.assertIn("plum 699.", d["log"]); self.assertNotIn("plum 0.", d["log"]); self.assertIn("Only the newest", d["log"])
+        folds = lambda x: dict(re.findall(r'data-f="([^"]*)"><summary>[^<]*<code>([^<]*)', x["log"]))  # noqa: E731
+        with open(server.joblib.log_file(jid), "a") as f:
+            f.write("".join(map(line, range(700, 850))))
+        a, b = folds(d), folds(self.ask(jid, d["at"]))
+        self.assertGreater(len(a.keys() & b.keys()), 100); self.assertGreater(len(a.keys() - b.keys()), 0)   # the place has moved on
+        self.assertTrue(all(a[k] == b[k] for k in a.keys() & b.keys()))   # and a fold keeps its key
+
+    def test_of_a_very_long_report_the_end_is_shown(self):
+        jid = "j0123ab2"
+        self.queue(id=jid, kind="job", who="worker", name="Count", status="done", ended=time.time())
+        self.put(server.joblib.report_file(jid), "one plum\n\n" * 100000 + "The last words.\n")
+        d = self.ask(jid)
+        self.assertIn("The last words.", d["report"]); self.assertIn("Only the end", d["report"]); self.assertLess(len(d["report"]), 2 * runview.REPORT)
+
+    def test_a_stream_written_anew_to_the_same_size_is_read_again(self):
+        jid = "j0123ab1"
+        self.queue(id=jid, kind="job", who="worker", name="Count", status="running")
+        log = server.joblib.log_file(jid)
+        self.put(log, STREAM)
+        d = self.ask(jid); st = os.stat(log)
+        self.assertIsNone(self.ask(jid, d["at"])["log"])
+        with open(log, "r+", encoding="utf-8") as f:   # truncated and grown again
+            f.truncate(0); f.write(STREAM.replace("three pears", "seven pears"))
+        os.utime(log, ns=(st.st_atime_ns, st.st_mtime_ns + 1))
+        d = self.ask(jid, d["at"])
+        self.assertIn("seven pears", d["log"])
+        self.put(log + ".new", STREAM.replace("three pears", "eight pears")); st = os.stat(log)   # another file in its place
+        os.utime(log + ".new", ns=(st.st_atime_ns, st.st_mtime_ns)); os.replace(log + ".new", log)
+        self.assertIn("eight pears", self.ask(jid, d["at"])["log"])
+
+    def test_a_rule_run_that_ends_while_its_events_are_read_loses_none_of_them(self):
+        rid = "0a1b2c3d4e5d"
+        log, failed = (os.path.join(server.RULE_DIR, rid + s) for s in (".jsonl", ".failed.jsonl"))
+        self.addCleanup(lambda: os.path.exists(failed) and os.remove(failed))
+        read = server.read_inside
+        for end in (lambda: os.replace(log, failed), lambda: os.remove(log)):
+            self.queue(id=rid, status="running")
+            self.put(log, "\n".join(STREAM.split("\n")[:4]) + "\n")
+            at = self.ask(rid)["at"]
+            self.put(log, STREAM); self.queue(id=rid, status="failed", ended=time.time())
+
+            def ending(full, *a):
+                if full == log and os.path.exists(log):
+                    end()
+                return read(full, *a)
+            with mock.patch.object(server, "read_inside", ending):
+                d = self.ask(rid, at)
+            self.assertFalse(d["live"])   # the page asks no more
+            if os.path.exists(failed):
+                self.assertIn("one plum.", d["log"]); self.assertIsNone(self.ask(rid, d["at"])["log"])
+                os.remove(failed)
+            else:
+                self.assertIsNone(d["log"])   # what the reader has stays
+
+    def test_a_report_that_markdown_cannot_take_is_shown_as_it_is_written(self):
+        jid = "j0123ab3"
+        self.queue(id=jid, kind="job", who="worker", name="Count", status="done", ended=time.time())
+        self.put(server.joblib.log_file(jid), STREAM)
+        for text in ("\n".join("  " * i + "- a" for i in range(120)), "\n".join("  " * i + "- a" for i in range(500)), "[" * 16000, "`" * 4000, "\\\\`" * 5000, "|a" * 2000 + "\n" + "|-" * 2000 + "\n" + "|a\n" * 2000, "pear " * 50000):
+            self.put(server.joblib.report_file(jid), text + "\n<b>The last words.\n")
+            t0 = time.time()
+            d = self.ask(jid)
+            self.assertLess(time.time() - t0, 5, text[:20])
+            self.assertIn("one plum.", d["log"]); self.assertIn("&lt;b&gt;The last words.", d["report"])
+
+    def test_the_stream_is_read_again_only_when_it_changed(self):
+        rid = "0a1b2c3d4e5e"
+        self.queue(id=rid, status="running")
+        none = self.ask(rid)
+        self.assertIn("No events yet", none["log"]); self.assertIsNone(self.ask(rid, none["at"])["log"])   # no file yet
+        log = os.path.join(server.RULE_DIR, rid + ".jsonl")
+        self.put(log, STREAM)
+        at = self.ask(rid, none["at"])["at"]
+        with mock.patch.object(server, "read_inside", side_effect=server.read_inside) as read:   # it also reads the agent's file, for the model
+            self.assertIsNone(self.ask(rid, at)["log"])
+            self.assertNotIn(log, [c.args[0] for c in read.call_args_list])
+            self.ask(rid)
+            self.assertIn(log, [c.args[0] for c in read.call_args_list])
+        os.remove(log); self.queue(id=rid, status="done", ended=time.time())   # a rule run that ended well: its events are gone
+        d = self.ask(rid, at)
+        self.assertEqual((d["log"], d["live"]), (None, False))   # the page keeps what it shows
+        self.assertIn("No events are kept", self.ask(rid, none["at"])["log"])
+
+    def test_the_open_page_follows_the_run(self):
+        answers = self.grow("j0123abf", 9, 11, 16)
+        res = self.browse(self.get("/run/j0123abf")[1], DRIVE.replace("<script>", "<script>const ANSWERS = " + json.dumps(answers).replace("<", "\\u003c") + ";", 1))
+        one, two, three = res["got"]
+        said = res["said"]
+        self.assertTrue(said["title"].startswith("Count ·"), said)
+        self.assertEqual((said["name"], said["task"], said["top"]), ("Count", "Look <b>here</b>.", 0))
+        self.assertIn("plum 40 g", one["text"]); self.assertTrue(one["atEnd"])   # the reader was at the end
+        self.assertEqual(len(one["open"]), 2)   # one row left as it was, one replaced: both still open
+        self.assertIn("none.txt", two["text"]); self.assertEqual(len(two["open"]), 3)   # also the helper's own step
+        self.assertEqual((two["top"], two["same"]), (100, True))   # the reader had scrolled up
+        self.assertIn("one plum.", three["text"]); self.assertIn("done", three["head"]); self.assertIn("The report", three["report"])
+        self.assertEqual((len(three["open"]), two["inner"], three["inner"]), (3, 5, 5))   # a result scrolled inside its box stays there
+        self.assertEqual(res["asked"], [f"/api/run/j0123abf?at={a} run-test" for a in ("", *(x["at"] for x in answers[:3]))])   # each with what it shows and the owner's session; it stops when the run has ended
+
+    def test_a_page_that_lists_runs_asks_for_none(self):
+        page = server.shell("A character", "/cast/x", '<ul><li class="run" data-run="r1">one run</li></ul>')
+        res = self.browse(page, """<script>(async () => { const bad = [], asked = []; addEventListener("error", e => bad.push(e.message));
+  window.fetch = u => { asked.push(u); return Promise.resolve({ok: true, json: async () => ({})}); };
+  await new Promise(r => setTimeout(r, 5000));
+  document.body.insertAdjacentHTML("beforeend", "<pre id=res></pre>"); document.getElementById("res").textContent = JSON.stringify({bad, asked: asked.filter(u => u.startsWith("/api/run/"))}); })()</script>""")
+        self.assertEqual(res, dict(bad=[], asked=[]))
+
+    def browse(self, page, drive):
+        """What the script drive leaves in #res of the page, opened in a browser with app.js."""
+        exe = os.environ.get("LAB_CHROMIUM")
+        if not exe or not os.path.isfile(exe):
+            self.skipTest("set LAB_CHROMIUM to a chromium or chrome-headless-shell")
+        base = f"http://127.0.0.1:{self.httpd.server_address[1]}/"
+        page = page.replace("<head>", f'<head><base href="{base}">', 1).replace("</body>", drive + "</body>")
+        with tempfile.TemporaryDirectory(prefix="lab-test-runview-browser-") as d:
+            with open(os.path.join(d, "page.html"), "w", encoding="utf-8") as f:
+                f.write(page)
+            p = subprocess.run([exe, "--headless", "--disable-gpu", "--no-first-run", "--no-default-browser-check", f"--user-data-dir={d}/profile", "--window-size=1400,900",
+                                "--virtual-time-budget=20000", "--dump-dom", "file://" + os.path.join(d, "page.html")], capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
+        m = re.search(r'<pre id="res">(.*?)</pre>', p.stdout, re.S)
+        self.assertTrue(m, p.stderr[-500:])
+        return json.loads(html.unescape(m.group(1)))
 
     def test_an_unknown_id_or_one_with_path_characters_is_not_found(self):
         self.queue(id="../rules", status="running")
-        for p in ("/run/", "/run/j0000000", "/run/ffffffffffff", "/run/../rules", "/run/..%2Frules", "/run/%2e%2e%2frules.json", "/run/a%00b", "/api/run/j0000000"):
-            self.assertEqual(self.get(p)[0], 404, p)
+        for p in ("/run/", "/run/../rules", "/run/..%2Frules", "/run/%2e%2e%2frules.json", "/run/a%00b", "/api/run/j0000000", "/api/run/ffffffffffff"):
+            self.assertEqual(self.get(p, X_Lab_Owner="run-test", Sec_Fetch_Site="same-origin")[0], 404, p)
 
 
 if __name__ == "__main__":

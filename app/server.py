@@ -10550,7 +10550,7 @@ class H(BaseHTTPRequestHandler):
                     return self.send(got[0], code=got[1])
             if path.startswith(("/run/", "/api/run/")):   # what one job or rule run did (app/runview.py)
                 import runview
-                got = runview.get(path, qs)
+                got = runview.get(path, qs, self)
                 if got:
                     return self.send(got[0], got[2], code=got[1])
             fp = re.fullmatch(r"/flag/([a-z0-9][a-z0-9_-]*-\d+)/?", path)

@@ -1,6 +1,6 @@
 // Bar status (machine dots, background work), the side drawer, the chats, search key. Runs on every page.
 // The owner's session (app/owner.py): the address `lab serve` printed leads to /#owner=<secret>. The page's first script
-// (server.shell) keeps it in this browser and takes it out of the address bar; every POST carries it, so the owner's buttons work.
+// (server.shell) keeps it in this browser and takes it out of the address bar; every POST carries it, so the owner's buttons work, and so does the question what a run did (/api/run/).
 // Page content an agent wrote (the server puts it in a box marked data-agent, a <div class="prose" data-agent>) may carry the class of one
 // of the owner's controls (app/scrub.py keeps no button, form or label of it and renames an id the Lab uses); whatever it holds, a press or a key that went into it sends no POST. Decided anew by every event that can start an action, from
 // its own target, so a press of one of the Lab's controls (also a click without a press, as a screen reader sends it) is never refused for an
@@ -15,7 +15,7 @@ const pressed = (() => {
     if (a && t === "click" && !led) { led = true; setTimeout(() => { led = false; }); } }, true));
   window.fetch = (u, o) => { if ((o && o.agent !== undefined ? o.agent : agent) && o && /^post$/i.test(o.method || "")) return Promise.resolve(new Response(JSON.stringify({error: "Not sent: the click came from text an agent wrote on this page, not from one of the Lab's own buttons."}), {status: 403, headers: {"Content-Type": "application/json"}}));
     let k = typeof window.LAB_OWNER === "string" ? window.LAB_OWNER : null; if (!k) try { k = localStorage.getItem("lab-owner"); } catch (e) {}
-    return f(u, o && /^post$/i.test(o.method || "") && k ? Object.assign({}, o, {headers: Object.assign({}, o.headers, {"X-Lab-Owner": k})}) : o); };
+    return f(u, k && (o && /^post$/i.test(o.method || "") || /^\/api\/run\//.test(u)) ? Object.assign({}, o, {headers: Object.assign({}, o && o.headers, {"X-Lab-Owner": k})}) : o); };
   return () => agent;   // the verdict of the event being handled now
 })();
 // The Lab's own controls, never an element of agent-written content that repeats their id or class.
@@ -1326,3 +1326,33 @@ document.addEventListener("click", async e => {
   if (d.error) { if (m) { m.textContent = d.error; m.classList.add("bad"); } else alert(d.error); b.disabled = false; return; }
   location.reload();
 });
+// ---- the page of one run (app/runview.py): what it did is asked for at once and, while it goes, every 2 s. Only the rows that changed are replaced, so the others keep their place and what is selected in them.
+(() => {
+  const art = own("article[data-run]"); if (!art) return;   // a character's page has rows with data-run
+  const box = art.querySelector(":scope > [data-agent]"), was = [], end = document.scrollingElement;
+  const math = x => { if (typeof window.renderMathInElement === "function") renderMathInElement(x, MATH_D); };
+  let at = "", head;
+  const tick = async () => {
+    let d = null; try { d = await (await fetch(`/api/run/${art.dataset.run}?at=${at}`)).json(); } catch (e) {}
+    if (d && d.error) { own("[data-run-head]").insertAdjacentHTML("beforeend", `<p>${esc(d.error)}</p>`); return; }   // the queue no longer has it, or this browser is not the owner's
+    if (d) {
+      const follow = at && logEnd(end);   // the first answer leaves the reader at the top
+      if (!at) { art.querySelector("h1").textContent = d.name; own("[data-run-task]").textContent = d.request; document.title = document.title.replace("A run", () => d.name); }
+      if (d.head !== head) own("[data-run-head]").innerHTML = head = d.head;
+      if (d.log !== null) {
+        const t = document.createElement("template"), open = new Set([...box.querySelectorAll("details[open]")].map(x => x.dataset.f)); t.innerHTML = d.log; at = d.at;
+        const rows = [...t.content.children]; was.length = rows.length;
+        while (box.children.length > rows.length) box.lastElementChild.remove();
+        rows.forEach((x, i) => { const h = x.outerHTML; if (h === was[i]) return;
+          was[i] = h; [x, ...x.querySelectorAll("details")].forEach(y => { if (open.has(y.dataset.f)) y.open = true; });
+          const old = box.children[i], tops = new Map(old ? [...old.querySelectorAll("details > pre")].map(p => [p.parentElement.dataset.f, p.scrollTop]) : []);
+          if (old) old.replaceWith(x); else box.append(x);
+          math(x); x.querySelectorAll("details > pre").forEach(p => { p.scrollTop = tops.get(p.parentElement.dataset.f) || 0; }); });
+      }
+      if (d.report) { art.insertAdjacentHTML("beforeend", d.report); math(art.lastElementChild); }
+      if (follow && (d.log !== null || d.report)) end.scrollTop = end.scrollHeight;
+    }
+    if (!d || d.live) setTimeout(tick, 2000);
+  };
+  tick();
+})();

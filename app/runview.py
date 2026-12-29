@@ -1,9 +1,13 @@
 """The page of one run (/run/<id>): what a job of send.py or a rule run did, from the events Claude Code wrote.
 
     get(path, qs)      the answer to a GET under /run/ or /api/run/: (body, status, content type), or None for a path not known here
-    page(rid)          the page, or None when the queue has no such run
+    parts(rid, at)     what the page and its script show of a run, or None when the queue has no such run
+    page(rid)          the page, or None
     timeline(lines)    the lines of Claude Code's stream-json as rows, those of a helper under the call that started it
     draw(rows)         the rows as HTML
+
+The page holds nothing of the run: its script asks GET /api/run/<id>?at=<mark of the events it shows>, with the owner's
+session, and again every 2 s while the run goes (app.js).
 
 A job's events are kept in state/jobs/<id>.jsonl (the newest 60 ended jobs). A rule run's are in state/rules/<id>.jsonl
 while it goes and in <id>.failed.jsonl when it failed; those of one that ended well are removed (rule_close in server.py).
@@ -12,20 +16,27 @@ They hold whatever the agent read, so every string is shown as text.
 import json
 import os
 import re
+import stat
 
 CUT = 2000   # characters of a result shown at once; the rest is in a fold
+MORE = 20000   # characters of a result the page holds at all
+WINDOW, STEP = 4 << 20, 1 << 20   # bytes of the events read at most; what is left out before them grows by whole steps, so between two of them the rows shown stay the same
+REPORT = 1 << 18   # bytes of a final report shown at most, from its end
+PLAIN = 1 << 14   # characters of a report that is still turned into Markdown, whose time grows much faster than the text
 DEEP = 16   # calls drawn inside one another; what lies deeper stands beside its call: Python and the browser follow only so many levels
 
 
-def get(path, qs):
-    m = re.fullmatch(r"/run/([A-Za-z0-9_-]{1,64})/?", path)
+def get(path, qs, h):
+    m = re.fullmatch(r"(/api)?/run/([A-Za-z0-9_-]{1,64})/?", path)
     if not m:
         return None
-    import server as S
-    body = page(m.group(1))
-    code = 200 if body else 404
-    # half of an emoji, where a tool's text was cut, cannot be written as UTF-8
-    return (body or S.shell("Not found", "", "<h1>Not found</h1><p>No such run.</p>")).encode("utf-8", "replace"), code, "text/html; charset=utf-8"
+    if m.group(1):
+        import owner
+        if owner.refusal(h, ""):   # "": no open route. The events hold whatever the run read, so no other program of this computer is given them
+            return json.dumps(dict(error="Only the owner is shown what a run did. Open the address `lab serve` printed in this browser, then load this page again.")), 403, "application/json"
+        d = parts(m.group(2), qs.get("at", [""])[0])
+        return json.dumps(d or dict(error="No such run.")), 200 if d else 404, "application/json"
+    return page(m.group(2)), 200, "text/html; charset=utf-8"
 
 
 def timeline(lines):
@@ -39,7 +50,7 @@ def timeline(lines):
             ev = json.loads(ln)
             up, t, st = ev.get("parent_tool_use_id"), ev.get("type"), ev.get("subtype")
             if up and up not in calls and t == "assistant":   # a helper's step, never shown as the agent's own
-                calls[up] = row = dict(k="tool", step="a call from before the events shown here", what="", result=None, error=False, state="", rows=[])
+                calls[up] = row = dict(k="tool", id=up, step="a call from before the events shown here", what="", result=None, error=False, state="", rows=[])
                 rows.append(row); nest[up] = row["rows"], 1
             into, depth = nest.get(up, (rows, 0))
             if t in ("assistant", "user"):
@@ -50,7 +61,7 @@ def timeline(lines):
                     elif t == "assistant" and b.get("type") == "tool_use":
                         i = b.get("input") or {}
                         what = next((i[k] for k in ("command", "file_path", "notebook_path", "pattern", "query", "url", "path", "description") if i.get(k)), "")
-                        calls[b["id"]] = row = dict(k="tool", step=S.joblib.step_words(b.get("name"), i), what=" ".join(str(what).split())[:300], result=None, error=False, state="", rows=[])
+                        calls[b["id"]] = row = dict(k="tool", id=b["id"], step=S.joblib.step_words(b.get("name"), i), what=" ".join(str(what).split())[:300], result=None, error=False, state="", rows=[])
                         into.append(row); nest[b["id"]] = (row["rows"], depth + 1) if depth < DEEP else (into, depth)
                     elif t == "user" and b.get("type") == "tool_result" and b.get("tool_use_id") in calls:
                         calls[b["tool_use_id"]].update(result=S.result_text(b), error=bool(b.get("is_error")))
@@ -80,6 +91,7 @@ def timeline(lines):
 
 
 def draw(rows):
+    """A fold's key (data-f) is the id of its call, so the page finds an open fold again, whatever rows stand before it."""
     import server as S
     E, out = S.E, []
     if any(r["k"] != "state" for r in rows):   # a helper's own steps say more than its reports of them
@@ -93,34 +105,75 @@ def draw(rows):
             out.append(f'<p class="rv-end">{S.pill_raw("bad", "ended with an error") if r["error"] else S.pill_raw("good", "answered")} {S.f_tok(r["tokens_in"])} tokens in, {S.f_tok(r["tokens_out"])} out, {S.f_usd(r["cost"])}</p>'
                        + (f'<div class="rv-m">{E(r["text"])}</div>' if r["text"] else ""))
         else:
-            res = r["result"]
-            more = f'<details><summary>the rest, {len(res) - CUT} characters</summary><pre class="chk-t">{E(res[CUT:])}</pre></details>' if res and len(res) > CUT else ""
-            out.append(f'<details class="rv"><summary>{E(r["step"])}{" <code>" + E(r["what"]) + "</code>" if r["what"] else ""}{" " + S.pill_raw("bad", "failed") if r["error"] else ""}'
+            res, f = r["result"], E(str(r["id"]))
+            cut = f'<p class="muted small">and {len(res) - MORE} more, which only the file of the events holds</p>' if res and len(res) > MORE else ""
+            more = f'<details data-f="{f}r"><summary>the rest, {len(res) - CUT} characters</summary><pre class="chk-t">{E(res[CUT:MORE])}</pre>{cut}</details>' if res and len(res) > CUT else ""
+            out.append(f'<details class="rv" data-f="{f}"><summary>{E(r["step"])}{" <code>" + E(r["what"]) + "</code>" if r["what"] else ""}{" " + S.pill_raw("bad", "failed") if r["error"] else ""}'
                        f'{" <span class=muted>" + E(r["state"]) + "</span>" if r["state"] else ""}</summary>{draw(r["rows"])}'
                        + ('<p class="muted small">No result in the events.</p>' if res is None else f'<pre class="chk-t">{E(res[:CUT])}</pre>{more}' if res else '<p class="muted small">The result holds no text.</p>') + "</details>")
     return "".join(out)
 
 
-def page(rid):
+def parts(rid, at=""):
+    """name, request, state, live, at (the mark of the events: the file, its size and its time), head, log (None when the
+    reader's own, of the mark at, is still the one to show) and report: the last three as HTML."""
     import runlist
     import server as S
     E, job = S.E, S.joblib.given(rid)
+    st, mark, raw, skip = None, "0", b"", 0
     it = S.joblib.find(rid) if job else next((i for i in S.rules.load() if i.get("id") == rid and i.get("kind") != "job"), None)
     if not it:
         return None
-    log = os.path.join(S.joblib.DIR if job else S.RULE_DIR, rid)
-    raw = next((b for b in (S.read_inside(log + s, S.STATE) for s in (".jsonl", ".failed.jsonl")) if b is not None), b"")   # the folder is written by agents: no link is followed out
-    # ponytail: the whole stream in one page; pages of it if a run's grows too long to open
-    rows = draw(timeline(raw.decode("utf-8", "replace").split("\n")))   # not splitlines, which also cuts at a U+2028 inside a string
     c, live = S.castlib.registry().get(str(it.get("who"))) or {}, it.get("status") in S.joblib.LIVE
+    files, size, raw = [os.path.join(S.joblib.DIR if job else S.RULE_DIR, rid) + s for s in (".jsonl", ".failed.jsonl")], 0, b""
+    for f in files:
+        try:
+            now = os.lstat(f)
+        except OSError:
+            continue
+        if not stat.S_ISREG(now.st_mode) or not now.st_size:   # the folder is written by agents: of a link nothing is told, and read_inside follows none
+            continue
+        new = f"{now.st_ino:x}-{now.st_size:x}-{now.st_mtime_ns:x}"   # taken before the file is read: what is written meanwhile is shown the next time
+        if new != at:
+            # ponytail: the newest WINDOW bytes, parsed again each time the file has changed; to show a longer run whole, keep the parser's state per open run, as job_watch keeps a byte offset
+            skip = -(-max(0, now.st_size - WINDOW) // STEP) * STEP
+            raw = S.read_inside(f, S.STATE, now.st_size - skip)
+            if raw is None:   # the end of a rule run renames or removes it: its other name is tried, and without one there is no file
+                raw, skip = b"", 0
+                continue
+        st, mark = now, new
+        break
+    log = None
+    if at != mark if st else at == "" or at == "0" and not live:   # the events of a rule run that ended well are gone: what the reader has stays
+        lines = raw.decode("utf-8", "replace").split("\n")   # not splitlines, which also cuts at a U+2028 inside a string
+        log = f'<p class="muted">Only the newest steps are shown: the first {skip >> 20} MB of the events stand in {E(os.path.relpath(f, S.ROOT))}.</p>' if skip else ""
+        log += draw(timeline(lines[1:] if skip else lines))
+        log = log or f'<p class="muted">{"No events yet." if live else "No events are kept for this run."}</p>'
     state = "stopping" if live and (it.get("stop") or S.JOB_STOP.get(rid)) else str(it.get("status"))
-    name = str(it.get("name") or it.get("because") or "A run")
     model = it.get("model_used") or runlist.model(S, c, it)
     head = " · ".join(E(str(x)) for x in (c.get("name") or it.get("who"), model, ("since " if live else "started ") + S.f_when(it["started"]) if it.get("started") else "not started",
                                           "ran " + S.f_dur(S.rules.num(it["ended"]) - S.rules.num(it["started"])) if it.get("started") and it.get("ended") else "") if x)
-    report = S.read_inside(S.joblib.report_file(rid), S.STATE) if job else None
-    return S.shell(name, f"/run/{rid}", f'<article class="prose"><h1>{E(name)}</h1><p>{S.pill_raw({"running": "mid", "done": "good", "waiting": "warn"}.get(state, "bad"), state)} <span class="muted">{head}</span></p>'
-                   + (f'<p>{E(str(it["note"]))}</p>' if it.get("note") else "")
-                   + f'<details><summary>The task</summary><pre class="chk-t">{E(str(it.get("request") or ""))}</pre></details><h2>What it did</h2>'
-                   + (S.agent_box(rows) if rows else f'<p class="muted">{"No events yet." if live else "No events are kept for this run."}</p>')
-                   + (f'<h2>Its final report</h2>{S.agent_box(S.md_chat(report.decode("utf-8", "replace")))}' if report and report.strip() else "") + "</article>")
+    head = (f'<p>{S.pill_raw({"running": "mid", "done": "good", "waiting": "warn"}.get(state, "bad"), state)} <span class="muted">{head}</span></p>'
+            + (f'<p>{E(str(it["note"]))}</p>' if it.get("note") else ""))
+    report = S.read_inside(S.joblib.report_file(rid), S.STATE, REPORT) if job and not live else None   # written a moment before the job is marked as ended
+    cut = '<p class="muted">Only the end of it is shown.</p>' if report and len(report) == REPORT else ""
+    return dict(name=str(it.get("name") or it.get("because") or "A run"), request=str(it.get("request") or ""), state=state, live=live, at=mark, head=head, log=log,
+                report=f'<h2>Its final report</h2>{cut}{S.agent_box(report_html(report.decode("utf-8", "replace")))}' if report and report.strip() else "")
+
+
+def report_html(text):
+    """The report as Markdown, or as it is written when it is long or would keep the Markdown at work for long: many
+    openers that may close nowhere, a long row of backticks, or lists far inside one another."""
+    import server as S
+    if len(text) <= PLAIN and max(map(text.count, "[`|")) <= 600 and "`" * 9 not in text:
+        try:
+            return S.md_chat(text)
+        except RecursionError:
+            pass
+    return f'<pre class="chk-t">{S.E(text)}</pre>'
+
+
+def page(rid):
+    import server as S
+    return S.shell("A run", f"/run/{rid}", f'<article class="prose" data-run="{S.E(rid)}"><h1>A run</h1><div data-run-head></div><details><summary>The task</summary><pre class="chk-t" data-run-task></pre></details>'
+                   + "<h2>What it did</h2>" + S.agent_box("") + "</article>")
