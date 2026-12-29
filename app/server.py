@@ -5819,8 +5819,8 @@ def sr_level(r, on, word):
     return SR_LEVEL_MARK[on["level"]], ownernote.LEVELS[on["level"]]
 
 
-# a check that can still be asked for after its moment has passed: the owner's button sends the reviewer through the
-# existing route (the Summon of a character: the Archmage sends it). The checks of a running run, and the Judge's
+# a check that can still be asked for after its moment has passed: on the owner's button the Lab starts the reviewer
+# itself, as a rule run on the page (app/review_run.py). The checks of a running run, and the Judge's
 # look before a launch, cannot be made once the moment is over.
 SR_AGAIN = {("referee", "after"): "Check the experiment page {page} against the bars as they were approved, as your brief describes for the check after scoring",
             ("audit", "after"): "Audit the experiment page {page} as your brief describes",
@@ -5838,9 +5838,11 @@ def sr_past(st, moment, text):
 
 
 def sr_summon(who, moment, name, c):
-    """The owner's "send the reviewer" button: the character and the text the Summon form sends."""
+    """The owner's "send the reviewer" button: the character and what the Lab asks of it; None for one the Lab cannot start."""
     page = f"{LABREL}/pages/experiments/{name}/index.md"
-    return dict(who=who, text=SR_AGAIN[(who, moment)].format(page=page) + f". Name the page with --page experiments/{name} when you start and when you end.")
+    return dict(who=who, text=SR_AGAIN[(who, moment)].format(page=page) + f". Name the page with --page experiments/{name} when you start and when you end. "
+                "The owner asked for this review and the Lab started you by a rule, without a check id: nobody reads your last message. "
+                "The ruling, its reason, the note for the owner and your report, written as your brief and the rules for every reviewer describe, are what is kept.") if c.get("subagent") else None
 
 
 def sr_shown(mine):
@@ -5866,7 +5868,8 @@ def sr_reviews(name, st, reg):
     mark (good, warn, bad, now, info, none), the verdict word, the finding in full and the link to the report."""
     ln, pending, older = st["launch"], st["pending"], st["older"]
     expected_pairs = {(w, m) for w, m, _ in experiment.EXPECTED}
-    waiting = [i for i in rules.load() if i.get("status") == "waiting" and i.get("page") == st["page"]]
+    import review_run
+    waiting = [i for i in rules.load() if i.get("status") in ("waiting", "running") and i.get("page") == st["page"]]   # also one that runs and has not reported yet
     tags, text = [], read_text(os.path.join(PAGES, st["page"])) or ""
     live = {r.get("turn") for r in list(ADV_RUNS.values()) if r.get("busy")}
     revs = [r for r in st["reviews"] if not r.get("thread") or r.get("ended") or r.get("run") in live]   # a consultation that died, or that a restart of the Lab cut, is not running, also when its thread is used again
@@ -5881,7 +5884,7 @@ def sr_reviews(name, st, reg):
         mine = [r for r in revs if r.get("who") == who]
         expected = (who, moment) in expected_pairs
         if who == "referee":
-            before = lambda r: r.get("ruling") in experiment.BEFORE or (not r.get("ruling") and (r.get("because") == experiment.RULE_BEFORE or not (ln and (r.get("started") or 0) >= ln["t"])))  # noqa: E731
+            before = lambda r: r.get("ruling") in experiment.BEFORE or (not r.get("ruling") and r.get("because") != review_run.RULE and (r.get("because") == experiment.RULE_BEFORE or not (ln and (r.get("started") or 0) >= ln["t"])))  # noqa: E731
             mine = [r for r in mine if before(r) == (moment == "before")]
         elif expected and ln:   # of this run
             mine = [r for r in mine if (r.get("started") or 0) >= ln["t"] - 5] or ([] if moment == "running" else mine)
@@ -5898,10 +5901,13 @@ def sr_reviews(name, st, reg):
                 r = None
                 url, mark, word = du[0][0], "info", "report"
                 finding = re.sub(r"\s+", " ", str(du[0][2] or "")).strip() or first_sentence_md(os.path.join(PAGES, url.lstrip("/")))
-        waits = next((i for i in waiting if i.get("who") == who), None) if expected and (r is None or r.get("ended")) else None
+        other = (experiment.RULE_AFTER, review_run.RULE) if moment == "before" else (experiment.RULE_BEFORE,)   # the Judge has two cells: a run for one does not wait in the other
+        waits = next((i for i in waiting if i.get("who") == who and i.get("because") not in other), None) if (expected or can) and (r is None or r.get("ended")) else None
         if waits and (r is None or (r.get("ended") or 0) < (waits.get("queued") or 0)):
             late = (waits.get("not_before") or 0) > time.time()
             mark, word, finding = "notyet", "queued", ("Starts about " + exp_time(waits["not_before"]) if late else "Waits for a free place") + "."
+            if waits["status"] == "running":
+                word, finding = "running", f"Running since {exp_time(waits.get('started'))}."
         elif r is None and mark is None:
             if past and not (who == "proof" and not re.search(r"\\\(|\$\$|\\\[", text)):   # a page without formulas has nothing for the Arithmancer
                 mark, word = "never", "never checked"
@@ -6482,9 +6488,8 @@ def exp_header(name):
         else:
             body = f'<p>{E(t["finding"])}</p>'
         if t.get("again"):
-            g = t["again"]
-            body += (f'<div class="sr-go"><button type="button" data-who="{E(g["who"])}" data-text="{E(g["text"])}">{"Run again" if t["mark"] == "failed" else "Send the reviewer"}</button>'
-                     '<span class="form-msg muted small">The Archmage sends him.</span></div>')
+            import review_run
+            body += review_run.button(name, t)
         return (f'<div class="sr-f {t["mark"]}{" lv" if on else ""}" id="sr-f-{E(t["key"])}" data-k="{E(t["key"])}"{"" if t["key"] == open_k else " hidden"}>'
                 f'<div class="sr-fh"><span class="sr-fn"><b>{E(t["name"])}</b><span class="sr-by"> · {E(t["by"])}</span></span><span class="vh">: </span><span class="sr-v">{E(t["word"])}</span></div>'
                 + body + (f'<a href="{E(t["url"])}">{more}</a>' if t["url"] else "") + "</div>")
@@ -10525,6 +10530,7 @@ class H(BaseHTTPRequestHandler):
         plp = re.fullmatch(r"/api/line/([a-z0-9-]+)/plan", path)
         fdp = re.fullmatch(r"/api/finding/([a-z0-9-]+)/(confirm|plan)", path)
         fx = re.fullmatch(r"/api/experiment/([A-Za-z0-9][A-Za-z0-9_-]*)/(force|fix)", path)
+        rv = re.fullmatch(r"/api/experiment/([A-Za-z0-9][A-Za-z0-9_-]*)/review/([a-z]+)", path)
         hd = re.fullmatch(r"/api/experiment/([A-Za-z0-9][A-Za-z0-9_-]*)/hand", path)
         site = self.headers.get("Sec-Fetch-Site")
         if hd and (site or self.headers.get("Origin")):   # a browser sends these, the tool never: no page, of any site, launches through it
@@ -10614,6 +10620,14 @@ class H(BaseHTTPRequestHandler):
             try:
                 q = json.loads(raw)
                 r = (owner.force_allow if fx.group(2) == "force" else owner.fix_round)(self, fx.group(1), q if isinstance(q, dict) else {})
+            except Exception as e:  # noqa: BLE001
+                r = dict(error=repr(e)[:300])
+            return self.send(json.dumps(r), "application/json", code=403 if str(r.get("error") or "").startswith("Refused") else 200)
+        if rv:   # the owner sends a reviewer on this page: the Lab starts him, by its own records
+            import review_run
+            try:
+                q = json.loads(raw)
+                r = review_run.start(self, rv.group(1), rv.group(2), q if isinstance(q, dict) else {})
             except Exception as e:  # noqa: BLE001
                 r = dict(error=repr(e)[:300])
             return self.send(json.dumps(r), "application/json", code=403 if str(r.get("error") or "").startswith("Refused") else 200)

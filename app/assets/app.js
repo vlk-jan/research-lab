@@ -821,10 +821,10 @@ all(".sr").forEach(sr => {
   };
   sr.addEventListener("click", e => { if (!mine(e.target)) return;   // every match below is the target or around it
     const go = e.target.closest(".sr-go button");
-    if (go) {   // the owner sends a reviewer on this page: the Summon of the character (the Archmage sends it)
+    if (go) {   // the owner sends a reviewer on this page: the Lab starts him
       const m = go.parentNode.querySelector(".form-msg"); go.disabled = true; m.textContent = "Sending…";
-      fetch(`/api/cast/${go.dataset.who}/summon`, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({text: go.dataset.text})})
-        .then(r => r.json()).then(r => { m.textContent = r.error || "Sent to the Archmage; he sends the reviewer."; if (r.error) go.disabled = false; })
+      fetch(`/api/experiment/${encodeURIComponent(go.dataset.name)}/review/${go.dataset.who}`, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({token: go.dataset.token})})
+        .then(r => r.json()).then(r => { if (r.error) { m.textContent = r.error; m.classList.add("bad"); } else location.reload(); })   // the token is spent: the button stays off until the page is loaded again
         .catch(() => { m.textContent = "The Lab's server did not answer."; go.disabled = false; });
       return;
     }
