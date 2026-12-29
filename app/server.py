@@ -2411,7 +2411,8 @@ def guard_words(cmd):
 def guard_module():
     import importlib.util
     if "mod" not in _GUARD:
-        spec = importlib.util.spec_from_file_location("lab_guard", GUARD); _GUARD["mod"] = importlib.util.module_from_spec(spec); spec.loader.exec_module(_GUARD["mod"])
+        spec = importlib.util.spec_from_file_location("lab_guard", GUARD); mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
+        _GUARD["mod"] = mod   # only once it is whole: another thread may ask meanwhile
     return _GUARD["mod"]
 
 
@@ -11030,6 +11031,11 @@ def link_ok(rel, href):
     return os.path.exists(in_app) or bool(m and int(m.group(2)) in portraits()[0].get(m.group(1), [])) or (os.path.dirname(target) == CAST_OWN and stem(os.path.basename(target)) in portraits()[0])
 
 
+def hard_links():
+    import hardlinks
+    return hardlinks.notes(guard_module(), GUARD_HOOK["path"], [a for p in ("open", "steward", *guard_module().ADVISOR) for a in output_areas(p)])
+
+
 def check():
     bad = 0
     for p in project.config()["problems"]:
@@ -11041,6 +11047,8 @@ def check():
             print(f"CAST {LABREL}/cast.json: {cid}: fallback {c['fallback']!r} is not another family, \"claude\", \"chatgpt\" or \"metacentrum\" (a fallback to ChatGPT or MetaCentrum is never taken in a private project)"); bad += 1
     if w := sandbox_unavailable():   # noticed, not counted: the machine, not the project
         print("NOTE " + w)
+    for line in hard_links():   # noticed, not counted
+        print("NOTE " + line)
     for n in lines.experiments(True):
         if not experiment.NAME.fullmatch(n):
             print(f"NOTE experiments/{n}: {experiment.BADNAME}")
@@ -11165,6 +11173,7 @@ def serve(port=None):
     threading.Thread(target=poller, daemon=True).start()
     threading.Thread(target=herald_loop, daemon=True).start()
     threading.Thread(target=rules_loop, daemon=True).start()
+    threading.Thread(target=lambda: [print(line, flush=True) for line in hard_links()], daemon=True).start()   # beside the start, which does not wait for it
     if app_tour_due():   # the app changed since the Painter last looked at the Lab's screens: she looks at a fixed tour, once the server answers
         threading.Thread(target=lambda: (time.sleep(20), look_start("tour", RULE_APP, specs=tour_specs())), daemon=True).start()
     print(f"Research Lab for {project.config()['project'] or ROOT} at {owner.login_url(port)}  (Ctrl-C to stop; the address works once, within 10 minutes)", flush=True)

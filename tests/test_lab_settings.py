@@ -82,6 +82,14 @@ class Settings(unittest.TestCase):
         self.assertEqual(sb["excludedCommands"], ["exampletool *"])
         self.assertEqual(sb["filesystem"], dict(denyRead=["~/.example-secret", "~/.claude/.example-rel"]))
 
+    def test_a_guard_that_is_not_whole_is_never_handed_out(self):
+        broken = os.path.join(TMP, "broken_guard.py")
+        with open(broken, "w", encoding="utf-8") as f:
+            f.write("raise ValueError\n")
+        with mock.patch.dict(server._GUARD, clear=True), mock.patch.object(server, "GUARD", broken):
+            self.assertRaises(ValueError, server.guard_module)
+            self.assertNotIn("mod", server._GUARD)   # another thread would be given it
+
     def test_a_retry_outside_the_sandbox_stays_refused(self):
         self.user(dict(sandbox=dict(enabled=True, allowUnsandboxedCommands=True, failIfUnavailable=False, network="x", filesystem=["/"])))
         sb = self.settings(server.arch_guard("a1b2", "open")[0])["sandbox"]
