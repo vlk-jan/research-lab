@@ -1,5 +1,6 @@
 """The menu of provider, model and effort in a chat: a pick holds for that conversation, and each answer names its model.
 The owl's comes with each question; the Writer's is kept on his thread, and each provider is given what it has not seen.
+The Archmage's is kept with his chat and an advisor's on the thread: a model and an effort of Claude only.
 
     python3 -m unittest discover -s tests        (from the top of the app; no model is called)
 
@@ -98,6 +99,37 @@ WRITER_DRIVE = """<script>(async () => {
   got.refused = [posts.length, sum(), document.querySelector("#adv-form .form-msg").textContent, $("adv-in").value];
   down = true; put(0, "claude"); await sleep(300); down = refuse = false; $("adv-in").value = "later"; await advSend("writer"); got.unreached = [posts.length, $("adv-in").value]; await advLoad("writer"); got.unreached.push(sum());
   T.pick = {family: "claude", model: "opus"}; $("adv-in").value = "mine"; posts.length = 0; await advSend("writer"); await advLoad("writer"); got.stale = [posts, document.querySelector("#adv-form .form-msg").textContent, $("adv-in").value, sum()];
+  document.body.insertAdjacentHTML("beforeend", "<pre id=res></pre>"); document.getElementById("res").textContent = JSON.stringify(got);
+})()</script>"""
+
+# the same in the Archmage's box: a message waits for the pick, a refused pick sends nothing, and New conversation drops it
+ARCH_DRIVE = """<script>(async () => {
+  const sleep = ms => new Promise(r => setTimeout(r, ms)), got = {alerts: []}, posts = [], A = VIEW; let refuse = false, down = false;
+  const say = d => Promise.resolve({ok: true, json: async () => JSON.parse(JSON.stringify(d))});
+  window.alert = t => got.alerts.push(t);
+  window.fetch = async (u, o) => {
+    if (down) throw new TypeError("Failed to fetch");
+    if (o && u.startsWith("/api/archmage")) { const b = JSON.parse(o.body);
+      if (u.endsWith("pick")) { await sleep(400); if (refuse) return say({error: "No such <i>choice"}); A.pick = b.pick; }
+      if (u.endsWith("new")) A.pick = null;
+      if (u.endsWith("archmage") && JSON.stringify(b.pick) !== JSON.stringify(A.pick || null)) return say({error: "The choice was changed"});
+      posts.push([u.split("/").pop(), b]); return say(A); }
+    return say(u === "/api/choices/main" ? CHOICES : u === "/api/archmage" ? A : {}); };
+  await sleep(300); openDrawer("archmage"); await sleep(500);
+  const menu = () => document.querySelector("#arch-form .pick"), sel = i => menu().querySelectorAll("select")[i], sum = () => menu().querySelector("summary").textContent;
+  const put = (i, v) => { sel(i).value = v; sel(i).dispatchEvent(new Event("change", {bubbles: true})); };
+  const send = t => { $("arch-in").value = t; archSend(); };
+  got.first = sum(); menu().open = true; await sleep(300);
+  got.off = [...sel(0).options].filter(o => o.disabled).map(o => o.textContent); got.models = [...sel(1).options].map(o => o.value); got.efforts = [...sel(2).options].map(o => o.value);
+  got.link = menu().querySelector("a").getAttribute("href");
+  put(1, "sonnet"); put(2, "high"); send("hello"); await sleep(100); got.early = posts.length; await sleep(1500);
+  got.picked = sum(); got.posts = posts.splice(0);
+  refuse = true; put(1, "haiku"); send("again"); await sleep(1500); got.refused = [posts.length, sum(), $("arch-in").value]; refuse = false;
+  menu().open = true; await sleep(300); down = true; put(1, "haiku"); await sleep(300); down = false; send("later"); await sleep(300); got.unreached = [posts.length, $("arch-in").value]; await archLoad(); got.unreached.push(sum());
+  menu().open = true; await sleep(300); $("arch-new").click(); $("arch-new").click(); await sleep(500); got.fresh = [sum(), menu().open];
+  A.pick = {family: "claude", effort: "high"}; await archLoad(); menu().open = true; await sleep(300);   // as the server keeps it: without the empty model
+  got.models2 = [...sel(1).options].map(o => o.value); put(2, "max"); await sleep(600); got.effort = posts.pop();
+  A.pick = {family: "claude", model: "opus"}; A.busy = false; posts.length = 0; send("mine"); await sleep(500); got.stale = [posts, $("arch-in").value, sum()];
   document.body.insertAdjacentHTML("beforeend", "<pre id=res></pre>"); document.getElementById("res").textContent = JSON.stringify(got);
 })()</script>"""
 
@@ -663,8 +695,6 @@ class WriterChat(Served):
     def test_a_pick_that_is_not_offered_is_refused(self):
         self.assertIn("Gemini cannot be chosen", self.post("pick", pick=dict(family="gemini")).get("error", ""))
         self.assertNotIn("pick", self.stored())
-        t = server.adv_new("proof", "x"); self.addCleanup(server.adv_change, "proof", lambda d: d["threads"].remove(server.adv_thread(d, t["id"])))
-        self.assertIn("error", self.get("/api/advisor/proof/pick", dict(thread=t["id"], pick=dict(family="claude")), **{"Content-Type": "application/json", "Sec-Fetch-Site": "same-origin", "X-Lab-Owner": "pick-test"}))
         with self.assertRaises(urllib.error.HTTPError) as e:
             self.get("/api/advisor/writer/pick", dict(thread=self.tid, pick=dict(family="claude")), **{"Content-Type": "application/json", "Sec-Fetch-Site": "same-origin"})
         self.assertEqual(e.exception.code, 403)
@@ -706,6 +736,165 @@ class WriterChat(Served):
         self.assertEqual(got["stale"], [[], "The choice was changed", "mine", "Claude · opus"])   # another tab picked: nothing is sent, and the menu then names what holds
         self.assertEqual(got["refused"], [0, "ChatGPT · gpt-x", "No such <i>choice", "again"])
         self.assertEqual(got["unreached"], [0, "later", "ChatGPT · gpt-x"])   # the Lab was away: nothing is sent until the menu names what the server holds
+
+
+class Stop(Exception):
+    pass
+
+
+class ClaudeOnly(Served):
+    """The Archmage's chat and an advisor's thread: the model and the effort of Claude for this conversation."""
+    BAD = ((dict(family="chatgpt"), "cannot be chosen"), (dict(family="metacentrum"), "cannot be chosen"), (dict(family="gemini"), "cannot be chosen"), ("sonnet", "cannot be read"),
+           (dict(family="claude", model="--help"), "not in the list"), (dict(family="claude", model="claude-own"), "not in the list"), (dict(family="claude", effort="ultra"), "low, medium, high, xhigh or max"))
+
+    def setUp(self):
+        super().setUp()
+        kept = open(server.ARCH_FILE, encoding="utf-8").read() if os.path.exists(server.ARCH_FILE) else None
+        self.addCleanup(lambda: cast.write_atomic(server.ARCH_FILE, kept) if kept is not None else os.path.exists(server.ARCH_FILE) and os.remove(server.ARCH_FILE))
+        server.arch_save({}); chat_pick.put("main", pick=None); self.addCleanup(chat_pick.put, "main", pick=None)
+        for p in (mock.patch.object(server, "agent_model", return_value="opus"), mock.patch.object(server, "arch_work"), mock.patch.object(server, "arch_archive")):
+            p.start(); self.addCleanup(p.stop)
+
+    def post(self, path, **q):
+        return self.get(path, q, **{"Content-Type": "application/json", "Sec-Fetch-Site": "same-origin", "X-Lab-Owner": "pick-test"})
+
+    def cmd(self, run, *a):
+        """The command line that the turn would start."""
+        with mock.patch.object(server, "claude_follow", side_effect=Stop) as follow:
+            with self.assertRaises(Stop):
+                run(*a)
+        return follow.call_args[0][0]
+
+    def flags(self, cmd, *names):
+        self.assertLessEqual(max(cmd.count(n) for n in names), 1, cmd)
+        return tuple(cmd[cmd.index(n) + 1] if n in cmd else None for n in names)
+
+    def thread(self, cid):
+        t = server.adv_new(cid, "x")
+        self.addCleanup(server.adv_change, cid, lambda d: d["threads"].remove(server.adv_thread(d, t["id"])))
+        self.addCleanup(server.ADV_RUNS.pop, t["id"], None)
+        self.addCleanup(lambda: os.path.exists(cast.log_path(cid)) and os.remove(cast.log_path(cid)))
+        return t
+
+    def turn(self, cid, t):
+        server.ADV_RUNS[t["id"]] = dict(busy=True, who=cid, activity="", partial="", proc=None, since=0, stopped=False, trace=[], refused=0)
+        cmd = self.cmd(server.adv_run, cid, t["id"], "Q?", "you")
+        server.ADV_RUNS[t["id"]]["busy"] = False
+        return cmd
+
+    def test_an_advisors_thread_runs_on_its_pick_and_goes_back(self):
+        for cid in cast.ADVISORS.values():
+            t, path = self.thread(cid), f"/api/advisor/{cid}/pick"
+            self.assertEqual(self.flags(self.turn(cid, t), "--model", "--effort"), ("opus", None))
+            self.assertTrue(self.post(path, thread=t["id"], pick=dict(family="claude", model="sonnet", effort="high")).get("ok"), cid)
+            view = server.adv_thread_view(cid, t["id"])
+            self.assertEqual((view["pick"], view["model"]["model"]), (dict(family="claude", model="sonnet", effort="high"), "opus"))
+            self.assertEqual(self.flags(self.turn(cid, t), "--model", "--effort", "--session-id"), ("sonnet", "high", t["session"]))
+            server.adv_change(cid, lambda d: server.adv_thread(d, t["id"]).update(started=True))
+            self.assertTrue(self.post(path, thread=t["id"], pick=dict(family="claude", effort="max")).get("ok"))
+            self.assertEqual(self.flags(self.turn(cid, t), "--model", "--effort", "--resume"), ("opus", "max", t["session"]))
+            self.assertEqual(self.flags(self.turn(cid, self.thread(cid)), "--model", "--effort"), ("opus", None))   # another thread keeps the default
+            self.assertTrue(self.post(path, thread=t["id"], pick=None).get("ok"))
+            self.assertEqual(self.flags(self.turn(cid, t), "--model", "--effort"), ("opus", None))
+
+    def test_the_archmages_chat_runs_on_its_pick_until_a_new_conversation(self):
+        sm.herald("claude", cid="main", model="claude-own")
+        before = open(cast.REGISTRY, encoding="utf-8").read()
+        self.assertEqual(self.flags(self.cmd(server.arch_run, "Q1"), "--model", "--effort"), ("claude-own", None))
+        sid = server.arch_state()["session"]
+        d = self.post("/api/archmage/pick", pick=dict(family="claude", model="sonnet", effort="high"))
+        self.assertEqual((d.get("pick"), d["model"]["model"]), (dict(family="claude", model="sonnet", effort="high"), "claude-own"))
+        self.assertEqual(self.flags(self.cmd(server.arch_run, "Q2"), "--model", "--effort", "--session-id"), ("sonnet", "high", sid))
+        self.post("/api/archmage/pick", pick=dict(family="claude", model="", effort="xhigh"))
+        self.assertEqual(self.flags(self.cmd(server.arch_run, "Q3"), "--model", "--effort"), ("claude-own", "xhigh"))
+        self.assertIsNone(self.post("/api/archmage/pick", pick=None)["pick"])
+        self.assertEqual(self.flags(self.cmd(server.arch_run, "Q4"), "--model", "--effort"), ("claude-own", None))
+        self.post("/api/archmage/pick", pick=dict(family="claude", model="haiku"))
+        self.assertIsNone(self.post("/api/archmage/new")["pick"])
+        self.assertEqual(chat_pick.mine("main"), {})
+        self.assertEqual(self.flags(self.cmd(server.arch_run, "Q5"), "--model", "--effort"), ("claude-own", None))
+        self.assertEqual(open(cast.REGISTRY, encoding="utf-8").read(), before)
+
+    def test_what_is_not_offered_is_refused_and_never_runs(self):
+        t = self.thread("proof")
+        for bad, says in self.BAD:
+            for path, q in (("/api/archmage/pick", {}), ("/api/advisor/proof/pick", dict(thread=t["id"]))):
+                self.assertIn(says, self.post(path, pick=bad, **q).get("error", ""), (path, bad))
+            self.assertEqual((chat_pick.mine("main"), chat_pick.mine("proof/" + t["id"])), ({}, {}))
+            chat_pick.put("main", pick=bad); chat_pick.put("proof/" + t["id"], pick=bad)   # one that may no longer run: the default runs, and the menu says so
+            self.assertEqual((server.arch_view()["pick"], server.adv_thread_view("proof", t["id"])["pick"]), (None, None))
+            self.assertNotIn("--effort", self.cmd(server.arch_run, "Q")); self.assertNotIn(self.flags(self.cmd(server.arch_run, "Q"), "--model")[0], ("--help", "claude-own"))
+            self.assertEqual(self.flags(self.turn("proof", t), "--model", "--effort"), ("opus", None))
+            chat_pick.put("main", pick=None); chat_pick.put("proof/" + t["id"], pick=None)
+
+    def test_a_choice_that_agents_write_into_the_files_is_none(self):
+        t, pick = self.thread("proof"), dict(family="claude", model="haiku")
+        server.arch_save(dict(server.arch_state(), pick=pick))
+        server.adv_change("proof", lambda d: server.adv_thread(d, t["id"]).update(pick=pick))
+        self.assertEqual((server.arch_view()["pick"], server.adv_thread_view("proof", t["id"])["pick"]), (None, None))
+        self.assertIsNone(self.flags(self.cmd(server.arch_run, "Q"), "--model")[0]); self.assertEqual(self.flags(self.turn("proof", t), "--model"), ("opus",))
+
+    def test_a_message_runs_only_on_the_choice_its_menu_showed(self):
+        t, pick, ran = self.thread("proof"), dict(family="claude", model="haiku"), []
+        with mock.patch.object(server, "arch_turn", lambda *a: ran.append(a)), mock.patch.object(server, "adv_turn", lambda *a: ran.append(a)):
+            self.post("/api/archmage/pick", pick=pick); self.post("/api/advisor/proof/pick", thread=t["id"], pick=pick)   # another tab
+            for shown in ({}, dict(pick=None), dict(pick=dict(family="claude", model="sonnet")), dict(pick="haiku")):
+                for path, q in (("/api/archmage", {}), ("/api/advisor/proof/send", dict(thread=t["id"]))):
+                    self.assertIn("nothing was sent", self.post(path, text="Q", **q, **shown).get("error", ""), (path, shown))
+            server.ARCH_RUN["busy"] = True   # nor does such a message wait for him
+            self.assertIn("nothing was sent", self.post("/api/archmage", text="Q", pick=None).get("error", ""))
+            server.ARCH_RUN["busy"] = False
+            self.assertEqual((ran, server.arch_state()["chat"], server.arch_state().get("waiting"), server.adv_busy(t["id"])), ([], [], None, False))
+            self.addCleanup(server.ARCH_RUN.update, busy=False)
+            self.assertNotIn("error", self.post("/api/archmage", text="Q", pick=dict(pick, effort="")))
+            self.assertTrue(self.post("/api/advisor/proof/send", thread=t["id"], text="Q", pick=dict(pick, effort="")).get("ok"))
+        self.post("/api/archmage/pick", pick=None)   # after the send: for the next message
+        self.assertEqual(self.flags(self.cmd(server.arch_run, *ran[0]), "--model"), ("haiku",))
+        self.post("/api/archmage/pick", pick=pick)
+        self.assertEqual(self.flags(self.cmd(server.arch_run, "Q", None, None, None, None, {}), "--model"), (None,))
+
+    def test_a_consultation_takes_no_pick(self):
+        with mock.patch.object(server, "adv_start", return_value=None):
+            d = self.post("/api/advisor/proof/ask", question="Q?", pick=dict(family="claude", model="haiku", effort="low"))
+        t = server.adv_thread(server.adv_state("proof"), d["thread"])
+        self.addCleanup(server.adv_change, "proof", lambda d: d["threads"].remove(server.adv_thread(d, t["id"])))
+        self.addCleanup(server.ADV_RUNS.pop, t["id"], None)
+        self.assertEqual(self.flags(self.turn("proof", t), "--model", "--effort"), ("opus", None))
+
+    def test_what_may_be_chosen(self):
+        for cid in ("main", *cast.ADVISORS.values()):
+            d = self.get("/api/choices/" + cid)
+            self.assertEqual({f["id"]: f["why"] for f in d["families"]}, dict({k: "needs the Lab's check of each step on that provider" for k in ("chatgpt", "metacentrum", "gemini")}, claude=None))
+            self.assertEqual((d["families"][0]["models"], d["efforts"], d["default"]["family"]), (["opus", "sonnet", "haiku"], ["low", "medium", "high", "xhigh", "max"], "claude"))
+        with self.assertRaises(urllib.error.HTTPError) as e:
+            self.get("/api/choices/herald")
+        self.assertEqual(e.exception.code, 404)
+
+    def test_the_provider_on_their_pages_stays_closed(self):
+        cast.set_settings("main", {}, cast.registry()["main"].get("family"), family="chatgpt")
+        self.assertIn("cannot be chosen", self.post("/api/cast/main/settings", family="claude").get("error", ""))
+
+    def test_the_archmages_menu(self):
+        sm.herald("claude", cid="main", model="claude-own")
+        got = self.browse(ARCH_DRIVE.replace("CHOICES", json.dumps(self.get("/api/choices/main"))).replace("VIEW", json.dumps(dict(server.arch_view(), jobs=[]))))
+        default, pick = "The Archmage's default: Claude · claude-own", dict(family="claude", model="sonnet", effort="high")
+        self.assertEqual((got["first"], got["link"], len(got["off"])), (default, "/cast/main#settings", 3))
+        self.assertEqual((got["models"], got["efforts"]), (["", "opus", "sonnet", "haiku"], ["", "low", "medium", "high", "xhigh", "max"]))
+        self.assertEqual((got["early"], got["picked"]), (0, "Claude · sonnet · effort high"))
+        self.assertEqual(got["posts"], [["pick", dict(pick=dict(pick, effort=""))], ["pick", dict(pick=pick)], ["archmage", dict(text="hello", pick=pick)]])
+        self.assertEqual((got["refused"], got["alerts"]), ([0, "Claude · sonnet · effort high", "again"], ["No such <i>choice", "The choice was changed"]))
+        self.assertEqual(got["stale"], [[], "mine", "Claude · opus"])
+        self.assertEqual(got["unreached"], [0, "later", "Claude · sonnet · effort high"])   # nothing is sent until the menu names what the server holds
+        self.assertEqual(got["fresh"], [default, False])
+        self.assertEqual((got["models2"], got["effort"]), (got["models"], ["pick", dict(pick=dict(family="claude", model="", effort="max"))]))
+
+    def test_an_advisors_menu(self):
+        t = self.thread("proof")
+        thread = dict(server.adv_thread_view("proof", t["id"]), id="t1", pick=None)
+        drive = WRITER_DRIVE.replace("(\"writer\"", "(\"proof\"").replace("/writer", "/proof").replace("advisor.writer", "advisor.proof").replace("writer.thread", "proof.thread").replace('"chatgpt"', '"claude"').replace('"gpt-x"', '"sonnet"')
+        got = self.browse(drive.replace("CHOICES", json.dumps(self.get("/api/choices/proof"))).replace("THREAD", json.dumps(thread)))
+        self.assertEqual((got["first"], got["picked"]), ("The Arithmancer's default: Claude · opus", "Claude · sonnet"))
+        self.assertEqual(got["posts"][-2:], [["pick", dict(thread="t1", pick=dict(family="claude", model="sonnet", effort=""))], ["send", dict(thread="t1", text="hello", pick=dict(family="claude", model="sonnet", effort=""), family="claude")]])
 
 
 if __name__ == "__main__":

@@ -43,7 +43,7 @@ OWNER_ONLY = ("/api/ask", "/api/experiment/e1/approve", "/api/commit", "/api/com
               "/api/advisor/proof/adopt", "/api/advisor/writer/place", "/api/advisor/writer/undo", "/api/advisor/citations/discuss",
               "/api/advisor/citations/new", "/api/advisor/citations/send", "/api/advisor/citations/stop", "/api/advisor/citations/rename",
               "/api/advisor/citations/archive", "/api/advisor/citations/paper", "/api/archmage", "/api/archmage/new", "/api/archmage/stop",
-              "/api/archmage/unwait", "/api/needs/dismiss", "/api/needs/finish", "/api/open-items", "/api/jobs/j0123abc/stop",
+              "/api/archmage/unwait", "/api/archmage/pick", "/api/needs/dismiss", "/api/needs/finish", "/api/open-items", "/api/jobs/j0123abc/stop",
               "/api/line/l1/plan", "/api/line/l1/close", "/api/check/text/c1/undo", "/api/notation/abcdef/accept", "/api/flag/fig-1/fix",
               "/api/finding/f1/confirm", "/api/experiment/e1/force", "/api/experiment/e1/fix")
 SAID = "Open the address `lab serve` printed"   # the session's refusal, not an older check's

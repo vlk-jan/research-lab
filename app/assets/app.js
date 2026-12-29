@@ -208,21 +208,21 @@ const FAMILY = {claude: "Claude", chatgpt: "ChatGPT", metacentrum: "MetaCentrum"
 const pickWords = m => [FAMILY[m.family] || m.family, m.model || m.default || "default model", m.effort && "effort " + m.effort].filter(Boolean).join(" · ");
 function pickMenu(box, id, get, set) {
   box.innerHTML = '<summary></summary><div></div>';
-  const c = CAST[id] || {name: "The " + id}, sum = box.firstChild, body = box.lastChild; let def = c.now;
-  const show = () => { sum.textContent = get() ? pickWords(get()) : c.name + "'s default" + (def ? ": " + pickWords(def) : ""); };
+  const c = CAST[id] || {name: "The " + id}, sum = box.firstChild, body = box.lastChild;   // c.now: the default, as the page or the newest answer of the chat says it
+  const show = () => { sum.textContent = get() ? pickWords(get()) : c.name + "'s default" + (c.now ? ": " + pickWords(c.now) : ""); };
   const opt = (v, text, cur, why, more) => `<option value="${esc(v)}"${v === cur ? " selected" : ""}${why ? ` disabled title="${esc(more || why)}"` : ""}>${esc(text)}${why ? ` (${esc(why)})` : ""}</option>`;
   box.addEventListener("toggle", async () => {
     if (!box.open) return;
     body.innerHTML = '<span class="muted small">Loading…</span>';
     let d; try { d = await (await fetch("/api/choices/" + id)).json(); if (!d.families) throw 0; } catch (e) { body.innerHTML = '<span class="muted small">The Lab did not say what can be chosen.</span>'; return; }
-    def = d.default; show();
+    const def = c.now = d.default; show();
     const p = get() || {family: def.family, model: "", effort: ""};
     body.innerHTML = `<label>Provider<select>${d.families.map(f => opt(f.id, f.name, p.family, f.why, f.more)).join("")}</select></label><label>Model<select></select></label>
       <label>Effort<select>${["", ...d.efforts].map(e => opt(e, e || "default", p.effort)).join("")}</select></label><span class="muted small">For this conversation. The default is on <a href="/cast/${esc(id)}#settings">${esc(c.name.replace(/^The /, "the "))}'s page</a>.</span>`;
     const [fam, model, effort] = body.querySelectorAll("select");
     const fill = cur => { const f = d.families.find(x => x.id === fam.value) || {why: "unknown", models: []}; model.disabled = effort.disabled = !!f.why;
       model.innerHTML = [...new Set(["", ...f.models, cur])].map(m => opt(m, m || "default", cur)).join(""); };   // a picked name that is no longer listed stays in sight
-    fill(p.model);
+    fill(p.model || "");   // a pick is kept without its empty names
     body.onchange = e => { if (e.target === fam) fill("");
       set(fam.value === def.family && !model.value && !effort.value ? null : {family: fam.value, model: model.value, effort: effort.value}); show(); };
   });
@@ -292,7 +292,7 @@ document.addEventListener("click", async e => {
   if (d.thread) advOpen(who, d.thread); else if (d.error) alert(d.error);
 });
 // ---- the Archmage: a chat with Claude Code, run by the Lab's server. The conversation is kept there.
-let ARCH = null, ARCH_T = null, ARCH_DRAFT = "";   // what is typed in the box, kept when the panel is built again
+let ARCH = null, ARCH_T = null, ARCH_SHOW = null, ARCH_DRAFT = "";   // what is typed in the box, kept when the panel is built again
 const mins = t => { const s = Math.max(0, Date.now() / 1000 - t); return s < 90 ? Math.round(s) + " s" : Math.round(s / 60) + " min"; };
 // The trace of one turn: what he read, what he was refused, whom he sent and why, in order. The rows come from the server.
 const RULING = {fine: "good", "may launch": "good", flag: "warn", "not yet": "warn", "return": "bad"};
@@ -368,16 +368,14 @@ function sinceTick(root) { (root || document).querySelectorAll("[data-since]").f
 const finishQ = m => `<div class="owl-q by-button"><div class="why"><span class="corner btn" title="Written by the app from the item you clicked">✓</span> Sent by your click on <b>Have it finished</b></div>${esc(m.headline || "")}<details class="rule-text"><summary>The message</summary>${esc(m.text)}</details></div>`;
 // Under an answer, outside what the agent wrote: the model that wrote it (or is writing it) and how long it took.
 const modelLine = (m, s, more) => m ? `<div class="small muted">${esc(m)}${s != null ? " · " + secs(s) : ""}${more ? " · " + esc(more) : ""}</div>` : "";
-// By the input, outside what the agent wrote: the model and effort the next message gets (from the Lab's settings), linked to where they are changed.
-const nextModel = (m, id) => m ? `Model: ${esc(m.model || m.default)}; effort: ${esc(m.effort || (m.engine === "codex" ? "Codex" : "Claude Code") + "'s default")} · <a href="/cast/${esc(id)}#settings">change</a>` : "";
 function archLog(sent) {
   const l = $("arch-log"); if (!l || !ARCH) return;
   const jb = $("arch-jobs"); if (jb) { const js = JSON.stringify((ARCH.jobs || []).map(j => [j.id, j.status, j.step, j.step_t, j.stopping, j.task, JOB_SURE.has(j.id)])); if (jb.dataset.n !== js) { jb.dataset.n = js; jb.innerHTML = jobsHtml(); jb.hidden = !(ARCH.jobs || []).length; } }
-  const follow = sent || logEnd(l), n = l.dataset.n, sig = ARCH.chat.length + "|" + JSON.stringify(ARCH.chat[ARCH.chat.length - 1] || 0) + "|" + ARCH.busy + "|" + ARCH.activity + "|" + ARCH.activity_t + "|" + (ARCH.partial || "").length + "|" + JSON.stringify(ARCH.trace || []) + "|" + JSON.stringify(ARCH.waiting || []) + "|" + ARCH.run_model + "|" + JSON.stringify(ARCH.model);
+  const follow = sent || logEnd(l), n = l.dataset.n, sig = ARCH.chat.length + "|" + JSON.stringify(ARCH.chat[ARCH.chat.length - 1] || 0) + "|" + ARCH.busy + "|" + ARCH.activity + "|" + ARCH.activity_t + "|" + (ARCH.partial || "").length + "|" + JSON.stringify(ARCH.trace || []) + "|" + JSON.stringify(ARCH.waiting || []) + "|" + ARCH.run_model + "|" + JSON.stringify(ARCH.model) + "|" + JSON.stringify(ARCH.pick);
   sinceTick(jb);
   if (n === sig) { sinceTick(l); return; }
   l.dataset.n = sig;
-  if ($("arch-model")) $("arch-model").innerHTML = nextModel(ARCH.model, "main");
+  if (CAST.main && ARCH.model) CAST.main.now = ARCH.model; if (ARCH_SHOW) ARCH_SHOW(true);
   const last = ARCH.chat.length - 1, tk = (m, i) => m.turn || "m" + i;
   if (TRACE_ASK && !ARCH.busy && last >= 0 && !l.dataset.asked) { l.dataset.asked = 1; TRACE_OPEN.add(tk(ARCH.chat[last], last)); }
   l.innerHTML = (ARCH.chat.length ? "" : `<p class="muted small">The Archmage is the main agent. He can read and change the project, run commands, use the machines and start the reviewers. Nobody approves his steps here; he works in the permission mode set on <a href="/cast/main#settings">his page</a>. This conversation is kept and continues until you press New conversation. He does not know what was said in the terminal.</p>`)
@@ -390,26 +388,32 @@ function archLog(sent) {
   if ($("arch-in")) $("arch-in").placeholder = ARCH.busy ? "He is working; what you write now waits and is delivered when he is done…" : "Tell the Archmage what to do, or ask him…";
 }
 async function archLoad() { try { ARCH = await (await fetch("/api/archmage")).json(); archLog(); } catch (e) {} clearTimeout(ARCH_T); if (OPEN === "archmage") ARCH_T = setTimeout(archLoad, ARCH && (ARCH.busy || (ARCH.jobs || []).length || (ARCH.waiting || []).length) ? 2000 : 8000); }
-async function archPost(url, body, has) { try { const r = await fetch(url, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body || {})}), d = await r.json(); if (d.error) alert(d.error); return answered(r, d, has) ? d : null; } catch (e) {} finally { archLoad(); } }   // the answer, or nothing when it is no success
-function archSend() { const t = $("arch-in"), typed = t.value, text = typed.trim(); if (!text) return; t.value = ARCH_DRAFT = draftDrop("arch", typed);
+async function archPost(url, body, has, agent) { try { const r = await fetch(url, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body || {}), agent}), d = await r.json(); if (d.error) alert(d.error); return answered(r, d, has) ? d : null; } catch (e) {} finally { archLoad(); } }   // the answer, or nothing when it is no success
+function archSend() { const t = $("arch-in"), typed = t.value, text = typed.trim(), ag = pressed(), pick = ARCH && ARCH.pick || null; if (!text || ARCH === false) return; t.value = ARCH_DRAFT = draftDrop("arch", typed);
   if (ARCH && (ARCH.busy || (ARCH.waiting || []).length)) { ARCH.waiting = (ARCH.waiting || []).concat([{text}]); archLog(true); }
   else if (ARCH) { ARCH.chat.push({role: "you", text}); ARCH.busy = true; ARCH.since = ARCH.activity_t = Date.now() / 1000; ARCH.activity = ""; ARCH.partial = ""; archLog(true); }
-  archPost("/api/archmage", {text}, "chat").then(d => { if (!d && !ARCH_DRAFT) { ARCH_DRAFT = typed; if (!draftGet("arch")) draftSet("arch", typed); const n = $("arch-in"); if (n && !n.value) n.value = typed; } }); }   // no answer, a bad status or an answer without the chat is a failure too; back exactly as typed; newer text wins, of this tab or kept by another; the box in the page now
+  Promise.resolve(PICKING.main).then(no => no ? null : archPost("/api/archmage", {text, pick}, "chat", ag)).then(d => { if (!d && !ARCH_DRAFT) { ARCH_DRAFT = typed; if (!draftGet("arch")) draftSet("arch", typed); const n = $("arch-in"); if (n && !n.value) n.value = typed; } }); }   // no answer, a bad status or an answer without the chat is a failure too; back exactly as typed; newer text wins, of this tab or kept by another; the box in the page now
 function archBuild() {
   $("drawer-t").textContent = "The Archmage";
   $("drawer-b").innerHTML = `<div class="owl"><div id="arch-log" class="owl-log"></div>
     <div id="arch-jobs" class="arch-jobs" hidden></div>
-    <form id="arch-form"><textarea id="arch-in" rows="3" placeholder="Tell the Archmage what to do, or ask him…"></textarea><div class="owl-f"><button type="button" id="arch-new">New conversation</button><span id="arch-model" class="small muted"></span><span><button type="button" id="arch-stop" hidden>Stop</button> <button type="submit" id="arch-send">Send</button></span></div></form></div>`;
+    <form id="arch-form"><textarea id="arch-in" rows="3" placeholder="Tell the Archmage what to do, or ask him…"></textarea><div class="owl-f"><button type="button" id="arch-new">New conversation</button><details class="pick"></details><span><button type="button" id="arch-stop" hidden>Stop</button> <button type="submit" id="arch-send">Send</button></span></div></form></div>`;
   $("arch-form").addEventListener("submit", e => { e.preventDefault(); archSend(); });
   $("arch-in").value = ARCH_DRAFT || (ARCH_DRAFT = draftGet("arch")); $("arch-in").addEventListener("input", e => { ARCH_DRAFT = draftSet("arch", e.target.value); });
   $("arch-in").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); archSend(); } });
   histKeys($("arch-in"), () => (ARCH ? ARCH.chat.filter(m => m.role === "you" && !m.rule && !m.via && m.text) : []).map(m => m.text));   // ponytail: messages still in ARCH.waiting are stepped once delivered
+  ARCH_SHOW = pickMenu($("arch-form").querySelector(".pick"), "main", () => ARCH && ARCH.pick, p => {   // kept by the server; as in a thread of an advisor (advBuild)
+    const ag = pressed(), put = () => { if (ARCH) ARCH.pick = p; }; put();
+    const now = PICKING.main = Promise.resolve(PICKING.main).then(() => archPost("/api/archmage/pick", {pick: p}, "chat", ag)).then(async d => {
+      if (!d) { ARCH = false; const l = $("arch-log"); if (l) l.dataset.n = ""; await archLoad(); }   // what the server holds, not what was refused; until that is known (false) nothing can be sent
+      if (PICKING.main === now) { delete PICKING.main; if (d) put(); ARCH_SHOW(!!d); }
+      return !d; }); });
   $("arch-stop").addEventListener("click", () => archPost("/api/archmage/stop"));
   $("arch-log").addEventListener("click", e => { const b = e.target.closest("[data-unwait]"); if (b && mine(b)) { b.disabled = true; archPost("/api/archmage/unwait", {id: b.dataset.unwait}); } });
   $("arch-jobs").addEventListener("click", e => { const b = e.target.closest("[data-stop]"); if (!b || !mine(b)) return; const id = b.dataset.stop;
     if (!JOB_SURE.has(id)) { JOB_SURE.add(id); archLog(); setTimeout(() => { JOB_SURE.delete(id); archLog(); }, 4000); return; }
     JOB_SURE.delete(id); b.disabled = true; archPost(`/api/jobs/${id}/stop`); });
-  $("arch-new").addEventListener("click", () => { if ($("arch-new").dataset.sure) { delete $("arch-new").dataset.sure; $("arch-new").textContent = "New conversation"; archPost("/api/archmage/new"); } else { $("arch-new").dataset.sure = 1; $("arch-new").textContent = "Forget this one? Press again"; setTimeout(() => { if ($("arch-new")) { delete $("arch-new").dataset.sure; $("arch-new").textContent = "New conversation"; } }, 4000); } });
+  $("arch-new").addEventListener("click", () => { if ($("arch-new").dataset.sure) { delete $("arch-new").dataset.sure; $("arch-new").textContent = "New conversation"; archPost("/api/archmage/new").then(d => { if (d) ARCH_SHOW(); }); } else { $("arch-new").dataset.sure = 1; $("arch-new").textContent = "Forget this one? Press again"; setTimeout(() => { if ($("arch-new")) { delete $("arch-new").dataset.sure; $("arch-new").textContent = "New conversation"; } }, 4000); } });
   archLoad();
 }
 // ---- the advisors (the Librarian, the Arithmancer): chats with Claude Code, kept by the server as threads, one per topic
@@ -441,7 +445,7 @@ function advLog(id, sent) {
   const sig = T.chat.length + "|" + JSON.stringify(T.chat[T.chat.length - 1] || 0) + "|" + T.busy + "|" + T.activity + "|" + (T.partial || "").length + "|" + JSON.stringify(T.trace || []) + "|" + l.querySelectorAll(".prop .pill.good").length + "|" + T.title + "|" + T.chat.map(m => (m.html || "").length).join(",") + "|" + T.run_model + "|" + JSON.stringify(T.model) + "|" + T.discuss + "|" + JSON.stringify(T.pick);
   if (l.dataset.n === sig) { const w = $("arch-since"); if (w && T.busy) w.textContent = mins(T.since); return; }
   const follow = sent || logEnd(l); l.dataset.n = sig;
-  if ($("adv-model")) $("adv-model").innerHTML = nextModel(T.model, id); else if (a.pickShow) a.pickShow(true);
+  if (T.model) c.now = T.model; if (a.pickShow) a.pickShow(true);
   const face = pic(c.img, 30), tk = (m, i) => T.id + ":" + (m.turn || i);
   const live = () => { const rows = T.trace || [], now = `<li><span class="k">now</span><span class="ico"><i class="ring on"></i></span><span class="t">${esc(T.activity || "Thinking")} · <span id="arch-since">${mins(T.since)}</span></span></li>`;
     return `<details class="trace live" data-tk="live"${LIVE_SHUT ? "" : " open"}><summary><i class="ring on"></i> ${rows.length ? traceSum(rows) : "working"}</summary><ul class="steps">${rows.map(r => traceRow(r, id)).join("")}${now}</ul></details>`; };
@@ -486,13 +490,13 @@ function advBuild(id) {
   if (!a.tid) { $("drawer-b").innerHTML = full ? `<div class="adv-cols">${list}<div class="adv-none">Choose a thread, or start one.</div></div>` : list; advLoad(id); return; }
   const conv = `<div class="owl adv" data-adv-panel="${id}"><div class="adv-head">${full ? "" : '<button type="button" id="adv-back" title="All threads">‹ Threads</button>'}<b id="adv-title"></b><span><button type="button" id="adv-done" class="quiet" hidden>Done</button><button type="button" id="adv-ren" class="quiet">Rename</button><button type="button" id="adv-arch" class="quiet">Archive</button></span></div>
     <div id="adv-log" class="owl-log"></div><div id="adv-quote" class="owl-quote" hidden></div>
-    <form id="adv-form"><textarea id="adv-in" rows="3" placeholder="${id === "writer" ? "Ask what the page says, or name a passage that is unclear…" : id === "skeptic" ? "A conclusion to test, or a question about one…" : id === "proof" ? "Ask about a formula, a symbol, a derivation…" : "Ask what is known, what a work says, whether an idea is new…"}"></textarea><div class="owl-f"><span class="form-msg"></span>${id === "writer" ? '<details class="pick"></details>' : '<span id="adv-model" class="small muted"></span>'}<span><button type="button" id="adv-stop" hidden>Stop</button> <button type="submit" id="adv-send">Send</button></span></div></form></div>`;
+    <form id="adv-form"><textarea id="adv-in" rows="3" placeholder="${id === "writer" ? "Ask what the page says, or name a passage that is unclear…" : id === "skeptic" ? "A conclusion to test, or a question about one…" : id === "proof" ? "Ask about a formula, a symbol, a derivation…" : "Ask what is known, what a work says, whether an idea is new…"}"></textarea><div class="owl-f"><span class="form-msg"></span><details class="pick"></details><span><button type="button" id="adv-stop" hidden>Stop</button> <button type="submit" id="adv-send">Send</button></span></div></form></div>`;
   $("drawer-b").innerHTML = full ? `<div class="adv-cols">${list}${conv}</div>` : conv;
   $("adv-form").addEventListener("submit", e => { e.preventDefault(); advSend(id); });
   $("adv-in").value = a.draft[a.tid] || (a.draft[a.tid] = draftGet(advKey(id, a.tid))); $("adv-in").addEventListener("input", e => { a.draft[a.tid] = draftSet(advKey(id, a.tid), e.target.value); });   // a rebuild of the panel keeps what was typed
   $("adv-in").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); advSend(id); } });
   histKeys($("adv-in"), () => (advSt(id).thread ? advSt(id).thread.chat : []).filter(m => m.role === "you" && !m.by && m.text).map(m => m.text));
-  if (id === "writer") a.pickShow = pickMenu($("adv-form").querySelector(".pick"), id, () => a.thread && a.thread.pick, p => {   // kept on the thread by the server
+  a.pickShow = pickMenu($("adv-form").querySelector(".pick"), id, () => a.thread && a.thread.pick, p => {   // kept on the thread by the server
     const key = advKey(id, tid), ag = pressed(), put = () => { if (a.thread && advHere(id, tid)) a.thread.pick = p; }; put();
     const now = PICKING[key] = Promise.resolve(PICKING[key]).then(() => advPost(id, "pick", {thread: tid, pick: p}, ag)).then(async d => {
       const m = advHere(id, tid) && own("#adv-form .form-msg"); if (m) { m.textContent = d.error || ""; m.classList.toggle("bad", !!d.error); }

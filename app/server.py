@@ -1958,12 +1958,13 @@ def arch_work(verb, note=None, asked=None, rule=None):
     subprocess.run(cmd, capture_output=True)
 
 
-def arch_start(text, summon=None, rule=None, mark=None):
+def arch_start(text, summon=None, rule=None, mark=None, pick=None):
     """Start one turn in the background. Returns a sentence if he is busy, else None.
     summon: the character the owner asked for from its page; its run in this turn is marked as sent by "you".
     rule: the name of the rule that starts this turn, when the owner did not write the message; the turn is then
     marked as started by a rule in the chat, in the list of work and in his history. The guard holds as in any turn.
-    mark: for an owner's message sent by a button rather than typed: {via, headline}, shown with it in the chat."""
+    mark: for an owner's message sent by a button rather than typed: {via, headline}, shown with it in the chat.
+    pick: the choice it was accepted with, {} for the default; None: the one kept when the turn begins."""
     with ARCH_LOCK:
         if ARCH_RUN["busy"]:
             return "The Archmage is still working on the last message."
@@ -1972,24 +1973,28 @@ def arch_start(text, summon=None, rule=None, mark=None):
         except ValueError as e:
             return str(e)
         ARCH_RUN.update(busy=True, activity="", partial="", since=time.time(), stopped=False, trace=[], refused=0, activity_t=time.time())
-    threading.Thread(target=arch_turn, args=(text, summon, rule, [dict(mark, text=text)] if mark else None), daemon=True).start()
+    threading.Thread(target=arch_turn, args=(text, summon, rule, [dict(mark, text=text)] if mark else None, None, pick), daemon=True).start()
     return None
 
 
-def arch_message(text, mark=None):
+def arch_message(text, mark=None, shown=None):
     """A message of the owner from the chat. When he is in a turn (or messages already wait), it waits and is delivered
     when the turn ends; else it starts a turn. Returns the waiting entry, or None when a turn was started.
-    mark: {via, headline} for a message that a button of the owner wrote (via "finish": "Have it finished" on the list)."""
+    mark: {via, headline} for a message that a button of the owner wrote (via "finish": "Have it finished" on the list).
+    shown: for one from the box, {pick} as the menu beside it said; ValueError when another tab has changed it since."""
+    import chat_pick
     import uuid
     w = dict(id=uuid.uuid4().hex[:10], text=text, t=time.time(), **({k: str(v) for k, v in mark.items() if k in ("via", "headline")} if mark else {}))
     with ARCH_LOCK:
-        d = arch_state()
+        d, pick = arch_state(), chat_pick.now("main", "main")
+        if shown and chat_pick.short(shown.get("pick")) != pick:
+            raise ValueError(chat_pick.CHANGED)
         if ARCH_RUN["busy"] or d.get("waiting"):
             d.setdefault("waiting", []).append(w); arch_save(d)
             queued = True
         else:
             queued = False
-    if not queued and arch_start(text, mark=mark):   # he started a turn of a rule in between: the message waits after all
+    if not queued and arch_start(text, mark=mark, pick=pick or {}):   # he started a turn of a rule in between: the message waits after all
         with ARCH_LOCK:
             d = arch_state(); d.setdefault("waiting", []).append(w); arch_save(d)
         queued = True
@@ -2007,6 +2012,18 @@ def arch_unwait(wid):
             return False
         d["waiting"] = left; arch_save(d)
         return True
+
+
+def arch_pick(pick):
+    """The menu in his box: the model and effort of this conversation, from the next message on; None is the default.
+    New conversation drops it. Returns a sentence when the pick is refused, else None."""
+    import chat_pick
+    err = chat_pick.pick_problem("main", pick) if pick is not None else None
+    if not err:
+        with ARCH_LOCK:
+            arch_state()   # a chat that cannot be read says so here too
+            chat_pick.put("main", pick=chat_pick.short(pick))
+    return err
 
 
 # What happened in one turn of the chat, in order: the rows shown under a reply. Built from the events that
@@ -2736,10 +2753,10 @@ def model_args(m):
     return [] if m == "inherit" else ["--model", str(m)]
 
 
-def arch_run(text, summon=None, rule=None, shown=None, headline=None):
+def arch_run(text, summon=None, rule=None, shown=None, headline=None, pick=None):
     """One turn: run Claude Code without a terminal, in the lasting session of the Lab, and follow its steps.
     shown: the owner's messages as shown in the chat, when several waiting ones are delivered in this one turn;
-    headline: for a turn started by a rule, a short line shown above its (folded) text."""
+    headline: for a turn started by a rule, a short line shown above its (folded) text; pick: as arch_start was given it."""
     import uuid
     with ARCH_LOCK:
         d = arch_state()
@@ -2753,10 +2770,15 @@ def arch_run(text, summon=None, rule=None, shown=None, headline=None):
         arch_save(d)
         sid, started = d["session"], d["started"]
     st = (castlib.registry().get("main") or {}).get("settings") or {}
+    import chat_pick
+    pick = (chat_pick.now("main", "main") if pick is None else pick) or {}
+    if pick.get("model"):
+        st = dict(st, model=pick["model"])
     mode = st.get("permission_mode") if st.get("permission_mode") in ARCH_MODES else "auto"
     cmd = ["claude", "-p", prompt_arg(text), "--output-format", "stream-json", "--verbose", "--permission-mode", mode, "--append-system-prompt", with_lessons("main", brief("main"))]
     if MODEL_NAME.fullmatch(str(st.get("model") or "")):
         cmd += model_args(st["model"])
+    cmd += ["--effort", pick["effort"]] if pick.get("effort") else []
     cmd += session_args(sid, started)
     notes, blocked = None, None
     if not st.get("may_work"):   # the default: he plans and delegates, and the program holds him to it
@@ -2847,6 +2869,7 @@ def arch_turn(*a):
 
 
 def arch_view():
+    import chat_pick
     with ARCH_LOCK:
         try:
             d = arch_state()
@@ -2862,7 +2885,7 @@ def arch_view():
         activity, act_t = f"waiting for {who}" + (f": {r['desc']}" if r.get("desc") else "") + (f" ({r['doing']})" if r.get("doing") else ""), r.get("t") or act_t
     return dict(chat=chat, busy=busy, activity=activity, activity_t=act_t, since=ARCH_RUN["since"], trace=trace,
                 partial=md_chat(ARCH_RUN["partial"]) if busy and ARCH_RUN["partial"] else "", waiting=d.get("waiting") or [], jobs=jobs_view(), now=time.time(),
-                run_model=ARCH_RUN.get("model") if busy else None, model=model_now(castlib.registry().get("main") or {}))
+                run_model=ARCH_RUN.get("model") if busy else None, model=model_now(castlib.registry().get("main") or {}), pick=chat_pick.now("main", "main"))
 
 
 def arch_refused():
@@ -3127,7 +3150,8 @@ def writer_codex(system, prompt, family, s, run, turn):
 
 def adv_run(cid, tid, text, by, depth=None):
     """One run: Claude Code without a terminal, in the session of the thread, under the advisor's profile of the guard.
-    The Writer's runs on the provider picked in the thread, else on that of his entry in cast.json."""
+    The Writer's runs on the provider picked in the thread, else on that of his entry in cast.json; an advisor's on the
+    model and effort picked in the thread, else on the model line of the agent file."""
     run, c, t0, turn = ADV_RUNS[tid], castlib.registry()[cid], time.time(), castlib.new_run()
     import chat_pick
     key = f"{cid}/{tid}"
@@ -3174,7 +3198,9 @@ def adv_run(cid, tid, text, by, depth=None):
     else:
         frame = ADV_FRAME.format(name=c["name"], date=eu_date(time.localtime()), can=ADV_CAN.get(cid, "").format(lab=LABREL))
         cmd = ["claude", "-p", prompt_arg(prompt), "--output-format", "stream-json", "--verbose", "--permission-mode", "auto", "--append-system-prompt", frame + with_lessons(cid, brief(cid))]
-        m = agent_model(c)   # the setting on the advisor's page
+        pick = (run["pick"] if "pick" in run else chat_pick.now(cid, key)) or {}
+        m = pick.get("model") or agent_model(c)   # the menu in the thread's box, else the setting on the advisor's page
+        cmd += ["--effort", pick["effort"]] if pick.get("effort") else []
         cmd += model_args(m) + session_args(t["session"], t.get("started"))
         extra, notes = arch_guard(t["session"], ADV_PROFILE[cid], "reader")
         cmd += extra
@@ -3450,9 +3476,7 @@ def adv_post(cid, act, q, session=False):
             return dict(error="The message is empty.")
         err = adv_start(cid, tid, text[:20000], shown=dict(pick=q.get("pick"), family=q.get("family")))
         return dict(error=err) if err else dict(ok=True, thread=tid)
-    if act == "pick":   # the menu in the Writer's box: the provider, model and effort of this thread; null is the default
-        if cid != WRITER:
-            return dict(error="Only the Writer's chat can be given another provider.")
+    if act == "pick":   # the menu in the box: the provider, model and effort of this thread; null is the default
         import chat_pick
         pick = q.get("pick")
         err = chat_pick.pick_problem(cid, pick) if pick is not None else None
@@ -4355,7 +4379,7 @@ def cast_post(cid, act, q):
             return dict(error=CAST_CHANGED)
         if "family" in q and q["family"] != (was or "chatgpt"):
             import chat_pick
-            if cid not in chat_pick.CHAT_FAMILIES:
+            if cid not in ("owl", WRITER):   # the others run on Claude only
                 return dict(error="The provider of this character cannot be chosen here.")
             problem = chat_pick.pick_problem(cid, dict(family=q["family"]))
             if problem:
@@ -10587,7 +10611,7 @@ class H(BaseHTTPRequestHandler):
                 r = dict(error=repr(e)[:300])
             return self.send(json.dumps(r), "application/json", code=403 if str(r.get("error") or "").startswith("Refused") else 200)
         js = re.fullmatch(r"/api/jobs/(j[0-9a-f]{7})/stop", path)
-        if path not in ("/api/ask", "/api/archmage", "/api/archmage/new", "/api/archmage/stop", "/api/archmage/unwait", "/api/commit", "/api/commit/all", "/api/commit/push", "/api/needs/dismiss", "/api/needs/finish", "/api/open-items") and not m and not x and not v and not lp and not js:
+        if path not in ("/api/ask", "/api/archmage", "/api/archmage/new", "/api/archmage/stop", "/api/archmage/unwait", "/api/archmage/pick", "/api/commit", "/api/commit/all", "/api/commit/push", "/api/needs/dismiss", "/api/needs/finish", "/api/open-items") and not m and not x and not v and not lp and not js:
             return self.send("not found", code=404)
         try:
             q = json.loads(raw)
@@ -10680,8 +10704,8 @@ class H(BaseHTTPRequestHandler):
                 if not text:
                     return self.send(json.dumps(dict(error="empty message")), "application/json")
                 try:
-                    arch_message(text)
-                except ValueError as e:   # the chat cannot be read: the reason, as a sentence
+                    arch_message(text, shown=dict(pick=q.get("pick")))
+                except ValueError as e:   # the chat cannot be read, or its choice was changed: the reason, as a sentence
                     return self.send(json.dumps(dict(error=str(e))), "application/json")
                 time.sleep(0.15)
                 return self.send(json.dumps(arch_view()), "application/json")
@@ -10691,6 +10715,12 @@ class H(BaseHTTPRequestHandler):
                 except ValueError as e:   # the chat cannot be read: the reason, as a sentence
                     return self.send(json.dumps(dict(error=str(e))), "application/json")
                 return self.send(json.dumps(dict(arch_view(), **({} if ok else dict(error="That message was already delivered.")))), "application/json")
+            if path == "/api/archmage/pick":   # the menu in his box: the model and effort of this conversation; null is the default
+                try:
+                    err = arch_pick(q.get("pick"))
+                except ValueError as e:   # the chat cannot be read: the reason, as a sentence
+                    err = str(e)
+                return self.send(json.dumps(dict(error=err) if err else arch_view()), "application/json")
             if js:   # the owner's Stop on a job in the chat
                 try:
                     pid = peer_pid(self.client_address, self.server.server_address) if sys.platform.startswith("linux") else None
@@ -10718,6 +10748,7 @@ class H(BaseHTTPRequestHandler):
                     except OSError as e:
                         return self.send(json.dumps(dict(error=f"The old chat could not be kept ({e}), so it was not cleared.")), "application/json")
                     arch_save(dict(session=None, started=False, chat=[], waiting=[]))
+                    import chat_pick; chat_pick.put("main", pick=None)
                 return self.send(json.dumps(arch_view()), "application/json")
             import owl_page   # a page the Lab makes itself: its text, or a sentence that she has none
             addr = str(q.get("page") or "")
@@ -10773,9 +10804,10 @@ class H(BaseHTTPRequestHandler):
                     return self.send(json.dumps(dict(STATUS, machines=machines_client(), agents=[dict(w, link=on_site(w.get("link"))) for w in work_file()], news=news_today(), digest=herald_view(nv := needs_view()), needs=nv, handed=needs_handed(), arch=dict(busy=ARCH_RUN["busy"], activity=ARCH_RUN["activity"], since=ARCH_RUN["since"], refused=arch_refused()), experiments=exp_running(), rules=rules_view(), cast_now=cast_now(), advisors=advisors_now(), running=runlist.running(), now=time.time())), "application/json")
             if path == "/api/archmage":
                 return self.send(json.dumps(arch_view()), "application/json")
-            if path in ("/api/choices/owl", "/api/choices/writer"):   # the menu of a chat's box, asked for when it is opened: Codex is asked for its models
+            if path.startswith("/api/choices/"):   # the menu of a chat's box, asked for when it is opened: Codex is asked for its models
                 import chat_pick
-                return self.send(json.dumps(chat_pick.choices(path[13:])), "application/json")
+                if path[13:] in chat_pick.CHAT_FAMILIES:
+                    return self.send(json.dumps(chat_pick.choices(path[13:])), "application/json")
             v = re.fullmatch(r"/api/advisor/([a-z]+)(?:/thread/([a-z0-9]+))?", path)
             if v:
                 if v.group(1) not in talkers():

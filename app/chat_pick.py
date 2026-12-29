@@ -18,7 +18,9 @@ import cast as castlib
 import project
 import server
 
-CHAT_FAMILIES = {"owl": ("claude", "chatgpt", "metacentrum"), "writer": ("claude", "chatgpt", "metacentrum")}   # the providers each chat can run on
+CHAT_FAMILIES = {"owl": ("claude", "chatgpt", "metacentrum"), "writer": ("claude", "chatgpt", "metacentrum"),
+                 **dict.fromkeys(("main", *castlib.ADVISORS.values()), ("claude",))}   # the providers each chat can run on
+NOT_HERE = {"owl": "not yet", "writer": "not for the Writer"}   # why the others are greyed; for the rest it is the check of app/guard.py, which only Claude Code runs
 NAMES = {"claude": "Claude", "chatgpt": "ChatGPT through Codex", "metacentrum": "MetaCentrum through Codex", "gemini": "Gemini"}
 # a sentence of family_problem: the few words beside the greyed provider
 SHORT = ((project.IMAGES, "private images"), ("This project is private", "private project"), ("METACENTRUM_API_KEY", "no key"),
@@ -33,13 +35,17 @@ def models(family):
     return list(castlib.CLAUDE_MODELS if family == "claude" else server.codex_models())
 
 
+def efforts(cid):
+    return castlib.CLAUDE_EFFORTS if CHAT_FAMILIES[cid] == ("claude",) else castlib.EFFORTS
+
+
 def choices(cid):
     def one(family):
         why = castlib.family_problem(family) if family in CHAT_FAMILIES[cid] else None
-        short = ("not for the Writer" if cid == "writer" else "not yet") if family not in CHAT_FAMILIES[cid] else next((s for w, s in SHORT if w in why), "cannot be used now") if why else None
+        short = NOT_HERE.get(cid, "needs the Lab's check of each step on that provider") if family not in CHAT_FAMILIES[cid] else next((s for w, s in SHORT if w in why), "cannot be used now") if why else None
         return dict(id=family, name=NAMES[family], why=short, more=why, models=[] if short else models(family))
     families = [one(f) for f in NAMES]   # before the default: family_now's answer about Codex is then fresh
-    return dict(default=server.model_now(castlib.registry().get(cid) or {}), families=families, efforts=list(castlib.EFFORTS))
+    return dict(default=server.model_now(castlib.registry().get(cid) or {}), families=families, efforts=list(efforts(cid)))
 
 
 def settings(c, pick):
@@ -103,6 +109,6 @@ def pick_problem(cid, pick):
         return why
     if model and not (re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}", model) if family == "metacentrum" else model in models(family)):   # as cast_post, and never an option of the command line
         return f"That model is not in the list of {NAMES[family]}, so nothing was sent."
-    if effort and effort not in castlib.EFFORTS:
-        return "The effort is low, medium or high, so nothing was sent."
+    if effort and effort not in efforts(cid):
+        return f"The effort is {', '.join(efforts(cid)[:-1])} or {efforts(cid)[-1]}, so nothing was sent."
     return None
