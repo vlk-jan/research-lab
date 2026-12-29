@@ -3981,7 +3981,7 @@ def model_now(c, recs=None, chat=False):
             return dict(out, family="claude", model="opus")
         if family in castlib.CODEX_FAMILIES:
             m = str(s.get("model") or "")
-            return dict(out, engine="codex", model=m if re.fullmatch(r"[A-Za-z0-9._-]+", m) else None, default="Codex's default", effort=eff)
+            return dict(out, engine="codex", model=m if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", m) else None, default="Codex's default", effort=eff)
         if family == "claude":
             return dict(out, model=str(s.get("model") or "") or (project.CLAUDE_MODEL if cid == "herald" else "opus"), effort=eff)
     except Exception:  # noqa: BLE001   a card of a broken entry still shows
@@ -4002,6 +4002,10 @@ def claude_default(c):
 def settings_html(c):
     s, o = c.get("settings") or {}, []
     sel = lambda name, cur, opts: f'<select name="{name}">' + "".join(f'<option value="{E(v)}"{" selected" if v == cur else ""}>{E(t)}</option>' for v, t in opts) + "</select>"  # noqa: E731
+    if c.get("id") in ("owl", WRITER):
+        import chat_pick
+        cur = c.get("family") or "chatgpt"
+        o.append('<label>Provider<select name="family">' + "".join(f'<option value="{f["id"]}"{" selected" if f["id"] == cur else ""}{" disabled" if f["why"] else ""}>{E(f["name"] + (" (" + f["why"] + ")" if f["why"] else ""))}</option>' for f in chat_pick.choices(c["id"])["families"]) + "</select></label>")
     if c.get("family") in castlib.CODEX_FAMILIES:
         ms = codex_models(); cur = str(s.get("model") or "")
         o.append("<label>Model" + sel("model", cur, [("", "default of Codex")] + [(m, m) for m in ms] + ([(cur, cur + " (not in the list of Codex)")] if cur and cur not in ms else [])) + "</label>")
@@ -4027,7 +4031,9 @@ def settings_html(c):
     if c.get("kind") not in ("main", "owl"):
         o.append(f'<label class="check"><input type="checkbox" name="may_interrupt"{" checked" if s.get("may_interrupt", True) else ""}> may interrupt me</label>')
         note += " When “may interrupt me” is off, the Herald keeps this character's messages for later and never shows them at once."
-    return f'<form id="settings-form" class="cform">{"".join(o)}<div class="cform-f"><button type="submit">Save settings</button><span class="form-msg muted small"></span></div></form><p class="muted small">{note}</p>'
+    if c.get("id") in ("owl", WRITER):
+        note += " The provider is the default of every new conversation." + (" It also moves his tool (<code>tools/write.py</code>); his chat about a page still runs on Claude." if c["id"] == WRITER else "")
+    return f'<form id="settings-form" class="cform" data-was="{E(str(c.get("family") or "chatgpt"))}">{"".join(o)}<div class="cform-f"><button type="submit">Save settings</button><span class="form-msg muted small"></span></div></form><p class="muted small">{note}</p>'
 
 
 def cast_page(cid, page=0):
@@ -4182,6 +4188,9 @@ def cast_index():
     return shell("The cast", "/cast", body)
 
 
+CAST_CHANGED = "The provider of this character was changed meanwhile, so nothing was saved. Load the page again."
+
+
 def cast_post(cid, act, q):
     """The changes that can be made from a character's page. Each returns a dict; {"error": ...} when refused."""
     c = castlib.registry().get(cid)
@@ -4248,10 +4257,21 @@ def cast_post(cid, act, q):
             return dict(error="No such run.")
         return dict(ok=True, verdict=v)
     if act == "settings":
-        new = {}
+        new, was, family = {}, c.get("family"), None
+        if "was" in q and q["was"] != str(was or "chatgpt"):   # the form was built for another provider: its model and effort were not chosen for this one
+            return dict(error=CAST_CHANGED)
+        if "family" in q and q["family"] != (was or "chatgpt"):
+            import chat_pick
+            if cid not in chat_pick.CHAT_FAMILIES:
+                return dict(error="The provider of this character cannot be chosen here.")
+            problem = chat_pick.pick_problem(cid, dict(family=q["family"]))
+            if problem:
+                return dict(error=problem)
+            family = q["family"]
+            c, q = dict(c, family=family), {k: v for k, v in q.items() if k != "model"}   # the model in the form was one of the old family
         if c.get("family") in castlib.CODEX_FAMILIES:
             if "model" in q:
-                if q["model"] and q["model"] != (c.get("settings") or {}).get("model") and (not re.fullmatch(r"[A-Za-z0-9._-]{1,80}", str(q["model"])) if c["family"] == "metacentrum" else q["model"] not in codex_models()):   # the stored one may stay when Codex is not asked
+                if q["model"] and q["model"] != (c.get("settings") or {}).get("model") and (not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}", str(q["model"])) if c["family"] == "metacentrum" else q["model"] not in codex_models()):   # the stored one may stay when Codex is not asked
                     return dict(error="Codex does not list that model.")
                 new["model"] = q["model"] or ""
             if "effort" in q:
@@ -4260,7 +4280,7 @@ def cast_post(cid, act, q):
                 new["effort"] = q["effort"]
         elif claude_cli(c):
             if "model" in q:
-                if q["model"] and not re.fullmatch(r"[A-Za-z0-9._\[\]-]{1,60}", str(q["model"])):
+                if q["model"] and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._\[\]-]{0,59}", str(q["model"])):
                     return dict(error="That is not the name of a model.")
                 new["model"] = q["model"] or ""
             if "effort" in q:
@@ -4269,7 +4289,7 @@ def cast_post(cid, act, q):
                 new["effort"] = q["effort"]
         elif c.get("kind") == "main":
             if "model" in q:
-                if q["model"] and not re.fullmatch(r"[A-Za-z0-9._\[\]-]{1,60}", str(q["model"])):
+                if q["model"] and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._\[\]-]{0,59}", str(q["model"])):
                     return dict(error="That is not the name of a model.")
                 new["model"] = q["model"] or ""
             if "permission_mode" in q:
@@ -4290,8 +4310,8 @@ def cast_post(cid, act, q):
             castlib.write_atomic(full, front + "\n" + body)
         if "may_interrupt" in q and c.get("kind") not in ("main", "owl"):
             new["may_interrupt"] = bool(q["may_interrupt"])
-        if new:
-            castlib.set_settings(cid, new)
+        if (new or family) and not castlib.set_settings(cid, new, was, family):   # the checks above were for the provider it had
+            return dict(error=CAST_CHANGED)
         return dict(ok=True, settings=(castlib.registry()[cid].get("settings") or {}), agent_model=agent_model(c) if c.get("agent") else None)
     if act == "summon":
         text = str(q.get("text") or "").strip()

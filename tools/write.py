@@ -228,8 +228,8 @@ if __name__ == "__main__":
     own = {"opus": "claude", "chatgpt": "chatgpt"}.get(a.by, family) == family   # his settings and provider belong to the family that writes; --by chatgpt is never MetaCentrum
     a.by = a.by or ("opus" if family == "claude" else "chatgpt")
     setting = str((me.get("settings") or {}).get("model") or "")
-    if setting and not re.fullmatch(r"[A-Za-z0-9._\[\]-]{1,80}", setting):
-        sys.exit(f"The Writer's model in cast.json is not the name of a model: {setting!r}. Nothing was written.")
+    if setting and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._\[\]-]{0,79}", setting):
+        refuse(f"the Writer's model in cast.json is not the name of a model: {setting!r}.")
     problem = cast.family_problem(family if own else "claude" if a.by == "opus" else "chatgpt")   # the family that writes, an explicit --by too: private images or an unreadable cast.json stop both, a missing key stops MetaCentrum
     if problem:
         refuse(problem)

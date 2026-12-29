@@ -9,7 +9,7 @@ import cast as castlib
 import project
 import server
 
-CHAT_FAMILIES = {"owl": ("claude", "chatgpt", "metacentrum")}   # the providers each chat can run on
+CHAT_FAMILIES = {"owl": ("claude", "chatgpt", "metacentrum"), "writer": ("claude", "chatgpt", "metacentrum")}   # the providers each chat can run on
 NAMES = {"claude": "Claude", "chatgpt": "ChatGPT through Codex", "metacentrum": "MetaCentrum through Codex", "gemini": "Gemini"}
 # a sentence of family_problem: the few words beside the greyed provider
 SHORT = ((project.IMAGES, "private images"), ("This project is private", "private project"), ("METACENTRUM_API_KEY", "no key"),

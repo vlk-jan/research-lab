@@ -69,6 +69,15 @@ FORGET_DRIVE = """<script>(async () => {
   document.body.insertAdjacentHTML("beforeend", "<pre id=res></pre>"); document.getElementById("res").textContent = JSON.stringify(got);
 })()</script>"""
 
+# the settings form of the owl's page: saved untouched, then with another effort, then with another provider
+FORM_DRIVE = """<script>(async () => {
+  const sleep = ms => new Promise(r => setTimeout(r, ms)), posts = [];
+  window.fetch = (u, o) => { if (o && o.method === "POST") posts.push([u, JSON.parse(o.body)]); return Promise.resolve({ok: false, json: async () => ({error: "no"})}); };
+  await sleep(300); const f = document.getElementById("settings-form"), save = async () => { f.querySelector("[type=submit]").click(); await sleep(100); };
+  await save(); f.effort.value = "high"; await save(); f.family.value = "claude"; await save();
+  document.body.insertAdjacentHTML("beforeend", "<pre id=res></pre>"); document.getElementById("res").textContent = JSON.stringify(posts);
+})()</script>"""
+
 
 class Pick(sm.Base):
     def setUp(self):
@@ -88,12 +97,12 @@ class Pick(sm.Base):
         r = urllib.request.Request(self.base + path, data=None if body is None else json.dumps(body).encode(), headers=headers)
         return json.loads(urllib.request.urlopen(r).read())
 
-    def browse(self, drive):
-        """What the script `drive`, run in the home page after app.js, wrote into #res."""
+    def browse(self, drive, path="/"):
+        """What the script `drive`, run in the home page (or the page at path) after app.js, wrote into #res."""
         exe = os.environ.get("LAB_CHROMIUM")
         if not exe or not os.path.isfile(exe):
             self.skipTest("set LAB_CHROMIUM to a chromium or chrome-headless-shell")
-        page = urllib.request.urlopen(self.base + "/").read().decode()
+        page = urllib.request.urlopen(self.base + path).read().decode()
         page = page.replace("<head>", f'<head><base href="{self.base}/">', 1).replace("</body>", drive + "</body>")
         with tempfile.TemporaryDirectory(prefix="lab-test-pick-") as d:
             with open(os.path.join(d, "page.html"), "w", encoding="utf-8") as f:
@@ -195,6 +204,121 @@ class Pick(sm.Base):
         sm.private(True)
         self.assertEqual((why()["claude"], why()["chatgpt"], why()["metacentrum"]), (None, "private project", "private project"))
         self.assertEqual(sm.calls(), [])
+
+    def set_family(self, cid, family, **more):
+        return self.get(f"/api/cast/{cid}/settings", dict(family=family, **more), **{"Content-Type": "application/json", "Sec-Fetch-Site": "same-origin", "X-Lab-Owner": "pick-test"})
+
+    def test_her_page_sets_the_default_provider(self):
+        sm.herald("chatgpt", cid="owl", model="gpt-x", effort="high")
+        sm.fallback("owl", "claude")
+        d = self.set_family("owl", "claude", model="gpt-x", effort="high")   # the form still holds the model of the old family
+        self.assertTrue(d.get("ok"), d)
+        her = cast.registry()["owl"]
+        self.assertEqual((her["family"], her["settings"], "fallback" in her), ("claude", dict(model="", effort="high"), False))
+        self.assertEqual(self.ask().get("family"), "claude")
+        self.assertEqual(sm.calls()[-1]["name"], "claude")
+        sm.fallback("writer", "chatgpt")
+        self.assertTrue(self.set_family("writer", "claude").get("ok"))
+        self.assertEqual((cast.registry()["writer"]["family"], cast.registry()["writer"]["fallback"]), ("claude", "chatgpt"))
+
+    def test_a_default_that_may_not_be_used_is_refused(self):
+        def refused(cid, family, says, **more):
+            before = open(cast.REGISTRY, encoding="utf-8").read()
+            self.assertIn(says, self.set_family(cid, family, **more).get("error", ""), (cid, family))
+            self.assertEqual(open(cast.REGISTRY, encoding="utf-8").read(), before)
+        refused("owl", "gemini", "Gemini cannot be chosen")
+        refused("owl", ["chatgpt"], "cannot be read")
+        refused("herald", "claude", "cannot be chosen")
+        refused("owl", "chatgpt", "The effort is", effort="max")
+        sm.private(True); refused("owl", "chatgpt", "This project is private: only Claude is used.")
+        self.assertTrue(self.set_family("owl", "claude", effort="high").get("ok"))   # the family she has may be saved again
+        sm.private(False); words(["secret"]); self.assertTrue(self.set_family("owl", "chatgpt", effort="high").get("ok"))   # private words say nothing of providers
+
+    def test_two_saves_of_a_page_at_once_both_hold(self):
+        real, both = json.load, threading.Barrier(2)
+
+        def slow(f, *a, **k):   # the two saves would read cast.json before either has written it
+            got = real(f, *a, **k)
+            if getattr(f, "name", "") == cast.REGISTRY and threading.current_thread().name == "save":
+                try:
+                    both.wait(0.3)
+                except threading.BrokenBarrierError:
+                    pass
+            return got
+        with mock.patch.object(cast.json, "load", slow):
+            ts = [threading.Thread(name="save", target=cast.set_settings, args=("owl", c, "claude")) for c in (dict(effort="high"), dict(model="opus"))]
+            for t in ts:
+                t.start()
+            for t in ts:
+                t.join()
+        self.assertEqual({k: cast.registry()["owl"]["settings"][k] for k in ("model", "effort")}, dict(model="opus", effort="high"))
+
+    def test_a_save_judged_by_a_provider_he_no_longer_has_is_refused(self):
+        sm.fallback("writer", "claude"); sm.herald("chatgpt", cid="writer", model="gpt-x", effort="low")
+        real = cast.set_settings
+
+        def meanwhile(*a, **k):   # another tab saves between the check and the write
+            real("writer", {}, "chatgpt", family="claude")
+            return real(*a, **k)
+        for more in (dict(model="gpt-x"), dict(family="metacentrum"), dict(may_interrupt=False)):
+            os.environ["METACENTRUM_API_KEY"] = "k"
+            sm.herald("chatgpt", cid="writer", model="gpt-x", effort="low")
+            with mock.patch.object(cast, "set_settings", meanwhile):
+                d = self.get("/api/cast/writer/settings", more, **{"Content-Type": "application/json", "Sec-Fetch-Site": "same-origin", "X-Lab-Owner": "pick-test"})
+            self.assertIn("changed meanwhile", d.get("error", ""), more)
+            self.assertEqual((cast.registry()["writer"]["family"], cast.registry()["writer"]["settings"]["model"]), ("claude", ""))
+
+    def test_the_form_sends_what_was_changed_only(self):
+        sm.herald("chatgpt", cid="owl", model="gpt-x", effort="low")
+        got = self.browse(FORM_DRIVE, "/cast/owl")
+        self.assertEqual(got, [["/api/cast/owl/settings", dict(was="chatgpt", **b)] for b in ({}, dict(effort="high"), dict(effort="high", family="claude"))])
+
+    def test_a_form_built_for_another_provider_saves_nothing(self):
+        save = lambda **q: self.get("/api/cast/writer/settings", q, **{"Content-Type": "application/json", "Sec-Fetch-Site": "same-origin", "X-Lab-Owner": "pick-test"})  # noqa: E731
+        sm.herald("chatgpt", cid="writer", model="gpt-x", effort="low")
+        self.assertIn('data-was="chatgpt"', server.settings_html(cast.registry()["writer"]))
+        self.assertTrue(save(was="chatgpt", family="claude").get("ok"))   # another tab
+        before = open(cast.REGISTRY, encoding="utf-8").read()
+        for more in (dict(model="gpt-x"), dict(effort="high"), dict(family="claude"), dict(may_interrupt=False)):
+            self.assertIn("changed meanwhile", save(was="chatgpt", **more).get("error", ""), more)
+        self.assertEqual(open(cast.REGISTRY, encoding="utf-8").read(), before)
+        self.assertTrue(save(was="claude", model="opus").get("ok"))
+
+    def test_a_model_begins_with_a_letter_or_a_digit(self):
+        os.environ["METACENTRUM_API_KEY"] = "k"
+        save = lambda cid, model: self.get(f"/api/cast/{cid}/settings", dict(model=model), **{"Content-Type": "application/json", "Sec-Fetch-Site": "same-origin", "X-Lab-Owner": "pick-test"})  # noqa: E731
+        for bad in ("-x", "--help", ".x", "[x"):
+            for cid, family in (("owl", "metacentrum"), ("herald", "claude"), ("main", "claude")):
+                sm.herald(family, cid=cid, model="")
+                self.assertIn("model", save(cid, bad).get("error", ""), (cid, bad))
+                self.assertEqual(cast.registry()[cid]["settings"]["model"], "")
+            self.assertNotIn(bad, cast.codex_args("owl", s=dict(model=bad), family="metacentrum"))
+            self.assertIsNone(server.model_now(dict(cast.registry()["owl"], settings=dict(model=bad)))["model"])
+            self.assertIn("not the name of a model", cast.claude_json("Q", None, bad)["error"])
+            for family in ("claude", "chatgpt"):
+                sm.herald(family, cid="writer", model=bad)
+                r = subprocess.run([sys.executable, os.path.join(sm.APP, "tools", "write.py"), "Write.", "--quiet"], capture_output=True, text=True, env=dict(os.environ, LAB_DIR=project.LAB))
+                self.assertIn("not the name of a model", r.stderr); self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(sm.calls(), [])
+        self.assertTrue(save("main", "claude-x[1m]").get("ok"))
+
+    def test_only_the_owner_sets_it(self):
+        with self.assertRaises(urllib.error.HTTPError) as e:
+            self.get("/api/cast/owl/settings", dict(family="chatgpt"), **{"Content-Type": "application/json", "Sec-Fetch-Site": "same-origin"})
+        self.assertEqual((e.exception.code, cast.registry()["owl"]["family"]), (403, "claude"))
+
+    def test_the_select_on_the_pages(self):
+        words(["secret"])   # they leave every provider open
+        for cid in ("owl", "writer"):
+            sm.private(False)
+            self.assertIn('<option value="chatgpt"%s>ChatGPT through Codex</option>' % (" selected" if cid == "writer" else ""), server.settings_html(cast.registry()[cid]))
+            sm.private(True)
+            form = server.settings_html(cast.registry()[cid])
+            self.assertIn('<select name="family">', form)
+            self.assertIn('<option value="gemini" disabled>Gemini (not yet)</option>', form)
+            self.assertIn('<option value="chatgpt"%s disabled>ChatGPT through Codex (private project)</option>' % (" selected" if cid == "writer" else ""), form)
+        self.assertIn("tools/write.py", server.settings_html(cast.registry()["writer"]))
+        self.assertNotIn('name="family"', server.settings_html(cast.registry()["herald"]))
 
     def test_an_answer_after_forget_is_dropped(self):
         got = self.browse(FORGET_DRIVE)

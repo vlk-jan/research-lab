@@ -315,7 +315,7 @@ class Broker(unittest.TestCase):
         self.assertIn("tell the owner", said); self.assertNotIn("Correct the file", said)
         agent = lambda: subprocess.run([sys.executable, WRITE, "--quiet", "Write."], capture_output=True, text=True, cwd=project.ROOT, env=env(BIN + os.pathsep + NO_CODEX, LAB_SENT_BY="archmage", LAB_WRITE_DIRECT="1"), timeout=120).stderr  # noqa: E731
         reg = json.load(open(cast.REGISTRY, encoding="utf-8")); w = next(c for c in reg["cast"] if c["id"] == "writer")
-        for more, words in ((dict(family="gemini"), "The family 'gemini' is not one the Lab knows"),):
+        for more, words in ((dict(family="gemini"), "The family 'gemini' is not one the Lab knows"), (dict(family="claude", settings=dict(model="--x")), "is not the name of a model")):
             cast.write_atomic(cast.REGISTRY, json.dumps(dict(reg, cast=[dict(c, **more) if c is w else c for c in reg["cast"]])))
             said = agent(); self.assertIn(words, said); self.assertIn("tell the owner", said)
         self.assertEqual(calls(), [])

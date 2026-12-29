@@ -11,7 +11,8 @@ read the same registry and write the same log. The paths in cast.json are writte
     codex_usage(stdout)   tokens in and out from the output of `codex exec --json`
     codex_problem()       None when Codex can be used, else a sentence saying what is missing
     claude_json(prompt, schema, ...)  one read-only call of Claude that returns JSON for a schema, with its model and tokens
-    family_problem(family)            the same as codex_problem() for the family "chatgpt" or "claude"; for "metacentrum" also a sentence when its key is unset; a sentence for any other family, or for any but "claude" in a private project or with private_words
+    set_settings(cid, changes, was, family)   settings and, if given, another provider for one character, saved in one step
+    family_problem(family)            the same as codex_problem() for the family "chatgpt" or "claude"; for "metacentrum" also a sentence when its key is unset; a sentence for any other family, or for any but "claude" in a private project
     forbidden(family)     what the privacy settings alone say against a family, to ask again right before a call; None when nothing
     family_now(c)         (family, settings) a character runs on now: its own family, or its "fallback" with no settings when only the own family has a problem
     fallback_of(c)        the "fallback" of a character; Claude when the privacy settings forbid its own family and it names no other that they allow
@@ -123,13 +124,25 @@ def write_atomic(path, text):
     os.replace(tmp, path)
 
 
-def set_settings(cid, changes):
-    """Change settings of one character in cast.json. Only the settings are touched, never a path."""
-    data = json.load(open(REGISTRY, encoding="utf-8"))
-    for c in data["cast"]:
-        if c["id"] == cid:
-            c.setdefault("settings", {}).update(changes)
-    write_atomic(REGISTRY, json.dumps(data, indent=1, ensure_ascii=False) + "\n")
+def set_settings(cid, changes, was, family=None):
+    """Change settings of one character in cast.json, never a path, and with family also its provider: its model goes then,
+    since a name of one family means nothing to another, and so does a fallback that would now be the family itself. Read and
+    written as one step under a lock, so two saves at once both hold. was: its family as the caller read it and judged the
+    changes by; False, and nothing is saved, when that is no longer its family."""
+    os.makedirs(STATE, exist_ok=True)
+    with open(os.path.join(STATE, "cast.json.lock"), "a") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        data = json.load(open(REGISTRY, encoding="utf-8"))
+        c = next((c for c in data["cast"] if c["id"] == cid), None)
+        if c is None or c.get("family") != was:
+            return False
+        c.setdefault("settings", {}).update(changes)
+        if family:
+            c["family"], c["settings"]["model"] = family, ""
+            if c.get("fallback") == family:
+                del c["fallback"]
+        write_atomic(REGISTRY, json.dumps(data, indent=1, ensure_ascii=False) + "\n")
+    return True
 
 
 # ------------------------------------------------------------------ lessons: one bullet per lesson, with its date
@@ -218,7 +231,7 @@ def codex_args(cid, effort=None, s=None, family=None):
         raise ValueError("codex_args: settings were passed without their family")
     out, model, eff = [], str(s.get("model") or ""), effort or s.get("effort")
     out += ["-c", 'model_provider="metacentrum"'] if family == "metacentrum" else []   # a provider of that name in ~/.codex/config.toml, which reads METACENTRUM_API_KEY
-    if re.fullmatch(r"[A-Za-z0-9._-]+", model):
+    if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", model):   # a name that begins with a dash would be an option
         out += ["-m", model]
     if eff in EFFORTS:
         out += ["-c", f'model_reasoning_effort="{eff}"']
@@ -414,6 +427,8 @@ def claude_json(prompt, schema=None, model=None, effort=None, read=False, timeou
     given with --settings, must still run, or the answer is dropped. deny: permission deny rules it reads under too."""
     out = dict(answer=None, error=None, model=model or CLAUDE_MODEL, tokens_in=None, tokens_out=None)
     if project.config()["private_images"]: return dict(out, error=project.IMAGES)   # asked here too, for callers that start Claude without family_problem
+    if not re.match(r"[A-Za-z0-9]", str(out["model"])):   # after --model, a name that begins with a dash would be an option
+        return dict(out, error=f"{str(out['model'])[:60]!r} is not the name of a model")
     try:   # Claude Code loads the person's files itself and drops one it cannot read, deny rules and all
         settings_file(USER_SETTINGS); settings_file(USER_SETTINGS.removesuffix(".json") + ".local.json")
     except ValueError as e:
