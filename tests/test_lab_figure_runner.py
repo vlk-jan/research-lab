@@ -302,6 +302,42 @@ class Runner(unittest.TestCase):
         self.assertEqual(r.returncode, 1); self.assertIn("Not drawn: name the folder", r.stderr)
 
     @unittest.skipUnless(KERNEL, "sandbox-exec cannot start here")
+    def test_what_it_leaves_in_a_session_of_its_own_ends_with_it(self):
+        ended = lambda pid: subprocess.run(["/bin/ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()[:1] in ("", "Z")  # noqa: E731
+        name = ["-D", "RUN=lab-figure-other", "-p", '(version 1)(deny default)(allow process*)(allow file-read*)(allow mach-lookup (global-name (param "RUN")))']
+        others = [subprocess.Popen([*box, "/bin/sleep", "60"], start_new_session=True) for box in
+                  ([], ["/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)"], ["/usr/bin/sandbox-exec", *name])]   # no sandbox, a wide one, that of another run
+        for p in others:
+            self.addCleanup(p.wait); self.addCleanup(p.kill)
+        # the second one's parent has ended before anybody could look
+        put(os.path.join(self.page, "fig.py"), "import os, subprocess\nkw = dict(start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n"
+            "a = subprocess.Popen(['/bin/sleep', '60'], **kw).pid\n"
+            "b = subprocess.run(['/bin/sh', '-c', 'sleep 60 >/dev/null & echo $!'], stdout=subprocess.PIPE, text=True, start_new_session=True).stdout\nprint('pids', a, b)\n")
+        with mock.patch.object(server, "SANDBOX_EXEC", "/usr/bin/sandbox-exec"):
+            d = self.post()[1]
+        self.assertEqual(d.get("code"), 0, d)
+        pids = [int(x) for x in d["out"].split("pids")[1].split()]
+        self.addCleanup(lambda: [os.kill(p, 9) for p in pids if not ended(p)])
+        self.assertEqual(len(pids), 2)
+        for _ in range(100):
+            if all(map(ended, pids)):
+                break
+            time.sleep(0.05)
+        else:
+            self.fail("a program in a session of its own is still running")
+        self.assertEqual([p.poll() for p in others], [None] * 3)
+
+    def test_a_process_id_given_to_another_program_is_not_ended(self):
+        p = subprocess.Popen(["/bin/sleep", "60"]); self.addCleanup(p.wait); self.addCleanup(p.kill)
+        answers = {b"lab-figure-a": 0, b"lab-figure-ax": 1}
+        for free in (False, True):   # free: by the time it is asked about, the id is a program outside the sandbox
+            ask = mock.Mock(side_effect=lambda pid, op, kind, name: int(pid != p.pid or (0 if free else answers[name.value])))
+            with mock.patch("ctypes.CDLL", return_value=mock.Mock(sandbox_check=ask)), mock.patch.object(server.os, "kill") as kill:
+                server.figure_left("lab-figure-a")
+            self.assertTrue([c for c in ask.call_args_list if c.args[0] == p.pid])
+            self.assertEqual({c.args[0] for c in kill.call_args_list}, set() if free else {p.pid})
+
+    @unittest.skipUnless(KERNEL, "sandbox-exec cannot start here")
     def test_the_real_sandbox(self):
         mark = os.path.join(TMP, "escaped")
         put(os.path.join(HOME, ".ssh", "x"), "secret"); put(os.path.join(TMP, "dots", "aws", "x"), "secret")

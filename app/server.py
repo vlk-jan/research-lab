@@ -9015,6 +9015,7 @@ FIG_PROFILE = r"""(version 1)
 (deny default)
 (allow process-fork)
 (allow process-exec)
+(allow mach-lookup (global-name (param "RUN"))) ; no service has this name: it only marks the programs of one run, for figure_left
 (allow sysctl-read (sysctl-name-prefix "hw.") (sysctl-name "kern.ostype" "kern.osrelease" "kern.osversion" "kern.osproductversion" "kern.version" "kern.hostname"))
 (deny process-info*) ; the command line and environment of other programs
 (allow process-info* (target self))
@@ -9031,6 +9032,29 @@ FIG_PROFILE = r"""(version 1)
 (deny file-read* (subpath (param "GUARD")))
 (deny file-read* (regex #"/\.[eE][nN][vV]([rR][cC])?(\.[^/]*)?(/|$)") (regex #"^/dev/tty"))
 """ + "".join(f'(deny file-read* (subpath (param "NO{i}")))\n' for i in range(len(FIG_SECRETS)))
+
+
+def figure_left(run):
+    """Ends the programs a figure run left in sessions of their own. A program cannot leave its sandbox, and only the sandbox of
+    this run allows the service name `run` and no other. The kernel is asked just before each program is ended, so one that was
+    given the process id of an ended one is not touched."""
+    import ctypes
+    ask = getattr(ctypes.CDLL(None), "sandbox_check", None)
+    if not ask:
+        return
+    ask.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int]   # the name after them is a variadic argument
+    may = lambda pid, name: ask(pid, b"mach-lookup", 2 | 0x40000000, ctypes.c_char_p(name.encode()))   # 2: the name of a service, and no line in the system's log; 0 is yes, 1 no  # noqa: E731
+    for _ in range(50):   # again until none is found, for one may start another meanwhile. ponytail: a program that keeps starting the next and ending can slip between two looks
+        found = False
+        for pid in map(int, subprocess.run(["ps", "-U", str(os.getuid()), "-o", "pid="], capture_output=True, text=True).stdout.split()):
+            if may(pid, run) == 0 and may(pid, run + "x") == 1:   # a program in no sandbox may look up both: without the second question every program of the user would be ended, by the tests too
+                found = True
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except OSError:
+                    pass
+        if not found:
+            return
 
 
 def figure_post(q):
@@ -9084,7 +9108,7 @@ def figure_post(q):
         # the kernel checks the real path, so each store is named by it
         no = [x for i, n in enumerate(FIG_SECRETS) for x in ("-D", f"NO{i}=" + os.path.realpath(os.path.join(os.path.expanduser("~"), n)))]
         read = dict(ROOT=ROOT, PY=base, TOOLS=os.path.join(APP, "tools"), STATE=STATE, GUARD=os.path.dirname(os.path.dirname(guard_home())))
-        no += [x for k, v in read.items() for x in ("-D", f"{k}=" + os.path.realpath(v))] + ["-D", "LABHOME=" + os.path.join(os.path.realpath(STATE), "lab_home")]
+        no += [x for k, v in read.items() for x in ("-D", f"{k}=" + os.path.realpath(v))] + ["-D", "LABHOME=" + os.path.join(os.path.realpath(STATE), "lab_home"), "-D", "RUN=" + os.path.basename(tmp)]
         cmd = [SANDBOX_EXEC, "-D", "FIG=" + fig, "-D", "TMP=" + tmp, *no, "-p", FIG_PROFILE, py, "-E", "-s", "-B", "fig.py"]
         end, said = time.monotonic() + 300, b""
         with subprocess.Popen([sys.executable, "-I", "-S", "-c", FIG_LIMITS, str(len(mine)), *cmd], cwd=folder, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -9105,11 +9129,12 @@ def figure_post(q):
                         return dict(error="The figure was not drawn within 5 minutes.")
                     if not more():
                         time.sleep(0.05)
-            finally:   # and what it started. ponytail: a program that opens a session of its own stays, still in the sandbox and within FIG_LIMITS
+            finally:   # and what it started
                 try:
                     os.killpg(p.pid, signal.SIGKILL)
                 except OSError:
                     pass
+                figure_left(os.path.basename(tmp))
             for _ in range(4):   # what the pipe still held; never until it is closed, which a program left behind can put off
                 more()
             return dict(code=p.returncode, out=said.decode("utf-8", "replace"))
