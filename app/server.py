@@ -1464,24 +1464,40 @@ def with_lessons(cid, text):
     return text + ("\n\n" + ls if ls else "")
 
 
-def ask_owl(page, selection, question, history, about=None):
+def ask_owl(page, selection, question, history, about=None, pick=None, ran=None):
     """One answer, read-only, nothing kept on the other side. The engine follows her family in cast.json: "claude" runs
     the claude command line (model and effort from her settings, only the tools that read), "chatgpt" runs Codex.
-    about: without a Markdown page, what she is told of the page instead (app/owl_page.py)."""
+    about: without a Markdown page, what she is told of the page instead (app/owl_page.py).
+    pick: the provider, model and effort of the menu in her box, for this question only (app/chat_pick.py).
+    ran: a dict that is given the family and the model of the answer."""
+    import chat_pick
+    ran = {} if ran is None else ran
+    her = castlib.registry().get("owl") or {}
+    if pick is None:
+        family, s = castlib.family_now(her)
+    else:
+        problem = chat_pick.pick_problem("owl", pick)
+        if problem:
+            return None, problem
+        family = pick["family"]   # with her own family her settings stay under the pick; another does not know her model
+        s = dict((her.get("settings") or {}) if family == (her.get("family") or "chatgpt") else {}, **{k: pick[k] for k in ("model", "effort") if pick.get(k)})
     parts = [with_lessons("owl", brief("owl"))]
     if page:
         parts.append(f"The scientist is reading this page of the Lab: {LABREL}/pages/{page}\nRead it first.")
     elif about:
         parts.append(about)
     if history:
-        parts.append("The conversation so far:\n" + "\n".join(("Scientist: " if h.get("role") == "you" else "You: ") + str(h.get("text", ""))[:3000] for h in history[-8:]))
+        def by(h):   # an answer of another provider is named as such: the model asked now did not write it
+            other = h.get("family") in castlib.FAMILIES and h["family"] != family
+            return "Scientist: " if h.get("role") == "you" else f"You (on {h['family']}, {' '.join(str(h.get('model') or 'default model').split())[:80]}): " if other else "You: "
+        parts.append("The conversation so far:\n" + "\n".join(by(h) + str(h.get("text", ""))[:3000] for h in history[-8:]))
     if selection:
         parts.append("They selected this passage on the page:\n<<<\n" + selection[:4000] + "\n>>>")
     parts.append("Their question now:\n" + (question or "Explain this passage."))
-    family, s = castlib.family_now(castlib.registry().get("owl") or {})
+    ran.update(family=family, model=castlib.codex_model("owl", s) or "Codex's default")
     if family == "claude":
-        return ask_owl_claude("\n\n".join(parts), s)
-    problem = castlib.family_problem(family)
+        return ask_owl_claude("\n\n".join(parts), s, ran)
+    problem = castlib.family_problem(family)   # after all that is slow; of her page's provider too, which no pick was judged for
     if problem:   # said in her chat; no run is recorded, because nothing ran
         return None, problem
     out = os.path.join(STATE, f"owl_{threading.get_ident()}.md")
@@ -1511,9 +1527,10 @@ def ask_owl(page, selection, question, history, about=None):
             pass
 
 
-def ask_owl_claude(prompt, s):
+def ask_owl_claude(prompt, s, ran):
     """The owl through `claude -p`: the tools that only read, no session kept, one JSON answer; (text, None) or (None, the problem in plain words).
-    s: her settings as ask_owl read them with her family, so that the model goes with the command line chosen."""
+    s: her settings as ask_owl read them with her family, so that the model goes with the command line chosen.
+    ran: given the model that answered."""
     want = str(s.get("model") or "") or "opus"
     t0, status = time.time(), "failed"
     OWL_RUN.append(t0)
@@ -1525,6 +1542,7 @@ def ask_owl_claude(prompt, s):
                 return None, "Claude is over its usage limit; ask again later. (" + a["error"] + ")"
             return None, "Claude gave no answer: " + a["error"]
         status = "done"
+        ran["model"] = a.get("model") or want
         return a["answer"], None
     finally:
         OWL_RUN.remove(t0)
@@ -3686,7 +3704,7 @@ def color_of(c):
 def cast_client():
     """The cast as the browser needs it (assets/app.js): name, short label, the name of the portrait, color, by id."""
     return {cid: dict(name=c["name"], job=c.get("label", ""), img=face_name(c["portrait"]), col=color_of(c), plain=bool(c.get("plain")),
-                      gpt=c.get("family") in castlib.CODEX_FAMILIES, does=c.get("job", ""), kind=c.get("kind", ""), tier=castlib.tier(c)) for cid, c in castlib.registry().items()}
+                      gpt=c.get("family") in castlib.CODEX_FAMILIES, does=c.get("job", ""), kind=c.get("kind", ""), tier=castlib.tier(c), **(dict(now=model_now(c)) if cid == "owl" else {})) for cid, c in castlib.registry().items()}
 
 
 def cast_files(c):
@@ -10598,10 +10616,11 @@ class H(BaseHTTPRequestHandler):
                 page = os.path.normpath(os.path.join(page, "index.md"))   # a folder is shown as its index.md, as the GET does, also at an address of a made page that makes none (/findings/ before the first finding)
             if page.startswith("..") or not page.endswith(".md") or not os.path.exists(os.path.join(PAGES, page)) or not inside(os.path.join(PAGES, page), PAGES):
                 page = ""
-            text, err = ask_owl(page, str(q.get("selection") or ""), str(q.get("question") or ""), q.get("history") or [], None if page else about)
+            ran = {}
+            text, err = ask_owl(page, str(q.get("selection") or ""), str(q.get("question") or ""), q.get("history") or [], None if page else about, q.get("pick"), ran)
             if err:
                 return self.send(json.dumps(dict(error=err)), "application/json")
-            return self.send(json.dumps(dict(text=text, html=md_chat(text))), "application/json")
+            return self.send(json.dumps(dict(text=text, html=md_chat(text), model=ran.get("model"), family=ran.get("family"))), "application/json")
         except Exception as e:  # noqa: BLE001
             return self.send(json.dumps(dict(error=repr(e)[:300])), "application/json")
 
@@ -10641,6 +10660,9 @@ class H(BaseHTTPRequestHandler):
                     return self.send(json.dumps(dict(STATUS, machines=machines_client(), agents=[dict(w, link=on_site(w.get("link"))) for w in work_file()], news=news_today(), digest=herald_view(nv := needs_view()), needs=nv, handed=needs_handed(), arch=dict(busy=ARCH_RUN["busy"], activity=ARCH_RUN["activity"], since=ARCH_RUN["since"], refused=arch_refused()), experiments=exp_running(), rules=rules_view(), cast_now=cast_now(), advisors=advisors_now(), running=runlist.running(), now=time.time())), "application/json")
             if path == "/api/archmage":
                 return self.send(json.dumps(arch_view()), "application/json")
+            if path == "/api/choices/owl":   # the menu of her box, asked for when it is opened: Codex is asked for its models
+                import chat_pick
+                return self.send(json.dumps(chat_pick.choices("owl")), "application/json")
             v = re.fullmatch(r"/api/advisor/([a-z]+)(?:/thread/([a-z0-9]+))?", path)
             if v:
                 if v.group(1) not in talkers():

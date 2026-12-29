@@ -202,17 +202,47 @@ const logEnd = l => l.scrollHeight - l.scrollTop - l.clientHeight < 60;
 const logAfter = (l, follow) => { if (follow) l.scrollTop = l.scrollHeight; else if (!logEnd(l)) l.insertAdjacentHTML("beforeend", '<button type="button" class="quiet new-act">New activity ↓</button>'); };
 document.addEventListener("scroll", e => { const l = e.target, b = l.classList && l.classList.contains("owl-log") && l.querySelector("button.new-act"); if (b && mine(b) && logEnd(l)) b.remove(); }, true);
 document.addEventListener("click", e => { const b = e.target.closest("button.new-act"); if (b && mine(b)) { const l = b.parentNode; b.remove(); l.scrollTop = l.scrollHeight; } });
+// The menu of provider, model and effort in the box of a chat (a <details class="pick">): what is picked holds for that conversation. get and set keep the pick,
+// null for the default; the choices are asked for each time it is opened. Returns what closes it and shows the pick as it is.
+const FAMILY = {claude: "Claude", chatgpt: "ChatGPT", metacentrum: "MetaCentrum"};
+const pickWords = m => [FAMILY[m.family] || m.family, m.model || m.default || "default model", m.effort && "effort " + m.effort].filter(Boolean).join(" · ");
+function pickMenu(box, id, get, set) {
+  box.innerHTML = '<summary></summary><div></div>';
+  const c = CAST[id] || {name: "The " + id}, sum = box.firstChild, body = box.lastChild; let def = c.now;
+  const show = () => { sum.textContent = get() ? pickWords(get()) : c.name + "'s default" + (def ? ": " + pickWords(def) : ""); };
+  const opt = (v, text, cur, why, more) => `<option value="${esc(v)}"${v === cur ? " selected" : ""}${why ? ` disabled title="${esc(more || why)}"` : ""}>${esc(text)}${why ? ` (${esc(why)})` : ""}</option>`;
+  box.addEventListener("toggle", async () => {
+    if (!box.open) return;
+    body.innerHTML = '<span class="muted small">Loading…</span>';
+    let d; try { d = await (await fetch("/api/choices/" + id)).json(); if (!d.families) throw 0; } catch (e) { body.innerHTML = '<span class="muted small">The Lab did not say what can be chosen.</span>'; return; }
+    def = d.default; show();
+    const p = get() || {family: def.family, model: "", effort: ""};
+    body.innerHTML = `<label>Provider<select>${d.families.map(f => opt(f.id, f.name, p.family, f.why, f.more)).join("")}</select></label><label>Model<select></select></label>
+      <label>Effort<select>${["", ...d.efforts].map(e => opt(e, e || "default", p.effort)).join("")}</select></label><span class="muted small">For this conversation. The default is on <a href="/cast/${esc(id)}#settings">${esc(c.name.replace(/^The /, "the "))}'s page</a>.</span>`;
+    const [fam, model, effort] = body.querySelectorAll("select");
+    const fill = cur => { const f = d.families.find(x => x.id === fam.value) || {why: "unknown", models: []}; model.disabled = effort.disabled = !!f.why;
+      model.innerHTML = [...new Set(["", ...f.models, cur])].map(m => opt(m, m || "default", cur)).join(""); };   // a picked name that is no longer listed stays in sight
+    fill(p.model);
+    body.onchange = e => { if (e.target === fam) fill("");
+      set(fam.value === def.family && !model.value && !effort.value ? null : {family: fam.value, model: model.value, effort: effort.value}); show(); };
+  });
+  show();
+  return () => { box.open = false; show(); };
+}
 // ---- the owl: questions answered by the model of her settings (Claude or Codex, by her family in cast.json). The conversation lives in this browser tab only and is not saved.
 let OWL = [], OWL_QUOTE = "", OWL_BUSY = false, OWL_DRAFT = "";   // what is typed in the owl's box, kept when the panel is built again
+let OWL_GEN = 0;   // the number of this conversation: Forget begins the next, and an answer or a failure that comes back for an earlier one is dropped
 try { const l = JSON.parse(sessionStorage.getItem("nb-owl") || "[]"); if (Array.isArray(l)) OWL = l; } catch (e) {}   // a wrong kind of value is an empty history
-const owlKeep = () => { try { sessionStorage.setItem("nb-owl", JSON.stringify(OWL.slice(-30))); } catch (e) {} };
+let OWL_PICK = null;   // the provider, model and effort picked for this conversation, kept and forgotten with it; the server judges it at each question
+try { const p = JSON.parse(sessionStorage.getItem("nb-owl-pick") || "null"); if (p && p.family) OWL_PICK = p; } catch (e) {}
+const owlKeep = () => { try { sessionStorage.setItem("nb-owl", JSON.stringify(OWL.slice(-30))); if (OWL_PICK) sessionStorage.setItem("nb-owl-pick", JSON.stringify(OWL_PICK)); else sessionStorage.removeItem("nb-owl-pick"); } catch (e) {} };
 const owlPage = () => { if (typeof window.NB_MD === "string") return window.NB_MD;   // a page shown at another address (/paper/<name>) names its Markdown, for the advisors
   const p = decodeURIComponent(location.pathname).replace(/^\//, ""); return p.endsWith(".md") ? p : (p === "" ? "index.md" : ""); };
 function owlLog(sent) {
   const l = $("owl-log"); if (!l) return;
   const follow = sent || logEnd(l);
   l.innerHTML = (OWL.length ? "" : `<p class="muted small">Ask about the page you are reading, or select a passage on it and press "Ask the owl". She reads the files of the project and cannot change anything. This conversation is not saved: it is gone when you close the tab or press Forget.</p>`)
-    + OWL.map(m => m.role === "you" ? `<div class="owl-q">${m.quote ? `<blockquote>${esc(m.quote)}</blockquote>` : ""}${esc(m.text)}</div>` : `<div class="owl-a${m.error ? " err" : ""}">${pic(CAST.owl ? CAST.owl.img : "owl", 30)}<div class="prose">${m.html || esc(m.text)}</div></div>`).join("")
+    + OWL.map(m => m.role === "you" ? `<div class="owl-q">${m.quote ? `<blockquote>${esc(m.quote)}</blockquote>` : ""}${esc(m.text)}</div>` : `<div class="owl-a${m.error ? " err" : ""}">${pic(CAST.owl ? CAST.owl.img : "owl", 30)}<div><div class="prose">${m.html || esc(m.text)}</div>${modelLine([FAMILY[m.family], m.model].filter(Boolean).join(" · "))}</div></div>`).join("")
     + (OWL_BUSY ? `<div class="owl-a">${pic(CAST.owl ? CAST.owl.img : "owl", 30)}<div class="muted">Reading…</div></div>` : "");
   logAfter(l, follow);
   if (typeof window.renderMathInElement === "function") renderMathInElement(l, MATH_D);
@@ -220,26 +250,28 @@ function owlLog(sent) {
 function owlQuote() { const q = $("owl-quote"); if (q) { q.hidden = !OWL_QUOTE; q.innerHTML = OWL_QUOTE ? `<span>${esc(OWL_QUOTE.slice(0, 160))}${OWL_QUOTE.length > 160 ? "…" : ""}</span><button type="button" id="owl-unq" aria-label="Drop the selected passage">×</button>` : ""; if ($("owl-unq")) $("owl-unq").addEventListener("click", () => { OWL_QUOTE = ""; owlQuote(); }); } }
 async function owlAsk() {
   const t = $("owl-in"), typed = t.value, text = typed.trim(); if (OWL_BUSY || (!text && !OWL_QUOTE)) return;
-  const history = OWL.filter(m => !m.error).map(m => ({role: m.role, text: m.text})), quote = OWL_QUOTE;
-  OWL.push({role: "you", text: text || "Explain this passage.", quote}); t.value = OWL_DRAFT = draftDrop("owl", typed); OWL_QUOTE = ""; OWL_BUSY = true; owlQuote(); owlLog(true);
+  const history = OWL.filter(m => !m.error).map(m => ({role: m.role, text: m.text, family: m.family, model: m.model})), quote = OWL_QUOTE;
+  const gen = OWL_GEN; OWL.push({role: "you", text: text || "Explain this passage.", quote}); t.value = OWL_DRAFT = draftDrop("owl", typed); OWL_QUOTE = ""; OWL_BUSY = true; owlQuote(); owlLog(true);
   let failed = false;
   try {
-    const r = await fetch("/api/ask", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({page: decodeURIComponent(location.pathname), selection: quote, question: text, history})}), d = await r.json();
+    const r = await fetch("/api/ask", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({page: decodeURIComponent(location.pathname), selection: quote, question: text, history, pick: OWL_PICK || undefined})}), d = await r.json();
+    if (gen !== OWL_GEN) return;
     failed = !answered(r, d, "text");   // an answer carries text
-    OWL.push(failed ? {role: "owl", text: "I could not answer: " + (d.error || "no answer"), error: true} : {role: "owl", text: d.text, html: d.html});
-  } catch (e) { failed = true; OWL.push({role: "owl", text: "I could not reach the Lab's server.", error: true}); }
+    OWL.push(failed ? {role: "owl", text: "I could not answer: " + (d.error || "no answer"), error: true} : {role: "owl", text: d.text, html: d.html, model: d.model, family: d.family});
+  } catch (e) { if (gen !== OWL_GEN) return; failed = true; OWL.push({role: "owl", text: "I could not reach the Lab's server.", error: true}); }
   OWL_BUSY = false; owlKeep(); owlLog();
   if (failed && text && !OWL_DRAFT) { OWL_DRAFT = typed; if (!draftGet("owl")) draftSet("owl", typed); const n = $("owl-in"); if (n && !n.value) n.value = typed; }   // back exactly as typed; newer text wins, of this tab or kept by another; the box in the page now
 }
 function owlBuild() {
   $("drawer-t").textContent = "Ask the owl";
   $("drawer-b").innerHTML = `<div class="owl"><div id="owl-log" class="owl-log"></div><div id="owl-quote" class="owl-quote" hidden></div>
-    <form id="owl-form"><textarea id="owl-in" rows="3" placeholder="Ask about this page…"></textarea><div class="owl-f"><button type="button" id="owl-forget">Forget</button><button type="submit">Ask</button></div></form></div>`;
+    <form id="owl-form"><textarea id="owl-in" rows="3" placeholder="Ask about this page…"></textarea><div class="owl-f"><button type="button" id="owl-forget">Forget</button><details class="pick"></details><button type="submit">Ask</button></div></form></div>`;
   $("owl-form").addEventListener("submit", e => { e.preventDefault(); owlAsk(); });
   $("owl-in").value = OWL_DRAFT || (OWL_DRAFT = draftGet("owl")); $("owl-in").addEventListener("input", e => { OWL_DRAFT = draftSet("owl", e.target.value); });
   $("owl-in").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); owlAsk(); } });
   histKeys($("owl-in"), () => OWL.filter(m => m.role === "you" && m.text && !(m.quote && m.text === "Explain this passage.")).map(m => m.text));   // the owl stores that text for a quote sent alone
-  $("owl-forget").addEventListener("click", () => { OWL = []; owlKeep(); owlLog(); });
+  const unpick = pickMenu($("owl-form").querySelector(".pick"), "owl", () => OWL_PICK, p => { OWL_PICK = p; owlKeep(); });
+  $("owl-forget").addEventListener("click", () => { OWL = []; OWL_PICK = null; OWL_GEN++; OWL_BUSY = false; owlKeep(); owlLog(); unpick(); });
   owlQuote(); owlLog();
 }
 // Under a selected passage: ask the owl, discuss with the Arithmancer, ask the Librarian.
