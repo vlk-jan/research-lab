@@ -46,7 +46,7 @@ push, stage files, rewrite commits or throw work away are refused first (see "no
 the owner commits by pressing the button on the commit page, and an agent prepares a proposal with tools/commit.py.
 Then the editing tools may not change a standing instruction: a brief, a lesson, cast.json, lab.json, the project's
 CLAUDE.md and the files like it, or this guard (standing_refusal); nor the Lab's own code, the files of the project
-that choose which copy of it runs, or the folders of this guard's copy and of the notes (program_refusal), which also
+that choose which copy of it runs, the log of the runs (<Lab>/state/log), or the folders of this guard's copy and of the notes (program_refusal), which also
 refuses a shell line that writes any of these or a standing instruction. The owner changes them.
 
 What may leave the machine: in an advisor's run every WebSearch and WebFetch call, his own or a Searcher's, is read
@@ -2872,13 +2872,14 @@ def tar_file(prog, args):
 def program_refusal(d, root, labrel, app, notes):
     """Why a call is refused because it writes the Lab's own code, its check or a standing instruction, or None. For every
     profile and helper: the app's folder (`app`, from the hook line), unless lab.json says "lab_is_project" and the app
-    is this project; <Lab>/lab, <Lab>/tools/ and <Lab>/state/lab_home, which choose which copy of the app runs; the
+    is this project; <Lab>/lab, <Lab>/tools/ and <Lab>/state/lab_home, which choose which copy of the app runs;
+    <Lab>/state/log, the log of the runs, which the running Lab alone writes; the
     folder of the copy of this guard that runs, the folder of the notes of the runs, and the project's .venv. The editing tools are read as
     in standing_refusal, which keeps them off the standing instructions; a shell line is read by line_writes, for
     those and for the standing instructions alike (lab_is_project lifts neither these nor the check's folders)."""
     name, inp = d.get("tool_name"), d.get("tool_input")
     inp = inp if isinstance(inp, dict) else {}
-    code = [os.path.join(root, labrel, p) for p in ("lab", "tools", os.path.join("state", "lab_home"))]
+    code = [os.path.join(root, labrel, p) for p in ("lab", "tools", os.path.join("state", "lab_home"), os.path.join("state", "log"))]
     if app and not (same(app, root) and json.load(open(os.path.join(root, labrel, "lab.json"), encoding="utf-8")).get("lab_is_project") is True):
         code.append(app)
     code.append(os.path.join(root, ".venv", "bin"))   # the shells of the runs may find its programs first by a bare name
@@ -2887,10 +2888,10 @@ def program_refusal(d, root, labrel, app, notes):
     if name in WRITE:
         for path, full in targets(d, root):
             if any(may_be(full, g) for g in code + own + [os.path.join(root, ".venv")]):   # all of it: a start command runs its Python outside any sandbox
-                return f"{path} is the Lab's own code or its check, names which copy of it runs, or lies in the project's .venv"
+                return f"{path} is the Lab's own code or its check, names which copy of it runs, is the log of the runs, or lies in the project's .venv"
     if name == "Bash":
         standing = [os.path.join(labrel, p) for p in STANDING] + list(STANDING_ROOT)
-        names = [os.path.join(labrel, "lab"), os.path.join(labrel, "tools"), os.path.join(labrel, "state", "lab_home")] + standing \
+        names = [os.path.join(labrel, "lab"), os.path.join(labrel, "tools"), os.path.join(labrel, "state", "lab_home"), os.path.join(labrel, "state", "log")] + standing \
             + [x for g in own + [mine] + ([app] if app in code else []) for x in (g, os.path.realpath(g))]
         guarded = code + own + [os.path.join(root, p) for p in standing] + [mine] + list(STANDING_HOME)
         cmd = str(inp.get("command") or "")
@@ -3745,7 +3746,7 @@ def main():
     if pwhy:
         note(notes, blocked=str(d.get("tool_name")), what=asked(d), why=pwhy[:KEPT],
              **(dict(agent=str(d.get("agent_type") or "helper")) if d.get("agent_id") else {}))
-        print(f"Refused by the Lab: {pwhy}{narrow}. The Lab's own code, {labrel}/lab, {labrel}/tools/, {labrel}/state/lab_home, the Lab's check, the standing instructions and the project's .venv are changed by the owner only "
+        print(f"Refused by the Lab: {pwhy}{narrow}. The Lab's own code, {labrel}/lab, {labrel}/tools/, {labrel}/state/lab_home, the Lab's check, the standing instructions and the project's .venv are changed by the owner only, and {labrel}/state/log/ is written by the running Lab, to which {labrel}/tools/work.py reports "
               f"(where the project is the Lab itself, lab.json says \"lab_is_project\": true). Do not try another way to write them; say in your report what ought to change and why.", file=sys.stderr)
         return 2
     try:   # and the editing tools stay in the project, a reviewer's in the folders of its reports

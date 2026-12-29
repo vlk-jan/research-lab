@@ -68,14 +68,14 @@ if __name__ == "__main__":
     note = os.path.basename(a.note) if a.note else None
     if note and not os.path.isfile(os.path.join(DIR, note)):
         sys.exit(f"There is no note library/{note}. Write the note first, then report the work.")
+    import runlog
     import work as worklib
     now = time.time()
     say = (f"A published work already does what we thought was new: {' '.join(a.work.split())[:300]}. What it does: {' '.join(a.does.split())[:600]}"
            + (f" It concerns our page {a.page}." if a.page else ""))
     item = dict(name="Prior work found", kind="agent", where="local", who="citations", status="done", started=now, ended=now, run=cast.new_run(), say=say, urgent=True,
                 note=" ".join(a.work.split())[:120], **(dict(link=f"/library/{note}") if note else {}), **(dict(page=a.page) if a.page else {}))
+    runlog.send(row=dict(run=item["run"], who="citations", name=item["name"], asked=item["note"], started=now, status="done", result=say, link=item.get("link")))
     items = worklib.load(); items.append(item); worklib.save(items)
-    cast.log_put(cast.record(run=item["run"], who="citations", name=item["name"], asked=item["note"], started=now, ended=now, status="done", result=say, link=item.get("link"),
-                             ))
     print("Reported. The Herald tells the owner at once" + ("" if ((cast.registry().get("citations") or {}).get("settings") or {}).get("may_interrupt", True)
                                                              else " as soon as the Librarian may interrupt; until then it is kept, marked as needing the owner") + ".")

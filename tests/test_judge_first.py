@@ -5,7 +5,7 @@ answers a "not yet" for at most three rounds a day, and one line of state.
 
 Each test works in a Lab folder of its own, made with `lab init` in a temporary project. The tools are imported
 with LAB_DIR pointing at a Lab made for this module; rulings of the Judge are recorded through tools/work.py, as
-the Judge records them.
+the Judge records them, with its row written as the running Lab writes one (who may ask the Lab: test_run_log.py).
 """
 import atexit
 import json
@@ -54,6 +54,8 @@ SETUP = """- script: run.py
 - expected length: about 10 minutes
 - output: results/test.json"""
 WORK = os.path.join(APP, "tools", "work.py")
+KEEP = [sys.executable, "-c", f"import sys; sys.path.insert(0, {os.path.dirname(WORK)!r}); import cast, work; "
+        "work.main(sys.argv[1:], keep=lambda new: cast.log_change(new['who'], new['run'], lambda old: cast.log_merge(old, new), add=True))"]
 SEND = os.path.join(APP, "tools", "send.py")
 
 
@@ -69,12 +71,12 @@ def write_page(bars=BARS, setup=SETUP, old=True):
 
 def judge(ruling, blocking=(), to_fix=(), check=True):
     """Record a ruling of the Judge before a launch, as he does it."""
-    cmd = [sys.executable, WORK, "done", "Protocol check", "--who", "referee", "--page", PAGE, "--ruling", ruling, "--reason", "checked"]
+    cmd = [*KEEP, "done", "Protocol check", "--who", "referee", "--page", PAGE, "--ruling", ruling, "--reason", "checked"]
     for b in blocking:
         cmd += ["--blocking", b]
     for n in to_fix:
         cmd += ["--to-fix", n]
-    subprocess.run([sys.executable, WORK, "start", "Protocol check", "--who", "referee", "--page", PAGE], capture_output=True, env=dict(os.environ))
+    subprocess.run([*KEEP, "start", "Protocol check", "--who", "referee", "--page", PAGE], capture_output=True, env=dict(os.environ))
     r = subprocess.run(cmd, capture_output=True, text=True, env=dict(os.environ))
     if check:
         assert r.returncode == 0, r.stderr

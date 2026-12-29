@@ -682,7 +682,7 @@ def status(name, d=None):
     rd = rec.get("ready") if isinstance(rec.get("ready"), dict) else None
     cost = cost_of(setup, rd)
     now["cost_hash"] = cost_mark(cost)
-    ruled = [r for r in revs if r.get("ended") and r.get("ruling")]
+    ruled = sorted((r for r in revs if r.get("ended") and r.get("ruling")), key=lambda r: num(r["ended"]))   # the latest is the one given last, whenever its run began
     wd = rec.get("withdrawn") or None
     cut_t = withdrawn_since(rec)   # rulings and approvals given before the last withdrawal no longer count
     judge = next((r for r in reversed(ruled) if r["who"] == "referee" and r["ruling"] in BEFORE and r["ended"] > cut_t), None)

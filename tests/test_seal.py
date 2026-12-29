@@ -57,6 +57,7 @@ class Seal(J.Base):
     def setUp(self):
         super().setUp()
         p = mock.patch.dict(os.environ, {"PATH": "/usr/bin:/bin"}); p.start(); self.addCleanup(p.stop)   # no real claude
+        port = mock.patch.dict(server.SERVER, port=self.port); port.start(); self.addCleanup(port.stop)   # the Judge's stand-in reports to this server
         real, go, done = subprocess.Popen, threading.Event(), threading.Semaphore(0)
         start = lambda *a, **k: mock.Mock(pid=4242, wait=lambda: go.wait() and 0) if self.command(k) else real(*a, **k)  # noqa: E731  the start command starts nothing and runs until the test ends; git, the tools and the Judge's stand-in run
         po = mock.patch.object(server.subprocess, "Popen", side_effect=start); self.po = po.start(); self.addCleanup(po.stop)

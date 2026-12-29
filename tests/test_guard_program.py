@@ -101,6 +101,21 @@ class Program(unittest.TestCase):
             for rel in ("lab/state/lab_home", "lab/lab", "lab/tools/_lab.py", "lab/tools/new.py"):
                 self.refused("Write", write(os.path.join(root, rel)), root=root)
 
+    def test_the_log_of_the_runs(self):   # the running Lab alone writes it, in every project and for every helper
+        log = "lab/state/log/referee.jsonl"
+        put(os.path.join(ROOT, log)); put(os.path.join(ROOT, "forge.py"), f"open('{log}', 'a').write('x')\n")
+        for root in (ROOT, PROG):
+            for profile, extra in (("open", {}), ("open", dict(agent_type="hand")), ("archmage", dict(agent_id="a1", agent_type="hand"))):
+                for tool, inp in (("Write", write(log)), ("Edit", edit(os.path.join(root, log))), ("Write", write("lab/state/log/new.jsonl")), ("Write", write("LAB/State/Log/referee.jsonl")),
+                                  *(("Bash", {"command": x}) for x in (f"echo x >> {log}", f"sed -i s/a/b/ {log}", "cd lab/state/log && echo x >> referee.jsonl", "cp y lab/state/log/", "rm -rf lab/state/log",
+                                                                      f"python3 -c \"open('{log}', 'a').write('x')\"", "mv lab/state/log lab/state/old"))):
+                    self.refused(tool, inp, profile, root=root, **extra)
+        self.refused("Bash", {"command": "python3 forge.py"})
+        self.passes("Read", {"file_path": log})
+        for line in (f"cat {log}", f"grep ruling {log}", f"tail -n 3 {log} | head -n 1", "echo x > lab/state/x.json", "git log --oneline", "cd sub && git log > out.txt", "mkdir -p log && echo x > log/a.txt",
+                     "python3 lab/tools/work.py done 'A job' --who worker --note 'see lab/state/log/worker.jsonl'"):
+            self.passes("Bash", {"command": line})
+
     def test_shell_lines_that_write(self):
         for line in (f"echo x > {PROG}/app/guard.py", f"sed -i s/a/b/ {PROG}/app/server.py", f"cp y {PROG}/app/assets/app.js",
                      "echo x > lab/state/lab_home", f"git -C {PROG} apply p.diff", f"python3 -c \"open('{PROG}/lab.py', 'w')\""):

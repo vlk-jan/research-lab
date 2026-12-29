@@ -5,7 +5,8 @@ read the same registry and write the same log. The paths in cast.json are writte
 
     registry()            the characters by id, in the order of cast.json
     lessons_text(id)      the lessons of a character as a block to append to a prompt ("" when there are none)
-    log_put(record)       add a run to <Lab folder>/state/log/<who>.jsonl, or replace the record with the same run id
+    log_put(record)       add a run to <Lab folder>/state/log/<who>.jsonl, or replace the record with the same run id. The running Lab
+                          writes that folder; a tool an agent runs asks it (runlog.py)
     codex_args(id)        the model and thinking effort of a ChatGPT character as arguments for `codex exec`, and the provider for MetaCentrum
     codex_env(family)     the environment of a Codex call: the MetaCentrum key for that family only
     codex_usage(stdout)   tokens in and out from the output of `codex exec --json`
@@ -44,6 +45,7 @@ FIELDS = ("run", "who", "name", "asked", "started", "ended", "seconds", "status"
           "blocking", "to_fix",                              # the Judge before a launch: the points that block it, and the notes to fix that do not
           "owner_note",                                      # the note for the owner: verdict, effect, todo, level (see ownernote.py)
           "asked_by", "thread",                              # an advisor's run: who asked (you, archmage, worker, a reviewer's id, terminal) and in which thread
+          "via",                                             # which run asked the Lab to write the row (app/logbook.py): <kind>:<id>, or "unvouched"; None: the Lab itself
           "handoff")                                         # the Writer's chat: how much of the thread his provider was given as text, in words
 EFFORTS = ("low", "medium", "high")
 ADVISORS = {"librarian": "citations", "arithmancer": "proof", "duelist": "skeptic"}   # the name an advisor is asked by: its id in cast.json
@@ -222,6 +224,11 @@ def log_change(cid, run, fn, add=False):
             recs.append(new)
         write_atomic(path, "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in recs))
     return new
+
+
+def log_merge(old, new):
+    """The record old (or None) with what new says: a None in new changes nothing, apart from "ended"."""
+    return record(**dict({k: v for k, v in (old or {}).items() if v is not None}, **{k: v for k, v in new.items() if v is not None or k in ("ended",)}))
 
 
 # ------------------------------------------------------------------ ChatGPT characters run through `codex exec`

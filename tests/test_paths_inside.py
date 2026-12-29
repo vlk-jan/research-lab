@@ -304,7 +304,7 @@ class PathsInside(unittest.TestCase):
         server.rules_tick()
         for t in list(server.RULE_LIVE.values()):
             t.join(20)
-        self.assertEqual(os.listdir(self.out), ["secret.txt"])
+        self.assertEqual(sorted(os.listdir(self.out)), ["secret.txt", "state"])   # state: the owner's folder of this test, where the honest run got its secret
         by = {i["because"]: i for i in rules.load()}
         self.assertEqual((by["paths bad"]["status"], by["paths bad"]["note"]), ("failed", "refused: its id is not one the Lab gives, so it was not started"))
         self.assertTrue(by["paths bad"]["ended"])

@@ -85,7 +85,7 @@ class Base(unittest.TestCase):
         deny = sb["filesystem"]["denyWrite"]
         for p in (".git", ".claude", ".mcp.json", ".codex", ".venv", "CLAUDE.md", "CLAUDE.local.md", "AGENTS.md"):
             self.assertIn(os.path.join(ROOT, p), deny)
-        for p in ("tools", "lab", "state/lab_home", "lab.json", "cast.json", "CLAUDE.block.md", "pages/guide/briefs", "pages/guide/lessons", "pages/guide/writer.md", "pages/reviews/briefs"):
+        for p in ("tools", "lab", "state/lab_home", "state/log", "lab.json", "cast.json", "CLAUDE.block.md", "pages/guide/briefs", "pages/guide/lessons", "pages/guide/writer.md", "pages/reviews/briefs"):
             self.assertIn(os.path.join(LAB, p), deny)
         self.assertFalse({ROOT, LAB, os.path.join(LAB, "state")} & set(deny))   # his work and the Lab's tools write there
         self.assertNotIn(".cache/uv", json.dumps(sb))
@@ -272,7 +272,7 @@ class Kernel(Base):
 
     def test_writes(self):
         root = os.path.join(TMP, "kernel"); self.addCleanup(shutil.rmtree, root)
-        for p in ("lab/tools", "lab/state", "lab/pages/guide/briefs", "lab/pages/guide/lessons", "lab/pages/reviews/briefs", "lab/pages/experiments", "src", ".venv/bin", ".venv/lib"):
+        for p in ("lab/tools", "lab/state/log", "lab/pages/guide/briefs", "lab/pages/guide/lessons", "lab/pages/reviews/briefs", "lab/pages/experiments", "src", ".venv/bin", ".venv/lib"):
             os.makedirs(os.path.join(root, p))
         git(root, "init", "-q")
         for p in ("lab/lab", "lab/lab.json", "CLAUDE.md"):
@@ -280,7 +280,7 @@ class Kernel(Base):
         for p in ("ok.txt", "src/x.py", "lab/state/x", "lab/pages/experiments/x.md"):
             r = self.run_in(root, "echo x > " + p)
             self.assertEqual(r.returncode, 0, r.stderr)
-        for p in (".git/x", ".git/hooks/x", ".venv/bin/python", ".venv/pyvenv.cfg", ".venv/lib/x.pth", "lab/tools/x", "lab/lab", "lab/state/lab_home", "lab/lab.json", "lab/cast.json", "lab/CLAUDE.block.md", "lab/pages/guide/briefs/x.md",
+        for p in (".git/x", ".git/hooks/x", ".venv/bin/python", ".venv/pyvenv.cfg", ".venv/lib/x.pth", "lab/tools/x", "lab/lab", "lab/state/lab_home", "lab/state/log/referee.jsonl", "lab/lab.json", "lab/cast.json", "lab/CLAUDE.block.md", "lab/pages/guide/briefs/x.md",
                   "lab/pages/guide/lessons/x.md", "lab/pages/guide/writer.md", "lab/pages/reviews/briefs/x.md", "CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", ".mcp.json", "../x"):
             self.refused(root, "echo x > " + p)
         for line in ("mv .venv v", "mkdir .claude", "mkdir .codex", "mv lab/tools lab/t", "rm lab/lab.json", "git add ok.txt", "ln -s lab/tools t && echo x > t/x",

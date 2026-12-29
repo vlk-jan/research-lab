@@ -132,10 +132,11 @@ def of(rec, state):
     return side(state).get(str(rec.get("run") or "")) or None
 
 
-def set_level(run, level, todo=None):
+def set_level(run, level, todo=None, by=None):
     """Change the level (and the todo, if given) of the note of a run, on its log record or in the side store.
     A record with no note gets one in the side store (it counts as an open point until settled). Returns (where, new note);
-    exits with a message when there is no such record or the new note breaks a limit."""
+    exits with a message when there is no such record or the new note breaks a limit. The running Lab calls it, for the
+    run `by`; the command below asks the Lab."""
     from project import STATE   # only here: the app imports this module without needing a Lab folder named
     import cast
 
@@ -155,7 +156,7 @@ def set_level(run, level, todo=None):
             seen = seen or r.get("run") == run
             if r.get("run") == run and isinstance(r.get("owner_note"), dict):
                 new = changed(r["owner_note"])
-                cast.log_change(cid, run, lambda old: dict(old, owner_note=new))
+                cast.log_change(cid, run, lambda old: dict(old, owner_note=new, **(dict(level_via=by) if by else {})))
                 return f"the log record of {cid}", new
     p = side_path(STATE)
     try:
@@ -185,7 +186,9 @@ if __name__ == "__main__":
         ap.add_argument("level", choices=list(LEVELS))
         ap.add_argument("--todo", default=None, help=f"a new todo, at most {LIMITS['todo']} words, or {NOTHING!r}")
         a = ap.parse_args(sys.argv[2:])
-        where, n = set_level(a.run, a.level, a.todo)
+        import runlog
+        d = runlog.send(run=a.run, level=a.level, todo=a.todo)
+        where, n = d["where"], d["note"]
         print(f"{a.run}: level {n['level']} ({LEVELS[n['level']]}), todo {n['todo']!r}; written to {where}.")
         sys.exit(0)
     print(__doc__)

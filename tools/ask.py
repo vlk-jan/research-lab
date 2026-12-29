@@ -45,8 +45,8 @@ def port():
         return project.config()["port"]
 
 
-def call(path, body=None, timeout=30):
-    req = urllib.request.Request(f"http://127.0.0.1:{port()}{path}", data=None if body is None else json.dumps(body).encode(), headers={"Content-Type": "application/json"})
+def call(path, body=None, timeout=30, headers=None, at=None):
+    req = urllib.request.Request(f"http://127.0.0.1:{at or port()}{path}", data=None if body is None else json.dumps(body).encode(), headers={"Content-Type": "application/json", **(headers or {})})
     try:
         return json.loads(urllib.request.urlopen(req, timeout=timeout).read())
     except (urllib.error.URLError, OSError, ValueError) as e:

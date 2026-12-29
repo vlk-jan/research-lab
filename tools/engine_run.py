@@ -134,7 +134,7 @@ def record(cid, item, answer):
             argv += (["--page=" + item["page"]] if item.get("page") else []) + (["--link=/" + folder + "/" + name] if rel else [])
             err = run(argv + ["--", answer["name"].strip() or item.get("who") or cid], env)
         if not err:
-            # work.py saves the work as done even when the permanent log, by which the server closes the rule run, could not be written
+            # by its record in the permanent log the server closes the rule run: one it took without knowing the run does not name it
             if not any(r.get("rule_run") == rid and r.get("ended") for r in cast.log_read(cid)):
                 return "the work was marked done, but its record in the permanent log was not written; the report and the findings were kept"
             return None
@@ -183,7 +183,8 @@ def main(argv):
             with open(sch, "w") as f:
                 json.dump(REVIEW_SCHEMA, f)
             r = subprocess.run(["codex", "exec", "-s", "read-only", "-c", "mcp_servers={}", "-c", "project_doc_max_bytes=0", "--ephemeral", "--color", "never", "--json", "-C", ROOT, *cast.codex_args(cid, s=s, family=family), "--output-schema", sch, "-o", out,
-                                "\n\n".join([body, item["request"], NO_TOOLS])], capture_output=True, text=True, stdin=subprocess.DEVNULL)
+                                "\n\n".join([body, item["request"], NO_TOOLS])], capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                               env={k: v for k, v in os.environ.items() if k not in ("LAB_CALLER", "LAB_PORT")})   # the secret by which the Lab knows this run is for its tools below
             os.environ.pop("METACENTRUM_API_KEY", None)   # for Codex only, not for the Lab's tools below
             tin, tout = cast.codex_usage(r.stdout)
             try:

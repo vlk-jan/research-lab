@@ -12,9 +12,11 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import warnings
+from http.server import ThreadingHTTPServer
 from unittest import mock
 
 warnings.simplefilter("ignore", ResourceWarning)
@@ -32,6 +34,7 @@ if "project" not in sys.modules:   # the tools read LAB_DIR once: with the other
 import cast  # noqa: E402
 import commit  # noqa: E402
 import engine_run  # noqa: E402
+import logbook  # noqa: E402
 import project  # noqa: E402
 import rules  # noqa: E402
 import server  # noqa: E402
@@ -51,13 +54,24 @@ def answer(**kw):
     return a
 
 
+def serve(test):   # the running Lab, which writes the log
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.H)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start(); test.addCleanup(lambda: (httpd.shutdown(), httpd.server_close()))
+    port = mock.patch.dict(server.SERVER, port=httpd.server_address[1]); port.start(); test.addCleanup(port.stop)
+
+
 class RecordAnswer(unittest.TestCase):
     def setUp(self):
         env = mock.patch.dict(os.environ, {"LAB_DIR": project.LAB, "LAB_SENT_BY": "rule", "LAB_RULE_RUN": "r1"}); env.start(); self.addCleanup(env.stop)
+        serve(self)
+        self.run_as("referee"); self.addCleanup(logbook.drop, "r1")
         self.kept = {p: open(p, "rb").read() for p in self.state()}
         self.addCleanup(self.restore)
         self.report = os.path.join(project.PAGES, "reviews", "engine-test.md")
         self.addCleanup(lambda: os.path.exists(self.report) and os.remove(self.report))
+
+    def run_as(self, who):   # the rule run r1 is of this reviewer
+        os.environ.update(logbook.give("r1", "rule", who, sent_by="rule", rule_run="r1"))
 
     def state(self):
         return [os.path.join(d, f) for d, _, fs in os.walk(project.STATE) for f in fs]
@@ -153,18 +167,25 @@ class RecordAnswer(unittest.TestCase):
                 self.assertEqual(self.files(), before)
                 self.assertIsNone(self.entry("Refused review"))
 
+    def test_a_run_the_lab_does_not_know_records_nothing(self):
+        logbook.drop("r1")
+        before = self.files()
+        self.assertIn("Nothing was recorded.", engine_run.record("referee", ITEM, answer(name="Unknown review")))
+        self.assertEqual(self.files(), before)
+
     def test_log_missing_returned(self):
         if os.geteuid() == 0:
             self.skipTest("root writes into a read-only folder")
         log = os.path.join(project.STATE, "log")
         os.makedirs(log, exist_ok=True); os.chmod(log, 0o555); self.addCleanup(os.chmod, log, 0o755)
-        self.assertIn("permanent log was not written", engine_run.record("referee", ITEM, answer(name="Unlogged review")))
-        self.assertEqual(self.entry("Unlogged review")["status"], "done")
+        self.assertIn("Nothing was recorded.", engine_run.record("referee", ITEM, answer(name="Unlogged review")))
+        self.assertIsNone(self.entry("Unlogged review"))
 
     def test_findings_under_run(self):
         fs = [dict(title="-x looks like a flag", where="src/a.py:3", size="hour", results="yes", what="A copy of b.", fix="", copies=True),
               dict(title="Second", where="src/b.py:9", size="large", results="no", what="Slow loop.", fix="Vectorize it.", copies=False)]
         self.addCleanup(lambda: commit.builder_change(lambda d: d.pop("r1", None)))
+        self.run_as("maintainability")
         self.assertIsNone(engine_run.record("maintainability", ITEM, answer(name="Builder review", ruling="flag", blocking=[], findings=fs,
                                                                             report_file="", report="")))
         got = commit.findings_of("r1")
@@ -204,6 +225,7 @@ class OnCodex(unittest.TestCase):
         for k in ("LAB_RULE_STUB", "METACENTRUM_API_KEY", "LAB_SENT_BY", "LAB_RULE_RUN"):
             os.environ.pop(k, None)
         cast._CODEX.update(t=0, problem=None); self.addCleanup(cast._CODEX.update, t=0, problem=None)
+        serve(self)
 
     def family(self, cid, family):
         data = json.load(open(cast.REGISTRY, encoding="utf-8"))
@@ -230,7 +252,7 @@ class OnCodex(unittest.TestCase):
         self.assertEqual(args[args.index("-s") + 1], "read-only")
         self.assertIn("mcp_servers={}", args); self.assertIn("project_doc_max_bytes=0", args)   # no MCP server outside the sandbox, no AGENTS.md
         self.assertFalse([x for x in args if "danger" in x or "bypass" in x or x == "--full-auto"])
-        self.assertFalse([k for k in calls[0]["env"] if k.startswith("CLAUDE") or k == "METACENTRUM_API_KEY"])   # what the Lab gives a reviewer, no more: the key is for MetaCentrum only
+        self.assertFalse([k for k in calls[0]["env"] if k.startswith("CLAUDE") or k in ("METACENTRUM_API_KEY", "LAB_CALLER")])   # what the Lab gives a reviewer, no more: the key is for MetaCentrum only, the secret of the run for the Lab's tools
         self.assertNotIn('model_provider="metacentrum"', args)
         self.assertIn("Check experiments/engine-test.", args[-1])
         w = next(w for w in work.load() if w.get("rule_run") == it["id"])

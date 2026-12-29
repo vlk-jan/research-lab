@@ -1953,9 +1953,19 @@ def arch_archive():
         os.remove(os.path.join(folder, name))
 
 
+def work_tool(*argv):
+    """tools/work.py for the Lab's own work, in this process: the record goes into the log without a request (app/logbook.py)."""
+    import work as worklib
+    try:
+        with WORK_LOCK:
+            worklib.main(argv, keep=lambda new: castlib.log_change(new["who"], new["run"], lambda old: castlib.log_merge(old, new), add=True))
+    except (Exception, SystemExit) as e:  # noqa: BLE001  the record must not stop the work
+        print(f"work: {e!r}", flush=True)
+
+
 def arch_work(verb, note=None, asked=None, rule=None):
-    cmd = [sys.executable, WORK_TOOL, verb, "Archmage", "--who", "main"] + (["--note", note] if note else []) + (["--asked", asked] if asked else []) + (["--sent-by", "rule", "--because", rule] if rule else [])
-    subprocess.run(cmd, capture_output=True)
+    cmd = [verb, "Archmage", "--who", "main"] + (["--note", note] if note else []) + (["--asked", asked] if asked else []) + (["--sent-by", "rule", "--because", rule] if rule else [])
+    work_tool(*cmd)
 
 
 def arch_start(text, summon=None, rule=None, mark=None, pick=None):
@@ -2523,8 +2533,8 @@ def confine(root, areas):
 def sandbox_profile(role, root, labrel, app, areas=()):
     """The settings that hold the shell commands of a run in which a Hand works, on macOS; {} for no role and
     elsewhere. With role "reader" (a reviewer, the steward, an advisor) what stands in the project outside the areas,
-    given from the Lab folder, is closed too. The commands write in the project and $TMPDIR only, and there not in .git, the Lab's code, the standing
-    instructions or the settings of the agents (the guard's own lists); they cannot leave the sandbox, and where it
+    given from the Lab folder, is closed too. The commands write in the project and $TMPDIR only, and there not in .git, the Lab's code, the log of the
+    runs (the server alone writes it), the standing instructions or the settings of the agents (the guard's own lists); they cannot leave the sandbox, and where it
     cannot start the run does not start. Claude Code hands the Read deny rules to the sandbox too. The editing tools
     run outside it: the guard holds them. Raises ValueError where the lists could not be trusted."""
     if role not in ("hand", "reader") or sys.platform != "darwin":
@@ -2532,7 +2542,7 @@ def sandbox_profile(role, root, labrel, app, areas=()):
     guard = guard_module()
     # .venv: the Lab runs its python outside any sandbox (a start command), so what lies in it is the owner's to change
     deny = [os.path.join(root, p) for p in (".git", ".claude", ".mcp.json", ".codex", ".venv", *guard.STANDING_ROOT)]
-    deny += [os.path.join(root, labrel, p) for p in ("lab", "tools", os.path.join("state", "lab_home"), *guard.STANDING)]
+    deny += [os.path.join(root, labrel, p) for p in ("lab", "tools", os.path.join("state", "lab_home"), os.path.join("state", "log"), *guard.STANDING)]
     code, common, _ = commitlib.git("-C", root, "rev-parse", "--git-common-dir")
     if code == 0:   # in a linked worktree .git is a file, and the repository lies elsewhere
         deny.append(os.path.join(root, os.fsdecode(common).rstrip("\n")))
@@ -2796,11 +2806,13 @@ def arch_run(text, summon=None, rule=None, shown=None, headline=None, pick=None)
         turn = ARCH_RUN["log"] = castlib.new_run()   # its page /run/<turn> is live until the reply is saved
         trace = Trace(turn, t0, summon)
         # every tool a helper runs in this turn sees who started it (tools/cast.py, origin)
-        env.update(LAB_SENT_BY="archmage", LAB_TURN=turn, LAB_SUMMON=summon or "")
+        import logbook
+        env.update(LAB_SENT_BY="archmage", LAB_TURN=turn, LAB_SUMMON=summon or "", **logbook.give(turn, "turn", "main", sent_by="archmage", turn=turn, summon=summon))
         arch_work("start", "thinking", asked=text, rule=rule)
         got = claude_follow(cmd, env, ARCH_RUN, trace, notes,
                             "The rule that I do not do the work myself could not be switched on (Claude Code did not load the Lab's check), so I stopped before doing anything. "
                             "This can happen after an update of Claude Code. To run without the rule, turn on \u201cMay do the work himself\u201d on my page.")
+        logbook.drop(turn)
     except BaseException:   # the settings file holds the person's rules: a turn that fails takes it with it
         drop_notes(notes)
         raise
@@ -2839,7 +2851,7 @@ def arch_run(text, summon=None, rule=None, shown=None, headline=None, pick=None)
     # at once: the answer is saved, so a step below that fails must not send its reports again
     __import__("jobwake").settle(bool(stopped or not err))   # the reports this turn carried: told, or pending again
     long = time.time() - t0 > 60
-    cmdw = [sys.executable, WORK_TOOL, "fail" if err and not stopped else "done", "Archmage", "--who", "main", "--note", "stopped" if stopped else ("answered in the chat" if not err else "did not finish")]
+    cmdw = ["fail" if err and not stopped else "done", "Archmage", "--who", "main", "--note", "stopped" if stopped else ("answered in the chat" if not err else "did not finish")]
     if long and answer and not stopped:
         cmdw += ["--say", (answer.strip().split("\n\n")[0])[:320]]
     cmdw += ["--result", "stopped" if stopped else (str(err)[:400] if err else " ".join(answer.split())[:400])]
@@ -2847,7 +2859,7 @@ def arch_run(text, summon=None, rule=None, shown=None, headline=None, pick=None)
         if v is not None:
             cmdw += [flag, str(v)]
     cmdw += ["--usage-scope", "turn", "--session", sid]
-    subprocess.run(cmdw, capture_output=True)
+    work_tool(*cmdw)
     ARCH_RUN.update(busy=False, activity="", partial="", proc=None, stopped=False, trace=[], refused=0)
     try:   # what waited for the end of this turn: the owner's messages, then the reports of jobs that ended
         arch_inbox()
@@ -3208,6 +3220,8 @@ def adv_run(cid, tid, text, by, depth=None):
     try:
         env = {k: v for k, v in child_env().items() if k not in ("LAB_SUMMON", "LAB_RULE_RUN", "LAB_BECAUSE")}
         env.update(LAB_SENT_BY=cid, LAB_TURN=turn, LAB_ADVISOR=cid, LAB_THREAD=tid, LAB_ASK_DEPTH="1" if t["kind"] == "consult" else "0")
+        import logbook
+        env.update(logbook.give(turn, "thread", cid, sent_by=cid, turn=turn, thread=tid))
         trace = Trace(turn, t0, owner=cid)
         name = "Consultation" if t["kind"] == "consult" else "Chat"
         # why the row is there, on both writes of it (a record holds every field, so the second would blank them)
@@ -3223,6 +3237,7 @@ def adv_run(cid, tid, text, by, depth=None):
         else:
             got = claude_follow(cmd, env, run, trace, notes,
                             f"The Lab's check of my steps could not be switched on (Claude Code did not load it), so I stopped before doing anything. This can happen after an update of Claude Code.")
+        logbook.drop(turn)
     except BaseException:   # as in arch_run
         if notes:
             drop_notes(notes)
@@ -3654,13 +3669,10 @@ def rw_refusal(rel, old, new):
 def rw_record(rel, tid, what):
     """The placing (or its undo) in the list of work and the Writer's log, as the owner's act."""
     page = experiment.name_of(rel) or rel
-    cmd = [sys.executable, WORK_TOOL, "done", f"Rewording placed: {rel}" if what == "place" else f"Rewording undone: {rel}", "--who", WRITER, "--sent-by", "you", "--page", page,
+    cmd = ["done", f"Rewording placed: {rel}" if what == "place" else f"Rewording undone: {rel}", "--who", WRITER, "--sent-by", "you", "--page", page,
            "--link", f"/chat/{WRITER}/{tid}", "--note", ("The owner placed a rewording by the Writer on " if what == "place" else "The owner undid a rewording by the Writer on ") + rel + ".",
            "--asked", "The owner's click in the chat with the Writer", "--result", "placed" if what == "place" else "undone"]
-    try:
-        subprocess.run(cmd, capture_output=True, env=child_env(), timeout=30)
-    except Exception:  # noqa: BLE001  the record must not undo the change
-        pass
+    work_tool(*cmd)
 
 
 def rw_act(tid, i, k, act):
@@ -4475,7 +4487,7 @@ def child_env(venv=False):
     passes it: a program found by name in `.venv/bin` (`claude`, `git`, `node`) would run outside the sandbox, and a
     Hand may write there. An agent's own shell gets the venv from the guard's SessionStart instead."""
     mine = {os.path.realpath(sys.prefix)} | {os.path.realpath(p).split(os.sep + "lib" + os.sep)[0] for p in sys.path if os.sep + "lib" + os.sep in p and "site-packages" in p}
-    env = {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE") and k not in ("UV_RUN_RECURSION_DEPTH", "LAB_RULE_STUB", "LAB_RULE_KEEP", "LAB_DEV", "LAB_RULE_MODEL", "METACENTRUM_API_KEY")}   # the key is for Codex only
+    env = {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE") and k not in ("UV_RUN_RECURSION_DEPTH", "LAB_RULE_STUB", "LAB_RULE_KEEP", "LAB_DEV", "LAB_RULE_MODEL", "METACENTRUM_API_KEY", "LAB_CALLER", "LAB_PORT")}   # the key is for Codex only; the secret of a run is for that run (app/logbook.py)
     env["PATH"] = os.pathsep.join(d for d in env.get("PATH", "").split(os.pathsep) if os.path.realpath(os.path.dirname(d.rstrip(os.sep))) not in mine)
     if os.path.realpath(env.get("VIRTUAL_ENV") or os.sep) in mine:
         env.pop("VIRTUAL_ENV", None); env.pop("VIRTUAL_ENV_PROMPT", None)
@@ -4824,6 +4836,7 @@ def arch_inbox():
 def rule_follow(item, adopt=False):
     """Start one rule run (or take up one that a server before this one started) and follow it to its end."""
     import engines
+    import logbook
     rid, c = item["id"], castlib.registry().get(item["who"]) or {}
     job = item.get("kind") == "job"
     out, proc, err, timeout, pid = os.path.join(joblib.DIR if job else RULE_DIR, rid + ".jsonl"), None, None, False, item.get("pid")
@@ -4842,9 +4855,11 @@ def rule_follow(item, adopt=False):
                 os.makedirs(os.path.dirname(out), exist_ok=True)
                 env = {k: v for k, v in child_env().items() if k not in ("LAB_TURN", "LAB_SUMMON")}
                 if job:   # a job of send.py: its tools see who sent it, as a Hand started inside a turn does
-                    env.update(LAB_SENT_BY=item.get("sent_by") or "archmage", LAB_TURN=str(item.get("turn") or ""), LAB_BECAUSE="sent as a job", LAB_JOB=rid)
+                    env.update(LAB_SENT_BY=item.get("sent_by") or "archmage", LAB_TURN=str(item.get("turn") or ""), LAB_BECAUSE="sent as a job", LAB_JOB=rid,
+                               **logbook.give(rid, "job", item["who"], sent_by=item.get("sent_by") or "archmage", turn=item.get("turn"), because="sent as a job"))
                 else:
-                    env.update(LAB_SENT_BY="rule", LAB_BECAUSE=str(item.get("because") or ""), LAB_RULE_RUN=rid, **(dict(LAB_ADVISOR=c["id"]) if c.get("id") in ADV_PROFILE else {}))
+                    env.update(LAB_SENT_BY="rule", LAB_BECAUSE=str(item.get("because") or ""), LAB_RULE_RUN=rid, **(dict(LAB_ADVISOR=c["id"]) if c.get("id") in ADV_PROFILE else {}),
+                               **logbook.give(rid, "rule", item["who"], sent_by="rule", because=item.get("because"), rule_run=rid))
                 if engines.off_claude(item, c) and castlib.family_now(c)[0] == "metacentrum":   # child_env strips it; Codex on MetaCentrum needs it
                     env.update((k, v) for k, v in castlib.codex_env("metacentrum").items() if k == "METACENTRUM_API_KEY")
                 with open(stream_open(out), "w") as fo, open(stream_open(out + ".err"), "w") as fe:
@@ -4889,6 +4904,7 @@ def rule_follow(item, adopt=False):
     except OSError:
         pass
     try:
+        logbook.drop(rid)
         if job:
             notes = rule_notes(item, c)
             if notes:
@@ -10513,7 +10529,7 @@ class H(BaseHTTPRequestHandler):
         site = self.headers.get("Sec-Fetch-Site")
         if hd and (site or self.headers.get("Origin")):   # a browser sends these, the tool never: no page, of any site, launches through it
             return self.send(json.dumps(dict(error="Refused: this is asked by experiment.py, not by a page.")), "application/json", code=403)
-        if path in ("/api/writer", "/api/pagecheck", "/api/figure") and (self.headers.get("Content-Type") or "").split(";")[0].strip().lower() != "application/json":   # an old browser's form may send neither header below, but never JSON
+        if path in ("/api/writer", "/api/pagecheck", "/api/figure", "/api/log") and (self.headers.get("Content-Type") or "").split(";")[0].strip().lower() != "application/json":   # an old browser's form may send neither header below, but never JSON
             return self.send(json.dumps(dict(error="Refused: this is asked by a tool of the Lab, not by a page.")), "application/json", code=403)
         if path == "/api/writer" and (site or self.headers.get("Origin")):   # the same for the Writer: it spends money and returns model text
             return self.send(json.dumps(dict(error="Refused: this is asked by write.py, not by a page.")), "application/json", code=403)
@@ -10521,6 +10537,8 @@ class H(BaseHTTPRequestHandler):
             return self.send(json.dumps(dict(error="Refused: this is asked by `lab check`, not by a page.")), "application/json", code=403)
         if path == "/api/figure" and (site or self.headers.get("Origin")):   # nor draws a figure
             return self.send(json.dumps(dict(error="Refused: this is asked by `lab figure`, not by a page.")), "application/json", code=403)
+        if path == "/api/log" and (site or self.headers.get("Origin")):   # nor writes a row of the log
+            return self.send(json.dumps(dict(error="Refused: this is asked by a tool of the Lab, not by a page.")), "application/json", code=403)
         # ponytail: no /proc on macOS, where a laptop has one user; the open routes then answer any account that reaches loopback
         if owner.OPEN.fullmatch(path) and sys.platform.startswith("linux") and not peer_same_user(self.client_address, self.server.server_address):
             return self.send(json.dumps(dict(error="Refused: the request comes from another account on this computer.")), "application/json", code=403)
@@ -10574,6 +10592,14 @@ class H(BaseHTTPRequestHandler):
             try:
                 q = json.loads(raw)
                 r = figure_post(q if isinstance(q, dict) else {})
+            except Exception as e:  # noqa: BLE001
+                r = dict(error=repr(e)[:300])
+            return self.send(json.dumps(r), "application/json")
+        if path == "/api/log":   # work.py, library.py and ownernote.py of an agent: only this process writes state/log
+            import logbook
+            try:
+                q = json.loads(raw)
+                r = logbook.post(q if isinstance(q, dict) else {}, self.headers.get("X-Lab-Caller"))
             except Exception as e:  # noqa: BLE001
                 r = dict(error=repr(e)[:300])
             return self.send(json.dumps(r), "application/json")

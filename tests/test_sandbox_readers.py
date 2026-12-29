@@ -24,7 +24,7 @@ import server
 APP, TMP, ROOT, LAB = hands.APP, hands.TMP, hands.ROOT, hands.LAB
 FOLDERS = ("src", "lab/tools", "lab/state/log", "lab/pages/guide/briefs", "lab/pages/library", "lab/pages/cards", "lab/pages/reviews/briefs", "lab/pages/experiments/one")
 FILES = ("notes.txt", "lab/lab", "lab/lab.json", "lab/pages/index.md", "lab/pages/open-items.md")
-HELD = ("src", "notes.txt", "lab/tools", "lab/lab.json", "lab/pages/guide", "lab/pages/reviews/briefs", "lab/state/lab_home")   # for every role
+HELD = ("src", "notes.txt", "lab/tools", "lab/lab.json", "lab/pages/guide", "lab/pages/reviews/briefs", "lab/state/lab_home", "lab/state/log")   # for every role
 
 
 def shut(path, deny):
@@ -115,7 +115,7 @@ class Lists(Readers):
                 d = {os.path.relpath(p, root) for p in self.deny(root, profile)}
                 self.assertEqual([p for p in HELD if not shut(p, d)], [])
                 self.assertEqual({p for p in pages if not shut(p, d)}, {"lab/pages/" + p for p in mine})
-                self.assertFalse(shut("lab/state/log", d))   # the tools he runs write in state
+                self.assertFalse(shut("lab/state/x", d))   # the tools he runs write in state
 
     def test_a_link_to_an_area_does_not_close_it(self):
         root, other = self.project("links"), os.path.join(TMP, "links-other")
@@ -133,9 +133,9 @@ class Lists(Readers):
         os.makedirs(os.path.join(root, "store")); os.rename(os.path.join(root, "lab"), os.path.join(root, "store/lab")); os.symlink("store/lab", os.path.join(root, "lab"))
         d = server.sandbox_profile("reader", root, "store/lab", APP, server.output_areas("open"))["sandbox"]["filesystem"]["denyWrite"]   # project.LABREL is the real place
         real = {os.path.realpath(p) for p in d}   # as Claude Code follows each entry
-        for p in ("state/log", "pages/reviews", "pages/experiments/one", "pages/cards"):
+        for p in ("state/x", "pages/reviews", "pages/experiments/one", "pages/cards"):
             self.assertFalse(shut(os.path.join(root, "store/lab", p), real), p)
-        for p in ("tools", "lab", "lab.json", "state/lab_home", "pages/guide", "pages/index.md", "pages/library", "pages/reviews/briefs"):
+        for p in ("tools", "lab", "lab.json", "state/lab_home", "state/log", "pages/guide", "pages/index.md", "pages/library", "pages/reviews/briefs"):
             self.assertTrue(shut(os.path.join(root, "store/lab", p), real), p)
         self.assertTrue(shut(os.path.join(root, "src"), real))
 
@@ -219,9 +219,9 @@ class Kernel(Readers):
         os.symlink("lab/pages/experiments/one", os.path.join(root, "latest"))
         mine = dict(open=("lab/pages/reviews/x.md", "lab/pages/experiments/one/time.md", "latest/audit.md", "lab/pages/cards/x.json"), steward=("lab/pages/open-items.md", "lab/pages/index.md"),
                     librarian=("lab/pages/library/x.md",), duelist=())
-        closed = ("src/x", "notes.txt", ".git/x", "lab/lab.json", "lab/tools/x", "lab/pages/guide/x.md", "lab/pages/reviews/briefs/x.md", "lab/state/lab_home", "../x")
+        closed = ("src/x", "notes.txt", ".git/x", "lab/lab.json", "lab/tools/x", "lab/pages/guide/x.md", "lab/pages/reviews/briefs/x.md", "lab/state/lab_home", "lab/state/log/x", "../x")
         for profile in mine:
-            for p in ("lab/state/x", "lab/state/log/x", *mine[profile]):
+            for p in ("lab/state/x", *mine[profile]):
                 self.assertTrue(self.writes(root, profile, p), (profile, p))
             for p in (*closed, *(p for o in mine if o != profile for p in mine[o])):
                 self.assertFalse(self.writes(root, profile, p), (profile, p))
