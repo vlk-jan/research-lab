@@ -110,9 +110,13 @@ function workItems() {
     }
   }
   for (const a of (S.agents || [])) (/(running|working|waiting)/.test(a.status) ? live : done).push(Object.assign({}, a, {kind: "agent"}));
-  // A Hand or rule run that never called work.py has no entry above: S.running lists it
-  for (const r of (S.running || [])) if ((r.kind === "job" || r.kind === "rule") && /^(running|stopping)$/.test(r.state) && CAST[r.who] && !(S.agents || []).some(a => (r.kind === "job" ? a.job : a.rule_run) === r.id))
-    live.push({kind: "agent", who: r.who, name: r.name || r.because || "a Hand", status: r.state, since: typeof r.since === "number" ? ago(r.since) : "", started: r.since, note: r.step || "", task: r.task, sent_by: r.sent_by, because: r.because});
+  // S.running knows the current step and the helpers of an entry above, and lists a Hand or rule run that never called work.py (or an advisor's turn with helpers), which has none
+  for (const r of (S.running || [])) if (/^(running|stopping)$/.test(r.state)) {
+    const kids = r.children || [], its = a => (!a.who || a.who === r.who) && (r.kind === "job" ? a.job === r.id : r.kind === "rule" ? a.rule_run === r.id : r.kind === "chat" && a.who === "main" && a.name === "Archmage" && !a.ended);
+    const w = live.filter(a => a.kind === "agent" && its(a) && (!a.who || a.who === r.who)).pop();   // the newest comes first: the run's own entry, not one of a helper it sent
+    if (w) Object.assign(w, {step: r.step, children: kids});
+    else if ((r.kind === "job" || r.kind === "rule" || kids.length) && CAST[r.who] && !(S.agents || []).some(its)) live.push({children: kids, kind: "agent", who: r.who, name: r.name || r.because || "a Hand", status: r.state, since: typeof r.since === "number" ? ago(r.since) : "", started: r.since, note: r.step || "", task: r.task, sent_by: r.sent_by, because: r.because});
+  }
   return {live, done, idle};
 }
 // The cast as characters: portrait, name and color by the "who" of an entry.
@@ -120,6 +124,7 @@ const CAST = window.NB_CAST && Object.getPrototypeOf(window.NB_CAST) === Object.
 // A Hand's light has the color of its kind of work.
 const HAND = {code: "blue", experiment: "green", search: "amber", figure: "violet", other: "white"};
 const faceOf = w => w.who === "worker" ? `hand_${HAND[w.task] || "white"}` : CAST[w.who].img;   // a Searcher's portrait is the amber Hand
+const helperName = r => r.who === "worker" ? "A Hand" : CAST[r.who] ? CAST[r.who].name : "A helper of the type " + (r.sub || "?");
 const shortName = c => c.name.replace(/^The /, ""), isAdvisor = id => !!(CAST[id] && CAST[id].tier === "advisor"), isTalker = id => isAdvisor(id) || (id === "writer" && !!CAST.writer);
 const sayKey = w => w.key || (w.name + "|" + Math.trunc((w.started || 0) * 1000));
 let SAYING = null, TYPER = null;
@@ -170,17 +175,20 @@ const sentMark = w => w.sent_by === "archmage" ? `<span class="corner" title="Se
   : isAdvisor(w.sent_by) ? `<span class="corner adv" title="Sent by ${esc(CAST[w.sent_by].name.replace(/^T/, "t"))}">${esc(shortName(CAST[w.sent_by])[0])}</span>` : "";
 const sentWords = w => w.sent_by === "rule" ? "started by a rule" + (w.because ? ": " + w.because : "") : w.sent_by === "archmage" ? "sent by the Archmage" + (w.because ? ": " + w.because : "") : w.sent_by === "you" ? "you asked for it"
   : isAdvisor(w.sent_by) ? "sent by " + CAST[w.sent_by].name.replace(/^T/, "t") : "";
+// A helper inside a run, under its parent. It has no Stop: only the parent can be stopped.
+const kid = c => `<li>${CAST[c.who] ? pic(faceOf(c), 24, 'alt=""') : '<span class="ico">◇</span>'}<div>${esc(c.who || c.sub ? helperName(c) : "In the background")}${c.name ? ": " + esc(c.name) : ""}${c.state === "waiting" ? ' <span class="pill warn">waiting</span>' : ""}
+    <div class="muted small">${[typeof c.since === "number" ? mins(c.since) : "", c.step ? mdi(c.step) : ""].filter(Boolean).join(" · ")}</div></div></li>`;
 function item(w) {
   const cls = /running|working/.test(w.status) ? "mid" : /completed|done/.test(w.status) ? "good" : /pending|waiting/.test(w.status) ? "warn" : "bad";
   const name = onSite(w.link) ? `<a href="${esc(w.link)}">${esc(w.name)}</a>` : esc(w.name);
   const face = CAST[w.who] ? `<button type="button" class="face" data-say="${esc(sayKey(w))}" title="${esc(CAST[w.who].name)}${w.say ? ": hear the message again" : ""}">${pic(faceOf(w), 36)}</button>` : "";
   return `<li>${face}<div class="w-h">${sentMark(w)}<span class="tag">${esc(w.kind)}</span><span class="mono w-n">${name}</span><span class="pill ${cls}">${esc(w.status)}</span></div>
-    <div class="muted small">${esc(w.where || "")}${w.since ? " · " + esc(w.since) : ""}${w.note ? " · " + mdi(noteOf(w.note)) : ""}</div>${sentWords(w) ? `<div class="why">${mdi(sentWords(w))}</div>` : ""}
-    ${(w.flags || []).length ? `<div class="flags">${w.flags.map(f => `<span class="pill warn">${esc(f)}</span>`).join(" ")}</div>` : ""}</li>`;
+    <div class="muted small">${esc(w.where || "")}${w.since ? " · " + esc(w.since) : ""}${w.note ? " · " + mdi(noteOf(w.note)) : ""}${w.step && w.step !== w.note ? " · " + mdi(w.step) : ""}</div>${sentWords(w) ? `<div class="why">${mdi(sentWords(w))}</div>` : ""}
+    ${(w.flags || []).length ? `<div class="flags">${w.flags.map(f => `<span class="pill warn">${esc(f)}</span>`).join(" ")}</div>` : ""}${(w.children || []).length ? `<ul class="kids">${w.children.map(kid).join("")}</ul>` : ""}</li>`;
 }
 function workDetail() {
-  const {live, done, idle} = workItems(), nflag = done.filter(w => (w.flags || []).length).length;
-  return `<h3>Working now</h3>${live.length ? `<ul class="work">${live.map(item).join("")}</ul>` : '<p class="muted">Nothing is working in the background.</p>'}
+  const {live, done, idle} = workItems(), under = live.flatMap(w => (w.children || []).map(c => c.run)).filter(Boolean), top = live.filter(w => w.job || w.rule_run || !under.includes(w.run)), nflag = done.filter(w => (w.flags || []).length).length;
+  return `<h3>Working now</h3>${top.length ? `<ul class="work">${top.map(item).join("")}</ul>` : '<p class="muted">Nothing is working in the background.</p>'}
     <h3>Finished today</h3>${nflag ? `<p class="muted small">${nflag} job${nflag > 1 ? "s" : ""} asked for much more than ${nflag > 1 ? "they" : "it"} used.</p>` : ""}
     ${done.length ? `<ul class="work">${done.map(item).join("")}</ul>` : '<p class="muted">Nothing has finished today.</p>'}
     ${idle.length ? `<details><summary>${idle.length} of my processes are idle</summary><ul class="work">${idle.map(item).join("")}</ul></details>` : ""}`;
@@ -282,7 +290,7 @@ function traceRow(r, adv) {
   }
   if (r.k === "sent" || r.k === "writer" || r.k === "started") {
     const c = CAST[r.who], face = c ? pic(faceOf(r), 24, `class="${c.gpt ? "gpt" : ""}" alt=""`) : ico("◇");
-    const name = r.who === "worker" ? "A Hand" : c ? c.name : "A helper of the type " + (r.sub || "?"), what = r.desc || r.name || "";
+    const name = helperName(r), what = r.desc || r.name || "";
     const st = r.status || "", cls = /running|working/.test(st) ? "mid" : /done|completed/.test(st) ? "good" : /waiting|still/.test(st) ? "warn" : "bad";
     const pills = (r.ruling ? `<span class="pill ${RULING[r.ruling] || "mid"}">${esc(r.ruling)}</span> ` : "") + (st ? `<span class="pill ${cls}">${esc(st === "running" ? "working" : st)}${r.seconds != null ? ", " + secs(r.seconds) : ""}</span>` : "");
     return li(r.k === "started" ? "started" : "sent", face, `${esc(name)}${what ? ": " + esc(what) : ""} ${pills}${r.doing ? `<span class="why">${mdi(r.doing)}</span>` : ""}${r.reason ? `<span class="why">${mdi(r.reason)}</span>` : ""}<span class="why">${traceWhy(r)}${onSite(r.link) ? ` · <a href="${esc(r.link)}">report</a>` : ""}</span>`);

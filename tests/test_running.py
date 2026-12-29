@@ -55,7 +55,7 @@ class Running(unittest.TestCase):
         arch, adv, live = dict(server.ARCH_RUN), dict(server.ADV_RUNS), dict(server.JOB_LIVE)
         self.addCleanup(lambda: (server.ARCH_RUN.clear(), server.ARCH_RUN.update(arch), server.ADV_RUNS.clear(), server.ADV_RUNS.update(adv), server.JOB_LIVE.clear(), server.JOB_LIVE.update(live)))
         server.ADV_RUNS.clear(); server.JOB_LIVE.clear()
-        server.ARCH_RUN.update(busy=False)
+        server.ARCH_RUN.update(busy=False, trace=[])
 
     def test_one_row_per_run_with_the_work_entry_folded_in(self):
         now = time.time()
@@ -94,6 +94,81 @@ class Running(unittest.TestCase):
         by = {r["kind"]: r for r in rows}
         self.assertEqual((by["work"]["name"], by["work"]["sent_by"]), ("Search papers", "archmage"))
         self.assertEqual((by["job"]["name"], by["job"]["step"]), ("Plotting", "Bash: make plot"))
+
+    def test_a_running_helper_is_a_child_of_its_turn(self):
+        now = time.time()
+        trace = [dict(k="read", n=1, what=["a.md"], t=now - 9),
+                 dict(k="sent", who="worker", sub="hand", desc="Fix the loader", task="code", status="running", doing="Reading b.py", t=now - 8, run="w1"),
+                 dict(k="sent", who="worker", sub="hand", desc="Plot it", status="done", seconds=2, t=now - 7, run="w0")]
+        cast.write_atomic(work.PATH, json.dumps([dict(name="Loader", who="worker", note="needs a word", status="waiting", started=now - 6, ended=None, turn="t1", run="w1")]))
+        server.ARCH_RUN.update(busy=True, activity="", since=now - 10, turn="t1", trace=trace)
+        server.ADV_RUNS["x"] = dict(busy=True, who="librarian", since=now - 3, turn="ta", trace=[dict(k="sent", who="searcher", sub="searcher", desc="Find it", status="running", t=now - 2)])
+        rows = runlist.running()
+        self.assertEqual([r["kind"] for r in rows], ["chat", "advisor"])   # the helper's own entry is folded into the child
+        self.assertEqual(rows[0]["children"], [dict(who="worker", sub="hand", task="code", name="Fix the loader", step="needs a word", since=now - 8, state="waiting", run="w1")])
+        self.assertEqual([(c["who"], c["name"], c["state"]) for c in rows[1]["children"]], [("searcher", "Find it", "running")])
+
+    def test_a_job_keeps_its_row_when_the_trace_gives_its_run_to_a_helper(self):
+        now = time.time()
+        cast.write_atomic(rules.FILE, json.dumps([dict(id="j4", kind="job", who="worker", name="Plot it", status="running", queued=now - 9, started=now - 8)]))
+        cast.write_atomic(work.PATH, json.dumps([dict(name="Plotting", who="worker", note="my note", status="running", started=now - 6, ended=None, job="j4", run="w1")]))
+        server.ARCH_RUN.update(busy=True, activity="", since=now - 10, turn="t1", trace=[dict(k="sent", who="worker", desc="Fix it", status="running", t=now - 8, run="w1")])
+        chat, job = runlist.running()
+        self.assertEqual((chat["children"][0]["step"], job["name"], job["step"]), (None, "Plotting", "my note"))
+
+    def test_what_a_job_runs_in_the_background_is_a_child(self):
+        now = time.time()
+        cast.write_atomic(rules.FILE, json.dumps([dict(id="j3", kind="job", who="worker", name="Plot it", status="running", queued=now - 9, started=now - 8)]))
+        server.JOB_LIVE["j3"] = dict(step="thinking", bg={"b1": "make plot"})
+        self.assertEqual([[c["name"] for c in r["children"]] for r in runlist.running()], [["make plot"]])
+
+    def test_a_rule_run_has_a_current_step_until_it_closes(self):
+        go, stub = os.path.join(TMP, "go"), os.path.join(TMP, "steps.py")
+        evs = [dict(type="system", subtype="task_started", task_id="b1", description="count the lines"),
+               dict(type="assistant", message=dict(content=[dict(type="tool_use", name="Read", input=dict(file_path="src/model.py"))]))]
+        with open(stub, "w", encoding="utf-8") as f:
+            f.write(f"import os, time\nprint({chr(10).join(map(json.dumps, evs))!r}, flush=True)\nend = time.time() + 30\nwhile not os.path.exists({go!r}) and time.time() < end: time.sleep(.05)\n")
+        it = dict(id="r7", who="maintainability", because="a rule", request="Review it.", status="running", queued=time.time(), started=time.time())
+        cast.write_atomic(rules.FILE, json.dumps([it]))
+        with mock.patch.dict(os.environ, LAB_RULE_STUB=f"{sys.executable} {stub}"), mock.patch.object(server, "rule_close"):
+            self.addCleanup(lambda: [os.remove(os.path.join(server.RULE_DIR, f)) for f in os.listdir(server.RULE_DIR) if f.startswith("r7.")])
+            t = threading.Thread(target=server.rule_follow, args=(it,)); t.start()
+            try:
+                end = time.time() + 15
+                while not (r := runlist.running()[0])["step"] and time.time() < end:
+                    time.sleep(.05)
+            finally:
+                open(go, "w").close(); t.join(30)
+        self.assertEqual((r["step"], [c["name"] for c in r["children"]]), ("reading model.py", ["count the lines"]))
+        self.assertNotIn("r7", server.JOB_LIVE)
+
+    def test_a_rule_run_is_followed_past_events_of_another_form(self):
+        go, stub = os.path.join(TMP, "go-odd"), os.path.join(TMP, "odd.py")
+        deep = '{"type": "assistant", "message": ' + "[" * 100000 + "]" * 100000 + "}"
+        evs = [json.dumps(e) for e in (dict(type="assistant", message="unexpected"), dict(type="user", message=["x"]), dict(type="assistant", message=dict(content="x")), dict(type="user", message=dict(content=7)),
+                                       dict(type="assistant", message=dict(content=[dict(type="text", text=5), dict(type="tool_use", name=["x"], input="x")])), dict(type="system", subtype="task_notification", task_id=[]),
+                                       dict(type="result", result=["x"], modelUsage="x"), dict(type="result", usage=[1]), dict(type="result", usage=dict(output_tokens="x"), total_cost_usd="x"))]
+        evs += [deep, json.dumps(dict(type="assistant", message=dict(content=[dict(type="tool_use", name="Read", input=dict(file_path="src/model.py"))])))]
+        with open(stub, "w", encoding="utf-8") as f:
+            f.write(f"import os, time\nprint({chr(10).join(evs)!r}, flush=True)\nend = time.time() + 30\nwhile not os.path.exists({go!r}) and time.time() < end: time.sleep(.05)\n")
+        it = dict(id="r8", who="maintainability", because="a rule", request="Review it.", status="running", queued=time.time(), started=time.time(), no_retry=True)
+        cast.write_atomic(rules.FILE, json.dumps([it]))
+        logs = cast.log_path("maintainability")
+        old = open(logs, encoding="utf-8").read() if os.path.exists(logs) else None
+        self.addCleanup(lambda: cast.write_atomic(logs, old) if old is not None else os.path.exists(logs) and os.remove(logs))
+        with mock.patch.dict(os.environ, LAB_RULE_STUB=f"{sys.executable} {stub}"):
+            self.addCleanup(lambda: [os.remove(os.path.join(server.RULE_DIR, f)) for f in os.listdir(server.RULE_DIR) if f.startswith("r8.")])
+            t = threading.Thread(target=server.rule_follow, args=(it,)); t.start()
+            try:
+                end = time.time() + 15
+                while t.is_alive() and not (server.JOB_LIVE.get("r8") or {}).get("step") and time.time() < end:
+                    time.sleep(.05)
+                step, status = (server.JOB_LIVE.get("r8") or {}).get("step"), rules.load()[0]["status"]
+            finally:
+                open(go, "w").close(); t.join(30)
+        self.assertEqual((step, status), ("reading model.py", "running"))
+        self.assertEqual(rules.load()[0]["status"], "failed")   # it closed, although the same events are read again for its record
+        self.assertNotIn("Error(", str(rules.load()[0]["note"]))
 
     def test_an_empty_lab_gives_an_empty_list(self):
         self.assertEqual(runlist.running(), [])

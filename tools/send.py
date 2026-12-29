@@ -123,25 +123,33 @@ def step_words(name, i):
     return "using " + str(name or "a tool")
 
 
+def blocks(ev):
+    """The blocks of an event's message; none when the event has another form."""
+    m = ev.get("message")
+    c = m.get("content") if isinstance(m, dict) else None
+    return [b for b in c if isinstance(b, dict)] if isinstance(c, list) else []
+
+
 def step_of(lines, bg=None):
     """(the current step in words, or None) from new lines of a job's event file; the last step wins. bg: a dict kept
-    by the caller between calls, of the commands and helpers it runs in the background (task id: description)."""
+    by the caller between calls, of the commands and helpers it runs in the background (task id: description).
+    It never raises, whatever form an event has: the caller also ends the run at its limit."""
     step, bg = None, {} if bg is None else bg
     for ln in lines:
         try:
             ev = json.loads(ln)
-        except ValueError:
+        except (ValueError, RecursionError):
             continue
         if not isinstance(ev, dict):
             continue
         if ev.get("type") == "assistant" and not ev.get("parent_tool_use_id"):
-            for b in (ev.get("message") or {}).get("content") or []:
-                if isinstance(b, dict) and b.get("type") == "tool_use":
+            for b in blocks(ev):
+                if b.get("type") == "tool_use":
                     step = step_words(b.get("name"), b.get("input"))
-                elif isinstance(b, dict) and b.get("type") == "text" and b.get("text", "").strip():
+                elif b.get("type") == "text" and str(b.get("text") or "").strip():
                     step = "thinking"
         elif ev.get("type") == "user" and not ev.get("parent_tool_use_id"):
-            if any(isinstance(b, dict) and b.get("type") == "tool_result" for b in (ev.get("message") or {}).get("content") or []):
+            if any(b.get("type") == "tool_result" for b in blocks(ev)):
                 step = "thinking"
         elif ev.get("type") == "system" and ev.get("subtype") == "task_started":
             bg[str(ev.get("task_id"))] = " ".join(str(ev.get("description") or "a background step").split())[:80]

@@ -4296,13 +4296,20 @@ def stop_group(pid):
             time.sleep(0.1)
 
 
+def event_cost(ev):
+    """The cost a "result" event names, or None: it is added up and printed, so only a number is one."""
+    v = ev.get("total_cost_usd")
+    return v if rules.num(v) is v else None
+
+
 def claude_usage(ev):
-    """(tokens in, tokens out) of a "result" event of Claude Code; the subagents of the run are counted in."""
+    """(tokens in, tokens out) of a "result" event of Claude Code; the subagents of the run are counted in. Raises when they
+    are no numbers."""
     mu, u = ev.get("modelUsage") or {}, ev.get("usage") or {}
     if mu:
         return (sum((m.get("inputTokens") or 0) + (m.get("cacheReadInputTokens") or 0) + (m.get("cacheCreationInputTokens") or 0) for m in mu.values()), sum(m.get("outputTokens") or 0 for m in mu.values()))
     if u:
-        return (u.get("input_tokens") or 0) + (u.get("cache_read_input_tokens") or 0) + (u.get("cache_creation_input_tokens") or 0), u.get("output_tokens") or 0
+        return (u.get("input_tokens") or 0) + (u.get("cache_read_input_tokens") or 0) + (u.get("cache_creation_input_tokens") or 0), (u.get("output_tokens") or 0) + 0
     return None, None
 
 
@@ -4312,17 +4319,20 @@ def rule_output(path):
     for ln in read_text(path).splitlines():
         try:
             ev = json.loads(ln)
-        except ValueError:
+        except (ValueError, RecursionError):
             continue
         if not isinstance(ev, dict):
             continue
         if ev.get("type") == "system" and ev.get("subtype") == "init":
             out["model"] = ev.get("model") or out["model"]
         elif ev.get("type") == "result":
-            out["tokens_in"], out["tokens_out"] = claude_usage(ev)
-            out.update(cost_usd=ev.get("total_cost_usd"), answer=str(ev.get("result") or ""))
+            out.update(cost_usd=event_cost(ev), answer=str(ev.get("result") or ""))
             if ev.get("is_error"):
                 out["error"] = (out["answer"] or str(ev.get("subtype") or "ended with an error"))[:300]
+            try:
+                out["tokens_in"], out["tokens_out"] = claude_usage(ev)
+            except Exception:  # noqa: BLE001  counts of another form: the run is still closed, without them
+                pass
     return out
 
 
@@ -4370,7 +4380,7 @@ def rule_notes(item, c):
 # report is kept in state/jobs/<id>.md and the entry is marked wake="pending"; arch_inbox() then starts a turn of the
 # Archmage with the reports of all jobs that ended, as soon as he is not in a turn (after the owner's waiting messages).
 JOB_KEEP = 60        # the event files of this many ended jobs are kept
-JOB_LIVE = {}        # id of a running job: {step, step_t, pos} read from its events
+JOB_LIVE = {}        # id of a running job or rule run: {step, step_t, pos} read from its events
 JOB_STOP = {}        # id of a job: who stopped it ("the owner")
 RULE_JOB_END = "a job he sent ended"
 
@@ -4597,8 +4607,7 @@ def rule_follow(item, adopt=False):
                     err = "the Lab's check of the steps of this run could not be switched on (Claude Code did not load it), so the run was stopped before its first step"
                     stop_group(pid)
                     break
-            if job:
-                job_watch(rid, out)
+            job_watch(rid, out)
             if time.time() > deadline:
                 if not ours and time.time() < deadline + 60:   # one failed look does not let it run past its limit
                     time.sleep(1)
@@ -4630,7 +4639,7 @@ def rule_follow(item, adopt=False):
         else:
             rule_close(item, c, out, timeout, err)
     finally:
-        RULE_LIVE.pop(rid, None)
+        RULE_LIVE.pop(rid, None); JOB_LIVE.pop(rid, None)
 
 
 RULE_KEEP_FAILED = 20   # the output of this many failed rule runs is kept in state/rules/, to read why they failed
@@ -4643,12 +4652,12 @@ def failure_words(out, err_file, got, blocked):
     for ln in read_text(out).splitlines():
         try:
             ev = json.loads(ln)
-        except ValueError:
+        except (ValueError, RecursionError):
             continue
         if isinstance(ev, dict):
             evs.append(ev)
-            for b in ((ev.get("message") or {}).get("content") or []) if ev.get("type") == "user" else []:
-                if isinstance(b, dict) and b.get("type") == "tool_result" and b.get("is_error"):
+            for b in joblib.blocks(ev) if ev.get("type") == "user" else []:
+                if b.get("type") == "tool_result" and b.get("is_error"):
                     t = result_text(b)
                     broken = re.search(r"hook", t, re.I) and "Refused by the Lab" not in t and re.search(r"not found|No such file|Traceback|SyntaxError|Error:|timed out|Permission denied", t)
                     (hook_errs if broken else tool_errs).append(" ".join(t.split())[:240])

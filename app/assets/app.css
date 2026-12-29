@@ -130,6 +130,7 @@ details { margin-top: .6rem; } summary { cursor: pointer; color: var(--fg2); fon
 .say-box p { margin: .35rem 0 .6rem; font-size: .95rem; line-height: 1.5; min-height: 4.3em; cursor: default; }
 .say-f { display: flex; gap: 1rem; align-items: center; justify-content: flex-end; } .say-f a { color: var(--who); font-weight: 600; font-size: .88rem; } .say-f button { background: transparent; color: var(--pop-fg); border-color: var(--pop-rule); }
 .work li:has(.face) { display: grid; grid-template-columns: 36px minmax(0, 1fr); column-gap: .6rem; } .work li:has(.face) > :not(.face) { grid-column: 2; }
+.work .kids { list-style: none; margin: .2rem 0 0; padding: 0 0 0 .7rem; border-left: 2px solid var(--rule); } .work .kids li { display: grid; grid-template-columns: 24px minmax(0, 1fr); gap: .5rem; padding: .25rem 0; border: 0; font-size: .84rem; } .kids img { width: 24px; height: 24px; border-radius: 6px; object-fit: cover; display: block; }
 .face { grid-row: 1 / span 3; padding: 0; border: 0; background: none; width: 36px; height: 36px; border-radius: 6px; overflow: hidden; align-self: start; } .face img { display: block; width: 36px; height: 36px; object-fit: cover; }
 @media (max-width: 560px) { .say-box img { width: 84px; height: 84px; } }
 

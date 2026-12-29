@@ -30,7 +30,55 @@ JOB = {"kind": "job", "id": "j1", "who": "worker", "name": "Plot it", "state": "
 RULE = {"kind": "rule", "id": "r1", "who": "worker", "state": "running"}
 
 
+def drawn(running, agents=()):
+    """The drawer's HTML, with a stand-in for the portraits only."""
+    if not NODE:
+        raise unittest.SkipTest("node is not installed: what app.js builds was not run")
+    cast = {"main": dict(name="The Archmage", img="m"), "worker": dict(name="A Hand", img="w"), "librarian": dict(name="The Librarian", img="l", tier="advisor")}
+    code = (f"const window = {{NB_CAST: {json.dumps(cast)}}}, LAB = {{}}, machines = () => [], pic = (s, w) => `<img ${{s}} ${{w}}>`, S = {{hosts: {{}}, agents: {json.dumps(list(agents))}, running: {json.dumps(running)}}};\n"
+            + "const " + JS[JS.index("esc = s =>"):JS.index("const bar =")] + JS[JS.index("const mins ="):].split("\n")[0] + "\nconst store = () => [], location = {search: ''};\n"
+            + JS[JS.index("function workItems"):JS.index("let SAYING")] + JS[JS.index("const onSite"):JS.index("function say(w)")] + JS[JS.index("const sentMark"):JS.index("// One way of judging")]
+            + "\nconsole.log(workDetail());")
+    return subprocess.run([NODE, "-e", code], capture_output=True, text=True, check=True).stdout
+
+
+KID = {"who": "worker", "sub": "hand", "task": "code", "name": "Fix <b>it</b>", "step": "Reading <i>b.py", "since": 1.0e9, "state": "running", "run": "w1"}
+CHAT = {"kind": "chat", "id": "t1", "who": "main", "name": "answering in the chat", "state": "running", "step": "waiting", "children": [KID, dict(KID, name="Plot", run="w2")]}
+
+
 class WorkDrawer(unittest.TestCase):
+    def test_helpers_are_drawn_once_under_their_parent(self):
+        agents = [{"who": "worker", "run": "w1", "name": "Its own entry", "status": "running"}, {"who": "main", "name": "Archmage", "status": "running"}]
+        out = drawn([CHAT, dict(CHAT, id="q", state="waiting", name="a later message", children=[])], agents)
+        self.assertEqual(out.count('<ul class="kids">'), 1)
+        kids = out[out.index('<ul class="kids">'):]
+        self.assertEqual(kids.count("<li>"), 2)
+        self.assertIn("Fix &lt;b&gt;it&lt;/b&gt;", kids); self.assertIn("Reading &lt;i&gt;b.py", kids); self.assertIn("hand_blue", kids)
+        self.assertNotIn("Its own entry", out)
+        self.assertNotIn("<button type=\"button\" class=\"face\"", kids)
+        self.assertNotIn("Stop", kids)
+
+    def test_a_turn_without_an_entry_is_listed_when_it_has_helpers(self):
+        self.assertIn("Fix &lt;b&gt;", drawn([dict(CHAT, kind="advisor", who="librarian")]))
+
+    def test_a_job_with_the_run_of_a_helper_stays_listed(self):
+        out = drawn([CHAT, dict(JOB, step="its step")], [{"who": "worker", "job": "j1", "run": "w1", "name": "Plotting", "status": "running"}])
+        self.assertIn("Plotting", out); self.assertIn("its step", out)
+
+    def test_the_step_of_a_job_is_not_given_to_the_helper_it_sent(self):
+        rows = live([dict(JOB, step="its step")], [{"who": "writer", "job": "j1", "name": "Writing", "status": "running"}, {"who": "worker", "job": "j1", "name": "Plotting", "status": "done"}])
+        self.assertEqual([(r["name"], r.get("step")) for r in rows], [("Writing", None)])
+
+    def test_a_job_stays_listed_beside_the_row_of_the_helper_it_sent(self):
+        for kind, key, run in (("job", "job", JOB), ("rule", "rule_run", RULE)):
+            rows = live([run], [{"who": "writer", key: run["id"], "name": "Writing", "status": "running"}])
+            self.assertEqual([r["who"] for r in rows], ["writer", "worker"], kind)
+            self.assertEqual(live([run], [{"who": "worker", key: run["id"], "name": "Its own", "status": "done"}]), [], kind)   # its own row has ended: not listed anew
+
+    def test_the_current_step_joins_the_note_of_the_entry(self):
+        out = drawn([dict(RULE, step="reading <b>a.md", children=[{"name": "make <b>plot"}])], [{"who": "worker", "rule_run": "r1", "name": "Check", "status": "running", "note": "my note"}])
+        self.assertIn("my note", out); self.assertIn("reading &lt;b&gt;a.md", out); self.assertIn("In the background: make &lt;b&gt;plot", out)
+
     def test_a_running_job_that_never_called_work_py_is_listed(self):
         rows = live([JOB])
         self.assertEqual([(r["kind"], r["status"], r["name"]) for r in rows], [("agent", "running", "Plot it")])

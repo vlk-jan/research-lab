@@ -1,17 +1,24 @@
 """Everything that runs or waits at this moment, as one flat list ("running" in /api/status).
 
     running()    one row per run: kind (chat, advisor, rule, job, experiment, voice, work), id, who, name (the task
-                 in words), model, since, state (running, waiting, stopping), step, task, sent_by, because, page
+                 in words), model, since, state (running, waiting, stopping), step, task, sent_by, because, page, and
+                 children: the helpers that run inside it (who, sub, name, step, task, since, state, run)
 
 Read from what the server holds in memory and from its state files. A live entry of work.json is folded into the row
-of its job, of its rule run, of the chat turn of the same character, or of its experiment ("Approval: <name>"); any
+of its job, of its rule run, of the chat turn of the same character, of the helper inside a turn, or of its experiment ("Approval: <name>"); any
 other entry is a row of its own. A message of the owner that waits for the turn to end is a chat row that waits. The
 values are plain data: the page escapes them where it draws them.
 """
 
 
 def row(kind, id, who, name, since, **more):
-    return dict(dict(kind=kind, id=id, who=who, name=name, model=None, since=since, state="running", step=None, task=None, sent_by=None, because=None, page=None), **more)
+    return dict(dict(kind=kind, id=id, who=who, name=name, model=None, since=since, state="running", step=None, task=None, sent_by=None, because=None, page=None, children=[]), **more)
+
+
+def helpers(trace):
+    """The helpers that run inside a turn at this moment, from the rows of its trace."""
+    return [dict(who=r.get("who"), sub=r.get("sub"), task=r.get("task"), name=r.get("desc"), step=r.get("doing"), since=r.get("t"), state="running", run=r.get("run"))
+            for r in trace or [] if r.get("k") == "sent" and r.get("status") == "running"]
 
 
 def model(S, c, item=None):
@@ -37,7 +44,7 @@ def fill(out):
     if A["busy"]:
         st = (reg.get("main") or {}).get("settings") or {}
         out.append(row("chat", A.get("turn"), "main", "answering in the chat", A["since"], state="stopping" if A.get("stopped") else "running",
-                       step=A.get("activity") or None, model=A.get("model") or st.get("model") or None))
+                       step=A.get("activity") or None, model=A.get("model") or st.get("model") or None, children=helpers(A.get("trace"))))
     try:
         waits = S.arch_state().get("waiting") or []
     except ValueError:   # a broken chat file: the chat page says so
@@ -48,13 +55,14 @@ def fill(out):
             c = reg.get(r.get("who")) or {}
             t = S.adv_thread(S.adv_state(r["who"]), tid) or {}
             out.append(row("advisor", r.get("turn"), r["who"], t.get("title"), r.get("since"), state="stopping" if r.get("stopped") else "running",
-                           step=r.get("activity") or None, model=r.get("model") or (((c.get("settings") or {}).get("model") or "opus") if r["who"] == S.WRITER else model(S, c))))
+                           step=r.get("activity") or None, model=r.get("model") or (((c.get("settings") or {}).get("model") or "opus") if r["who"] == S.WRITER else model(S, c)), children=helpers(r.get("trace"))))
     for i in S.rules.load():
         if isinstance(i, dict) and i.get("status") in ("waiting", "running"):
             job = i.get("kind") == "job"
+            live = S.JOB_LIVE.get(i.get("id")) or {}
             stop = job and (i.get("stop") or S.JOB_STOP.get(i.get("id")))
             out.append(row("job" if job else "rule", i.get("id"), i.get("who"), i.get("name") or i.get("because"), i.get("started") or i.get("queued"),
-                           state="stopping" if stop else i["status"], step=(S.JOB_LIVE.get(i.get("id")) or {}).get("step") if job else None, task=i.get("task"),
+                           state="stopping" if stop else i["status"], step=live.get("step"), children=[dict(name=d) for d in list((live.get("bg") or {}).values())], task=i.get("task"),
                            model=model(S, reg.get(i.get("who")), i), sent_by=i.get("sent_by") or (None if job else "rule"), because=i.get("because"), page=i.get("page")))
     for e in S.exp_running():
         out.append(row("experiment", e["name"], None, e["name"], e.get("started"), page=e.get("page")))
@@ -68,6 +76,11 @@ def fill(out):
     out += [row("voice", None, "owl", "answering a question", t) for t in list(S.OWL_RUN)]
     for w in S.work_file():
         if w.get("ended") is not None or (w.get("who") == "main" and w.get("name") == "Archmage"):   # the chat's row stands for his own entry
+            continue
+        kid = None if w.get("job") or w.get("rule_run") else next((c for r in out for c in r["children"] if w.get("run") and c.get("run") == w["run"]), None)   # the trace may give a helper the run of a job: a job keeps its own row
+        if kid:
+            waits = w.get("status") == "waiting"   # then its note says what it needs
+            kid.update(state="waiting" if waits else kid["state"], step=(waits and w.get("note")) or kid["step"] or w.get("note"))
             continue
         hit = next((r for k, key in (("job", "job"), ("rule", "rule_run")) if w.get(key) for r in out if r["kind"] == k and r["id"] == w[key]), None) \
             or next((r for r in out if w.get("turn") and r["kind"] in ("chat", "advisor") and r["id"] == w["turn"] and r["who"] == w.get("who")), None) \
