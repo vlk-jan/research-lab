@@ -37,6 +37,7 @@ known, or the check itself fails or takes longer than SECONDS, the call is refus
     reader                   the owl, the Writer and the Herald on Claude: Read, Grep and Glob, and only inside the project
                              (by the real path, so a link out of it is refused; a pattern may not be absolute, hold
                              a brace, a ~ or a .., and the folder before its first wildcard must lie inside). Nothing else, and no helpers.
+    The advisors and the Chatelaine may also load a skill that stands in the project's own .claude/skills, and no other (skill_refusal).
     The advisors' and the Chatelaine's reading (an advisor's own and a Searcher's) and the words of their grep, rg, find,
     cat, head, tail, wc, ls and git stay inside the project the same way; what a pattern or a wildcard matches now is
     looked at too, and the options that follow links (grep -R, -S, rg -L, find -L, -H, -follow) are refused.
@@ -45,7 +46,7 @@ In every profile, and for the calls of every helper (a Hand, a reviewer, a Searc
 push, stage files, rewrite commits or throw work away are refused first (see "nobody but the owner commits" below):
 the owner commits by pressing the button on the commit page, and an agent prepares a proposal with tools/commit.py.
 Then the editing tools may not change a standing instruction: a brief, a lesson, cast.json, lab.json, the project's
-CLAUDE.md and the files like it, or this guard (standing_refusal); nor the Lab's own code, the files of the project
+CLAUDE.md and the files like it, any .claude folder of the project, or this guard (standing_refusal); nor the Lab's own code, the files of the project
 that choose which copy of it runs, the log of the runs (<Lab>/state/log), or the folders of this guard's copy and of the notes (program_refusal), which also
 refuses a shell line that writes any of these or a standing instruction. The owner changes them.
 
@@ -346,6 +347,16 @@ def bash_advisor(cmd, cwd, root, labrel, p, check):
     return "it is not one of the commands on the list"
 
 
+def skill_refusal(inp, root):
+    """Why a call of the tool Skill is refused, or None: only a skill that stands in the project's own .claude/skills, which the
+    owner changes. Claude Code's own skills may start helpers and commands that are on no list here."""
+    name = str(inp.get("skill") or "")
+    path = os.path.join(".claude", "skills", name, "SKILL.md")
+    if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", name) and os.path.isfile(os.path.join(root, path)) and not leads_out(path, root, root):
+        return None
+    return f"{name or 'that'} is not a skill of the project's .claude/skills"
+
+
 def judge_advisor(d, root, labrel, profile):
     """("pass" | "allow" | "refuse", reason, kind of refusal) for a call in an advisor's run, his own or a helper's."""
     who, _, mode = profile.partition("-")
@@ -361,6 +372,9 @@ def judge_advisor(d, root, labrel, profile):
         return ("pass", "", "") if name in ADV_READ or name in PLAN or name in HELPER else ("refuse", f"a Searcher only reads and searches; the tool {name} is not on its list", "")
     if name in ADV_READ or name in PLAN or name in STEER or name in HELPER:
         return "pass", "", ""
+    if name == "Skill":
+        why = skill_refusal(inp, root)
+        return ("pass", "", "") if why is None else ("refuse", why, "")
     if name in AGENT:
         t = inp.get("subagent_type")
         if isinstance(t, str) and t in p["helpers"]:
@@ -457,6 +471,9 @@ def judge_steward(d, root, labrel):
         return "refuse", why
     if name in ADV_READ or name in PLAN or name in STEER or name in HELPER:
         return "pass", ""
+    if name == "Skill":
+        why = skill_refusal(inp, root)
+        return ("pass", "") if why is None else ("refuse", why)
     if name in WRITE:
         why = steward_write(d, root, labrel)
         return ("allow", "") if why is None else ("refuse", why)
@@ -2180,9 +2197,54 @@ STANDING_HOME = tuple(os.path.join(os.path.expanduser("~"), ".claude", n) for n 
 STANDING_HOME += tuple(os.path.join(os.path.expanduser("~"), ".ssh", n) for n in ("config", "config.d"))   # ssh reads its config there by default: a ProxyCommand or Match exec in it runs here at every ssh
 
 
+def nested_claude(path, root):
+    """Whether path is a .claude folder of the project or lies in one, at any depth: Claude Code loads the skills and agents of
+    sub/.claude once a file of sub is read. In any letter case; a wildcard may stand for the letters after the dot. By the
+    path as written: the callers ask again with the links followed."""
+    parts = os.path.normpath(path).split(os.sep)
+    for k, p in enumerate(p.casefold() for p in parts):
+        if p == ".claude" or p[:1] == "." and set("*?[") & set(p) and fnmatch.fnmatchcase(".claude", p):
+            up = os.sep.join(parts[:k]) or os.sep
+            if same(up, root) or inside(up, root):   # not a .claude above the project, which may be a worktree in one
+                return True
+    return False
+
+
+def holds_claude(folder, root):
+    """Whether a .claude folder of the project stands somewhere in this folder now. Not asked of a folder inside one: uses reads its
+    name, and after a cd the check cannot follow it is only a guess."""
+    return not nested_claude(folder, root) and walk_claude([folder], lambda x: nested_claude(x, root))
+
+
+def walk_claude(folders, is_=lambda x: os.path.basename(x).casefold() == ".claude"):
+    """Whether something in these folders is a .claude, wherever they lie; is_ says which ones count."""
+    for n, (up, ds, fs) in enumerate(w for f in folders for w in os.walk(f)):
+        if n > 5000:   # ponytail: a data set would take longer than the check has; on a Mac the sandbox still closes a .claude deeper in it
+            return False
+        if any(is_(os.path.join(up, x)) for x in ds + fs):   # a link that leads nowhere yet is among the files
+            return True
+    return False
+
+
+def brings_claude(prog, args, bases, root, guess):
+    """Whether a move or a copy of a folder puts a .claude that lies in one of its sources, inside the project or not, into the
+    project. guess: the folders in bases are only where a cd the check cannot follow may have led."""
+    if prog not in ("mv", "rsync", "ditto") and not (prog in ("cp", "scp") and any(re.match(r"-[A-Za-z]*[rRa]|--recursive|--archive", a) for a in args)):
+        return False
+    args = [os.path.expanduser(os.path.expandvars(a)) for a in args]
+    words = [a for a in args if a[:1] != "-"]
+    # the last word is the target, unless it may be an option's value or -t names the target: then every word is read as a source
+    if len(args) > 1 and args[-1][:1] != "-" and args[-2][:1] != "-" and not (prog in ("mv", "cp") and any(re.match(r"-[A-Za-z]*t|--t", a) for a in args)):
+        to = words.pop()
+        if to[:1] in ("$", "`") or prog in ("rsync", "scp") and re.match(r"[^/]*:", to) or not any(same(x, root) or inside(x, root) for b in bases for x in [os.path.join(b, to)]):
+            return False   # another machine, a folder outside the project, or one the check cannot tell
+    full = [x for b in bases for w in words for p in [os.path.join(b, w)] if not (guess and same(p, b)) for x in ([p] + globbing.glob(p) if set("*?[") & set(w) else [p])]
+    return any(os.path.basename(os.path.normpath(x)).casefold() == ".claude" and os.path.lexists(x) for x in full) or walk_claude(full)
+
+
 def standing_refusal(d, root, labrel):
     """Why a call of an editing tool is refused because it changes a standing instruction, or None. For every profile and
-    helper: the lessons, the briefs, cast.json, lab.json, the Writer's file, the project's block and the files above, the
+    helper: the lessons, the briefs, cast.json, lab.json, the Writer's file, the project's block and the files above, any .claude folder below the top (nested_claude), the
     person's own ~/.claude/settings.json and settings.local.json, ~/.ssh/config and config.d, and this guard; in any letter case, through a link, and before the file exists (may_be). A write through the shell is
     read by line_writes (program_refusal), for these files too. Not covered:
     pages/guide/what-matters.md and writing.md, which agents keep current. The Lab's own code is program_refusal's."""
@@ -2190,7 +2252,7 @@ def standing_refusal(d, root, labrel):
         return None
     guarded = [os.path.join(root, labrel, p) for p in STANDING] + [os.path.join(root, p) for p in STANDING_ROOT] + [os.path.abspath(__file__)] + list(STANDING_HOME)
     for path, full in targets(d, root):
-        if any(may_be(full, g) for g in guarded):
+        if any(may_be(full, g) for g in guarded) or any(nested_claude(x, root) for x in [full, os.path.realpath(full)] + named_as(full)):
             return f"{path} is a standing instruction of the Lab"
     return None
 
@@ -2980,7 +3042,7 @@ def line_writes(raw, cwd, guarded, names, tools, root, depth=0, filled=False, pa
         if full is None:   # after a cd the check cannot follow: uses() reads a relative word from every folder in bases
             return False
         rp, ns = os.path.realpath(full), named_as(full)
-        if any(site_hook(x, root) for x in [full, rp] + ns):
+        if any(site_hook(x, root) or nested_claude(x, root) for x in [full, rp] + ns):
             return True
         # also as written and by each name a link on the way stands at (named_as): a link there that leads out is replaced or written through, which changes what that name runs
         if any(f in reals or f.startswith(within + in_) for f in [fold(rp), fold(os.path.normpath(full))] + [fold(n) for n in ns]):
@@ -3157,7 +3219,7 @@ def line_writes(raw, cwd, guarded, names, tools, root, depth=0, filled=False, pa
                     return True
                 if set("*?[") & set(full):   # what it matches now, and what it could match once a file of that name is made
                     cut = full[:full.rfind(os.sep, 0, min(full.find(c) for c in "*?[" if c in full)) + 1]
-                    if could(full) or could(os.path.realpath(cut) + os.sep + full[len(cut):]) or site_hook(full, root) or in_ and fold(full).startswith(in_) or any(hit(m, in_) for m in globbing.glob(full)):
+                    if could(full) or could(os.path.realpath(cut) + os.sep + full[len(cut):]) or site_hook(full, root) or nested_claude(full, root) or in_ and fold(full).startswith(in_) or any(hit(m, in_) for m in globbing.glob(full)):
                         return True
                     continue
                 f = fold(full)   # by its name, also before it is made (cd ~/.ssh && tee config, mkdir -p .venv/bin && tee .venv/bin/x); a bare word inside a guarded folder only when it is there
@@ -3471,6 +3533,8 @@ def line_writes(raw, cwd, guarded, names, tools, root, depth=0, filled=False, pa
             # a name copied into a folder keeps its own name there (cp x/config ~/.ssh/)
             fds = next((k for k in range(len(args), 0, -1) if k <= len(args) - fds_ or not re.fullmatch(r"\d+|\{\w+\}", args[k - 1])), 0)   # the 2 of 2>&1 at the end arrives here as a word: the target may stand before it
             into = [os.path.join(t, os.path.basename(w.rstrip("/").rpartition(":")[2])) for ts, ws in [copies(prog, args[:fds])] for t in ts for w in ws]
+            if brings_claude(prog, args[:fds], [at] if at else bases, root, at is None):
+                return f"{prog} brings a folder that holds a .claude into the project, whose skills and agents would be standing instructions there: bring only the files you need"
             first = next((j for j, a in enumerate(args) if a[:1] != "-"), len(args))
             if prog == "cp" and not any(re.match(r"-[A-Za-z]*[ls]|--l|--sy", a) for a in args) and not any(a[:1] == "-" and a != "-" for a in args[first + 1:]):   # its sources are read, unless it makes links to them (-l, -s): the target is the last word, or the folder of -t; GNU cp also takes options after them (cp a b -S .bak), and then every word is read
                 t_ = any(re.fullmatch(r"-[A-Za-z]*t.*", a) or a.startswith("--target-directory") for a in args)
@@ -3485,7 +3549,7 @@ def line_writes(raw, cwd, guarded, names, tools, root, depth=0, filled=False, pa
             def made(w):   # the file a copy makes in a folder by the name it copies (cp x/config ~/.ssh/): a guarded path, also before it is there
                 for b in [at] if at else bases:
                     full = os.path.join(b, os.path.expanduser(w))
-                    if set("*?[") & set(w) and could(os.path.normpath(full)) or {fold(os.path.realpath(full)), fold(os.path.normpath(full))} & reals or site_hook(full, root):
+                    if set("*?[") & set(w) and could(os.path.normpath(full)) or {fold(os.path.realpath(full)), fold(os.path.normpath(full))} & reals or site_hook(full, root) or nested_claude(full, root) and not nested_claude(b, root):   # b may be only a guess (bases)
                         return True
                     if any(fold(x).startswith(inner(b, at)) for m in globbing.glob(os.path.dirname(full)) for x in (os.path.join(m, "x"), os.path.join(os.path.realpath(m), "x"))):
                         return True
@@ -3499,6 +3563,8 @@ def line_writes(raw, cwd, guarded, names, tools, root, depth=0, filled=False, pa
                             r = fold(os.path.realpath(f)).rstrip(os.sep)
                             if any(g == r or g.startswith(r + os.sep) and not (prog in ("rm", "rmdir") and g in vbin) for g, _ in real) or prog not in ("rm", "rmdir") and (site_hook(f, root, True) or site_hook(r, root, True)):
                                 return True   # removing the venv plants nothing in it
+                            if holds_claude(f, root):
+                                return True
                 return False
             if prog == "find" and not reads_only(prog, args, at) and any(in_venv(w, at) for k, w in enumerate(args) if not (k and re.fullmatch(r"-i?(?:path|name|wholename)", args[k - 1]))):
                 return "find deletes, writes or runs a program on what it finds in the project's .venv"

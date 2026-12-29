@@ -84,8 +84,11 @@ class PathsInside(unittest.TestCase):
             self.assertEqual(C.load(c["id"])["proposed"], [])
 
     def test_the_lab_folder_and_git_are_refused_for_a_prepared_change(self):
-        for t in (f"{project.LABREL}/lab.json", f"{project.LABREL.upper()}/state/rules.json", ".git/config", ".GIT/config", "/etc/hosts", f"{project.LABREL}/pages/../state/x"):
+        for t in (f"{project.LABREL}/lab.json", f"{project.LABREL.upper()}/state/rules.json", ".git/config", ".GIT/config", "docs/.claude/skills/s/SKILL.md", "/etc/hosts", f"{project.LABREL}/pages/../state/x"):
             self.assertIsNone(server.check_file(dict(target=t, apply=False)), t)
+        os.makedirs(os.path.join(project.ROOT, "docs-nested", ".claude")); self.addCleanup(shutil.rmtree, os.path.join(project.ROOT, "docs-nested"))
+        os.symlink(".claude", os.path.join(project.ROOT, "docs-nested", "way"))
+        self.assertIsNone(server.check_file(dict(target="docs-nested/way/skills/s/SKILL.md", apply=False)))
         self.assertIsNone(server.check_file(dict(target="report.tex\0", apply=False)))
         self.assertIsNone(server.check_file(dict(target="report.tex", apply=True)))   # a fix is applied to a page only
         self.assertEqual(server.check_file(dict(target="report.tex", apply=False)), os.path.join(project.ROOT, "report.tex"))

@@ -1078,7 +1078,7 @@ def check_file(c):
         return None
     guard = guard_module()
     held = [os.path.join(project.LAB, p) for p in guard.STANDING] + [os.path.join(ROOT, p) for p in (*guard.STANDING_ROOT, ".venv")] + ([os.path.join(PAGES, "guide")] if c.get("apply") else [])
-    if any(guard.may_be(full, h) for h in held):
+    if any(guard.may_be(full, h) for h in held) or any(guard.nested_claude(p, ROOT) for p in (full, os.path.realpath(full))):
         return None
     if c.get("apply"):
         return full if inside(full, PAGES) else None
@@ -2539,6 +2539,7 @@ def sandbox_profile(role, root, labrel, app, areas=()):
     run outside it: the guard holds them. Raises ValueError where the lists could not be trusted."""
     if role not in ("hand", "reader") or sys.platform != "darwin":
         return {}
+    import tempfile
     guard = guard_module()
     # .venv: the Lab runs its python outside any sandbox (a start command), so what lies in it is the owner's to change
     deny = [os.path.join(root, p) for p in (".git", ".claude", ".mcp.json", ".codex", ".venv", *guard.STANDING_ROOT)]
@@ -2548,15 +2549,19 @@ def sandbox_profile(role, root, labrel, app, areas=()):
         deny.append(os.path.join(root, os.fsdecode(common).rstrip("\n")))
     elif os.path.isfile(os.path.join(root, ".git")):
         raise ValueError(f"git does not say where the repository of {root} lies, so it cannot be kept from the run's commands")
+    temps = []
     if not (guard.same(app, root) and project.config().get("lab_is_project") is True):   # as guard.program_refusal
         deny.append(app)
+        # a folder made there could be renamed into the project with the .claude in it. Not in the Lab's own project: its tests make whole projects there
+        temps = list(dict.fromkeys(os.path.realpath(p) for p in (tempfile.gettempdir(), f"/tmp/claude-{os.getuid()}")))
     # the kernel checks the real path, so each is given by it too. ~/.cache/uv is not opened: the Lab runs what lies there
     deny = list(dict.fromkeys(x for p in deny for x in (os.path.normpath(p), os.path.realpath(p))))
     if role == "reader":
         deny = list(dict.fromkeys(deny + confine(root, [os.path.normpath(os.path.join(root, labrel, a)) for a in areas])))
-    bad = next((p for p in deny if re.search(r"[*?\[\]]", p)), None)
+    bad = next((p for p in deny + temps if re.search(r"[*?\[\]]", p)), None)
     if bad:   # it would not hold the folder it names
         raise ValueError(f"{bad} has *, ?, [ or ] in its path, which the sandbox reads as a pattern, so the run is not started; rename it")
+    deny += [os.path.join(d, "**", p) for d in [root, *temps] for p in (".claude", ".claude/**")]   # patterns, on purpose: also in a folder made later, as guard.nested_claude
     return dict(sandbox=dict(enabled=True, failIfUnavailable=True, allowUnsandboxedCommands=False, filesystem=dict(disabled=False, denyWrite=deny), network=dict(allowLocalBinding=True)),
                 permissions=dict(deny=[f"Read({at})" for n in HOME_SECRETS for at in (f"~/{n}", f"~/{n}/**")] + [f"Read({at}/{n})" for at in ("**", "//**") for n in (".env", ".env.*", ".envrc")]))
 
@@ -2613,7 +2618,8 @@ def arch_guard(sid, profile="archmage", role=None):
     if os.path.lexists(path):
         os.remove(path)
     with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600), "w", encoding="utf-8") as f:
-        json.dump(dict(own, hooks=dict(PreToolUse=[dict(matcher="*", hooks=[dict(hook, onFailure="block")])], SessionStart=[dict(hooks=[hook])])), f)
+        # the commands in a skill's text would run as it is loaded, and PreToolUse is not asked about them
+        json.dump(dict(own, disableSkillShellExecution=True, hooks=dict(PreToolUse=[dict(matcher="*", hooks=[dict(hook, onFailure="block")])], SessionStart=[dict(hooks=[hook])])), f)
     return ["--setting-sources", "project,local", "--settings", path, "--strict-mcp-config"], notes   # a guarded run loads no MCP server
 
 
@@ -9047,6 +9053,7 @@ FIG_PROFILE = r"""(version 1)
 (deny file-read* (subpath "/usr/local/var") (subpath "/usr/local/etc") (subpath "/System/Volumes/Data")) ; data of other programs, and the whole disk by its other name
 (allow file-read* (subpath "/usr/local/etc/openssl@3") (subpath "/usr/local/etc/ca-certificates") (subpath (param "ROOT")) (subpath (param "PY")) (subpath (param "TOOLS")) (subpath (param "TMP")))
 (allow file-write* (subpath (param "FIG")) (subpath (param "TMP")) (literal "/dev/null"))
+(deny file-write* (regex #"/(fig|lab-figure-[^/]*)/(.*/)?\.[cC][lL][aA][uU][dD][eE](/|$)")) ; skills and agents that Claude Code would load as the project's; in TMP too, from where a folder that holds one could be renamed into fig/
 (deny file-clone) ; a copy of a folder above would give a closed file a new path
 (deny file-read* (subpath (param "STATE"))) ; the Lab's own state, in the project and outside it
 (allow file-read* (literal (param "LABHOME"))) ; where lab/tools/nbfig.py finds the app's figure helper, in TOOLS

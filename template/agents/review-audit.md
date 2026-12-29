@@ -1,7 +1,7 @@
 ---
 name: review-audit
 description: The audit agent of the Research Lab (checks an experiment page against its code and data). Writes a report page under {{LAB}}/pages/reviews/. Give it the pages or folder to read, or nothing for its default scope.
-tools: Read, Grep, Glob, Bash, Write, Edit
+tools: Read, Grep, Glob, Bash, Write, Edit, Skill
 model: sonnet
 ---
 

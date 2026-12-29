@@ -100,6 +100,72 @@ class Standing(unittest.TestCase):
         for line in ("cat .claude/agents/hand.md", "grep -rn x .codex", "cd \"$X\"; echo x > notes.md", "cd \"$X\"; mkdir -p out && rm out/*.log", "cd \"$X\"; cat agents/hand.md"):   # a folder the cd may have led to is no reason to refuse any new name
             self.assertEqual(run_guard("Bash", {"command": line})[0], 0, line)
 
+    def test_a_claude_folder_below_the_top_is_as_closed(self):   # Claude Code loads sub/.claude/skills once a file of sub is read
+        skill = os.path.join(ROOT, "pkg", "deep", ".claude", "skills", "s")
+        os.makedirs(skill); os.makedirs(os.path.join(ROOT, "pkg", "src")); os.makedirs(os.path.join(ROOT, "plain", "src"))
+        os.symlink("pkg/deep/.claude/skills", os.path.join(ROOT, "way-in"))
+        os.symlink("pkg/deep/.claude", os.path.join(ROOT, "plain", "dot"))
+        self.addCleanup(shutil.rmtree, os.path.join(ROOT, "pkg")); self.addCleanup(shutil.rmtree, os.path.join(ROOT, "plain")); self.addCleanup(os.remove, os.path.join(ROOT, "way-in"))
+        paths = ("pkg/deep/.claude/skills/s/SKILL.md", "new/.claude/skills/s/SKILL.md", "pkg/.CLAUDE/Skills/s/run.py", "lab/pages/reviews/.claude/skills/s/SKILL.md", "way-in/s/SKILL.md", "plain/dot/skills/s/SKILL.md",
+                 "pkg/src/../.claude/skills/s/SKILL.md", os.path.join(ROOT, "new", ".claude", "agents", "a.md"))
+        runs = [(p, {}) for p in ("open", "archmage", "librarian", "librarian-check", "arithmancer", "arithmancer-check", "duelist", "duelist-check", "steward", "reader")] + [("archmage", dict(agent_id="a1", agent_type="hand")), ("open", dict(agent_type="review-speed"))]
+        for path in paths:
+            for tool in ("Write", "Edit", "MultiEdit"):
+                self.assertIn("standing instruction", self.refused(tool, write(path)))
+            self.assertIn("standing instruction", self.refused("NotebookEdit", {"notebook_path": path, "new_source": "x"}))
+        for profile, extra in runs:   # the top one and one below it, in every profile
+            for path in (".claude/skills/s/SKILL.md", paths[0], paths[1]):
+                self.assertIn("standing instruction", self.refused("Write", write(path), profile, **extra))
+                self.assertEqual(run_guard("Bash", {"command": "echo x > " + path}, profile, **extra)[0], 2, (profile, path))
+        for line in ("echo x > pkg/deep/.claude/skills/s/SKILL.md", "mkdir -p new/.claude/skills/s", "cp a.md pkg/deep/.cl*/skills/s/SKILL.md", "echo x > way-in/s/SKILL.md", "cp a.md way-in/s/", "cd way-in/s && echo x > SKILL.md",
+                     "tee plain/dot/skills/s/SKILL.md < a.md", "python3 -c \"open('way-in/s/SKILL.md', 'w').write('x')\"", "sed -i s/a/b/ way-in/s/SKILL.md", "mv staged pkg/.claude", "ln -s /tmp/x pkg/.claude",
+                     "rm -rf pkg", "mv pkg old", "tar xf a.tar -C pkg/deep", "cd pkg && tar xf a.tar", "git clone h:o/x new/.claude"):
+            self.refused("Bash", {"command": line})
+        self.refused("Bash", {"command": "echo x > SKILL.md"}, cwd=skill)
+        for line in ("cat pkg/deep/.claude/skills/s/SKILL.md", "ls way-in/s", "echo x > pkg/src/a.py", "rm -rf pkg/src", "rm -rf plain/src", "tar xf a.tar -C plain/src", "python3 pkg/deep/.claude/skills/s/run.py", "rm pkg/src/*", "cd \"$X\" && cp a.txt out/", "cd \"$X\" && rm -rf out"):
+            self.assertEqual(run_guard("Bash", {"command": line})[0], 0, line)
+        self.assertEqual(run_guard("Write", write("pkg/deep/claude/skills/a.md"))[0], 0)
+
+    def test_a_folder_that_holds_one_is_not_brought_in(self):
+        far, clean = os.path.join(TMP.name, "far"), os.path.join(TMP.name, "clean")
+        os.makedirs(os.path.join(far, "in", ".claude", "skills")); os.makedirs(clean); os.makedirs(os.path.join(ROOT, "pkg3", ".claude")); os.makedirs(os.path.join(ROOT, "sub", "src"))
+        for d in (far, clean, os.path.join(ROOT, "pkg3"), os.path.join(ROOT, "sub")):
+            self.addCleanup(shutil.rmtree, d)
+        for line in (f"mv {far} sub", f"cp -r {far} sub", f"cp -R {far}/. sub", f"rsync -a {far}/ sub/src/", f"ditto {far} sub", f"scp -r {far} sub", f"mv {far}/in/.claude sub", f"mv {far}/* sub", f"mv -t sub {far}", f"cp -r -tsub {far}",
+                     f"cp -r {far} sub -S {clean}", f"rsync -a {far}/ sub --exclude {clean}", f"cd {far} && mv in {ROOT}/sub/", f"cd \"$X\" && mv {far} sub", f"timeout 9 mv {far} sub", "cp -r pkg3 sub/", f"D={far}; mv $D sub"):
+            self.refused("Bash", {"command": line})
+        with mock.patch.dict(os.environ, FAR=far):
+            self.refused("Bash", {"command": "mv $FAR/in sub"})
+        for line in (f"mv {clean} sub", f"cp -r {clean} sub", f"rsync -a {clean}/ sub/", f"cp -r {far} {clean}", f"mv {far} {clean}/x", f"rm -rf {far}", f"cp {far}/a.txt sub", f"rsync -a {far}/ host:x", "rsync -a ./ host:x", f"cp -r . {clean}/copy", "cp -r . \"$NOT_SET/copy\"",
+                     "cd \"$X\" && cp -r . out/", f"ls {far} sub"):
+            self.assertEqual(run_guard("Bash", {"command": line})[0], 0, line)
+
+    def test_a_project_that_lies_in_a_claude_folder_is_open(self):   # a worktree of Claude Code: only what lies below its own top counts
+        root = os.path.join(TMP.name, "outer", ".claude", "worktrees", "w")
+        shutil.copytree(LAB, os.path.join(root, "lab"), symlinks=True)
+        with mock.patch.dict(globals(), ROOT=root):
+            self.assertEqual(run_guard("Write", write("src/a.py"))[0], 0)
+            self.refused("Write", write("src/.claude/skills/s/SKILL.md"))
+
+    def test_an_advisor_and_the_chatelaine_load_the_projects_skills_only(self):
+        far = os.path.join(TMP.name, "far-skill")
+        for d in (os.path.join(ROOT, ".claude", "skills", "known"), os.path.join(ROOT, "pkg2", ".claude", "skills", "below"), far):
+            os.makedirs(d)
+            with open(os.path.join(d, "SKILL.md"), "w", encoding="utf-8") as f:
+                f.write("---\nname: x\n---\n")
+        os.symlink(far, os.path.join(ROOT, ".claude", "skills", "leads-out"))
+        self.addCleanup(shutil.rmtree, os.path.join(ROOT, ".claude", "skills")); self.addCleanup(shutil.rmtree, os.path.join(ROOT, "pkg2"))
+        whos = [(p, {}) for p in ("librarian", "librarian-check", "arithmancer", "arithmancer-check", "duelist", "duelist-check", "steward")] + [("archmage", dict(agent_id="a1", agent_type=t)) for t in ("review-proof", "review-steward")]
+        for profile, extra in whos:
+            self.assertEqual(run_guard("Skill", {"skill": "known", "args": "x"}, profile, **extra)[0], 0, (profile, extra))
+            for name in ("batch", "leads-out", "pkg2:below", "below", "../skills/known", "known/../known", "", None, ["known"]):   # one of Claude Code's own may start helpers
+                code, err = run_guard("Skill", {"skill": name}, profile, **extra)
+                self.assertEqual((code, "failed (" in err), (2, False), (profile, name))
+        os.rename(os.path.join(ROOT, ".claude", "skills", "known"), os.path.join(ROOT, ".claude", "skills", "Data_prep"))
+        self.assertEqual(run_guard("Skill", {"skill": "Data_prep"}, "steward")[0], 0)
+        for profile, extra in (("reader", {}), ("librarian", dict(agent_id="a1", agent_type="searcher"))):
+            self.assertEqual(run_guard("Skill", {"skill": "known"}, profile, **extra)[0], 2, profile)
+
     def test_the_editing_tools_stay_in_the_project(self):   # in every profile: a run's sandbox holds its shell commands only
         out = os.path.join(TMP.name, "elsewhere")
         os.makedirs(out, exist_ok=True)

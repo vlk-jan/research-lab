@@ -87,6 +87,9 @@ class Base(unittest.TestCase):
             self.assertIn(os.path.join(ROOT, p), deny)
         for p in ("tools", "lab", "state/lab_home", "state/log", "lab.json", "cast.json", "CLAUDE.block.md", "pages/guide/briefs", "pages/guide/lessons", "pages/guide/writer.md", "pages/reviews/briefs"):
             self.assertIn(os.path.join(LAB, p), deny)
+        for p in (".claude", ".claude/**"):   # at any depth: Claude Code reads both as patterns on a Mac
+            for d in (ROOT, os.path.realpath(tempfile.gettempdir()), os.path.realpath(f"/tmp/claude-{os.getuid()}")):   # the temporary folders too: a folder made there can be renamed into the project
+                self.assertIn(os.path.join(d, "**", p), deny)
         self.assertFalse({ROOT, LAB, os.path.join(LAB, "state")} & set(deny))   # his work and the Lab's tools write there
         self.assertNotIn(".cache/uv", json.dumps(sb))
         for r in ("Read(~/.codex/**)", "Read(~/.config/gh/**)", "Read(~/.ssh/**)", "Read(~/.aws/**)", "Read(~/.netrc)", "Read(~/.git-credentials)", "Read(~/.claude.json)", "Read(~/.claude/.credentials.json)",
@@ -207,6 +210,7 @@ class Profile(Base):
             with is_project(on):
                 d = self.deny(root, root)
                 self.assertEqual(root in d, not on)
+                self.assertEqual(os.path.join(os.path.realpath(tempfile.gettempdir()), "**", ".claude") in d, not on)   # its own tests make projects there
                 self.assertIn(os.path.join(root, "lab", "tools"), d)
 
     def test_only_a_hand_and_only_on_macos(self):

@@ -368,6 +368,8 @@ class Runner(unittest.TestCase):
                            f'import socket\nsocket.create_connection(("127.0.0.1", {srv.getsockname()[1]}), 5)\n',
                            f'open({os.path.join(HOME, ".ssh", "x")!r}).read()\n', f'open({os.path.join(HOME, ".aws", "x")!r}).read()\n', 'open(".env").read()\n', 'open(".envrc").read()\n',
                            *(f"open({p!r}).read()\n" for p in (inner, out, os.path.join(HOME, "notes.txt"), "/System/Volumes/Data" + os.path.join(HOME, "notes.txt"))), f"import os\nos.listdir({HOME!r})\n",
+                           'import os\nos.makedirs("fig/.claude/skills/s")\n', 'import os\nos.makedirs("fig/sub/.CLAUDE")\n',
+                           'import os\nt = os.environ["TMPDIR"] + "/x"\nos.makedirs(t + "/.claude/skills/s")\nos.rename(t, "fig/x")\n',   # Claude Code would load it as the project's
                            clone(HOME.encode()) + 'open(t + "/.ssh/x").read()\n',
                            clone(os.path.dirname(self.page).encode()) + 'os.rename(t + "/zz-figure/.env", t + "/ok")\nopen(t + "/ok").read()\n',
                            f'import os\nos.kill({other.pid}, 0)\n',

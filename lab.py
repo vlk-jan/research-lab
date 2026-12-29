@@ -2,9 +2,9 @@
 
     lab init <project root> [--dir lab] [--name "My project"] [--force]
                                    create the Lab folder of a project from template/, install the agent
-                                   definitions, add the Lab's rules to CLAUDE.md, keep state/ out of git
+                                   definitions and the skills, add the Lab's rules to CLAUDE.md, keep state/ out of git
     lab update <project root> [--dir lab] [--take <file> ...]
-                                   refresh the agent definitions and the block in CLAUDE.md, and list the files
+                                   refresh the agent definitions, the skills and the block in CLAUDE.md, and list the files
                                    of the template that changed since the project took them
     lab serve <Lab folder> [--port N] [--dev]    the web app, on this computer only (--dev: the app's files are read at each request)
     lab open <Lab folder>                the running server prints a fresh owner address in its own terminal
@@ -64,8 +64,8 @@ def template_files(labrel, name, root, lab):
             if rel in SPECIAL or "__pycache__" in rel:
                 continue
             text = fill(open(src, encoding="utf-8").read(), labrel, name)
-            if rel.startswith("agents/"):
-                out.append(("agent", ".claude/agents/" + rel[7:], os.path.join(root, ".claude", "agents", rel[7:]), text, False))
+            if rel.startswith(("agents/", "skills/")):    # a skill is installed, marked and refreshed as an agent definition is
+                out.append(("agent", ".claude/" + rel, os.path.join(root, ".claude", rel), text, False))
             else:
                 out.append(("lab", rel, os.path.join(lab, rel), text, os.access(src, os.X_OK)))
     return sorted(out, key=lambda t: (t[0], t[1]))
@@ -221,7 +221,7 @@ def cmd_update(a):
         instructions = set()
     source = block_source(root, labrel)    # a refused block must stop the update before anything is written
     marks, take = manifest_load(lab), set(a.take or [])
-    print("Agent definitions:")
+    print("Agent definitions and skills:")
     changed = []
     for kind, shown, target, text, exe in template_files(labrel, name, root, lab):
         old = read(target)
@@ -229,7 +229,7 @@ def cmd_update(a):
             new = keep_model(text, old)
             if shown in instructions and old is not None:
                 print(f"  {shown}: left as it is; cast.json names it as a character's instruction, so its text is the project's")
-            elif old is not None and shown in marks and mark(old) != marks[shown]:
+            elif old is not None and mark(old) != marks.get(shown, mark(text if shown.startswith(".claude/skills/") else old)):    # no mark: a skill of that name is the project's own
                 print(f"  {shown}: left as it is; edited in the project")
             elif old == new:
                 print(f"  {shown}: up to date"); marks[shown] = mark(text)
