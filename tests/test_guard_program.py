@@ -8,10 +8,12 @@ run a copy of guard.py made outside the project, with the app's folder as the fi
 """
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 APP = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -1807,6 +1809,39 @@ class Program(unittest.TestCase):
         for tool in ("Read", "Grep"):
             self.passes(tool, {"file_path": "lab/cast.json", "path": "lab/cast.json", "pattern": "skeptic"}, "archmage")
         self.passes("Bash", {"command": 'python3 lab/tools/ask.py duelist "is it so?"'}, "archmage")
+
+    def test_a_long_text_is_read_in_a_moment(self):
+        put(os.path.join(ROOT, "long.sh"), "\0" * 60000 + "\n" + "echo a b c; date\n" * 3000 + "echo it's\n")   # as a program's file reads: one very long word, thousands of commands, a quote that stays open
+        t = guard_seconds()
+        self.refused("Bash", {"command": "./bin/cat <<'E'\necho x > lab/tools/work.py\nE"})   # its script names /bin/cat, a whole program read as a script
+        self.assertLess(guard_seconds() - t, 10)
+        t = guard_seconds()
+        self.passes("Bash", {"command": "sh long.sh"})
+        self.passes("Bash", {"command": "echo " + "a" * 60000})
+        self.assertLess(guard_seconds() - t, 10)
+
+    def test_a_check_that_does_not_finish_refuses(self):
+        slow = ("import importlib.util, re, sys, time; s = importlib.util.spec_from_file_location('guard_run', sys.argv[1]); g = importlib.util.module_from_spec(s); s.loader.exec_module(g); "
+                "g.SECONDS = 0.5; g.tokens = lambda cmd: %s; sys.argv = sys.argv[1:]; sys.exit(g.main())")
+        os.makedirs(os.path.dirname(NOTES), exist_ok=True)
+        for wait in ("time.sleep(20)", "re.search('(?:a|aa)+$', 'a' * 60 + 'b')"):   # also inside one long search
+            t = time.monotonic()
+            p = subprocess.run([sys.executable, "-c", slow % wait, GUARD, ROOT, "lab", NOTES, "open", PROG], text=True, capture_output=True, timeout=60,
+                               input=json.dumps({"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "echo hi"}, "cwd": ROOT}))
+            self.assertEqual((p.returncode, p.stdout), (2, ""), p.stderr)
+            self.assertIn("did not finish", p.stderr)
+            self.assertLess(time.monotonic() - t, 15)
+            self.assertIn("did not finish", json.loads(open(NOTES, encoding="utf-8").read().splitlines()[-1])["why"])
+        r, wr = os.pipe()   # a call that never comes to its end
+        p = subprocess.run([sys.executable, "-c", slow % "0", GUARD, ROOT, "lab", NOTES, "open", PROG], text=True, capture_output=True, timeout=60, stdin=r)
+        os.close(r); os.close(wr)
+        self.assertEqual((p.returncode, "did not finish" in p.stderr), (2, True), p.stderr)
+        t = guard_seconds()   # git and many dashes or options in the code of a line: one reading, not every way to cut them
+        for text in ("-" * 60, "-c " * 60, "--git-dir=x " * 60, "-c ==x " * 60, "-a=-b" * 60):
+            self.assertNotIn("did not finish", run_guard("Bash", {"command": f"python3 -c 'print(\"git {text}\")'"})[1])
+        self.assertLess(guard_seconds() - t, 10)
+        with open(os.path.join(APP, "app", "guard.py"), encoding="utf-8") as f:   # well before the 30 seconds the hook is given
+            self.assertLessEqual(int(re.search(r"^SECONDS = (\d+)", f.read(), re.M).group(1)), 20)
 
     def test_pages_still_pass(self):
         self.passes("Write", write("lab/pages/experiments/e.md"))

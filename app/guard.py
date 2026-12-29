@@ -8,7 +8,7 @@ Claude Code with this file as a hook, for that one run only:
 Claude Code runs it before every tool call of the session and gives it the call as JSON on standard input. A call made
 by a subagent (a Hand, a reviewer, a Searcher) carries the field "agent_id"; a call made by the session itself does
 not. Each profile is an allow-list: what is not on it is refused, and if the input cannot be read, the profile is not
-known, or the check itself fails, the call is refused.
+known, or the check itself fails or takes longer than SECONDS, the call is refused.
 
     archmage (the default)   his own calls: reading, searching, starting helpers, a few commands (the Lab's work.py,
                              write.py, ask.py, line.py and send.py, and experiment.py status, among them). He does not do the work himself. Calls of a Hand pass; an advisor, a Searcher and the Chatelaine
@@ -67,6 +67,7 @@ import json
 import os
 import re
 import shlex
+import signal
 import stat
 import string
 import sys
@@ -543,7 +544,12 @@ WRAPPERS = {"env", "sudo", "doas", "command", "exec", "builtin", "nohup", "time"
             "watch", "strace", "ltrace", "chronic", "unbuffer", "script", "parallel", "uv", "uvx", "poetry", "pipenv", "conda", "mamba", "pixi", "npx", "pnpm",
             "srun", "ssh", "chroot", "systemd-run", "firejail", "nsenter", "unshare", "caffeinate", "coproc", "then", "do", "else", "elif", "if", "while", "until", "!"}
 GIT_WORDS = "|".join(re.escape(w) for w in sorted(set(GIT_NEVER) - {"apply"}, key=len, reverse=True))
-GIT_IN_TEXT = re.compile(r"(?<![\w.-])(?i:git)(?![\w-])[\"',\s\]\[]*(?:(?:-C|-c|--git-dir|--work-tree|--namespace|--exec-path|--super-prefix|--config-env)[=\"',\s]+[^\s\"',]+[\"',\s]*|-[\w-]+(?:=[^\s\"',]*)?[\"',\s]*)*\b(" + GIT_WORDS + r"|stash[\"',\s]+(?:drop|clear)|branch[\"',\s]+-D|tag[\"',\s]+(?:-d|--delete)|checkout[\"',\s]+--|restore"
+# git's options before the verb: an option that takes a value and a value that is no option itself, or any option, each up to its end, so that a text
+# reads in one way only (a pattern that may cut a run of dashes anywhere tries every way); then the verb, also glued to the last of them
+GIT_VALUED = r"(?:-C|-c|--git-dir|--work-tree|--namespace|--exec-path|--super-prefix|--config-env)(?:=*[\"',\s])+"
+GIT_OPTION = r"-[\w-]+(?![\w-])(?:=[^\s\"',]*)?(?![^\s\"',])"
+GIT_IN_TEXT = re.compile(r"(?<![\w.-])(?i:git)(?![\w-])[\"',\s\]\[]*(?:(?:" + GIT_VALUED + r"(?!" + GIT_OPTION + r")[^\s\"',]+(?![^\s\"',])|" + GIT_OPTION + r")[\"',\s]*)*"
+                         r"(?:" + GIT_VALUED + r"[^\s\"',]+|-[\w-]+(?:=[^\s\"',]*)?)?\b(" + GIT_WORDS + r"|stash[\"',\s]+(?:drop|clear)|branch[\"',\s]+-D|tag[\"',\s]+(?:-d|--delete)|checkout[\"',\s]+--|restore"
                          r"|config(?![\"',\s]+(?:--get|--list|-l\b|get\b|list\b))|remote[\"',\s]+(?!-v\b|--verbose\b|show\b|get-url\b)[\w-]+)(?![\w-])")
 GIT_LIB = re.compile(r"(?:import\s+git\b|from\s+git\b|pygit2|dulwich|nodegit|simple-git|isomorphic-git)")
 GIT_LIB_CALL = re.compile(r"\.(?:commit|push|create_commit|index\.add|add_all)\s*\(")
@@ -593,25 +599,37 @@ def ansi_c(cmd):
 OPERATOR_QUOTED = re.compile(r"""\\[;&|<>(){}]|(['"])[\d-]*[;&|<>(){}][\d;&|<>(){}-]*\1""")   # an operator in quotes or escaped: a plain word of the shell
 
 
+# as shlex splits with posix, whitespace_split and these punctuation_chars (it reads letter by letter, minutes for a long script): a run of operators, a word, or a quote that nothing closes
+WORD = re.compile(r"""[;&|()<>]+|(?:[^ \t\n;&|()<>'"\\]+|\\.|'[^']*'|"(?:\\.|[^"\\])*")+|(['"\\])""", re.S)
+BARE = re.compile(r"""\\(.)|'([^']*)'|"((?:\\.|[^"\\])*)\"""", re.S)
+
+
+def split_words(cmd):
+    """The words and the runs of operators of a text, in order, without their quotes; raises ValueError on an open quote."""
+    for m in WORD.finditer(cmd):
+        if m.group(1):
+            raise ValueError("No closing quotation")
+        yield BARE.sub(lambda q: q.group(1) or q.group(2) or re.sub(r'\\(["\\])', r"\1", q.group(3) or ""), m.group(0))   # in "..." a \ goes only before " and \
+
+
+def ticked(cmd):   # each `...` as $(...)
+    ticks = iter(("$(", ")") * cmd.count("`"))
+    return re.sub("`", lambda m: next(ticks), cmd)
+
+
 def tokens(cmd):
-    """The words and operators of a shell line (shlex, with operators apart); raises ValueError on an open quote. A
+    """The words and operators of a shell line (split_words, with operators apart); raises ValueError on an open quote. A
     command that runs inside a word ($(...), `...`, <(...), >(...), also one in quotes) is put before the pipeline of the
     command that holds it, in parentheses of its own; the word keeps its $, and <(...) or >(...) becomes the word \\0,
     which names no file. An operator in quotes or escaped (env -u '>' tee x) is the word ./>, which names the same file and
     is no operator, but for the \\; that ends find's -exec; a # opens a comment only where a word begins. So the words after it stay the outer command's, and a redirection does not take it as its target."""
-    import shlex
     cmd = ansi_c(cmd)
-    ticks = iter(("$(", ")") * cmd.count("`"))
-    cmd = re.sub("`", lambda m: next(ticks), cmd)
+    cmd = ticked(cmd)
     if "\\\n" in cmd:   # a line that ends in \ goes on in the next one, but not in single quotes, after \\ or in a comment
         cmd = QUOTED.sub(lambda q: re.sub(r"\\(.)", lambda e: "" if e.group(1) == "\n" else e.group(0), q.group(0), flags=re.S) if q.group(0)[0] in '\\"' else q.group(0), cmd)
     cmd = QUOTED.sub(lambda q: "" if q.group(0)[0] == "#" else "\x01" * bool(OPERATOR_QUOTED.fullmatch(q.group(0))) + (q.group(0).replace("\n", "\x02") if q.group(0)[0] in "'\"" else q.group(0)), cmd)
-    lx = shlex.shlex(cmd.replace("\n", "\n;\n"), posix=True, punctuation_chars=";&|()<>")
-    lx.whitespace_split = True
-    lx.commenters = ""   # shlex would end the line at the # of a#b
-    lx.whitespace = " \t\n"   # as bash splits words: a \r is part of one
     toks = []
-    for t in (t.replace("\x02", "\n") for t in lx):   # a new line in quotes ends no command; a run of operators apart into its parentheses: ")<(" is ")" and "<(", ">>(" is ">" and ">("
+    for t in (t.replace("\x02", "\n") for t in split_words(cmd.replace("\n", "\n;\n"))):   # a new line in quotes ends no command; a run of operators apart into its parentheses: ")<(" is ")" and "<(", ">>(" is ">" and ">("
         if "\x01" in t:
             t = t.replace("\x01", "")
             ends = t == ";" and next((x for x in reversed(toks) if x in SPLIT or x in ("-exec", "-execdir", "-ok", "-okdir")), "")[:1] == "-"
@@ -668,10 +686,21 @@ def braced(text):
     return re.sub(r"(?<![^\s;&|()<>'\"])[^\s;&|()<>'\"]*(?<!\$)\{[^{}\s'\"]*(?:,|\.\.)[^{}\s'\"]*\}[^\s;&|()<>'\"]*", spread, text)
 
 
+@functools.lru_cache(maxsize=4)
 def runs_before(text):
     """The longest run of the first lines of a text that has no open quote: what bash runs before it stops at one."""
-    lines = text.split("\n")
+    lines, shut = text.split("\n"), set()
+    if "$'" not in text and "\\\n" not in text:   # one look finds the cuts that fall inside a quote: each try takes long
+        whole, at, n = ticked(text), 0, 0
+        for m in re.finditer(QUOTED.pattern + r"|['\"]", whole, re.S):
+            n, at, alone = n + whole.count("\n", at, m.start()), m.start(), m.group(0) in ("'", '"')
+            if m.group(0)[0] in "'\"":
+                shut.update(range(n + 1, (len(lines) if alone else n + m.group(0).count("\n")) + 1))
+            if alone:   # nothing closes it
+                break
     for k in range(len(lines) - 1, max(0, len(lines) - 300), -1):   # ponytail: the last 300 cuts only; past them nothing is read
+        if k in shut:
+            continue
         try:
             tokens("\n".join(lines[:k]))
             return "\n".join(lines[:k])
@@ -1630,6 +1659,11 @@ def names_git(raw):   # asked once for a line, not once for each of its commands
     return bool(re.search(r"(?<![\w.-])git(?![\w-])", unquoted(raw), re.I))
 
 
+@functools.lru_cache(maxsize=4)
+def names_remote(raw):   # as names_git
+    return bool(re.search(r"(?<![\w.-])(?:ssh|scp|sftp|rsync|git)(?![\w-])", unquoted(raw), re.I))
+
+
 def wrapped(prog, rest, var=True):
     """Where in rest, the words after the wrapper prog, the program it runs begins, when that is one the check reads (git,
     gh, eval, scp, sftp, rsync, nc, ncat, socat, a shell, an interpreter, a program of RUNS_AS, another wrapper; with var, a word that holds a variable), else None: the first such
@@ -1926,6 +1960,12 @@ def built_name(raw):   # a builtin that sets a variable is given its name in a v
     return False
 
 
+@functools.lru_cache(maxsize=4)
+def sets_unread(raw):   # set by read, printf -v and the like: a value the check cannot read, on a line that runs a program that reads it or may set it so
+    runs = names_remote(raw)
+    return bool(re.search(r"\b(?:RSYNC_RSH|RSYNC_CONNECT_PROG|SSH_ASKPASS)\b(?!=)", raw) and (runs or RUN_SETS.search(raw) or run_sets(raw)) or runs and built_name(raw))
+
+
 PYTHON = r"(?:(?:\./)?\.venv/bin/)?python3?(?:\.\d+)?"   # Python, as a line names it plainly
 SET_PLAIN = re.compile(r"set -[eux]+(?:o pipefail)?")   # it runs nothing and gives no word to the line
 ASSIGN = re.compile(r"[A-Za-z_]\w*(?:\[[^]]*\])?\+?=.*", re.S)   # NAME=value, NAME+=value or NAME[0]=value: before a program the shell sets it and runs the program
@@ -1947,9 +1987,7 @@ def trapped(args):   # the line trap keeps for later
 
 def words_refusal(words, cwd, raw, depth):
     env = (GIT_ENV if names_git(raw) else GIT_ENV[:1]) + ("SSH_ASKPASS", "RSYNC_CONNECT_PROG")   # ssh and git run the program SSH_ASKPASS names, rsync the one RSYNC_CONNECT_PROG names
-    # set by read, printf -v and the like: a value the check cannot read, on a line that runs a program that reads it or may set it so
-    runs = re.search(r"(?<![\w.-])(?:ssh|scp|sftp|rsync|git)(?![\w-])", unquoted(raw), re.I)
-    if re.search(r"\b(?:RSYNC_RSH|RSYNC_CONNECT_PROG|SSH_ASKPASS)\b(?!=)", raw) and (runs or RUN_SETS.search(raw) or run_sets(raw)) or runs and built_name(raw):
+    if sets_unread(raw):
         return "a program that rsync or ssh runs (RSYNC_RSH, RSYNC_CONNECT_PROG, SSH_ASKPASS) is set in a way the check cannot read"
     for a in words:   # rsync runs the line RSYNC_RSH holds, set before it or by env or export, as its -e
         why = a.startswith("RSYNC_RSH=") and rsh_refusal(a.split("=", 1)[1], cwd, raw, depth)
@@ -2082,7 +2120,7 @@ def words_refusal(words, cwd, raw, depth):
         text = read_script(rest[0], cwd)
         if text is not None:
             return shell_refusal(text, cwd, depth + 1) or (overwritten(rest[0], raw) or None) and written_here(raw)
-        return written_here(raw) or (re.search(r"(?<![\w.-])(?:ssh|scp|sftp|rsync|git)(?![\w-])", unquoted(raw), re.I) or None) and \
+        return written_here(raw) or (names_remote(raw) or None) and \
             "it reads in a file that is not there yet, on a line that runs ssh, scp, sftp, rsync or git, which the file may tell to run a program"
     if (words[0].endswith((".sh", ".bash")) or words[0].startswith(("./", "/", "~/"))) and not of_system(words[0], raw):   # a script run by its path
         text = read_script(words[0], cwd)
@@ -3622,16 +3660,30 @@ def compiled(word, root):
         return False
 
 
+SECONDS = 20   # the hooks give the guard 30; past those it would not be the guard that decides
+
+
 def main():
     root, labrel, notes = sys.argv[1:4]
     TOOLS[:2] = [os.path.join(root, labrel, "tools"), root]
     profile = sys.argv[4] if len(sys.argv) > 4 else "archmage"
     here = os.path.abspath(__file__)   # the app's folder: from the hook line, or above app/ when this is app/guard.py itself; a copy without it knows none
     app = sys.argv[5] if len(sys.argv) > 5 else os.path.dirname(os.path.dirname(here)) if here.endswith(os.path.join(os.sep, "app", "guard.py")) else None
+    d = None
+
+    def late(*_):   # ends the process here: an exception could be caught by the code that was reading
+        why, call = f"the check did not finish reading this call in {SECONDS} seconds", d if isinstance(d, dict) else {}
+        try:
+            os.write(2, f"Refused by the Lab: {why}. Write it shorter, or as several calls; do not try another way around the check.\n".encode())
+            note(notes, blocked=str(call.get("tool_name")), why=why, **(dict(agent=str(call.get("agent_type") or "helper")) if call.get("agent_id") else {}))
+        finally:
+            os._exit(2)
+    signal.signal(signal.SIGALRM, late)
+    signal.setitimer(signal.ITIMER_REAL, SECONDS)   # before the call is read: that too may take long
     try:
         d = json.load(sys.stdin)
     except Exception:  # noqa: BLE001
-        d = None
+        pass
     if not isinstance(d, dict):
         print("The Lab's check could not read this call, so it is refused.", file=sys.stderr)
         return 2
