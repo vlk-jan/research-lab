@@ -1033,6 +1033,7 @@ document.addEventListener("click", async e => {
   const C = window.NB_CHECK, act = b.dataset.act, body = {k: b.dataset.k ? +b.dataset.k : undefined}, msg = $("chk-msg");
   if (act === "notproblem") { const i = b.parentNode.querySelector(".look-why"), why = i ? i.value.trim() : "";
     if (!why) { if (i) i.focus(); if (msg) { msg.textContent = "Say in one line why it is not a problem; the line is added to the figure guide and to the Painter's lessons."; msg.className = "form-msg small warn"; } return; } body.why = why; }
+  if (C.kind === "text") body.token = b.dataset.token;
   if (C.kind === "look") body.token = b.closest(".look-v")?.dataset.token;
   b.disabled = true;
   try { const d = await (await fetch(`/api/check/${C.kind}/${C.id}/${act}`, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)})).json();

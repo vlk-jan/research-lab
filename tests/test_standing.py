@@ -86,6 +86,16 @@ class Standing(unittest.TestCase):
         for ch in "\u180b\u180f\u034f\u17b4\u17b5\u2065\U000e0080\U000e01f0\x1f\x0b\x1c\x1d\x1e\x85":
             self.assertEqual(len(standing.hidden("a" + ch + "b")), 1, hex(ord(ch)))
 
+    def test_emoji_joiners_are_not_an_excuse_for_hidden_instructions(self):
+        self.assertEqual(standing.hidden("co\u00adoperate ❤️ 👩🏽‍💻 🏳️‍🌈 👨‍👨‍👧‍👦"), [])
+        for s in ("a\u200db", "a\u200d💻", "👩\u200db", "👩\u200d", "👩\U000e0061", "x\ufeff", "x\u200e", "x\ufe0f"):
+            self.assertEqual(len(standing.hidden(s)), 1, repr(s))
+        rel = cast.registry()["herald"]["lessons"]
+        full = self.keep(os.path.join(project.ROOT, rel))
+        with open(full, "w", encoding="utf-8") as f:
+            f.write("\ufeff❤️\n\ufeff")
+        self.assertEqual([x.split(": the character")[0] for x in standing.problems() if rel in x], [f"HIDDEN {rel}:2"])
+
     def test_heavy_brief_is_a_note(self):
         full = self.keep(os.path.join(project.ROOT, cast.registry()["owl"]["instruction"]))
         before, _ = self.check()
@@ -110,7 +120,7 @@ class Standing(unittest.TestCase):
         self.entry("herald", family="claude", fallback="chatgpt")
         self.assertNotIn("AGENTS.md", self.names("herald"))
         self.assertNotIn("CLAUDE.md", self.names("herald"))
-        with mock.patch.object(cast, "family_problem", lambda f: "no claude" if f == "claude" else None):
+        with mock.patch.object(cast, "family_problem", lambda f, **kw: "no claude" if f == "claude" else None):
             got = self.names("herald")
         self.assertIn("AGENTS.md", got)
         self.assertNotIn("CLAUDE.md", got)

@@ -26,6 +26,7 @@ proof, equations, symbols and second (the second derivation); for a look, pictur
 import fcntl
 import json
 import os
+import re
 import time
 
 import cast
@@ -33,6 +34,20 @@ from project import STATE
 
 DIR = os.path.join(STATE, "checks")
 KINDS = ("text", "proof", "look")
+
+
+INSTRUCTIONS = {"agents": "AGENTS.md", "claude": "CLAUDE.md"}
+
+
+def instruction_problem(target, before, after):
+    """The managed lines of CLAUDE.md (lab.py, claude_block) must remain intact, also on Undo."""
+    import standing
+    if standing.hidden(after):
+        return "The instructions would contain an invisible character."
+    if target == "CLAUDE.md":
+        block = re.compile(r"^<!-- research-lab:start.*?^<!-- research-lab:end -->$", re.M | re.S)
+        if any(t.count("<!-- research-lab:start") != 1 or t.count("<!-- research-lab:end") != 1 or not block.search(t) for t in (before, after)) or block.findall(before) != block.findall(after):
+            return "The block written by lab init cannot be changed here."
 
 
 def path(cid):
@@ -62,7 +77,7 @@ def new(kind, **fields):
 def change(cid, fn):
     """Apply fn(check) under a lock and write the check back; fn's return value is passed on. None when there is no such check."""
     os.makedirs(DIR, exist_ok=True)
-    with open(os.path.join(DIR, ".lock"), "w") as lk:
+    with open(os.path.join(DIR, ".lock"), "a", opener=lambda p, flags: os.open(p, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)) as lk:
         fcntl.flock(lk, fcntl.LOCK_EX)
         c = load(cid)
         if c is None:

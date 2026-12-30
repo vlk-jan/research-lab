@@ -50,13 +50,31 @@ def files(cid):
 BLANK = {0x034F, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x2065, 0x2800, 0x3164, 0xFFA0}   # fillers, the blank braille pattern and other marks that show nothing
 
 
+def emoji_part(line, i):
+    def picture(j):
+        if not 0 <= j < len(line):
+            return False
+        ch = line[j]
+        return ch in "©®‼⁉™ℹ〰〽㊗㊙" or unicodedata.category(ch) in ("So", "Sm") and (0x2190 <= ord(ch) <= 0x2BFF or 0x1F000 <= ord(ch) <= 0x1FAFF)
+
+    if line[i] in "\ufe0e\ufe0f":
+        return picture(i - 1) or i > 0 and line[i - 1] in "#*0123456789" and line[i + 1:i + 2] == "\u20e3"
+    if line[i] == "\u200d" and picture(i + 1):
+        left = i - 1
+        if left >= 0 and (line[left] == "\ufe0f" or "🏻" <= line[left] <= "🏿"):
+            left -= 1
+        return picture(left)
+    return False
+
+
 def hidden(text):
     """(line, code point) of each character that cannot be seen: category Cf (zero-width, bidirectional and tag
     characters), a control character other than tab, carriage return and form feed (an escape, a backspace, a line
     break other than \n), a variation selector, a filler, and the rest of the plane-14 block that has no picture."""
-    return [(n, f"U+{ord(ch):04X}") for n, ln in enumerate(text.split("\n"), 1) for ch in ln   # only \n ends a line: splitlines() would hide the other breaks
-            if unicodedata.category(ch) == "Cf" or unicodedata.category(ch) == "Cc" and ch not in "\t\r\f"
-            or 0xFE00 <= ord(ch) <= 0xFE0F or 0xE0000 <= ord(ch) <= 0xE0FFF or 0x180B <= ord(ch) <= 0x180F or ord(ch) in BLANK]
+    return [(n, f"U+{ord(ch):04X}") for n, ln in enumerate(text.split("\n"), 1) for i, ch in enumerate(ln)   # only \n ends a line: splitlines() would hide the other breaks
+            if (unicodedata.category(ch) == "Cf" or unicodedata.category(ch) == "Cc" and ch not in "\t\r\f"
+            or 0xFE00 <= ord(ch) <= 0xFE0F or 0xE0000 <= ord(ch) <= 0xE0FFF or 0x180B <= ord(ch) <= 0x180F or ord(ch) in BLANK)
+            and ch != "\u00ad" and not emoji_part(ln, i)]
 
 
 def problems():
@@ -71,7 +89,7 @@ def problems():
     if agents is not None:
         seen.setdefault(os.path.realpath(os.path.join(ROOT, "AGENTS.md")), agents)
     for p, text in sorted(seen.items()):
-        for n, code in hidden(text):
+        for n, code in hidden(text.removeprefix("\ufeff")):
             out.append(f"HIDDEN {os.path.relpath(p, os.path.realpath(ROOT))}:{n}: the character {code} is not visible and goes to a model as an instruction")
     return out
 

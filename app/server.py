@@ -1764,6 +1764,7 @@ def needs_view():
             link = on_site(d.get("link"))
             out.append(dict(key="h|" + d["key"], who=d.get("source") or "herald", title=d.get("headline") or "", what=d.get("text") or "", t=d.get("t"), link=link,
                             level="warn", open="page:" + link if link else "news"))
+    out += text_actions.needs()
     out += notation_web.needs()   # a change set of the notation page that waits for the owner's Agree or Decline
     out += flag_needs()   # a flag of a card whose cost so far has reached the cost of its fix (experiment.flag_histories)
     gone = set(dis) | set(needs_load().get("handed") or {})
@@ -8641,6 +8642,7 @@ def open_items_post(handler, q):
 # model (second_model in lab.json). The Painter's findings with one right answer on a figure made by a script go to a Hand once and come back to
 # her for one second look. There is no step in the program that opens a third round: what still fails is shown to
 # the owner on the report page of the check (/text/<id>, /proof/<id>, /look/<id>) and raised as a quiet item.
+import text_actions  # noqa: E402
 import checks as checklib  # noqa: E402  the checks in rounds (tools/checks.py)
 import write as writelib  # noqa: E402  the Writer's tool: its note on unaudited sources, taken off before text is placed (tools/write.py)
 
@@ -8906,53 +8908,11 @@ def text_change(c, old, new, kind, ref):
 
 
 def text_undo(cid, k):
-    """Put back what one applied change replaced. Refused when the text is no longer there exactly once."""
-    c = checklib.load(cid)
-    a = next((a for a in (c or {}).get("applied") or [] if a.get("k") == k), None)
-    if not c or not a:
-        return dict(error="There is no such change in this check.")
-    if a.get("undone"):
-        return dict(error="This change was already undone.")
-    full = check_file(c)
-    if not full:
-        return dict(error="The file of this check lies outside the project or is one that only the owner changes, so nothing was changed.")
-    was = text = read_text(full)
-    if checklib.occurrences(text, a["after_ctx"]) == 1:
-        text = text.replace(a["after_ctx"], a["before_ctx"], 1)
-    elif checklib.occurrences(text, a["after"]) == 1:
-        text = text.replace(a["after"], a["before"], 1)
-    else:
-        return dict(error="The changed text is no longer in the file exactly once, so it was not undone. Change it by hand.")
-    if bars_changed(full, was, text):
-        return dict(error="Not undone: " + BARS + ".")
-    castlib.write_atomic(full, text)
-    watch_seen(full)
-    checklib.change(cid, lambda d: next(x for x in d["applied"] if x["k"] == k).update(undone=time.time()))
-    return dict(ok=True)
+    return text_actions.save(cid, "undo", k, None)
 
 
 def text_apply_proposed(cid):
-    """The owner's button: apply the change prepared for a file that leaves the Lab, all of it or nothing."""
-    c = checklib.load(cid)
-    if not c or c.get("kind") != "text" or c.get("apply"):
-        return dict(error="There is no prepared change in this check.")
-    if c.get("owner_applied"):
-        return dict(error="This change was already applied.")
-    if c.get("state") not in ("closed", "failed"):
-        return dict(error="The check is not finished; wait until the Scribe's second look has ended.")
-    full = check_file(c)
-    if not full:
-        return dict(error="The file of this check lies outside the project or is one that only the owner changes, so nothing was changed.")
-    text = read_text(full)
-    new, problems = proposed_text(c, text)
-    if problems:
-        return dict(error="The file changed since the change was prepared, so nothing was applied: " + "; ".join(problems[:3]) + ".")
-    if bars_changed(full, text, new):
-        return dict(error="Nothing was applied: " + BARS + ".")
-    castlib.write_atomic(full, new)
-    watch_seen(full)
-    checklib.change(cid, lambda d: d.update(owner_applied=time.time()))
-    return dict(ok=True)
+    return text_actions.save(cid, "apply", None, None)
 
 
 def writer_sources(passage):
@@ -9957,14 +9917,34 @@ def mark_in(text, part):
 
 
 def text_page(cid):
-    import difflib
     c = checklib.load(cid)
     if not c or c.get("kind") != "text":
         return None
-    o = ['<div class="check-page">', check_head(c, "Edit review" + (": proposed change" if not c.get("apply") else ""))]
+    if c.get("standing"):
+        o = ['<div class="check-page"><h1>Proposed instructions</h1>', f'<p>{E(str(c.get("reason") or ""))}</p>']
+    else:
+        o = ['<div class="check-page">', check_head(c, "Edit review" + (": proposed change" if not c.get("apply") else ""))]
+        o.extend(text_findings(c))
+    if not c.get("apply"):
+        o.append(f'<h2>The proposed change to {E(str(c.get("target")))}</h2>')
+        if c.get("owner_applied"):
+            o.append(f'<p>{pill_raw("good", "applied by you at " + f_when(c["owner_applied"]))}</p>')
+        elif c.get("state") in ("closed", "failed"):
+            o.append(text_actions.preview(c, "apply"))
+        else:
+            o.append("<p>The check is not finished yet.</p>")
+    for a in c["applied"] if isinstance(c.get("applied"), list) else []:
+        if isinstance(a, dict) and not a.get("undone"):
+            o.append(text_actions.preview(c, "undo", a.get("k")))
+    o.append('<p class="form-msg small" id="chk-msg"></p></div>')
+    return shell("Edit review", "/text/" + cid, "".join(o), extra=f'<script>window.NB_CHECK = {json.dumps(dict(id=cid, kind="text"))};</script>')
+
+
+def text_findings(c):
+    o = []
     mech = [f for f in c["findings"] if f["kind"] == "mechanical" and f["round"] == 1]
     ps = c.get("passages") or []
-    applied = {(a["kind"], a["ref"]): a for a in c.get("applied") or []}
+    applied = {(a.get("kind"), a.get("ref")): a for a in c.get("applied") or []}
     passed = [p for p in ps if p.get("passed")]
     still = [p for p in ps if p.get("passed") is False or p.get("error")]
     o.append("<h2>In short</h2><p>" + (f"{len(mech)} mechanical fix{'es' if len(mech) != 1 else ''} " + ("applied to the page" if c.get("apply") else "prepared for you; nothing was applied to the file")
@@ -9977,9 +9957,7 @@ def text_page(cid):
         for f in mech:
             a = applied.get(("mechanical", f["k"]))
             act = ""
-            if a and not a.get("undone"):
-                act = f'<button type="button" class="chk-act" data-act="undo" data-k="{E(str(a["k"]))}">Undo</button>'
-            elif a:
+            if a and a.get("undone"):
                 act = '<span class="pill warn">undone</span>'
             elif f.get("status") == "proposed":
                 act = '<span class="pill mid">in the proposed change</span>'
@@ -9996,8 +9974,6 @@ def text_page(cid):
         two = {f["k"]: f for f in c["findings"] if f["round"] == 2 and f.get("passage") == p["k"]}
         state = ('<span class="pill good">passed the second look</span>' + (" applied to the page" if p.get("status") == "applied" and c.get("apply") else " in the proposed change" if p.get("status") == "proposed" else f" {E(p.get('why') or '')}")
                  if p.get("passed") else '<span class="pill bad">still fails: yours to decide</span>' if p.get("passed") is False else f'<span class="pill bad">{E(p["error"])}</span>' if p.get("error") else '<span class="pill mid">waiting</span>')
-        a = applied.get(("rewrite", p["k"]))
-        undo = f' <button type="button" class="chk-act" data-act="undo" data-k="{E(str(a["k"]))}">Undo</button>' if a and not a.get("undone") else ""
         rest = "".join(f'<li><b>{E(f["rule"])}</b>: {E(f.get("aim") or "")} <span class="small muted">(marked in the rewrite)</span></li>' for f in two.values() if f["kind"] == "judgment")
         marked = p.get("final") or p.get("rewrite") or ""
         for f in two.values():
@@ -10005,26 +9981,11 @@ def text_page(cid):
                 marked_html = mark_in(marked, f["where"]); break
         else:
             marked_html = E(marked)
-        o.append(f'<section class="chk-p"><h3>Passage {E(str(p["k"]))} {state}{undo}</h3><p class="small">The Scribe\'s note: <b>{E(p["rule"])}</b>. A rewrite must achieve: {E(p["aim"])}</p>'
+        o.append(f'<section class="chk-p"><h3>Passage {E(str(p["k"]))} {state}</h3><p class="small">The Scribe\'s note: <b>{E(p["rule"])}</b>. A rewrite must achieve: {E(p["aim"])}</p>'
                  + (f'<p class="small muted">Written from: {E(", ".join(p["sources"]))}</p>' if p.get("sources") else "")
                  + f'<div class="chk-2"><div><h4>As it was</h4><pre class="chk-t">{E(p["where"])}</pre></div><div><h4>The Writer\'s rewrite</h4><pre class="chk-t">{marked_html}</pre></div></div>'
                  + (f'<p class="small">What still fails after the second look:</p><ul>{rest}</ul>' if rest else "") + "</section>")
-    full = check_file(c)
-    if not c.get("apply") and not full:
-        o.append(f'<h2>The proposed change to the file</h2><p class="bad">{E(str(c.get("target")))}: The file of this check lies outside the project or is one that only the owner changes, so nothing was changed.</p>')
-    elif not c.get("apply"):
-        cur = read_text(full)
-        new, problems = proposed_text(c, cur)
-        diff = "".join(difflib.unified_diff(cur.splitlines(True), new.splitlines(True), fromfile=c["target"] + " (now)", tofile=c["target"] + " (with the change)", n=2))
-        o.append("<h2>The proposed change to the file</h2><p>The file stays as it is until you press the button. " + ("" if c.get("state") in ("closed", "failed") else "The check is not finished yet. "))
-        if c.get("owner_applied"):
-            o.append(f'</p><p>{pill_raw("good", "applied by you at " + f_when(c["owner_applied"]))}</p>')
-        else:
-            o.append("</p>" + (f'<p class="bad small">{E("; ".join(problems))}</p>' if problems else "")
-                     + (f'<pre class="chk-diff">{diff_html(diff)}</pre>' if diff else '<p class="muted">Nothing to change.</p>')
-                     + (f'<p><button type="button" class="chk-act" data-act="apply">Apply this change to the file</button></p>' if diff and c.get("state") in ("closed", "failed") else ""))
-    o.append(f'<p class="form-msg small" id="chk-msg"></p></div>')
-    return shell("Edit review", "/text/" + cid, "".join(o), extra=f'<script>window.NB_CHECK = {json.dumps(dict(id=cid, kind="text"))};</script>')
+    return o
 
 
 def diff_html(diff):
@@ -10310,10 +10271,8 @@ def check_post(handler, kind, cid, act, q):
     err = owner_refusal(handler)
     if err:
         return dict(error=err)
-    if kind == "text" and act == "undo":
-        return text_undo(cid, q.get("k"))
-    if kind == "text" and act == "apply":
-        return text_apply_proposed(cid)
+    if kind == "text" and act in ("undo", "apply"):
+        return text_actions.perform(cid, act, q.get("k"), q.get("token"))
     if kind == "look" and act in ("agreed", "notproblem"):
         if act == "notproblem" and not str(q.get("why") or "").split():   # before the token is used up, so that the same page can send the line
             return dict(error="Say in one line why it is not a problem.")

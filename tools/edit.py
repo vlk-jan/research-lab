@@ -32,6 +32,7 @@ The Arithmancer:
 Anyone:
 
     python <Lab folder>/tools/edit.py show <check>
+    python <Lab folder>/tools/edit.py propose agents|claude --old '<exact text>' --new '<replacement>' --why '<reason>'
 
 Put a text in single quotes when it has a backslash or a dollar sign. A finding is refused, with the reason, when
 the round it would belong to is closed: the Lab gives each text one round with the Writer, and no more.
@@ -171,6 +172,29 @@ def symbol(a):
     print(f"Recorded the proposed line {k} in check {c['id']}. It is shown to the owner; nothing is changed without them.")
 
 
+def propose(a):
+    """Only a review record. The owner sees and applies it in the Lab."""
+    import stat
+    target = checks.INSTRUCTIONS[a.target]
+    if not a.old or a.old == a.new or not a.why.strip():
+        fail("give the old text, a different replacement and a reason.")
+    try:
+        with open(os.path.join(ROOT, target), encoding="utf-8", newline="", opener=lambda p, flags: os.open(p, flags | os.O_NOFOLLOW | os.O_NONBLOCK)) as f:
+            st = os.fstat(f.fileno())
+            if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+                raise ValueError
+            text = f.read()
+    except (OSError, ValueError):
+        fail("the target must be an existing, unlinked UTF-8 file.")
+    if checks.occurrences(text, a.old) != 1:
+        fail("the old text must occur exactly once.")
+    if problem := checks.instruction_problem(target, text, text.replace(a.old, a.new, 1)):
+        fail(problem)
+    c = checks.new("text", who="main", target=target, standing=True, scope="file", because="Proposed instructions", reason=a.why.strip(),
+                   state="closed", apply=False, applied=[], proposed=[dict(k=1, before=a.old, after=a.new)], passages=[])
+    print(f"Recorded for the owner at /text/{c['id']}. No instructions changed.")
+
+
 def show(a):
     import json
     c = checks.load(a.check)
@@ -188,6 +212,9 @@ if __name__ == "__main__":
     p = sub.add_parser("equation"); p.add_argument("check")
     p.add_argument("--label"); p.add_argument("--written"); p.add_argument("--derived"); p.add_argument("--agrees"); p.add_argument("--note")
     p = sub.add_parser("symbol"); p.add_argument("check"); p.add_argument("--old"); p.add_argument("--new"); p.add_argument("--why")
+    p = sub.add_parser("propose"); p.add_argument("target", choices=checks.INSTRUCTIONS)
+    for name in ("--old", "--new", "--why"):
+        p.add_argument(name, required=True)
     p = sub.add_parser("show"); p.add_argument("check")
     a = ap.parse_args()
-    {"finding": finding, "equation": equation, "symbol": symbol, "show": show}[a.verb](a)
+    {"finding": finding, "equation": equation, "symbol": symbol, "show": show, "propose": propose}[a.verb](a)
