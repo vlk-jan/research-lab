@@ -4664,7 +4664,7 @@ def color_of(c):
 def cast_client():
     """The cast as the browser needs it (assets/app.js): name, short label, the name of the portrait, color, by id."""
     return {cid: dict(name=c["name"], job=c.get("label", ""), img=face_name(c["portrait"]), col=color_of(c), plain=bool(c.get("plain")),
-                      gpt=c.get("family") in castlib.CODEX_FAMILIES, does=c.get("job", ""), kind=c.get("kind", ""), tier=castlib.tier(c), **(dict(now=model_now(c)) if cid in ("owl", WRITER) else {})) for cid, c in castlib.registry().items()}
+                      gpt=c.get("family") in castlib.CODEX_FAMILIES, does=c.get("job", ""), kind=c.get("kind", ""), tier=castlib.tier(c), finding=cid in FINDING_CHATS, **(dict(now=model_now(c)) if cid in ("owl", WRITER) else {})) for cid, c in castlib.registry().items()}
 
 
 def cast_files(c):

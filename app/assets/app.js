@@ -1160,7 +1160,7 @@ function advListHtml(id) {
   const a = advSt(id), L = a.list, c = CAST[id]; if (!L) return '<p class="muted">Loading…</p>';
   const row = t => `<li><button type="button" class="th" data-thread="${esc(t.id)}"><b>${esc(t.title)}</b><span class="muted small">${t.busy ? '<i class="ring on"></i> working · ' : ""}${dayOf(t.updated)} · ${plural(t.n, "message")}</span></button></li>`;
   const live = L.threads.filter(t => !t.archived), old = L.threads.filter(t => t.archived);
-  return `${["viewer", "referee"].includes(id) ? "" : `<form id="adv-new" class="adv-new"><input type="text" id="adv-new-in" placeholder="Topic of a new thread" autocomplete="off"><button type="submit">New thread</button></form>`}
+  return `${c.finding ? "" : `<form id="adv-new" class="adv-new"><input type="text" id="adv-new-in" placeholder="Topic of a new thread" autocomplete="off"><button type="submit">New thread</button></form>`}
     ${L.discuss.length ? `<h3>${plural(L.discuss.length, "thing")} to discuss</h3><ul class="adv-disc">${L.discuss.map(i => `<li><button type="button" class="th" data-discuss="${esc(i.id)}"><b>${esc(i.title)}</b><span class="muted small">${esc(i.when)}${i.page ? " · " + esc(i.page) : ""}</span></button></li>`).join("")}</ul>` : ""}
     <h3>Threads</h3>${live.length ? `<ul class="adv-threads">${live.map(row).join("")}</ul>` : id === "referee" ? "Choose a blocking point on an experiment." : id === "viewer" ? "Choose a finding on a look check." : `<p class="muted small">No thread yet. Name a topic above, or select a passage on a page and choose ${esc(c.name.replace(/^T/, "t"))} under it.</p>`}
     ${old.length ? `<details><summary>${plural(old.length, "archived thread")}</summary><ul class="adv-threads">${old.map(row).join("")}</ul></details>` : ""}
@@ -1168,7 +1168,13 @@ function advListHtml(id) {
 }
 function advLog(id, sent) {
   const a = advSt(id), T = a.thread, l = $("adv-log"), c = CAST[id]; if (!l || !T) return;
-  if ($("adv-once") && T.gemini && id !== "writer") {
+  const stale = c.finding && !T.busy && !T.send_token;
+  if ($("adv-send")) $("adv-send").disabled = !!(T.busy || stale);
+  if (c.finding && $("adv-load-error")) {
+    $("adv-load-error").hidden = !stale;
+    $("adv-load-error").textContent = stale ? "This finding is no longer available for discussion. Reopen it from its page. Your draft is kept." : "";
+  }
+  if (!c.finding && $("adv-once") && T.gemini && id !== "writer") {
     const g = T.gemini;
     $("adv-once").hidden = !!g.why && !g.failure;
     $("adv-gemini").disabled = T.busy || !!g.why;
@@ -1183,7 +1189,8 @@ function advLog(id, sent) {
   const face = pic(c.img, 30), tk = (m, i) => T.id + ":" + (m.turn || i);
   const live = () => { const rows = T.trace || [], now = `<li><span class="k">now</span><span class="ico"><i class="ring on"></i></span><span class="t">${esc(T.activity || "Thinking")} · <span id="arch-since">${mins(T.since)}</span></span></li>`;
     return `<details class="trace live" data-tk="live"${LIVE_SHUT ? "" : " open"}><summary><i class="ring on"></i> ${rows.length ? traceSum(rows) : "working"}</summary><ul class="steps">${rows.map(r => traceRow(r, id)).join("")}${now}</ul></details>`; };
-  l.innerHTML = (T.chat.length ? "" : `<p class="muted small">${id === "writer" ? "The Writer explains in plain words what this page says and what was done. Tell him which passage is unclear and he proposes a rewording: the old and the new text side by side. He reads the project and changes nothing; only your click on “Place on the page” puts a rewording on the page, and it can be undone."
+  l.innerHTML = (T.chat.length ? "" : `<p class="muted small">${c.finding ? "Ask about the quoted finding. This discussion cannot change files, issue a ruling or launch work."
+      : id === "writer" ? "The Writer explains in plain words what this page says and what was done. Tell him which passage is unclear and he proposes a rewording: the old and the new text side by side. He reads the project and changes nothing; only your click on “Place on the page” puts a rewording on the page, and it can be undone."
       : id === "skeptic" ? "The Duelist takes one conclusion and the page it stands on, and looks for the cheapest explanation that would make it wrong. She reads the project and changes nothing. For a rival that no data has tested she names the smallest run that would settle it; it is listed on <a href=\"/proposals\">Proposals</a> and becomes an experiment only through a page, the Judge and your approval."
       : id === "proof" ? "The Arithmancer explains step by step, with every symbol introduced before it is used. She reads the project and changes nothing. When a point is settled she proposes a line for the <a href=\"/guide/notation.md\">notation page</a>, and you adopt it with one click."
       : "The Librarian answers what is known, checks what a cited work says, and tests whether an idea is new. He marks every claim as read or from memory, says how deep he looked, and keeps a note in the <a href=\"/library/index.md\">Library</a> for each work he reads. His web searches are read by the Lab before they leave."} This thread is kept and continues.</p>`)
@@ -1195,7 +1202,6 @@ function advLog(id, sent) {
   if (typeof window.renderMathInElement === "function") renderMathInElement(l, MATH_D);
   const q = $("adv-quote"); if (q) { q.hidden = !T.pending; q.innerHTML = T.pending ? `<span>${T.pending.quote ? esc(T.pending.quote.slice(0, 220)) + (T.pending.quote.length > 220 ? "…" : "") : ""}${T.pending.page ? `<i class="why">on ${esc(T.pending.page)}</i>` : ""}</span>` : ""; }
   turnStop(T.busy && T.turn || "", id, T.id);
-  if ($("adv-send")) $("adv-send").disabled = T.busy;
   if ($("adv-title") && !$("adv-title-in")) $("adv-title").textContent = T.title;
   if ($("adv-arch")) $("adv-arch").textContent = T.archived ? "Restore" : "Archive";
   if ($("adv-done")) $("adv-done").hidden = !T.discuss;
@@ -1236,7 +1242,10 @@ const PICKING = {};   // per thread: the picks on their way to the server, one a
 async function advSend(id, gemini = false) {
   const a = advSt(id), tid = a.tid, th = a.thread, t = $("adv-in"), typed = t.value, text = typed.trim(); if (!text || !a.thread || a.thread.busy) return;
   const shown = {pick: th.pick || null, family: (CAST[id].now || {}).family};   // what the menu says at this press: the server sends the message nowhere else
-  if (["viewer", "referee"].includes(id)) shown.token = th.send_token;
+  if (CAST[id].finding) {
+    if (!th.send_token) return;
+    shown.token = th.send_token;
+  }
   if (gemini) {
     if (!th.gemini || th.gemini.why) return;
     Object.assign(shown, {gemini: true, page: th.gemini.page});
@@ -1252,11 +1261,11 @@ async function advSend(id, gemini = false) {
 }
 function advBuild(id) {
   const a = advSt(id), tid = a.tid, c = CAST[id], full = advFull(), list = `<div id="adv-list" class="adv" data-adv-panel="${id}">${advListHtml(id)}</div>`; $("drawer-t").textContent = c.name;
-  if (!a.tid) { $("drawer-b").innerHTML = full ? `<div class="adv-cols">${list}<div class="adv-none">Choose a thread, or start one.</div></div>` : list; advLoad(id); return; }
+  if (!a.tid) { $("drawer-b").innerHTML = full ? `<div class="adv-cols">${list}<div class="adv-none">${c.finding ? "Choose a thread." : "Choose a thread, or start one."}</div></div>` : list; advLoad(id); return; }
   const conv = `<div class="owl adv" data-adv-panel="${id}"><div class="adv-head">${full ? "" : '<button type="button" id="adv-back" title="All threads">‹ Threads</button>'}<b id="adv-title"></b><span><button type="button" id="adv-done" class="quiet" hidden>Done</button><button type="button" id="adv-ren" class="quiet">Rename</button><button type="button" id="adv-arch" class="quiet">Archive</button></span></div>
     <div id="adv-log" class="owl-log"></div><div id="adv-quote" class="owl-quote" hidden></div>
     <form id="adv-form"><span id="adv-load-error" class="bad" role="status" hidden></span><div id="adv-once" hidden><button type="button" id="adv-gemini" disabled>Send once to Gemini</button>
-      <span class="small muted" id="adv-scope"></span></div><textarea id="adv-in" rows="3" placeholder="${id === "writer" ? "Ask what the page says, or name a passage that is unclear…" : id === "skeptic" ? "A conclusion to test, or a question about one…" : id === "proof" ? "Ask about a formula, a symbol, a derivation…" : "Ask what is known, what a work says, whether an idea is new…"}"></textarea><div class="owl-f"><details class="pick"></details><span><button type="button" id="adv-stop" hidden>Stop</button> <button type="submit" id="adv-send">Send</button></span></div><span class="form-msg"></span></form></div>`;
+      <span class="small muted" id="adv-scope"></span></div><textarea id="adv-in" rows="3" placeholder="${c.finding ? "Ask about this finding…" : id === "writer" ? "Ask what the page says, or name a passage that is unclear…" : id === "skeptic" ? "A conclusion to test, or a question about one…" : id === "proof" ? "Ask about a formula, a symbol, a derivation…" : "Ask what is known, what a work says, whether an idea is new…"}"></textarea><div class="owl-f"><details class="pick"></details><span><button type="button" id="adv-stop" hidden>Stop</button> <button type="submit" id="adv-send">Send</button></span></div><span class="form-msg"></span></form></div>`;
   $("drawer-b").innerHTML = full ? `<div class="adv-cols">${list}${conv}</div>` : conv;
   $("adv-form").dataset.advTid = tid;   // a hidden panel can be reopened on another thread of the same advisor
   $("adv-gemini").onclick = () => advSend(id, true);

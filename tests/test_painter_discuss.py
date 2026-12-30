@@ -79,6 +79,34 @@ class PainterDiscussion(unittest.TestCase):
         self.assertIn("error", self.post("/api/advisor/viewer/send", thread=tid, token=token, text="Why?"))
         self.worker.assert_not_called()
 
+    @unittest.skipUnless(shutil.which("node"), "needs Node")
+    def test_stale_finding_keeps_the_draft_and_disables_send(self):
+        self.assertTrue(server.cast_client()["viewer"]["finding"])
+        js = (Path(__file__).resolve().parents[1] / "app/assets/app.js").read_text()
+        code = js[js.index("function advLog("):js.index("function settleGeminiDraft(")]
+        code += js[js.index("async function advSend("):js.index("function advBuild(")]
+        subprocess.run(["node", "-e", code + """
+const assert = require("node:assert/strict"), CAST = {viewer:{finding:true}}, window = {};
+const log = {dataset:{}, querySelectorAll:()=>[]}, input = {value:"draft"}, send = {}, warning = {};
+const $ = k => ({"adv-log":log, "adv-in":input, "adv-send":send, "adv-load-error":warning})[k];
+const thread = {id:"t", chat:[], busy:false, send_token:"abc"}, advSt = () => ({thread, tid:"t"});
+const pic = () => "", logEnd = pic, logAfter = pic, turnStop = pic;
+advLog("viewer");
+assert.match(log.innerHTML, /quoted finding/);
+assert.equal(send.disabled, false);
+delete thread.send_token;
+advLog("viewer");
+assert.equal(send.disabled, true);
+assert.equal(warning.hidden, false);
+advSend("viewer").then(() => {
+  assert.equal(input.value, "draft");
+  thread.send_token = "new";
+  advLog("viewer");
+  assert.equal(send.disabled, false);
+  assert.equal(warning.hidden, true);
+});
+"""], check=True)
+
     def test_only_send_runs_and_only_as_reader(self):
         tid = self.post(self.path, token=self.token(), k=1)["thread"]
         self.assertEqual(chat_pick.CHAT_FAMILIES["viewer"], ("claude",))
