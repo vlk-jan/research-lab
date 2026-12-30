@@ -11153,8 +11153,8 @@ def check():
         print("NOTE " + w)
     for line in hard_links():   # noticed, not counted
         print("NOTE " + line)
-    for line in __import__("own_skills").problems():   # noticed, not counted: the runs go on without it
-        print("NOTE " + line)
+    for line in __import__("own_skills").report():   # noticed, not counted: the runs go on without one that is left out
+        print(line)
     for n in lines.experiments(True):
         if not experiment.NAME.fullmatch(n):
             print(f"NOTE experiments/{n}: {experiment.BADNAME}")

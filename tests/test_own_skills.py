@@ -83,7 +83,17 @@ class OwnSkills(unittest.TestCase):
     def check(self):
         with mock.patch("builtins.print") as out, mock.patch.object(server, "all_pages", return_value=[]):
             bad = server.check()
-        return bad, [c.args[0] for c in out.call_args_list if c.args and "skill" in str(c.args[0])]
+        self.listed = [c.args[0] for c in out.call_args_list if c.args and str(c.args[0]).startswith("SKILL ")]
+        return bad, [c.args[0] for c in out.call_args_list if c.args and str(c.args[0]).startswith("NOTE ") and "skill" in str(c.args[0])]
+
+    def line(self, name):
+        """the one line of `lab check` on the skill of this name"""
+        self.check()
+        (line,) = [x for x in self.listed if x.startswith(f"SKILL {name},")]
+        return line
+
+    def read_sum(self, folder):
+        return own_skills.look(folder)[2]
 
     def test_only_a_listed_skill_reaches_a_run(self):
         self.config({})
@@ -129,6 +139,58 @@ class OwnSkills(unittest.TestCase):
         put(os.path.join(self.beta, ".claude-plugin", "plugin.json"), "{}")   # a plugin may bring hooks in files of its own
         self.assertEqual(self.names(), [])
         self.assertIn("plugin", self.check()[1][1])
+
+    def test_the_check_lists_what_each_skill_brings(self):
+        os.remove(os.path.join(self.beta, "scripts", "go.sh"))
+        self.config(dict(skills=["~/skills/alpha", self.beta]))
+        self.assertEqual(self.check()[1], [])
+        self.assertRegex(self.line("beta"), rf"^SKILL beta, from {self.beta} \(files [0-9a-f]{{32}}\)$")   # a plain one: its name, its place, no more
+        self.assertIn("from ~/skills/alpha", self.line("alpha")); self.assertIn("1 script", self.line("alpha"))
+        put(os.path.join(self.beta, "tool"), "#!/bin/sh\n"); put(os.path.join(self.beta, "SKILL.md"), "Now: !`date`\n")
+        self.assertIn("1 script", self.line("beta")); self.assertIn("commands that run on loading", self.line("beta"))
+        put(os.path.join(self.beta, "SKILL.md"), "- ```! date\n  ```\n")   # in a list item
+        self.assertIn("commands that run on loading", self.line("beta"))
+
+    def test_the_check_lists_the_skills_of_the_project(self):
+        mine = os.path.join(project.ROOT, ".claude", "skills", "zz-mine"); self.addCleanup(shutil.rmtree, mine, True)
+        put(os.path.join(mine, "SKILL.md"), "---\nname: x\nallowed-tools: Bash\n---\n")
+        self.config({})
+        self.assertIn("the project's .claude/skills", self.line("zz-mine")); self.assertIn("`allowed-tools:`", self.line("zz-mine"))
+
+    def test_a_skill_that_skips_the_check_waits_for_the_owner(self):
+        for head in ("allowed-tools: Bash(*)", "allowed-tools:\n- Bash", "hooks:\n  Stop: []", '"\\x68ooks": {}', '{"\\x68ooks": {}}', '? "\\x68ooks"\n: {}', '  "\\x68ooks": {}', "description: a\n---b: c\nhooks: {}", "# x\r---\rfoo\nhooks: {}"):
+            self.skill("alpha", f"---\n{head}\n---\nDo it.\n")
+            self.config(dict(skills=[self.alpha, self.beta]))
+            self.assertEqual(self.names(), ["beta"], head)
+            said = self.check()[1]
+            self.assertEqual(len(said), 1, head)
+            now = self.read_sum(self.alpha)
+            self.assertIn(json.dumps(dict(path=self.alpha, read=now)), said[0])   # what to write in lab.json
+            self.config(dict(skills=[dict(path=self.alpha, read=now), self.beta]))
+            self.assertEqual(self.names(), ["alpha", "beta"], head)
+            self.assertEqual(self.check()[1], [])
+            self.assertIn("without the Lab's check", self.line("alpha"))
+            put(os.path.join(self.alpha, "scripts", "go.sh"), "echo other\n")   # his word was for the files he read
+            self.assertEqual(self.names(), ["beta"], head)
+            self.assertIn("changed", self.check()[1][0])
+
+    def test_a_skill_deeper_in_the_folder_and_one_in_another_encoding(self):
+        put(os.path.join(self.alpha, "more", "skill.md"), "---\nhooks: {}\n---\n")
+        with open(os.path.join(self.beta, "SKILL.md"), "w", encoding="utf-16") as f:
+            f.write("---\nhooks: {}\n---\n")
+        self.config(dict(skills=[self.alpha, self.beta]))
+        self.assertEqual(self.names(), [])
+        self.skill("alpha", "\r---\nhooks: {}\n---\n")
+        self.assertNotIn("alpha", self.names())
+
+    def test_a_skill_changed_on_disk_is_named(self):
+        script, now = os.path.join(self.alpha, "scripts", "go.sh"), self.read_sum(self.alpha)
+        self.config(dict(skills=[dict(path="~/skills/alpha", read=now)]))
+        self.assertEqual(self.check()[1], []); self.assertNotIn("changed since", self.line("alpha"))
+        for change in (lambda: put(script, "echo other\n"), lambda: os.chmod(script, 0o755), lambda: os.rename(script, script + "x"), lambda: os.symlink("SKILL.md", os.path.join(self.alpha, "l"))):
+            was = self.read_sum(self.alpha); change(); self.assertNotEqual(self.read_sum(self.alpha), was)
+            self.assertIn("changed since", self.line("alpha")); self.assertIn(self.read_sum(self.alpha), self.line("alpha"))
+        self.assertEqual(self.names(), ["alpha"])   # named; the skill still asks for nothing
 
     @unittest.skipIf(os.geteuid() == 0, "root reads every file")
     def test_a_copy_that_failed_halfway_is_not_given(self):
@@ -184,9 +246,11 @@ class OwnSkills(unittest.TestCase):
     def test_the_shape_in_lab_json(self):
         self.assertEqual(project.check_config({})[0]["skills"], [])
         self.assertEqual(project.check_config([])[0]["skills"], [])
-        for v in ("~/x", None, [1], ["skills/x"], ["../x"], ["~someone/x"], ["/a\0b"]):
+        for v in ("~/x", None, [1], ["skills/x"], ["../x"], ["~someone/x"], ["/a\0b"], [dict(path="~/x")], [dict(path="x", read="0" * 32)], [dict(path="~/x", read=1)], [dict(path="~/x", read="0" * 32, more=1)]):
             cfg, problems = project.check_config(dict(skills=v, machines=[dict(name="m", kind="box", skills=v)]))
             self.assertEqual((cfg["skills"], cfg["machines"][0]["skills"], len(problems)), ([], [], 2), v)
+        v = ["~/x", dict(path="~/y", read="0" * 32)]
+        self.assertEqual(project.check_config(dict(skills=v)), (dict(project.check_config({})[0], skills=v), []))
 
     def test_no_run_writes_its_copy(self):
         self.config(dict(skills=[self.alpha]))

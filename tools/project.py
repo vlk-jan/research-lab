@@ -20,7 +20,7 @@ project is read from that folder; the app's own folder holds no project data.
               character, the reading check for flags and the second derivation of equations: {"family": "chatgpt" | "claude",
               "model": "...", "fallback": the other family when its own cannot be used}; without it, ChatGPT through Codex. tools/cast.py second_model() reads it), and run_limit (how many runs
               go at once: advisors, rule runs and jobs together; 4), and private (true: only Claude is used, nothing goes to Codex; false), and skills
-              (folders of the owner's own skills, which app/own_skills.py gives to the runs; a machine may have its own). In watch, "who" names characters by id or by name
+              (folders of the owner's own skills, which app/own_skills.py gives to the runs; a machine may have its own; {"path": folder, "read": the sum of its files} for one he has read). In watch, "who" names characters by id or by name
               ("scribe", "arithmancer", "duelist", "painter", "librarian"); tools/cast.py resolve() turns names into ids.
     writable(path)      True when the Lab may write path: not a link, and in the project or the Lab folder once its folder's links are followed, never in a .git, and a page only
                         in the pages folder (tools/cast.py write_atomic refuses the rest)
@@ -110,9 +110,10 @@ def check_config(raw):
 
     def skills(d, where=""):   # folders of the owner's: a path from the project would name what agents write
         v = d.get("skills", [])
-        if isinstance(v, list) and all(isinstance(p, str) and p.startswith(("/", "~/")) and "\0" not in p for p in v):
+        paths = [p["path"] if isinstance(p, dict) and set(p) == {"path", "read"} and isinstance(p["read"], str) and p["read"] else p for p in v] if isinstance(v, list) else [None]
+        if all(isinstance(p, str) and p.startswith(("/", "~/")) and "\0" not in p for p in paths):
             return v
-        problems.append(f"{where}skills must be a list of folders, each written from / or ~/; none is used")
+        problems.append(f"{where}skills must be a list of folders, each written from / or ~/, or as {{\"path\": folder, \"read\": the sum of its files that `lab check` prints}}; none is used")
         return []
     if not isinstance(raw, dict):
         return dict(project="", port=8000, machines=[], private_words=[], watch=[], commit_large_file_mb=1, builder_evening="18:00", report_dir=None, colors="current",
