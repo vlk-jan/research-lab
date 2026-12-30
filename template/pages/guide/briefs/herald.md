@@ -6,7 +6,9 @@ Their own statement of what matters is given to you below this instruction; foll
 
 For each item return:
 
-- importance: "now" (interrupt them), "later" (keep in the list of news) or "skip" (leave out).
+- importance: "now" (they must act or decide now: it may interrupt them), "later" (keep in the list of news) or
+  "skip" (leave out). A check, audit or review that has finished and leaves them no decision is "later", also when it
+  found something.
 - headline: at most eight words.
 - text: at most three sentences, the conclusion first. Say who reports it. Numbers exactly as in the source.
   Dates as 28.11. or 28.11.2026 (day.month.year), never `28 November` or `2026-11-28`.

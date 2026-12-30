@@ -1613,7 +1613,7 @@ def herald_once():
         return
     sch, out = os.path.join(STATE, "herald_schema.json"), os.path.join(STATE, "herald_out.json")
     json.dump(HERALD_SCHEMA, open(sch, "w"))
-    prompt = with_lessons("herald", brief("herald") + "\n\nTheir own statement of what matters, which you follow:\n\n" + matters) + "\n\nItems:\n" + json.dumps(items, indent=1)
+    prompt = with_lessons("herald", brief("herald") + "\n\nTheir own statement of what matters, which you follow. Use \"now\" only when they must act or decide now. A finished check that leaves them no decision can wait.\n\n" + matters) + "\n\nItems:\n" + json.dumps(items, indent=1)
     got, r, a, run, t0 = {}, None, None, castlib.new_run(), time.time()
     HERALD_RUN.update(busy=True, since=t0, n=len(pend))
     try:

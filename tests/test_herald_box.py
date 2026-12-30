@@ -1,0 +1,49 @@
+"""Run the News click handlers with a digest larger than the old browser limits."""
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import unittest
+
+
+@unittest.skipUnless(shutil.which("node"), "needs node to run app.js")
+class HeraldBox(unittest.TestCase):
+    def test_digest(self):
+        js = (Path(__file__).resolve().parents[1] / "app/assets/app.js").read_text()
+
+        def part(start, end):
+            i = js.index(start)
+            return js[i:js.index(end, i)]
+
+        code = """
+const data = {}, localStorage = {getItem: k => data[k], setItem: (k,v) => data[k] = v};
+const CAST = {herald: {}}, SHOT = false, OPEN = "", mine = () => true, render = () => {};
+const esc = s => s, pic = () => "", onSite = () => false, matchMedia = () => ({matches:true});
+const box = {style:{setProperty(){}}, classList:{toggle(){},remove(){},add(){}},
+             addEventListener(_, fn){this.close = fn}}, $ = () => box;
+const document = {addEventListener(_, fn){this.markAll = fn}};
+const item = i => ({key:"k"+i, importance:"now", needs_you:i>0, text:"message "+i});
+const S = {digest:[item(0)]};
+"""
+        code += part("const sayKey =", "const SHOT =")
+        code += part("function say(w", "// Who started")
+        code += part("const store =", "// What needs you")
+        code += part("function inbox()", "// The Herald")
+        code += part('document.addEventListener("click", e => { if (e.target.id !== "news-all"', "function render()")
+        code += """
+newMessages();
+const quiet = SAYING;
+S.digest = Array.from({length:250}, (_,i) => item(249-i));
+newMessages();
+const first = SAYING, more = box.innerHTML.includes("248 more in the inbox");
+box.close();
+const closed = SAYING;
+document.markAll({target:{id:"news-all"}});
+const unread = () => inbox().filter(m => !store("nb-read").includes(m.key)).length;
+const left = unread();
+S.digest.unshift(item(250));
+newMessages();
+console.log(JSON.stringify({quiet, first, more, closed, left, next:SAYING, unread:unread()}));
+"""
+        got = json.loads(subprocess.check_output(["node", "-e", code], text=True))
+        self.assertEqual(got, dict(quiet=None, first="k249", more=True, closed=None, left=0, next="k250", unread=1))

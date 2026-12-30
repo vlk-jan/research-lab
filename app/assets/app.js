@@ -149,26 +149,27 @@ const onSite = l => { l = String(l || ""); if (!/^\/(?![\/\\\s\x85])/.test(l) ||
   if (f.startsWith("pg-")) return true;
   const own = Array.isArray(LAB.own) && LAB.own.includes(top), ids = own ? LAB.ctl : LAB.ids, pre = own ? LAB.ctl_pre : LAB.id_pre;
   return Array.isArray(ids) && Array.isArray(pre) && !ids.includes(f) && !pre.some(x => f.startsWith(x)); };
-function say(w) {
+function say(w, rest = []) {   // rest: the keys of what waits beside it, never shown in the box
   const c = CAST[w.who]; if (!c || !w.say || SHOT) return;
-  SAYING = sayKey(w); try { localStorage.setItem("nb-said", JSON.stringify(seen().concat(SAYING).slice(-80))); } catch (e) {}
+  SAYING = sayKey(w); store("nb-said", [...new Set(seen().concat(rest, SAYING))]);
   let b = $("say"); if (!b) { b = document.createElement("aside"); b.id = "say"; b.className = "say-box"; document.body.appendChild(b); }
   b.style.setProperty("--who", c.col); b.classList.toggle("gpt", !!c.gpt); b.hidden = false; b.classList.remove("in"); void b.offsetWidth; b.classList.add("in");
   const src = w.source && w.source !== "herald" ? CAST[w.source] : null;
   b.innerHTML = `${pic(c.img, 128, `alt="${esc(c.name)}"`)}${src ? pic(src.img, 44, `class="say-src" alt="${esc(src.name)}" title="Reported by ${esc(src.name)}"`) : ""}<div class="say-m"><div class="say-h"><b>${esc(w.headline || c.name)}</b><span>${w.headline ? esc(c.name) + (src ? " · from " + esc(src.name) : "") : esc(c.job) + (c.plain ? "" : " review")}${/fail/.test(w.status || "") ? " · did not finish" : ""}</span></div>
-    <p id="say-t"></p><div class="say-f">${onSite(w.link) ? `<a href="${esc(w.link)}">Read the report</a>` : ""}<button type="button" id="say-x">Close</button></div></div>`;
+    <p id="say-t"></p><div class="say-f">${rest.length ? `<a href="#" data-goto="news">and ${rest.length} more in the inbox</a>` : ""}${onSite(w.link) ? `<a href="${esc(w.link)}">Read the report</a>` : ""}<button type="button" id="say-x">Close</button></div></div>`;
   const t = $("say-t"), full = w.say; clearInterval(TYPER);
   if (matchMedia("(prefers-reduced-motion: reduce)").matches) t.textContent = full;
   else { let k = 0; TYPER = setInterval(() => { k += 2; t.textContent = full.slice(0, k); if (k >= full.length) clearInterval(TYPER); }, 18); t.addEventListener("click", () => { clearInterval(TYPER); t.textContent = full; }); }
   $("say-x").addEventListener("click", () => { clearInterval(TYPER); b.hidden = true; SAYING = null; newMessages(); });
 }
-// What rises in the message box: what the Herald judged worth interrupting for, and long replies of the Archmage.
+// What rises in the message box: what the Herald judged "now" and needs the owner, and long replies of the Archmage. It never queues:
+// the newest is shown, and the others count as seen with it and wait in the inbox.
 const asSay = d => ({key: d.key, who: "herald", source: d.source, headline: d.headline, say: d.text, link: d.link, ended: d.t, importance: d.importance, needs_you: d.needs_you, raw: d.raw, group: d.group, gkey: d.gkey});
 function newMessages() {
   if (SAYING || !S) return;
-  const s = seen(), d = (S.digest || []).slice().reverse().find(x => x.importance === "now" && !s.includes(x.key));
-  const w = d ? asSay(d) : (S.agents || []).find(a => a.who === "main" && a.say && a.ended && !s.includes(sayKey(a)) && OPEN !== "archmage");
-  if (w) say(w);
+  const s = new Set(seen()), [d, ...rest] = (S.digest || []).filter(x => x.importance === "now" && x.needs_you && !s.has(x.key));   // the newest comes first
+  const w = d ? asSay(d) : (S.agents || []).find(a => a.who === "main" && a.say && a.ended && !s.has(sayKey(a)) && OPEN !== "archmage");
+  if (w) say(w, rest.map(x => x.key));
 }
 // Who started a piece of work: a small mark ("A" the Archmage, "§" a rule; none when you asked for it yourself) and the reason in words.
 const sentMark = w => w.sent_by === "archmage" ? `<span class="corner" title="Sent by the Archmage">A</span>` : w.sent_by === "rule" ? `<span class="corner rule" title="Started by a rule${w.because ? ": " + esc(w.because) : ""}">§</span>`
@@ -640,7 +641,14 @@ sideMarks();
 // ---- the party bar: who needs you, who is working, when the next job ends, news, the Archmage, the owl
 const hms = s => { if (!s) return 0; let d = 0; if (s.includes("-")) { d = +s.split("-")[0]; s = s.split("-")[1]; } const p = s.split(":").map(Number); while (p.length < 3) p.unshift(0); return d * 86400 + p[0] * 3600 + p[1] * 60 + p[2]; };
 const span = s => s < 90 ? Math.max(1, Math.round(s)) + " s" : s < 5400 ? Math.round(s / 60) + " min" : (s / 3600).toFixed(1) + " h";
-const store = (k, v) => { try { if (v === undefined) { const l = JSON.parse(localStorage.getItem(k) || "[]"); return Array.isArray(l) ? l : []; } localStorage.setItem(k, JSON.stringify(v.slice(-200))); } catch (e) { return []; } };
+const store = (k, v) => {
+  try {
+    if (v === undefined) { const l = JSON.parse(localStorage.getItem(k) || "[]"); return Array.isArray(l) ? l : []; }
+    // Today's inbox can exceed 200. Keep every current mark plus a bounded history.
+    const current = new Set(k === "nb-ack" ? [] : (S.digest || []).concat(S.agents || []).map(sayKey));
+    localStorage.setItem(k, JSON.stringify(v.filter((x, i) => i >= v.length - 200 || current.has(x))));
+  } catch (e) { return []; }
+};
 // What needs you: the server's list (waiting items, failed runs, what the Herald marked), and failed jobs on a cluster.
 // Each item can be dismissed from the list; one that did not finish can also be handed to the Archmage ("Have it finished"),
 // which takes it off the list too. Items older than a day are folded there and not counted on the marker.
