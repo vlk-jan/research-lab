@@ -381,15 +381,15 @@ def _related(name, notes, body):
     linked, experiments, investigations = set(), [], []
     for item in sv.exp_index().values():
         url = sv.path_url(item["url"])
-        direct = url in paths or (url.endswith("/index.md") and url.removesuffix("index.md") in paths)
+        direct = url in paths or (url.endswith("/index.md") and (url.removesuffix("index.md") in paths or url.removesuffix("/index.md") in paths))
         if item.get("paper") != name and not direct:
             continue
         linked.update((item.get("line"), item.get("also")))   # confirmed links, never a proposed placement
         state = sv.STATE_WORDS[item["state"]]
         live = item.get("sline") or ""
-        if live == "partial result" or live.startswith(("withdrawn: ", "ended: ", "running until ", "stuck: ")) or (live and item["state"] == "ready"):
+        if live.startswith(("withdrawn: ", "ended: ", "running until ", "stuck: ")) or (live and item["state"] == "ready"):
             state = live
-        experiments.append((url, item["title"], state))
+        experiments.append((url, item["title"], sv.outcome_text(state, item.get("partial"))))
     for line in sv.lines.load()["lines"]:
         lid = line["id"]
         if not isinstance(lid, str) or not re.fullmatch(r"[a-z0-9-]+", lid):

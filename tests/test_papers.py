@@ -53,6 +53,18 @@ class PapersDirectory(unittest.TestCase):
                 Path(external, "bibtex").unlink()
                 self.assertIsNone(papers_web.tex_program("bibtex"))
 
+    def test_dashboard_shows_review_status_for_partial_results_at_each_folder_url(self):
+        for state in ("problems", "scored", "audited"):
+            item = dict(title="Sweep", url="/experiments/sweep/index.md", state=state,
+                        sline="partial result", partial="One task failed")
+            with mock.patch.object(server, "exp_index", return_value={"sweep": item}), \
+                    mock.patch.object(server.lines, "load", return_value={"lines": []}):
+                for suffix in ("", "/", "/index.md"):
+                    body = papers_web._related("paper", [], f'<a href="/experiments/sweep{suffix}#results">See results</a>')
+                    self.assertIn('href="/experiments/sweep/index.md"', body)
+                    self.assertIn(f"Partial result · {server.STATE_WORDS[state]}", body)
+                self.assertEqual(papers_web._related("paper", [], '<a href="/experiments/sweep-other">Other</a>'), "")
+
     def test_invalid_folders_use_the_default(self):
         for raw in ({}, []):
             self.assertEqual(server.project.check_config(raw)[0]["papers_dir"], "papers")
