@@ -39,7 +39,7 @@ import server  # noqa: E402
 
 LAUNCH = server.lab_launch   # the real one: the tests below patch it in setUp
 
-OWNER_ONLY = ("/api/refresh", "/api/logout", "/api/ask", "/api/experiment/e1/approve", "/api/commit", "/api/commit/all", "/api/commit/push", "/api/cast/citations/instruction", "/api/cast/citations/settings",
+OWNER_ONLY = ("/api/refresh", "/api/logout", "/api/ask", "/api/chat-markdown", "/api/experiment/e1/approve", "/api/commit", "/api/commit/all", "/api/commit/push", "/api/cast/citations/instruction", "/api/cast/citations/settings",
               "/api/advisor/proof/adopt", "/api/advisor/writer/place", "/api/advisor/writer/undo", "/api/advisor/citations/discuss",
               "/api/advisor/citations/new", "/api/advisor/citations/send", "/api/advisor/citations/stop", "/api/advisor/citations/rename",
               "/api/advisor/citations/archive", "/api/advisor/citations/paper", "/api/archmage", "/api/archmage/new", "/api/archmage/stop",
@@ -137,6 +137,17 @@ class OwnerSession(unittest.TestCase):
         self.assertEqual(self.open("/api/advisor/citations/ask", dict(question="q"), site=None, origin=other)[0], 403)
         self.assertFalse(self.acts["adv_post"].called)
         self.assertEqual(self.open("/api/advisor/citations/ask", dict(question="q"), site=None, origin=f"http://localhost:{self.port}")[0], 200)
+
+    def test_owl_questions_render_as_markdown_without_a_model(self):
+        owner = self.session()
+        path = "/api/chat-markdown"
+        with mock.patch.object(server, "ask_owl") as ask:
+            code, _, body = self.open(path, dict(texts=["**hello**", "<script>"]), owner=owner)
+            self.assertEqual(code, 200)
+            self.assertEqual(json.loads(body)["html"], ["<p><strong>hello</strong></p>", "<p>&lt;script&gt;</p>"])
+            for texts in (["x"] * 31, ["x" * 20001], [None], "text"):
+                self.assertEqual(self.open(path, dict(texts=texts), owner=owner)[0], 400)
+            ask.assert_not_called()
 
     def test_advisor_ask_not_from_another_site(self):
         for site, code in (("cross-site", 403), ("same-site", 403), ("same-origin", 200), ("none", 200)):

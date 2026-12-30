@@ -1248,7 +1248,7 @@ def md_light(text):
 
 
 def md_chat(text):
-    """A reply in a chat as HTML."""
+    """A message in a chat as HTML."""
     import mdsafe   # written by an agent: its raw HTML is shown as text
     return with_math(text, lambda t: mdsafe.markdown(t, ["tables", "fenced_code"]))
 
@@ -3021,7 +3021,7 @@ def arch_view():
         except ValueError as e:   # the page still gets a chat: the reason stands in it
             d = dict(chat=[dict(role="archmage", text=str(e), error=True, t=time.time())])
     chat = [dict(m, html=md_chat(lessons_web.lesson_links(m["text"]) if m["role"] == "archmage" and not m.get("error") and not m.get("stopped") else m["text"])
-                 if m["role"] != "you" else None) for m in d["chat"][-60:]]
+                 if m["role"] != "you" or not (m.get("rule") or m.get("via")) else None) for m in d["chat"][-60:]]
     busy, trace = run["busy"], run.get("trace") or [] if run["busy"] else []
     activity, act_t = run["activity"], run.get("activity_t") or run["since"]
     held = [r for r in trace if r.get("k") == "sent" and r.get("status") == "running"]
@@ -3030,7 +3030,7 @@ def arch_view():
         who = "a Hand" if r.get("who") == "worker" else ((castlib.registry().get(r.get("who")) or {}).get("name") or "a helper")
         activity, act_t = f"waiting for {who}" + (f": {r['desc']}" if r.get("desc") else "") + (f" ({r['doing']})" if r.get("doing") else ""), r.get("t") or act_t
     return dict(chat=chat, busy=busy, turn=run.get("turn") or run.get("log"), activity=activity, activity_t=act_t, since=run["since"], trace=trace,
-                partial=md_chat(run["partial"]) if busy and run["partial"] else "", waiting=d.get("waiting") or [], jobs=jobs_view(), now=time.time(),
+                partial=md_chat(run["partial"]) if busy and run["partial"] else "", waiting=[dict(w, html=md_chat(w["text"]) if not w.get("via") else None) for w in d.get("waiting") or []], jobs=jobs_view(), now=time.time(),
                 run_model=run.get("model") if busy else None, model=model_now(castlib.registry().get("main") or {}), pick=chat_pick.now("main", "main"))
 
 
@@ -3527,7 +3527,7 @@ def adv_thread_view(cid, tid):
         return dict(error="There is no such thread.")
     c = castlib.registry()[cid]
     busy = bool(run.get("busy"))
-    chat = [dict({k: v for k, v in m.items() if k != "rewrites"}, html=(md_chat(m["text"]) if m.get("opened") else writer_html(m["text"], i, m.get("rewrites")) if cid == WRITER else adv_html(m["text"], i)) if m["role"] != "you" else None)
+    chat = [dict({k: v for k, v in m.items() if k != "rewrites"}, html=md_chat(m["text"]) if m["role"] == "you" or m.get("opened") else writer_html(m["text"], i, m.get("rewrites")) if cid == WRITER else adv_html(m["text"], i))
             for i, m in enumerate(t["chat"])][-80:]
     return dict(id=tid, advisor=cid, name=c["name"], title=t["title"], kind=t["kind"], by=who_words(t.get("by")) if t["kind"] == "consult" else None, archived=bool(t.get("archived")), chat=chat,
                 # the open item whose conversation this is, by the two marks a click on the item looks for (adv_post, open_it)
@@ -7556,7 +7556,7 @@ def paper_msgs(t, busy):
     for i, m in enumerate((t or {}).get("chat") or []):
         when = eu_when(m.get("t") or 0)
         if m["role"] == "you":
-            o.append(f'<div class="pd-m you"><div class="pd-h"><b>You</b>{" · looked up again" if m.get("depth") == "search" else ""}<span>{E(when)}</span></div><div class="pd-b">{E(m["text"])}</div></div>')
+            o.append(f'<div class="pd-m you"><div class="pd-h"><b>You</b>{" · looked up again" if m.get("depth") == "search" else ""}<span>{E(when)}</span></div><div class="pd-b prose">{md_chat(m["text"])}</div></div>')
         else:
             o.append(f'<div class="pd-m adv{" err" if m.get("error") else ""}">{pic(c.get("portrait", "librarian"), 30, FACE18)}<div><div class="pd-h"><b>{E(c.get("name", "The Librarian"))}</b><span>{E(when)}{" · " + E(str(m["model"])) if m.get("model") else ""}</span></div>'
                      f'<div class="pd-b prose">{adv_html(m["text"], i)}</div></div></div>')
@@ -11142,10 +11142,15 @@ class H(BaseHTTPRequestHandler):
             return self.send(json.dumps(r), "application/json", code=403 if str(r.get("error") or "").startswith("Refused") else 200)
         js = re.fullmatch(r"/api/jobs/(j[0-9a-f]{7})/stop", path)
         rs = re.fullmatch(r"/api/rules/([0-9a-f]{12})/stop", path)
-        if path not in ("/api/ask", "/api/archmage", "/api/archmage/new", "/api/archmage/stop", "/api/archmage/unwait", "/api/archmage/pick", "/api/commit", "/api/commit/all", "/api/commit/push", "/api/needs/dismiss", "/api/needs/finish", "/api/open-items") and not m and not x and not v and not lp and not js and not rs:
+        if path not in ("/api/ask", "/api/chat-markdown", "/api/archmage", "/api/archmage/new", "/api/archmage/stop", "/api/archmage/unwait", "/api/archmage/pick", "/api/commit", "/api/commit/all", "/api/commit/push", "/api/needs/dismiss", "/api/needs/finish", "/api/open-items") and not m and not x and not v and not lp and not js and not rs:
             return self.send("not found", code=404)
         try:
             q = json.loads(raw)
+            if path == "/api/chat-markdown":   # the owl's conversation lives in the tab alone
+                texts = q.get("texts") if isinstance(q, dict) else None
+                if not isinstance(texts, list) or len(texts) > 30 or not all(isinstance(t, str) and len(t) <= 20000 for t in texts):
+                    return self.send(json.dumps(dict(error="Invalid chat messages.")), "application/json", code=400)
+                return self.send(json.dumps(dict(html=[md_chat(t) for t in texts])), "application/json")
             if path == "/api/commit":   # the owner pressed Commit: exactly the ticked files, with the message in the box
                 q = q if isinstance(q, dict) else {}
                 files = q.get("files") if isinstance(q.get("files"), list) else []

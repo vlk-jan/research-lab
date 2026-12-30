@@ -140,7 +140,9 @@ details { margin-top: .6rem; } summary { cursor: pointer; color: var(--fg2); fon
 .owl-log { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: .7rem; padding-right: .2rem; }
 .new-act { position: sticky; bottom: .2rem; align-self: center; flex: none; }
 .owl-q { align-self: flex-end; max-width: 92%; background: var(--midbg); border-radius: 10px 10px 2px 10px; padding: .45rem .7rem; font-size: .9rem; white-space: pre-wrap; }
-.owl-q blockquote, .owl-quote span { display: block; margin: 0 0 .3rem; padding-left: .5rem; border-left: 2px solid var(--fg3); color: var(--fg2); font-size: .8rem; max-height: 5.5em; overflow: hidden; }
+.owl-q .prose { white-space: normal; overflow-x: auto; }
+.owl-q .prose > :first-child { margin-top: 0; } .owl-q .prose > :last-child { margin-bottom: 0; }
+.owl-q > blockquote, .owl-quote span { display: block; margin: 0 0 .3rem; padding-left: .5rem; border-left: 2px solid var(--fg3); color: var(--fg2); font-size: .8rem; max-height: 5.5em; overflow: hidden; }
 .owl-a { display: grid; grid-template-columns: 30px minmax(0, 1fr); gap: .55rem; font-size: .9rem; } .owl-a img { border-radius: 50%; object-fit: cover; width: 30px; height: 30px; }
 .owl-a .prose > :first-child { margin-top: 0; } .owl-a .prose > :last-child { margin-bottom: 0; } .owl-a .prose ul, .owl-a .prose ol { padding-left: 1.1rem; margin: .3rem 0; } .owl-a .prose p { margin: .35rem 0; } .owl-a.err { color: var(--bad); }
 .owl-quote { display: flex; gap: .4rem; align-items: flex-start; background: var(--panel); border-radius: 7px; padding: .4rem .5rem; } .owl-quote span { margin: 0; flex: 1; } .owl-quote button { padding: 0 .4rem; }
@@ -701,7 +703,7 @@ details.exp-run > *:not(summary) { margin-left: .8rem !important; margin-right: 
 .pd-m.busy { align-items: center; } .pd-m.err .pd-b { color: var(--bad); }
 .pd-h { display: flex; align-items: baseline; gap: .5rem; font-size: .78rem; color: var(--fg3); margin-bottom: .15rem; } .pd-h b { color: var(--fg); font-weight: 600; } .pd-h span { margin-left: auto; }
 .pd-m.busy .pd-h { align-items: center; margin: 0; } .pd-m.busy .pd-h b { color: var(--fg2); font-weight: 500; }
-.pd-m.you .pd-b { white-space: pre-wrap; } .pd-b.prose > :first-child { margin-top: 0; } .pd-b.prose > :last-child { margin-bottom: 0; } .pd-b.prose p { margin: .35rem 0; }
+.pd-b.prose > :first-child { margin-top: 0; } .pd-b.prose > :last-child { margin-bottom: 0; } .pd-b.prose p { margin: .35rem 0; }
 .pd-form textarea { width: 100%; font: inherit; font-size: .92rem; padding: .55rem .7rem; border: 1px solid var(--rule); border-radius: 8px; background: var(--panel); color: var(--fg); resize: vertical; }
 .pd-f { display: flex; align-items: center; justify-content: flex-end; gap: .8rem; margin-top: .45rem; flex-wrap: wrap; } .pd-f .pd-msg { margin-right: auto; color: var(--fg3); }
 .pd-f select { font: inherit; font-size: .82rem; padding: .25rem .4rem; border: 1px solid var(--rule); border-radius: 6px; background: var(--panel); color: var(--fg); margin-left: .3rem; } .pd-f label { color: var(--fg3); }

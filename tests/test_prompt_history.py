@@ -84,6 +84,89 @@ class PromptHistory(unittest.TestCase):
         self.assertRegex(JS, r'histKeys\(\$\("arch-in"\), \(\) => .*ARCH\.chat\.filter\(.*!m\.rule && !m\.via')
         self.assertRegex(JS, r'histKeys\(\$\("adv-in"\), \(\) => .*advSt\(id\)\.thread.*!m\.by')
 
+    @unittest.skipUnless(shutil.which("node"), "needs Node")
+    def test_list_keys_keep_the_original_send_shortcuts_and_fire_input(self):
+        for box in ("owl", "arch", "adv"):
+            self.assertIn(f'chatKeys($("{box}-in"),', JS)
+        self.assertIn('chatKeys(form.querySelector("textarea"), () => form.requestSubmit(), true)', JS)
+        script = JS[JS.index("function chatKeys("):JS.index("// Up on the first line")] + r"""
+const assert = require("node:assert/strict");
+function enter(value, keys = {}, paper = false, s = value.length, end = s) {
+  let sent = 0, edited = 0, blocked = false;
+  const box = {value, selectionStart: s, selectionEnd: end,
+    addEventListener(name, fn) { this.key = fn; },
+    setRangeText(t, a, b, mode) { assert.equal(mode, "end"); this.value = value.slice(0, a) + t + value.slice(b); },
+    dispatchEvent(e) { assert.equal(e.type, "input"); edited++; }};
+  chatKeys(box, () => sent++, paper);
+  box.key({key:"Enter", preventDefault() { blocked = true; }, ...keys});
+  assert.equal(blocked, !!(sent || edited));
+  assert.equal(edited, Number(box.value !== value));
+  return sent ? "sent" : box.value;
+}
+const shift = {shiftKey:true};
+assert.equal(enter("- one"), "sent");
+assert.equal(enter("  - one", shift), "  - one\n  - ");
+assert.equal(enter("009. one", shift), "009. one\n010. ");
+assert.equal(enter("* [x] done", shift), "* [x] done\n* [ ] ");
+assert.equal(enter("- one\n- ", shift), "- one\n");
+assert.equal(enter("- one\nnext", shift, false, 5), "- one\n- \nnext");
+assert.equal(enter("- one", shift, false, 3), "- one");
+assert.equal(enter("- one", shift, false, 3, 5), "- one");
+assert.equal(enter("~~~js\n- one", shift), "~~~js\n- one");
+assert.equal(enter("~~~\n~~~\n- one", shift), "~~~\n~~~\n- one\n- ");
+assert.equal(enter("a line", shift), "a line");
+for (const keys of [{isComposing:true}, {keyCode:229}, {defaultPrevented:true}]) assert.equal(enter("- one", keys), "- one");
+assert.equal(enter("+ one", {}, true), "+ one\n+ ");
+assert.equal(enter("+ one", {ctrlKey:true}, true), "sent");
+assert.equal(enter("+ one", {metaKey:true}, true), "sent");
+"""
+        subprocess.run(["node", "-e", script], check=True)
+
+    @unittest.skipUnless(shutil.which("node"), "needs Node")
+    def test_owl_renders_only_trusted_output_and_keeps_raw_text(self):
+        script = JS[JS.index("const ownerText ="):JS.index("function owlQuote()")] + r"""
+const assert = require("node:assert/strict");
+const OWL = [{role:"you", text:"**test**", quote:"<q>", html:"<script>bad</script>"}, {role:"you", text:"x".repeat(20001)}], OWL_BUSY = false;
+const log = {}, $ = () => log, logEnd = () => true, logAfter = () => {}, window = {};
+const esc = s => s.replace(/</g,"&lt;").replace(/>/g,"&gt;");
+let calls = 0, sent;
+const fetch = async (url, opts) => {
+  calls++; sent = [url, JSON.parse(opts.body)];
+  return {ok:true, json: async () => ({html:["<p><strong>test</strong></p>"]})};
+};
+owlLog();
+assert.ok(log.innerHTML.includes("**test**"));
+assert.ok(!log.innerHTML.includes("<script>"));
+setImmediate(() => {
+  assert.deepEqual(sent, ["/api/chat-markdown", {texts:["**test**"]}]);
+  assert.ok(log.innerHTML.includes("<strong>test</strong>"));
+  assert.ok(log.innerHTML.includes("&lt;q&gt;"));
+  assert.ok(!log.innerHTML.includes("<script>"));
+  assert.equal(OWL[0].text, "**test**");
+  assert.equal(calls, 1);
+});
+"""
+        subprocess.run(["node", "-e", script], check=True)
+
+    def test_markdown_is_for_display_only_and_never_uses_authored_html(self):
+        text = "**Hello**\n\n- one\n- two\n\n" + XSS + " [link](javascript:bad)"
+        msg = dict(role="you", text=text, html="<script>bad</script>")
+        thread = dict(id="t1", title="topic", kind="chat", chat=[msg])
+        with mock.patch.object(server, "arch_state", return_value=dict(chat=[msg], waiting=[msg])), \
+                mock.patch.object(server, "adv_state", return_value=dict(threads=[thread])):
+            arch = server.arch_view()
+            adv = server.adv_thread_view("writer", "t1")
+            paper = server.paper_msgs(thread, False)
+        for out in (arch["chat"][0], arch["waiting"][0], adv["chat"][0]):
+            self.assertEqual(out["text"], text)
+            self.assertEqual(out["html"], server.md_chat(text))
+        for html in (paper, adv["chat"][0]["html"]):
+            self.assertIn("<strong>Hello</strong>", html)
+            self.assertIn("<li>two</li>", html)
+            self.assertIn("&lt;img", html)
+            self.assertNotIn("<script>", html)
+            self.assertNotIn("javascript:", html)
+
     def test_up_and_down_step_through_what_he_sent(self):
         exe = os.environ.get("LAB_CHROMIUM")
         if not exe or not os.path.isfile(exe):

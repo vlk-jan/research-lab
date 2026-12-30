@@ -271,11 +271,28 @@ try { const p = JSON.parse(sessionStorage.getItem("nb-owl-pick") || "null"); if 
 const owlKeep = () => { try { sessionStorage.setItem("nb-owl", JSON.stringify(OWL.slice(-30))); if (OWL_PICK) sessionStorage.setItem("nb-owl-pick", JSON.stringify(OWL_PICK)); else sessionStorage.removeItem("nb-owl-pick"); } catch (e) {} };
 const owlPage = () => { if (typeof window.NB_MD === "string") return window.NB_MD;   // a page shown at another address (/paper/<name>) names its Markdown, for the advisors
   const p = decodeURIComponent(location.pathname).replace(/^\//, ""); return p.endsWith(".md") ? p : (p === "" ? "index.md" : ""); };
+// Never use HTML from a stored question. Only the server's Markdown renderer supplies it.
+const ownerText = (text, html) => html ? `<div class="prose">${html}</div>` : esc(text);
+const owlQuestions = new WeakMap();
+async function owlFormat() {
+  const missing = OWL.filter(m => m && m.role === "you" && typeof m.text === "string" && m.text.length <= 20000 && !owlQuestions.has(m)).slice(-30);
+  if (!missing.length) return;
+  missing.forEach(m => owlQuestions.set(m, null));
+  try {
+    const r = await fetch("/api/chat-markdown", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({texts: missing.map(m => m.text)})});
+    const d = await r.json();
+    if (!r.ok || !Array.isArray(d.html) || d.html.length !== missing.length) return;
+    missing.forEach((m, i) => owlQuestions.set(m, d.html[i]));
+    if (OWL.includes(missing[0])) owlLog();
+  } catch (e) {}   // the escaped original is already visible
+  finally { for (const m of missing) if (owlQuestions.get(m) === null) owlQuestions.delete(m); }
+}
 function owlLog(sent) {
   const l = $("owl-log"); if (!l) return;
   const follow = sent || logEnd(l);
+  owlFormat();
   l.innerHTML = (OWL.length ? "" : `<p class="muted small">Ask about the page you are reading, or select a passage on it and press "Ask the owl". She reads the files of the project and cannot change anything. This conversation is not saved: it is gone when you close the tab or press Forget.</p>`)
-    + OWL.map(m => m.role === "you" ? `<div class="owl-q">${m.quote ? `<blockquote>${esc(m.quote)}</blockquote>` : ""}${esc(m.text)}</div>` : `<div class="owl-a${m.error ? " err" : ""}">${pic(CAST.owl ? CAST.owl.img : "owl", 30)}<div><div class="prose">${m.html || esc(m.text)}</div>${modelLine([FAMILY[m.family], m.model].filter(Boolean).join(" · "))}</div></div>`).join("")
+    + OWL.map(m => m.role === "you" ? `<div class="owl-q">${m.quote ? `<blockquote>${esc(m.quote)}</blockquote>` : ""}${ownerText(m.text, owlQuestions.get(m))}</div>` : `<div class="owl-a${m.error ? " err" : ""}">${pic(CAST.owl ? CAST.owl.img : "owl", 30)}<div><div class="prose">${m.html || esc(m.text)}</div>${modelLine([FAMILY[m.family], m.model].filter(Boolean).join(" · "))}</div></div>`).join("")
     + (OWL_BUSY ? `<div class="owl-a">${pic(CAST.owl ? CAST.owl.img : "owl", 30)}<div class="muted">Reading…</div></div>` : "");
   logAfter(l, follow);
   if (typeof window.renderMathInElement === "function") renderMathInElement(l, MATH_D);
@@ -301,7 +318,7 @@ function owlBuild() {
     <form id="owl-form"><textarea id="owl-in" rows="3" placeholder="Ask about this page…"></textarea><div class="owl-f"><button type="button" id="owl-forget">Forget</button><details class="pick"></details><button type="submit">Ask</button></div></form></div>`;
   $("owl-form").addEventListener("submit", e => { e.preventDefault(); owlAsk(); });
   $("owl-in").value = OWL_DRAFT || (OWL_DRAFT = draftGet("owl")); $("owl-in").addEventListener("input", e => { OWL_DRAFT = draftSet("owl", e.target.value); });
-  $("owl-in").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); owlAsk(); } });
+  chatKeys($("owl-in"), owlAsk);
   histKeys($("owl-in"), () => OWL.filter(m => m.role === "you" && m.text && !(m.quote && m.text === "Explain this passage.")).map(m => m.text));   // the owl stores that text for a quote sent alone
   const unpick = pickMenu($("owl-form").querySelector(".pick"), "owl", () => OWL_PICK, p => { OWL_PICK = p; owlKeep(); });
   $("owl-forget").addEventListener("click", () => { OWL = []; OWL_PICK = null; OWL_GEN++; OWL_BUSY = false; owlKeep(); owlLog(); unpick(); });
@@ -429,9 +446,9 @@ function archLog(sent) {
   const last = ARCH.chat.length - 1, tk = (m, i) => m.turn || "m" + i;
   if (TRACE_ASK && !ARCH.busy && last >= 0 && !l.dataset.asked) { l.dataset.asked = 1; TRACE_OPEN.add(tk(ARCH.chat[last], last)); }
   l.innerHTML = (ARCH.chat.length ? "" : `<p class="muted small">The Archmage is the main agent. He can read and change the project, run commands, use the machines and start the reviewers. Nobody approves his steps here; he works in the permission mode set on <a href="/cast/main#settings">his page</a>. This conversation is kept and continues until you press New conversation. He does not know what was said in the terminal.</p>`)
-    + ARCH.chat.map((m, i) => m.role === "you" ? (m.rule ? `<div class="owl-q by-rule"><div class="why"><span class="corner rule">§</span> Started by a rule, not written by you: <b>${esc(m.rule)}</b></div>${m.headline ? `${esc(m.headline)}<details class="rule-text"><summary>What the Lab told him</summary>${esc(m.text)}</details>` : esc(m.text)}</div>` : m.via === "finish" ? finishQ(m) : `<div class="owl-q">${esc(m.text)}</div>`) : `<div class="owl-a${m.error ? " err" : ""}">${pic(CAST.main ? CAST.main.img : "archmage", 30)}<div><div class="prose">${m.html || esc(m.text)}</div>${modelLine(m.model, m.seconds)}${traceHtml(m.trace, tk(m, i), TRACE_OPEN.has(tk(m, i)), null, m.turn)}</div></div>`).join("")
+    + ARCH.chat.map((m, i) => m.role === "you" ? (m.rule ? `<div class="owl-q by-rule"><div class="why"><span class="corner rule">§</span> Started by a rule, not written by you: <b>${esc(m.rule)}</b></div>${m.headline ? `${esc(m.headline)}<details class="rule-text"><summary>What the Lab told him</summary>${esc(m.text)}</details>` : esc(m.text)}</div>` : m.via === "finish" ? finishQ(m) : `<div class="owl-q">${ownerText(m.text, m.html)}</div>`) : `<div class="owl-a${m.error ? " err" : ""}">${pic(CAST.main ? CAST.main.img : "archmage", 30)}<div><div class="prose">${m.html || esc(m.text)}</div>${modelLine(m.model, m.seconds)}${traceHtml(m.trace, tk(m, i), TRACE_OPEN.has(tk(m, i)), null, m.turn)}</div></div>`).join("")
     + (ARCH.busy ? `<div class="owl-a">${pic(CAST.main ? CAST.main.img : "archmage", 30)}<div>${ARCH.partial ? `<div class="prose muted">${ARCH.partial}</div>` : ""}${modelLine(ARCH.run_model)}${traceLive()}</div></div>` : "")
-    + (ARCH.waiting || []).map(w => `<div class="owl-q waiting"><div class="why"><span class="pill warn">waiting</span> delivered when he ends ${ARCH.busy ? "this turn" : "what he is doing"} <button type="button" class="quiet" data-unwait="${esc(w.id || "")}" title="Take this message back; it has not been delivered">Remove</button></div>${w.via === "finish" ? `${esc(w.headline || "")}<details class="rule-text"><summary>The message</summary>${esc(w.text)}</details>` : esc(w.text)}</div>`).join("");
+    + (ARCH.waiting || []).map(w => `<div class="owl-q waiting"><div class="why"><span class="pill warn">waiting</span> delivered when he ends ${ARCH.busy ? "this turn" : "what he is doing"} <button type="button" class="quiet" data-unwait="${esc(w.id || "")}" title="Take this message back; it has not been delivered">Remove</button></div>${w.via === "finish" ? `${esc(w.headline || "")}<details class="rule-text"><summary>The message</summary>${esc(w.text)}</details>` : ownerText(w.text, w.html)}</div>`).join("");
   logAfter(l, follow);
   if (typeof window.renderMathInElement === "function") renderMathInElement(l, MATH_D);
   turnStop(ARCH.busy && ARCH.turn || "");   // the input is never locked: a message written during a turn waits and is delivered after it
@@ -450,7 +467,7 @@ function archBuild() {
     <form id="arch-form"><textarea id="arch-in" rows="3" placeholder="Tell the Archmage what to do, or ask him…"></textarea><div class="owl-f"><button type="button" id="arch-new">New conversation</button><details class="pick"></details><span><button type="button" id="arch-stop" hidden>Stop</button> <button type="submit" id="arch-send">Send</button></span></div></form></div>`;
   $("arch-form").addEventListener("submit", e => { e.preventDefault(); archSend(); });
   $("arch-in").value = ARCH_DRAFT || (ARCH_DRAFT = draftGet("arch")); $("arch-in").addEventListener("input", e => { ARCH_DRAFT = draftSet("arch", e.target.value); });
-  $("arch-in").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); archSend(); } });
+  chatKeys($("arch-in"), archSend);
   histKeys($("arch-in"), () => (ARCH ? ARCH.chat.filter(m => m.role === "you" && !m.rule && !m.via && m.text) : []).map(m => m.text));   // ponytail: messages still in ARCH.waiting are stepped once delivered
   ARCH_SHOW = pickMenu($("arch-form").querySelector(".pick"), "main", () => ARCH && ARCH.pick, p => {   // kept by the server; as in a thread of an advisor (advBuild)
     const ag = pressed(), put = () => { if (ARCH) ARCH.pick = p; }; put();
@@ -520,7 +537,7 @@ function advLog(id, sent) {
       : id === "proof" ? "The Arithmancer explains step by step, with every symbol introduced before it is used. She reads the project and changes nothing. When a point is settled she proposes a line for the <a href=\"/guide/notation.md\">notation page</a>, and you adopt it with one click."
       : "The Librarian answers what is known, checks what a cited work says, and tests whether an idea is new. He marks every claim as read or from memory, says how deep he looked, and keeps a note in the <a href=\"/library/index.md\">Library</a> for each work he reads. His web searches are read by the Lab before they leave."} This thread is kept and continues.</p>`)
     + (T.kind === "consult" ? `<p class="why">A consultation: asked by ${esc(T.by || "someone")} with ask.py.</p>` : "")
-    + T.chat.map((m, i) => m.role === "you" ? `<div class="owl-q">${m.quote ? `<blockquote>${esc(m.quote)}</blockquote>` : ""}${m.page ? `<span class="why">on ${esc(m.page)}</span>` : ""}${esc(m.text)}</div>`
+    + T.chat.map((m, i) => m.role === "you" ? `<div class="owl-q">${m.quote ? `<blockquote>${esc(m.quote)}</blockquote>` : ""}${m.page ? `<span class="why">on ${esc(m.page)}</span>` : ""}${ownerText(m.text, m.html)}</div>`
       : `<div class="owl-a${m.error ? " err" : ""}">${face}<div><div class="prose">${m.html || esc(m.text)}</div>${modelLine([FAMILY[m.family], m.model !== m.family && m.model].filter(Boolean).join(" · "), m.seconds, m.handoff)}${traceHtml(m.trace, tk(m, i), TRACE_ASK || TRACE_OPEN.has(tk(m, i)), id, m.turn)}</div></div>`).join("")
     + (T.busy ? `<div class="owl-a">${face}<div>${T.partial ? `<div class="prose muted">${T.partial}</div>` : ""}${modelLine(FAMILY[T.run_model] || T.run_model)}${live()}</div></div>` : "");
   logAfter(l, follow);
@@ -561,7 +578,7 @@ function advBuild(id) {
   $("drawer-b").innerHTML = full ? `<div class="adv-cols">${list}${conv}</div>` : conv;
   $("adv-form").addEventListener("submit", e => { e.preventDefault(); advSend(id); });
   $("adv-in").value = a.draft[a.tid] || (a.draft[a.tid] = draftGet(advKey(id, a.tid))); $("adv-in").addEventListener("input", e => { a.draft[a.tid] = draftSet(advKey(id, a.tid), e.target.value); });   // a rebuild of the panel keeps what was typed
-  $("adv-in").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); advSend(id); } });
+  chatKeys($("adv-in"), () => advSend(id));
   histKeys($("adv-in"), () => (advSt(id).thread ? advSt(id).thread.chat : []).filter(m => m.role === "you" && !m.by && m.text).map(m => m.text));
   a.pickShow = pickMenu($("adv-form").querySelector(".pick"), id, () => a.thread && a.thread.pick, p => {   // kept on the thread by the server
     const key = advKey(id, tid), ag = pressed(), put = () => { if (a.thread && advHere(id, tid)) a.thread.pick = p; }; put();
@@ -635,6 +652,32 @@ const DKEY = typeof LAB.project === "string" ? "nb-drafts:" + LAB.project : null
 const draftGet = k => { const v = DKEY && objGet(DKEY)[k]; return typeof v === "string" ? v : ""; };
 const draftSet = (k, text) => { if (DKEY) { const o = objGet(DKEY); delete o[k]; if (text.trim()) o[k] = text.slice(0, 20000); for (const x of Object.keys(o).slice(0, -30)) delete o[x]; objPut(DKEY, o); } return text; };
 const draftDrop = (k, sent) => { if (draftGet(k) === sent.slice(0, 20000)) draftSet(k, ""); return ""; };   // a send removes the kept text only when it is still what was sent: another tab may have kept newer text   // the oldest of more than 30 go
+// Enter sends in the drawers. In the paper discussion only Ctrl/Cmd+Enter sends.
+function chatKeys(box, send, paper = false) {
+  box.addEventListener("keydown", e => {
+    if (e.key !== "Enter" || e.isComposing || e.keyCode === 229 || e.defaultPrevented) return;
+    if (paper ? e.ctrlKey || e.metaKey : !e.shiftKey) { e.preventDefault(); send(); return; }
+    const end = box.selectionStart, text = box.value;
+    if (end !== box.selectionEnd || end < text.length && text[end] !== "\n") return;
+    const start = text.lastIndexOf("\n", end - 1) + 1;
+    const item = /^([ \t]*)([-+*]|(\d{1,9})\.)([ \t]+)(?:\[[xX ]\]([ \t]+))?(.*)$/.exec(text.slice(start, end));
+    if (!item) return;
+    let fence = "";
+    for (const line of text.slice(0, start).split("\n")) {
+      const match = /^\s*(```+|~~~+)(.*)$/.exec(line);
+      if (!match) continue;
+      if (!fence) fence = match[1];
+      else if (match[1].startsWith(fence) && !match[2].trim()) fence = "";
+    }
+    if (fence) return;
+    const [, indent, marker, number, gap, task, body] = item;
+    const next = number ? String(Number(number) + 1).padStart(number.length, "0") + "." : marker;
+    e.preventDefault();
+    if (body.trim()) box.setRangeText("\n" + indent + next + gap + (task ? "[ ]" + task : ""), end, end, "end");
+    else box.setRangeText("", start, end, "end");   // an empty item ends the list
+    box.dispatchEvent(new Event("input", {bubbles: true}));   // update the existing draft
+  });
+}
 // Up on the first line steps back through the messages the owner sent (texts(): oldest first), Down on the last line forward and ends on what he had typed; .value fires no input event, so the kept draft stays until he edits
 const histKeys = (box, texts) => box.addEventListener("keydown", e => {
   if (!["ArrowUp", "ArrowDown"].includes(e.key) || e.isComposing || e.keyCode === 229 || e.shiftKey || e.altKey || e.ctrlKey || e.metaKey || e.defaultPrevented) return;   // 229: an input method's key in Safari
@@ -1157,7 +1200,7 @@ document.addEventListener("click", async e => {
   const draw = d => {   // the same markup as paper_msgs in server.py
     const face = pic(c.img, 30, 'class="cface" alt=""');
     log.innerHTML = d.chat.map(m => m.role === "you"
-      ? `<div class="pd-m you"><div class="pd-h"><b>You</b>${m.depth === "search" ? " · looked up again" : ""}<span>${when(m.t)}</span></div><div class="pd-b">${esc(m.text)}</div></div>`
+      ? `<div class="pd-m you"><div class="pd-h"><b>You</b>${m.depth === "search" ? " · looked up again" : ""}<span>${when(m.t)}</span></div><div class="pd-b prose">${m.html || esc(m.text)}</div></div>`
       : `<div class="pd-m adv${m.error ? " err" : ""}">${face}<div><div class="pd-h"><b>${esc(c.name)}</b><span>${m.t ? when(m.t) : ""}${m.model ? " · " + esc(m.model) : ""}</span></div><div class="pd-b prose">${m.html || esc(m.text)}</div></div></div>`).join("")
       + (d.busy ? `<div class="pd-m adv busy">${face}<div class="pd-h"><i class="ring on"></i><b>${esc(c.name)} is reading…</b></div></div>` : "");
     if (typeof window.renderMathInElement === "function") renderMathInElement(log, MATH_D);
@@ -1171,7 +1214,7 @@ document.addEventListener("click", async e => {
     const d = await advPost("citations", "paper", {page: box.dataset.paper, text, depth: form.querySelector("select").value});
     if (d.error) { msg.textContent = d.error; send.disabled = false; return; }
     ta.value = ""; msg.textContent = ""; box.dataset.thread = d.thread; poll(); });
-  form.querySelector("textarea").addEventListener("keydown", e => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); form.requestSubmit(); } });
+  chatKeys(form.querySelector("textarea"), () => form.requestSubmit(), true);
   if (box.dataset.busy === "1") setTimeout(poll, 1500);
 })();
 
