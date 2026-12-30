@@ -79,7 +79,7 @@ document.addEventListener("click", async e => { const b = e.target.closest && e.
   const ag = pressed(), name = b.dataset.mstop, id = b.dataset.id;
   const post = body => fetch(`/api/machine/${name}/stop`, {method: "POST", agent: ag, headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)}).then(r => r.json());
   try { let d = await post({id}); if (d.ask) { if (!confirm(d.ask)) return; d = await post({id, token: d.token}); } MSTOP[name] = d.said || d.error || ""; } catch (x) { MSTOP[name] = "The Lab did not answer."; }
-  load(true); });
+  load(true, ag); });
 function boxDetail(name, h) {
   if (!h) return '<p class="muted">Not checked yet.</p>';
   if (!h.ok) return `<p><span class="pill bad">not reachable</span></p><p class="muted small">${esc(h.error || "")}${h.last_ok ? " · last answer " + ago(h.last_ok) : ""}</p>`;
@@ -571,7 +571,7 @@ document.addEventListener("click", async e => {
 // at the top of a content page: a thread with the Writer about that page (the newest open one, or a new one)
 document.addEventListener("click", async e => {
   const b = e.target.closest("button.talk-writer"); if (!b || !mine(b)) return;   // checked here: the POST comes after a GET, when the press mark may have changed
-  e.preventDefault(); const page = b.dataset.writerPage, by = pressed();   // the only handler that waits before its POST: the verdict of this press goes with it
+  e.preventDefault(); const page = b.dataset.writerPage, by = pressed();   // this handler waits before its POST: the verdict of this press goes with it
   let L = null; try { L = await (await fetch("/api/advisor/writer")).json(); } catch (x) {}
   const t = L && (L.threads || []).find(t => t.page === page && !t.archived);
   if (t) return advOpen("writer", t.id);
@@ -792,7 +792,7 @@ function render() {
   clearTimeout(LOAD_T); LOAD_T = setTimeout(() => load(false), (A.busy || ag.length || Object.values(S.advisors || {}).some(v => v.busy)) ? 4000 : 20000);
 }
 let LOAD_T = null;
-async function load(force) { try { const r = await fetch("/api/status" + (force ? "?refresh=1" : "")); S = await r.json(); render(); } catch (e) {} }
+async function load(force, agent = pressed()) { try { if (force) { const r = await fetch("/api/refresh", {method: "POST", agent, body: "{}"}); if (!r.ok) alert((await r.json()).error); } const r = await fetch("/api/status"); S = await r.json(); render(); } catch (e) {} }
 all(".bar [data-open]").forEach(b => b.addEventListener("click", () => openDrawer(b.dataset.open)));
 $("sign-out")?.addEventListener("click", async () => {
   try {

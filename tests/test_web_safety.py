@@ -283,7 +283,7 @@ class WebSafety(unittest.TestCase):
     def test_briefing_cookie_only_for_a_page_load(self):
         """A picture or a fetch of /briefing (which a page an agent wrote can make) does not switch off the day's briefing; opening it does."""
         def cookie(dest):
-            h = {"Sec-Fetch-Dest": dest, "User-Agent": "Mozilla/5.0"}
+            h = {"Sec-Fetch-Site": "none", "Sec-Fetch-Dest": dest, "User-Agent": "Mozilla/5.0"}
             try:
                 r = urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{self.httpd.server_address[1]}/briefing", headers=h))
             except urllib.error.HTTPError as e:

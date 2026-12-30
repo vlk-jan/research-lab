@@ -39,7 +39,7 @@ import server  # noqa: E402
 
 LAUNCH = server.lab_launch   # the real one: the tests below patch it in setUp
 
-OWNER_ONLY = ("/api/logout", "/api/ask", "/api/experiment/e1/approve", "/api/commit", "/api/commit/all", "/api/commit/push", "/api/cast/citations/instruction", "/api/cast/citations/settings",
+OWNER_ONLY = ("/api/refresh", "/api/logout", "/api/ask", "/api/experiment/e1/approve", "/api/commit", "/api/commit/all", "/api/commit/push", "/api/cast/citations/instruction", "/api/cast/citations/settings",
               "/api/advisor/proof/adopt", "/api/advisor/writer/place", "/api/advisor/writer/undo", "/api/advisor/citations/discuss",
               "/api/advisor/citations/new", "/api/advisor/citations/send", "/api/advisor/citations/stop", "/api/advisor/citations/rename",
               "/api/advisor/citations/archive", "/api/advisor/citations/paper", "/api/archmage", "/api/archmage/new", "/api/archmage/stop",
@@ -78,6 +78,8 @@ class OwnerSession(unittest.TestCase):
     def open(self, path, body=None, owner=None, site="same-origin", origin=None):
         """The status, the Location header and the body of a request (a POST when body is given), as a browser on the Lab's page sends it."""
         h = {"Content-Type": "application/json"}
+        if path.startswith("/owner/"):
+            h.update({"Sec-Fetch-Dest": "document", "User-Agent": "Mozilla/5.0"})
         if site:
             h["Sec-Fetch-Site"] = site
         if owner is not None:
@@ -195,7 +197,7 @@ class OwnerSession(unittest.TestCase):
             self.assertEqual(code, 403, body)
             self.assertIn("Load the page again", body)
         self.assertFalse(self.acts["do_commit"].called)
-        h = {"Sec-Fetch-Dest": "document", "User-Agent": "Mozilla/5.0"}   # the commit page, opened in a browser
+        h = {"Sec-Fetch-Site": "none", "Sec-Fetch-Dest": "document", "User-Agent": "Mozilla/5.0"}   # the commit page, opened in a browser
         page = urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{self.port}/commit", headers=h)).read().decode()
         got = re.search(r'id="cm-form" data-token="([^"]*)" data-once="([^"]+)"', page)
         self.assertTrue(got, "the commit page has no form with a one-time token")
@@ -236,7 +238,7 @@ class OwnerSession(unittest.TestCase):
 
     def page_button(self, name, bid):
         """The data of a button on the experiment page as the server serves it to a browser."""
-        req = urllib.request.Request(f"http://127.0.0.1:{self.port}/experiments/{name}/index.md", headers={"Sec-Fetch-Dest": "document", "User-Agent": "Mozilla/5.0"})
+        req = urllib.request.Request(f"http://127.0.0.1:{self.port}/experiments/{name}/index.md", headers={"Sec-Fetch-Site": "none", "Sec-Fetch-Dest": "document", "User-Agent": "Mozilla/5.0"})
         html = urllib.request.urlopen(req).read().decode("utf-8")
         m = re.search(rf'<button [^>]*id="{bid}"[^>]*>', html)
         self.assertTrue(m, html[-3000:])
@@ -316,7 +318,7 @@ class OwnerSession(unittest.TestCase):
         self.assertEqual(len(self.starts(po)), 1)
         server.experiment.make_ready(name, ["echo", "run"], where="local", minutes=1)   # asked again while the launch has not ended
         server.experiment.change(lambda d: d[name]["ready"].update(force=dict(reason="again", t=1.0)))
-        req = urllib.request.Request(f"http://127.0.0.1:{self.port}/experiments/{name}/index.md", headers={"Sec-Fetch-Dest": "document", "User-Agent": "Mozilla/5.0"})
+        req = urllib.request.Request(f"http://127.0.0.1:{self.port}/experiments/{name}/index.md", headers={"Sec-Fetch-Site": "none", "Sec-Fetch-Dest": "document", "User-Agent": "Mozilla/5.0"})
         self.assertNotIn('id="exp-force"', urllib.request.urlopen(req).read().decode("utf-8"))
 
     def test_stale_page_launches_nothing(self):

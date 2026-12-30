@@ -8698,7 +8698,7 @@ def open_items_page():
 
 def old_items_page():
     """The quiet page of old items: open for more than seven days, put to the owner once a day, three choices each."""
-    b = chat.old_batch()
+    b = chat.old_batch(remember=getattr(REQ, "browser", False))
     its = {it["id"]: it for it in chat.items()}
     rows = []
     for i in b.get("ids") or []:
@@ -10797,6 +10797,9 @@ class H(BaseHTTPRequestHandler):
         if len(n) > 12 or int(n) > (4096 if hd else POST_MAX):   # the count of digits first: a very long one is too large without being converted
             return self.send(json.dumps(dict(error="The request is too large.")), "application/json", code=413)
         raw = self.rfile.read(int(n)) or b"{}"
+        if path == "/api/refresh":
+            poll_once()
+            return self.send(json.dumps(dict(ok=True)), "application/json")
         if path == "/api/logout":
             return self.send(json.dumps(owner.logout(self)), "application/json")
         settle = re.fullmatch(r"/api/experiment/([A-Za-z0-9][A-Za-z0-9_-]*)/settle", path)
@@ -11088,9 +11091,13 @@ class H(BaseHTTPRequestHandler):
         if not self.local():
             return
         u = urllib.parse.urlparse(self.path); path = urllib.parse.unquote(u.path); qs = urllib.parse.parse_qs(u.query)
-        REQ.browser = (self.headers.get("Sec-Fetch-Dest") or "") == "document" and "Mozilla/" in (self.headers.get("User-Agent") or "")
+        REQ.browser = (self.headers.get("Sec-Fetch-Dest") == "document" and self.headers.get("Sec-Fetch-Site") in ("same-origin", "none")
+                       and "Mozilla/" in (self.headers.get("User-Agent") or ""))
+        REQ.reading = not REQ.browser   # no approval tokens, flag timestamps or closed work entries on a passive read
         try:
             if path.startswith("/owner/"):   # the one-time address `lab serve` printed: this browser gets the owner's session
+                if not REQ.browser:
+                    return self.send("Open this address directly in your browser.", code=403)
                 import owner; return owner.login(self, path[7:])
             if path == "/":   # the first visit of the day opens the briefing, once it is written
                 day = chat.today()
@@ -11113,8 +11120,6 @@ class H(BaseHTTPRequestHandler):
             if path.rstrip("/") == "/open-items/old":
                 return self.send(old_items_page())
             if path == "/api/status":
-                if "refresh" in qs:
-                    poll_once()
                 import runlist
                 with LOCK:
                     return self.send(json.dumps(dict(STATUS, machines=machines_client(), agents=[dict(w, link=on_site(w.get("link"))) for w in work_file()], news=news_today(), digest=herald_view(nv := needs_view()), needs=nv, handed=needs_handed(), arch=dict(busy=ARCH_RUN["busy"], activity=ARCH_RUN["activity"], since=ARCH_RUN["since"], refused=arch_refused()), experiments=exp_running(), rules=rules_view(), cast_now=cast_now(), notices=private_notices(), advisors=advisors_now(), running=runlist.running(), now=time.time())), "application/json")
@@ -11300,6 +11305,8 @@ class H(BaseHTTPRequestHandler):
             raise
         except Exception as e:  # noqa: BLE001
             return self.send(shell("Error", "", f"<h1>Error</h1><pre>{html.escape(repr(e))}</pre>"), code=500)
+        finally:
+            REQ.browser = REQ.reading = False
 
 
 APP_ONLY = (os.path.join("assets", "app.js"), os.path.join("assets", "app.css"))   # never taken from the project

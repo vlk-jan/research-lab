@@ -44,7 +44,7 @@ class FixButton(J.Base):
 
     def session(self):
         import owner
-        req = urllib.request.Request(owner.login_url(self.port))
+        req = urllib.request.Request(owner.login_url(self.port), headers={"Sec-Fetch-Site": "none", "Sec-Fetch-Dest": "document", "User-Agent": "Mozilla/5.0"})
         try:
             urllib.request.build_opener(type("Stay", (urllib.request.HTTPRedirectHandler,), dict(redirect_request=lambda *a: None))).open(req)
         except urllib.error.HTTPError as e:

@@ -45,7 +45,7 @@ class SummonReview(J.Base):
     def session(self):
         import owner
         try:
-            urllib.request.build_opener(type("Stay", (urllib.request.HTTPRedirectHandler,), dict(redirect_request=lambda *a: None))).open(owner.login_url(self.port))
+            urllib.request.build_opener(type("Stay", (urllib.request.HTTPRedirectHandler,), dict(redirect_request=lambda *a: None))).open(urllib.request.Request(owner.login_url(self.port), headers={"Sec-Fetch-Site": "none", "Sec-Fetch-Dest": "document", "User-Agent": "Mozilla/5.0"}))
         except urllib.error.HTTPError as e:
             return e.headers["Location"].split("=", 1)[1]
 

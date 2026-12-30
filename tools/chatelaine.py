@@ -556,7 +556,7 @@ def briefings():
 
 
 # ------------------------------------------------------------------ the batch of old items, once a day
-def old_batch(day=None):
+def old_batch(day=None, *, remember=True):
     """The items open for more than seven days, as one batch for the day (made once, at the first call of the day)."""
     day = day or today()
     d = load()
@@ -565,7 +565,8 @@ def old_batch(day=None):
         return b
     ids = [it["id"] for it in items() if is_old(it)]
     b = dict(day=day, ids=ids, choices={}, t=time.time())
-    change(lambda dd: dd.update(old=b))
+    if remember:
+        change(lambda dd: dd.update(old=b))
     return b
 
 

@@ -158,7 +158,7 @@ class Stand(unittest.TestCase):
             server.adv_run(server.WRITER, t["id"], "Hello.", "you")
         cmd, notes = follow.call_args[0][0], follow.call_args[0][4]
         self.assertIn("--safe-mode", cmd); self.assertIn("--strict-mcp-config", cmd)
-        self.assertIn(f" reader {server.APP} || exit 2", seen[0])
+        self.assertIn(f" reader {server.APP} reader-venv || exit 2", seen[0])
         self.assertFalse(os.path.exists(cmd[cmd.index("--settings") + 1]))
         self.assertTrue(notes)   # claude_follow stops a run that did not load the guard
 
@@ -317,7 +317,7 @@ class OwnerOnly(unittest.TestCase):
         s = owner.login_url(self.port).rsplit("/", 1)[1]
         loc = urllib.request.build_opener(type("Stay", (urllib.request.HTTPRedirectHandler,), dict(redirect_request=lambda *a: None)))
         try:
-            loc.open(f"http://127.0.0.1:{self.port}/owner/{s}")
+            loc.open(urllib.request.Request(f"http://127.0.0.1:{self.port}/owner/{s}", headers={"Sec-Fetch-Site": "none", "Sec-Fetch-Dest": "document", "User-Agent": "Mozilla/5.0"}))
         except urllib.error.HTTPError as e:
             s = e.headers["Location"].split("=", 1)[1]
         code, d = self.post("/api/ask", dict(question="q"), owner=s)

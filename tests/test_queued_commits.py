@@ -516,9 +516,9 @@ class QueuedCommits(unittest.TestCase):
     def pressed(self):
         """The owner's session, and the body the button sends from the commit page loaded as a document."""
         import owner
-        code, loc = self.send(owner.login_url(self.port).split(str(self.port), 1)[1], headers={})
+        code, loc = self.send(owner.login_url(self.port).split(str(self.port), 1)[1], headers={"Sec-Fetch-Site": "none", "Sec-Fetch-Dest": "document", "User-Agent": "Mozilla/5.0"})
         self.assertEqual(code, 302)
-        html = self.send("/commit", headers={"Sec-Fetch-Dest": "document", "User-Agent": "Mozilla/5.0"})[1]
+        html = self.send("/commit", headers={"Sec-Fetch-Site": "none", "Sec-Fetch-Dest": "document", "User-Agent": "Mozilla/5.0"})[1]
         tok = re.search(r'id="cm-form" data-token="([^"]*)"', html).group(1)
         return loc.split("=", 1)[1], dict(token=tok, once=re.search(r'id="cm-series" data-once="([^"]+)"', html).group(1))
 
