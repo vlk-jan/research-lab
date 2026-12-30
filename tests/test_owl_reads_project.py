@@ -211,6 +211,30 @@ class Reader(unittest.TestCase):
                           ("Grep", dict(pattern="x", glob="[l]ab/*")), ("Glob", dict(pattern="nothing*/x"))):
             self.assertEqual(guard(tool, inp, r), 0, (tool, inp))
 
+    def test_brace_lists_check_each_choice_and_the_literal_pattern(self):
+        r = self.root
+        for profile in ("reader", "librarian", "steward"):
+            self.assertEqual(guard("Glob", dict(pattern="*.{py,md}"), r, profile), 0)
+            self.assertEqual(guard("Grep", dict(pattern="x", glob="{lab,src}/*.json"), r, profile), 0)
+            self.assertEqual(guard("Glob", dict(pattern="{lab,link_out}/x"), r, profile), 2)
+        for pattern in ("{../x,*.py}", "{/etc/*,a}", "{lab,[l]ink_out}/x", "sub/*.{md,txt}", "{a,{b,c}}", "{a,}", "*.{py,md"):
+            self.assertEqual(guard("Grep", dict(pattern="x", glob=pattern), r), 2, pattern)
+        with tempfile.TemporaryDirectory(dir=r) as folder:
+            os.symlink(os.path.join(TMP, "outside", "x"), os.path.join(folder, "file.{py,md}"))
+            self.assertEqual(guard("Glob", dict(pattern="*.{py,md}", path=folder), r), 2)
+
+    def test_brace_patterns_do_not_walk_linked_directories_even_without_matches(self):
+        g = server.guard_module()
+        # link_out points at a directory without .py or .md files. Counting matches cannot detect this walk.
+        with mock.patch.object(os, "scandir", side_effect=AssertionError("unexpected directory scan")):
+            for pattern in ("**/*.{py,md}", "*/*.{py,md}", "link_ou?/*.{py,md}", "{lab,link_out}/*.md", "{lab,sub}/**"):
+                self.assertIsNotNone(g.read_refusal("Glob", dict(pattern=pattern), self.root, self.root), pattern)
+
+    def test_brace_choices_share_the_search_limit(self):
+        g = server.guard_module()
+        with mock.patch.object(g.globbing, "iglob", side_effect=[[], ["a.md"] * 2500, ["a.py"] * 2500]):
+            self.assertIn("too many", g.read_refusal("Glob", dict(pattern="*.{md,py}"), self.root, self.root))
+
     def test_outside_and_other_tools_refused(self):
         r = self.root
         for tool, inp in (("Read", dict(file_path="/etc/hosts")), ("Read", dict(file_path="../outside/x")), ("Read", dict(file_path=os.path.join(r, "link"))),

@@ -36,7 +36,8 @@ known, or the check itself fails or takes longer than SECONDS, the call is refus
                              No helpers, no web.
     reader                   the owl, the Writer and the Herald on Claude: Read, Grep and Glob, and only inside the project
                              (by the real path, so a link out of it is refused; a pattern may not be absolute, hold
-                             a brace, a ~ or a .., and the folder before its first wildcard must lie inside). Nothing else, and no helpers.
+                             a ~ or a .., and the folder before its first wildcard must lie inside. One brace list
+                             of plain names is checked both literally and expanded). Nothing else, and no helpers.
     The advisors and the Chatelaine may also load a skill that stands in the project's own .claude/skills, and no other (skill_refusal).
     The advisors' and the Chatelaine's reading (an advisor's own and a Searcher's) and the words of their grep, rg, find,
     cat, head, tail, wc, ls and git stay inside the project the same way; what a pattern or a wildcard matches now is
@@ -522,11 +523,19 @@ def read_refusal(name, inp, cwd, root):
             return f"{p} is outside the project"
     for k in ("pattern", "glob") if name == "Glob" else ("glob",):   # Grep's pattern is a regular expression, not a path
         p, base = str(inp.get(k) or ""), os.path.join(cwd, str(inp.get("path") or ""))
-        if os.path.isabs(p) or p.startswith(("/", "\\")) or any(x in p for x in ("{", "}", "~", "..")) or leads_out(p, base, root):
-            return f"the pattern {p} may reach outside the project"   # a brace list can hold a .. or a / of its own
-        # a wildcard before the first folder ([s]ecret_dir/x) hides a link from the test above: what the pattern matches now must stay inside too
-        hits = list(itertools.islice(globbing.iglob(os.path.join(globbing.escape(base), p), recursive=True, include_hidden=True), 5000))
-        if len(hits) == 5000 or any(leads_out(h, base, root) for h in hits):
+        patterns = [p]
+        if "{" in p or "}" in p:
+            # One list of plain names bounds the number of walks. The tool may also take the braces literally.
+            m = re.fullmatch(r"([a-zA-Z0-9_./*?-]*)\{([a-zA-Z0-9_.-]+(?:,[a-zA-Z0-9_.-]+){1,7})\}([a-zA-Z0-9_./*?-]*)", p)
+            # A wildcard directory can walk a link without ever yielding a match to check.
+            if not m or "**" in p or re.search(r"[*?]", os.path.dirname(p)):
+                return f"the pattern {p} may reach outside the project"
+            patterns.extend(m[1] + part + m[3] for part in m[2].split(","))
+        if any(os.path.isabs(q) or q.startswith(("/", "\\")) or "~" in q or ".." in q or leads_out(q, base, root) for q in patterns):
+            return f"the pattern {p} may reach outside the project"
+        # A wildcard before the first folder ([s]ecret_dir/x) hides a link from the test above. Share the limit across choices.
+        hits = (h for q in patterns for h in globbing.iglob(os.path.join(globbing.escape(base), q), recursive=True, include_hidden=True))
+        if any(i == 5000 or leads_out(h, base, root) for i, h in enumerate(hits, 1)):
             return f"the pattern {p} may reach outside the project (it matches a file outside, or too many files to look at)"
     return None
 
