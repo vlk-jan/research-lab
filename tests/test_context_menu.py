@@ -38,6 +38,8 @@ function element() {
       if (sel.includes("input,")) return this.editing ? this : null;
       if (sel === "a[href]") return this.href ? this : null;
       if (sel === "[data-ctx]") return this.messageRow || (this.dataset.ctx ? this : null);
+      if (sel === "li") return this.workItem;
+      if (sel === "button") return this.button;
       if (sel === ".main") return this.article;
       if (sel.startsWith("#adv-list button")) return this.dataset.thread ? this : null;
       return null;
@@ -109,6 +111,32 @@ class ContextMenu(unittest.TestCase):
         const thread=element(); thread.dataset={adv:"writer",thread:"t1"};
         assert.equal(contextActions(thread)[1].url,"https://lab.test/chat/writer/t1");
         thread.dataset.thread = "../other"; assert.deepEqual(contextActions(thread),[]);
+        """)
+
+    def test_drawer_rows_use_only_their_own_report_or_activity_link(self):
+        self.run_js(r"""
+        const report = item("/run/j1",false), row = element();
+        row.matches = s => s === "#drawer-b ul.work > li";
+        row.querySelector = s => s === ':scope > .muted > a[data-ctx="report"]' ? report : null;
+        row.workItem = report.workItem = row;
+        report.dataset.ctx = "report";
+        assert(fire("contextmenu",row)); click(choose("Copy link"));
+        assert.deepEqual(copies, ["https://lab.test/run/j1"]);
+        assert(key(report,"F10",{shiftKey:true})); click(choose("Open in new tab"));
+        assert.deepEqual(tabs,[["https://lab.test/run/j1","_blank","noopener,noreferrer"]]);
+        const title = item("/papers/p.md",false); title.workItem=row;
+        assert(!fire("contextmenu",title));
+        title.href=report.href; assert.equal(contextActions(title)[0].text, copies[0]);
+        const child=element(); child.workItem=child;
+        assert(!fire("contextmenu",child));
+        assert(!fire("contextmenu",row,{shiftKey:true}));
+        selection = {isCollapsed:false}; assert(!fire("contextmenu",row)); selection=null;
+        row.button = row; assert(!fire("contextmenu",row)); row.button=null;
+        row.agent = true; assert(!fire("contextmenu",row)); row.agent=false;
+        report.agent = true; assert(!fire("contextmenu",row)); report.agent=false;
+        report.href="/owner/secret"; assert(!fire("contextmenu",row));
+        report.href="//evil.test"; assert(!fire("contextmenu",row));
+        row.querySelector = () => null; assert(!fire("contextmenu",row));
         """)
 
     def test_embedded_markdown_cannot_redirect_the_chat_menu(self):

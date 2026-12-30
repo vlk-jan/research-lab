@@ -307,7 +307,7 @@ function item(w) {
   const name = onSite(w.link) ? `<a href="${esc(w.link)}">${esc(w.name)}</a>` : esc(w.name);
   const face = CAST[w.who] ? `<button type="button" class="face" data-say="${esc(sayKey(w))}" title="${esc(CAST[w.who].name)}${w.say ? ": hear the message again" : ""}">${pic(faceOf(w), 36)}</button>` : "";
   return `<li>${face}<div class="w-h">${sentMark(w)}<span class="tag">${esc(w.kind)}</span><span class="mono w-n">${name}</span><span class="pill ${cls}">${esc(w.status)}</span>${stop}</div>
-    <div class="muted small">${esc(w.where || "")}${w.reviewerModel ? " · " + esc(w.reviewerModel) : ""}${w.since ? " · " + esc(w.since) : ""}${w.note ? " · " + mdi(noteOf(w.note)) : ""}${w.step && w.step !== w.note ? " · " + mdi(w.step) : ""}${runPage(w.job || w.chat_turn, w.rule_run, w.status) ? ` · <a href="${runPage(w.job || w.chat_turn, w.rule_run, w.status)}">activity</a>` : ""}</div>${sentWords(w) ? `<div class="why">${mdi(sentWords(w))}</div>` : ""}
+    <div class="muted small">${esc(w.where || "")}${w.reviewerModel ? " · " + esc(w.reviewerModel) : ""}${w.since ? " · " + esc(w.since) : ""}${w.note ? " · " + mdi(noteOf(w.note)) : ""}${w.step && w.step !== w.note ? " · " + mdi(w.step) : ""}${runPage(w.job || w.chat_turn, w.rule_run, w.status) ? ` · <a data-ctx="report" href="${runPage(w.job || w.chat_turn, w.rule_run, w.status)}">activity</a>` : ""}</div>${sentWords(w) ? `<div class="why">${mdi(sentWords(w))}</div>` : ""}
     ${(w.flags || []).length ? `<div class="flags">${w.flags.map(f => `<span class="pill warn">${esc(f)}</span>`).join(" ")}</div>` : ""}${(w.children || []).length ? `<ul class="kids">${w.children.map(kid).join("")}</ul>` : ""}</li>`;
 }
 function workDetail() {
@@ -393,6 +393,12 @@ function contextActions(target, selection) {
     const href = a.getAttribute("href");
     if (a.matches("#side a.r, #side a.foot-set, #side a.strip-gear")) link = contextURL(href);
     else if (a.matches("#drawer > header #drawer-tab, .line-page[data-line] > ul.list.threads > li > div > a")) link = contextChat(href);
+  }
+  if (trusted && !message && !link && (!selection || selection.isCollapsed) && !target.closest("button")) {
+    // Use only the Lab's report link. A work item may also have a title linking somewhere else.
+    const item = target.closest("li");
+    const report = item?.matches("#drawer-b ul.work > li") && item.querySelector(':scope > .muted > a[data-ctx="report"]');
+    if (report && mine(report) && (!a || a.getAttribute("href") === report.getAttribute("href"))) link = contextURL(report.getAttribute("href"));
   }
   if (trusted && !message && !link) {
     const thread = target.closest("#adv-list button.th[data-thread], .cast-page a[data-adv][data-thread]");
@@ -1308,7 +1314,7 @@ function needsDetail() {
     Check spelling and publisher. These packages can run code with your rights. Only the listed wheels from PyPI will be installed in .venv, without dependencies.
     ${x.package_output ? `<pre>${esc(x.package_output)}</pre>` : ""}
     ${x.package_id ? `<button type="button" data-install="${esc(x.package_id)}"${PACKAGE_BUSY ? " disabled" : ""}>${PACKAGE_BUSY === x.package_id ? "Installing…" : "Install"}</button>` : ""}</div>` : ""}
-    <div class="small">${esc(x.what || "")}</div><div class="muted small">${esc(c.name)} · ${esc(whenWords(x.t))} · ${x.open && x.open.startsWith("page:") && onSite(x.open.slice(5)) ? `<a class="nd-go" href="${esc(x.open.slice(5))}">Open the report →</a>` : "leads to " + leadsTo(x)}${x.key ? ` · <button type="button" class="quiet nd-x" data-dismiss="${esc(x.key)}"${x.local ? ' data-local="1"' : ""}>Dismiss</button>` : ""}${x.key && x.level === "bad" ? ` <button type="button" class="nd-fin" data-finish="${esc(x.key)}" title="Send this to the Archmage as your message: he finds what was left undone and has it completed">Have it finished</button>` : ""}</div></li>`; };
+    <div class="small">${esc(x.what || "")}</div><div class="muted small">${esc(c.name)} · ${esc(whenWords(x.t))} · ${x.open && x.open.startsWith("page:") && onSite(x.open.slice(5)) ? `<a data-ctx="report" class="nd-go" href="${esc(x.open.slice(5))}">Open the report →</a>` : "leads to " + leadsTo(x)}${x.key ? ` · <button type="button" class="quiet nd-x" data-dismiss="${esc(x.key)}"${x.local ? ' data-local="1"' : ""}>Dismiss</button>` : ""}${x.key && x.level === "bad" ? ` <button type="button" class="nd-fin" data-finish="${esc(x.key)}" title="Send this to the Archmage as your message: he finds what was left undone and has it completed">Have it finished</button>` : ""}</div></li>`; };
   const hd = S.handed || [], hrow = h => { const c = CAST[h.who] || CAST.herald; return `<li><span class="face">${pic(c.img, 28)}</span><div class="w-h"><b>${esc(h.title || c.name)}</b><span class="pill mid">handed ${esc(new Date(h.handed * 1000).toTimeString().slice(0, 5))}</span></div><div class="muted small">${esc(c.name)} · ${esc(h.what || "")}</div></li>`; };
   return (PACKAGE_MESSAGE ? `<div role="status"><pre>${esc(PACKAGE_MESSAGE)}</pre><button type="button" class="quiet" data-install-clear>Close</button></div>` : "")
     + (fresh.length ? `<ul class="work">${fresh.map(row).join("")}</ul>` : '<p class="muted">Nothing new waits for you.</p>')
@@ -1360,7 +1366,7 @@ function inbox() { return (S.digest || []).map(asSay); }
 const NEWS_OPEN = new Set();
 function newsDetail() {
   const H = S.hosts, all = inbox(), items = all.filter(m => m.importance !== "skip"), minor = all.filter(m => m.importance === "skip"), read = store("nb-read");
-  const row = m => { const c = CAST[m.source] || CAST.herald, unread = !read.includes(sayKey(m)); return `<li${unread ? ' class="unread"' : ""}><button type="button" class="face" data-say="${esc(m.key)}" title="Hear it again">${pic(c.img, 36)}</button><div class="w-h">${unread ? '<i class="dot-new" title="not read"></i>' : ""}<b>${esc(m.headline)}</b>${m.needs_you ? '<span class="pill warn">needs you</span>' : m.importance === "now" ? '<span class="pill mid">now</span>' : ""}</div><div class="small">${esc(m.say)}</div><div class="muted small">${esc(c.name)} · ${new Date(m.ended * 1000).toTimeString().slice(0, 5)}${onSite(m.link) ? ` · <a href="${esc(m.link)}">full report</a>` : ""}</div></li>`; };
+  const row = m => { const c = CAST[m.source] || CAST.herald, unread = !read.includes(sayKey(m)); return `<li${unread ? ' class="unread"' : ""}><button type="button" class="face" data-say="${esc(m.key)}" title="Hear it again">${pic(c.img, 36)}</button><div class="w-h">${unread ? '<i class="dot-new" title="not read"></i>' : ""}<b>${esc(m.headline)}</b>${m.needs_you ? '<span class="pill warn">needs you</span>' : m.importance === "now" ? '<span class="pill mid">now</span>' : ""}</div><div class="small">${esc(m.say)}</div><div class="muted small">${esc(c.name)} · ${new Date(m.ended * 1000).toTimeString().slice(0, 5)}${onSite(m.link) ? ` · <a data-ctx="report" href="${esc(m.link)}">full report</a>` : ""}</div></li>`; };
   const groups = {};
   for (const m of items) { const k = m.gkey || "other"; (groups[k] = groups[k] || {key: k, label: m.group || "Other", items: []}).items.push(m); }
   const gl = Object.values(groups).map(g => Object.assign(g, {items: g.items.sort((a, b) => b.ended - a.ended)})).sort((a, b) => b.items[0].ended - a.items[0].ended);
