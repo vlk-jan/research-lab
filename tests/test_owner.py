@@ -591,9 +591,12 @@ class OpenCommand(unittest.TestCase):
 
     def test_only_this_labs_serve_on_proc(self):
         lab_dir, pid = server.project.LAB, 4242
-        st = {"pid": pid, "started": time.time()}
+        st = {"pid": pid, "started": time.time(), "open_signal": "SIGUSR1"}
         ours = b"python\0/app/lab.py\0serve\0" + os.fsencode(lab_dir) + b"\0"
         with mock.patch.object(server, "pid_alive", return_value=True):
+            for marker in ({}, {"open_signal": True}, {"open_signal": "SIGTERM"}):
+                legacy = dict(pid=pid, started=time.time(), **marker)
+                self.assertFalse(self.run_open(legacy, proc=True, fake={f"/proc/{pid}/cmdline": ours, f"/proc/{pid}/environ": b""}))
             for cmd, env in ((b"/usr/bin/code-server\0serve\0" + os.fsencode(lab_dir) + b"\0", b""),
                              (b"python\0/app/lab.py\0serve\0/other/lab\0", b"HOME=/h\0"),
                              (b"python\0/app/lab.py\0serve\0", b"LAB_DIR=/other/lab\0"),
@@ -618,15 +621,15 @@ class OpenCommand(unittest.TestCase):
         self.addCleanup(mock.patch.stopall)   # unpatch os.kill first, so terminate is real
         time.sleep(0.3)
         for name in ("other", "planted", "elsewhere"):
-            self.assertFalse(self.run_open({"port": 0, "pid": procs[name].pid, "started": time.time()}, proc=False), name)
-        self.assertTrue(self.run_open({"port": 0, "pid": procs["ours"].pid, "started": time.time()}, proc=False))
+            self.assertFalse(self.run_open({"port": 0, "open_signal": "SIGUSR1", "pid": procs[name].pid, "started": time.time()}, proc=False), name)
+        self.assertTrue(self.run_open({"port": 0, "open_signal": "SIGUSR1", "pid": procs["ours"].pid, "started": time.time()}, proc=False))
         self.assertEqual(self.signalled(), [mock.call(procs["ours"].pid, signal.SIGUSR1)])
         # a framework Python of macOS shows in ps as .../Python.app/Contents/MacOS/Python: the same server, named with a capital
         cap = subprocess.Popen([os.path.join(os.path.dirname(sys.executable), "Python"), stand, "serve", lab_dir], executable=sys.executable)
         self.addCleanup(cap.wait); self.addCleanup(cap.terminate)
         self.addCleanup(mock.patch.stopall)
         time.sleep(0.3)
-        self.assertTrue(self.run_open({"port": 0, "pid": cap.pid, "started": time.time()}, proc=False))
+        self.assertTrue(self.run_open({"port": 0, "open_signal": "SIGUSR1", "pid": cap.pid, "started": time.time()}, proc=False))
         self.assertEqual(self.signalled()[1:], [mock.call(cap.pid, signal.SIGUSR1)])
 
 

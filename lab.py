@@ -302,6 +302,8 @@ def cmd_open(a):
     gone = "No Lab server is running for this folder (or this system cannot signal it). Run `lab serve` and read the address it prints."
     if not hasattr(signal, "SIGUSR1") or isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
         sys.exit(gone)
+    if st.get("open_signal") != "SIGUSR1":
+        sys.exit("This server did not advertise support for lab open. Restart it with the current lab serve.")
     if not os.path.isdir("/proc") and (isinstance(started, bool) or not isinstance(started, (int, float))):
         sys.exit(gone)   # without /proc only the start time tells our server from a stranger holding the id
     if not server.pid_alive(pid, since=started):

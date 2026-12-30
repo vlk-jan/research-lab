@@ -12409,7 +12409,7 @@ def serve(port=None):
     if warning := owner.restore():
         print(warning)
     owner.install(port)   # before server.json: `lab open` may signal as soon as it exists
-    castlib.write_atomic(os.path.join(STATE, "server.json"), json.dumps(dict(port=port, pid=os.getpid(), started=time.time())) + "\n")   # tools/ask.py finds the running Lab by it
+    castlib.write_atomic(os.path.join(STATE, "server.json"), json.dumps(dict(port=port, pid=os.getpid(), started=time.time(), open_signal="SIGUSR1" if hasattr(signal, "SIGUSR1") else None)) + "\n")   # tools/ask.py finds the running Lab by it
     threading.Thread(target=poller, daemon=True).start()
     threading.Thread(target=herald_loop, daemon=True).start()
     threading.Thread(target=rules_loop, daemon=True).start()

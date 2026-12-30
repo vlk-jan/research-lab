@@ -115,7 +115,7 @@ class KeyKept(Base):
         self.addCleanup(lambda: (other.kill(), other.wait()))
         os.makedirs(os.path.join(d, "lab", "state"), exist_ok=True)
         with open(os.path.join(d, "lab", "state", "server.json"), "w") as f:
-            json.dump(dict(pid=other.pid, started=time.time()), f)
+            json.dump(dict(pid=other.pid, started=time.time(), open_signal="SIGUSR1"), f)
         bin_ = os.environ["PATH"].split(":")[0]
         stand_in(os.path.join(bin_, "ps"), f'case "$*" in *lstart*) echo "S {time.strftime("%a %b %d %H:%M:%S %Y", time.gmtime())}";; *) echo "sleep 30";; esac')
         stand_in(os.path.join(bin_, "lsof"))
