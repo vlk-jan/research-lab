@@ -174,7 +174,7 @@ const dotOf = h => !h ? "unknown" : !h.ok ? "down" : h.dot;
 // Rows of my jobs on a machine's card; every value is machine text, so each goes through esc, and never mdi.
 // r.stop: an id the server would stop (app/machine_stop.py); MSTOP: per machine, the answer of the last Stop, under the list.
 const MSTOP = {};
-const jobRows = (rows, name) => (rows.length ? `<ul class="work">${rows.map(r => `<li><div class="w-h"><span class="mono w-n">${esc(r.head)}</span><span class="pill ${r.state === "running" ? "mid" : "warn"}">${esc(r.state)}</span>${r.stop ? `<button type="button" class="quiet" data-mstop="${esc(name)}" data-id="${esc(r.stop)}">${r.array ? "Stop the whole array" : "Stop"}</button>` : ""}</div><div class="muted small">${esc(r.sub)}</div></li>`).join("")}</ul>` : '<p class="muted">None of mine.</p>')
+const jobRows = (rows, name) => (rows.length ? `<ul class="work">${rows.map(r => `<li data-ctx="machine-job" tabindex="0" aria-keyshortcuts="Shift+F10"><div class="w-h"><span class="mono w-n">${esc(r.head)}</span><span class="pill ${r.state === "running" ? "mid" : "warn"}">${esc(r.state)}</span>${r.stop ? `<button type="button" class="quiet" data-mstop="${esc(name)}" data-id="${esc(r.stop)}">${r.array ? "Stop the whole array" : "Stop"}</button>` : ""}</div><div class="muted small">${esc(r.sub)}</div></li>`).join("")}</ul>` : '<p class="muted">None of mine.</p>')
   + (MSTOP[name] ? `<p class="small">${esc(MSTOP[name])}</p>` : "");
 // Stop asks the server, which answers with a sentence for confirm() and a token; the name and id are kept before any await, as load() redraws the card.
 document.addEventListener("click", async e => { const b = e.target.closest && e.target.closest("[data-mstop]"); if (!b || !mine(b)) return;
@@ -396,6 +396,14 @@ function contextActions(target, selection) {
   let link = message && contextChat(message.path), selected = "";
   const a = target.closest("a[href]");
   // Markdown links in a chat are not marked data-agent. Only Lab controls supply destinations.
+  if (trusted && row?.dataset.ctx === "machine-job" && row.matches(":is(#hosts,#drawer-b) ul.work > li") && (!selection || selection.isCollapsed)) {
+    const stop = row.querySelector(":scope > .w-h > button[data-mstop]");
+    actions.push({label: "Refresh machines", run: () => load(true)});
+    if (stop && mine(stop) && !stop.disabled) actions.push({label: stop.textContent + "…", run() {
+      if (stop.isConnected && row.contains(stop) && mine(stop)) stop.click();
+    }});
+    return actions;
+  }
   if (trusted && !message && a) {
     const href = a.getAttribute("href");
     if (a.matches("#side a.r, #side a.foot-set, #side a.strip-gear")) link = contextURL(href);

@@ -134,6 +134,20 @@ class ContextMenu(unittest.TestCase):
         other.agent=true; assert(!fire("contextmenu",other));
         """)
 
+    def test_machine_menu_reuses_the_visible_stop_button_only_while_attached(self):
+        self.run_js("""
+        const row=element(), stop=element(), refresh=[], load=force=>refresh.push(force);
+        row.dataset.ctx="machine-job"; row.matches=sel=>sel.includes("#hosts");
+        row.children=[stop]; row.querySelector=sel=>sel.includes("data-mstop") ? stop : null;
+        stop.textContent="Stop the whole array"; let asks=0; stop.click=()=>asks++;
+        assert(key(row,"F10",{shiftKey:true})); click(choose("Refresh machines"));
+        assert.deepEqual(refresh,[true]); assert.equal(asks,0);
+        fire("contextmenu",row); click(choose("Stop the whole array…")); assert.equal(asks,1);
+        fire("contextmenu",row); stop.isConnected=false; click(choose("Stop the whole array…")); assert.equal(asks,1);
+        stop.disabled=true; fire("contextmenu",row); assert(!choose("Stop the whole array…"));
+        row.agent=true; assert(!fire("contextmenu",row));
+        """)
+
     def test_drawer_rows_use_only_their_own_report_or_activity_link(self):
         self.run_js(r"""
         const report = item("/run/j1",false), row = element();
