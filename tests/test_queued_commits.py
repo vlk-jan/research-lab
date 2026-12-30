@@ -551,6 +551,16 @@ class QueuedCommits(unittest.TestCase):
         return dict(token=re.search(r'id="cm-form" data-token="([^"]*)"', html)[1],
                     once=re.search(r'id="cm-save" data-once="([^"]+)"', html)[1], messages=messages)
 
+    def test_revision_requests_identify_each_saved_proposal(self):
+        self.assertNotIn("data-revision=", self.page())
+        self.two()
+        html = self.page()
+        entries = C.commit_queue.series(C.commit_queue.read(C.load()))
+        self.assertEqual(re.findall(r'data-revision="(\d+)" data-time="([^"]+)"', html),
+                         [(str(i), str(e["t"])) for i, e in enumerate(entries, 1)])
+        for action in ("reword", "split"):
+            self.assertEqual(html.count(f'data-change="{action}"'), 2)
+
     def test_save_messages_is_separate_from_committing(self):
         self.two()
         owner, old = self.pressed()

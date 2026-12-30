@@ -9404,12 +9404,18 @@ def commit_page():
     editable = editable_proposals(d) if ch["files"] else []
     save = (f'<button type="button" id="cm-save" data-once="{E(approve_token("commit-messages:" + ch["token"] + ":" + commit_queue.mark(editable)))}" disabled>Save messages</button>'
             '<span class="muted small">Saving reloads the proposals and resets file selections. Nothing is committed.</span>' if editable else "")
+    def revision(i, entry):
+        if not editable:
+            return ""
+        return (f'<div class="small" data-revision="{i}" data-time="{entry["t"]}">Draft a request to the Archmage about saved proposal {i} '
+                '<button type="button" class="quiet" data-change="reword">Reword</button> '
+                '<button type="button" class="quiet" data-change="split">Split</button></div>')
     inside = {x for e in sr for x in commit_queue.ticks(ch, e)}
     allb = (f'<button type="button" id="cm-series" data-once="{E(approve_token("commit-all:" + ch["token"] + ":" + commit_queue.mark(sr)))}">Commit all {len(sr)} in order</button>'
             if len(sr) > 1 and not ch["busy"] and all(x in inside for x in ch["staged"]) else "")   # the files of every one are listed below with their diffs
     form = (f'<div class="cm-form" id="cm-form" data-token="{E(ch["token"])}" data-once="{E(approve_token("commit:" + ch["token"]))}" data-proposal="{E(str((p or {}).get("t") or ""))}"><h3><label for="cm-msg">Message</label></h3><textarea id="cm-msg" rows="{max(6, min(18, msg.count(chr(10)) + 3))}" spellcheck="true">\n{E(msg)}</textarea>'
             f'<p class="muted small">A short subject line, an empty line, then what and why. No line is added to it; a hook or git\'s own whitespace cleanup may still change it, and then the page shows it as committed.</p>'
-            f'<div class="cform-f">{save}<button type="button" id="cm-commit"{" disabled" if ch["busy"] or not ch["files"] else ""}>Commit the ticked files</button>{allb}<span class="muted small" id="cm-count"></span>'
+            f'{revision(1, p)}<div class="cform-f">{save}<button type="button" id="cm-commit"{" disabled" if ch["busy"] or not ch["files"] else ""}>Commit the ticked files</button>{allb}<span class="muted small" id="cm-count"></span>'
             '<span class="form-msg muted small"></span></div><div id="cm-done"></div></div>') if ch["files"] else ""
     good, bad, over = d["next"], d["unread"], d["over"]
     nxt = ""
@@ -9420,7 +9426,7 @@ def commit_page():
                        + "</li>" for f in c["files"] if f["tick"])
         editor = (f'<label>Message {i}<textarea rows="6" spellcheck="true">\n{E(e["message"])}</textarea></label>'
                   if editable else f'<pre class="mono small">{E(e["message"])}</pre>')
-        nxt += (f'<details><summary><b>{E(commit_queue.subject(e["message"]))}</b></summary>{private_html(e["message"])}{editor}'
+        nxt += (f'<details><summary><b>{E(commit_queue.subject(e["message"]))}</b></summary>{private_html(e["message"])}{editor}{revision(i, e)}'
                 f'<ul class="cm-list">{rows or "<li class=muted>No changed file is under its names.</li>"}</ul></details>')
     if good or bad:
         nxt = (f'<section class="cm-next"><h3>Next in line ({len(good)})</h3><p class="muted small">Each comes up here after the commit before it.</p>{nxt}'

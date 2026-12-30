@@ -67,6 +67,29 @@ class ContextMenu(unittest.TestCase):
         p = subprocess.run(["node", "-e", HARNESS + CODE + actions], text=True, capture_output=True)
         self.assertEqual(p.returncode, 0, p.stderr)
 
+    def test_commit_revision_appends_to_the_unsent_draft(self):
+        actions = JS[JS.index('  all(".commit [data-revision]'):JS.index('  const save = $("cm-save")')]
+        self.run_js("""
+        const {box} = conversation("arch");
+        box._h = {shown:box.value, draft:"original draft"};
+        const button = {dataset:{change:"reword"}, closest:()=>({dataset:{revision:"2",time:"123.5"}}),
+          addEventListener(k,fn) { this[k]=fn; }};
+        const all = () => [button];
+        """ + actions + r"""
+        button.click();
+        assert.equal(OPEN,"archmage");
+        assert(box.value.startsWith("original draft\n\nPlease suggest a new commit message for saved proposal 2 (timestamp 123.5)"));
+        assert.equal(box.inputs,1);
+        assert.equal(document.activeElement,box);
+        button.dataset.change="split";
+        button.click();
+        assert(box.value.includes("suggest a split into smaller commits"));
+        box.value="x".repeat(20000);
+        button.click();
+        assert.equal(box.inputs,2);
+        assert.equal(alerts.length,1);
+        """)
+
     def test_only_supported_links_and_no_actions_from_authored_markup(self):
         self.run_js(r"""
         for (const unsafe of ["//evil.test", "/api/read", "/%61pi/x", "/owner/secret", "/#owner=token", "/d/../api/x", "javascript:alert(1)"]) {

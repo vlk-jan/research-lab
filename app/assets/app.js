@@ -367,11 +367,14 @@ function contextReply(row, message) {
   return null;
 }
 function contextDraft(box, text) {
+  appendDraft(box, text.replace(/\r\n?/g, "\n").replace(/^/gm, "> ") + "\n\n");
+}
+function appendDraft(box, addition) {
   if (!box) return;
   // Browsing message history leaves the unsent draft in _h until the next edit.
   const typed = box._h?.shown === box.value ? box._h.draft : box.value;
-  const draft = typed + (typed ? "\n\n" : "") + text.replace(/\r\n?/g, "\n").replace(/^/gm, "> ") + "\n\n";
-  if (draft.length > 20000) { alert("This quote would make the draft too long. Select a shorter passage."); return; }
+  const draft = typed + (typed ? "\n\n" : "") + addition;
+  if (draft.length > 20000) { alert("This would make the draft too long. Shorten it first."); return; }
   box._h = null;
   box.value = draft;
   box.setSelectionRange(draft.length, draft.length);
@@ -1842,6 +1845,13 @@ if ($("cm-form") || $("cm-push")) {
     try { const r = await (await fetch("/api/commit/diff?path=" + encodeURIComponent(d.dataset.path) + (d.dataset.staged ? "&staged=1" : ""))).json(); pre.textContent = r.error || (r.text || "(no difference)") + (r.more ? `\n… ${r.more} more line${r.more > 1 ? "s" : ""} not shown` : ""); }
     catch (e) { pre.textContent = "The Lab's server did not answer."; } }));
   const say = (b, text, bad) => { const m = b.parentNode.querySelector(".form-msg"); m.textContent = text; m.classList.toggle("bad", !!bad); };
+  all(".commit [data-revision] button[data-change]").forEach(b => b.addEventListener("click", () => {
+    const {revision, time} = b.closest("[data-revision]").dataset;
+    const action = b.dataset.change === "split" ? "suggest a split into smaller commits for" : "suggest a new commit message for";
+    if (OPEN !== "archmage") openDrawer("archmage");
+    appendDraft(contextBox($("arch-form"), $("arch-in")),
+      "Please " + action + " saved proposal " + revision + " (timestamp " + time + "). If the proposal has changed, ask me first. Leave the queue and files unchanged.");
+  }));
   const save = $("cm-save"), single = $("cm-commit"), series = $("cm-series"), busy = single?.disabled;
   const boxes = all("#cm-msg, .cm-next textarea");
   const changed = box => box.value !== box.defaultValue;
