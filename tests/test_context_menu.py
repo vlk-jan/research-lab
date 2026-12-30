@@ -249,11 +249,11 @@ class ContextMenu(unittest.TestCase):
         OPEN="adv:writer"; form.dataset.advTid=advisorThread="t1";
         contextMessages(log,[{text:"private"}],"/chat/writer/t1");
         assert(fire("contextmenu",row)); advisorThread="t2"; click(choose("Quote in reply"));
-        assert.equal(box.inputs,0); assert(!contextActions(row).some(a=>a.draft));
+        assert.equal(box.inputs,0); assert(!contextActions(row).some(a=>a.run));
         advisorThread="t1"; assert(fire("contextmenu",row));
         controls["adv-in"]={...box}; click(choose("Quote in reply")); assert.equal(box.inputs,0);
-        controls["adv-in"]=box; box.agent=true; assert(!contextActions(row).some(a=>a.draft));
-        box.agent=false; row.isConnected=false; assert(!contextActions(row).some(a=>a.draft));
+        controls["adv-in"]=box; box.agent=true; assert(!contextActions(row).some(a=>a.run));
+        box.agent=false; row.isConnected=false; assert(!contextActions(row).some(a=>a.run));
         const arch=conversation("arch"); OPEN="archmage"; ARCH={thread:"main"};
         contextMessages(arch.log,[{text:"owner"}],"/chat/archmage");
         assert(fire("contextmenu",arch.row)); ARCH.thread="other"; click(choose("Quote in reply"));
@@ -261,7 +261,7 @@ class ContextMenu(unittest.TestCase):
         ARCH={thread:"0123456789abcdef"};
         for (const path of ["/chat/archmage", "/chat/archmage/deadbeefdeadbeef", "/chat/archmage/abc"]) {
           contextMessages(arch.log,[{text:"owner"}],path);
-          assert(!contextActions(arch.row).some(a=>a.draft));
+          assert(!contextActions(arch.row).some(a=>a.run));
         }
         const path="/chat/archmage/"+ARCH.thread;
         contextMessages(arch.log,[{text:"thread"}],path);
@@ -290,7 +290,21 @@ class ContextMenu(unittest.TestCase):
         assert.equal(paper.box.value,"typed\n\n> excerpt\n\n");
         assert(fire("contextmenu",paper.row)); controls[".paper-disc"].dataset.thread="t2";
         click(choose("Quote to the owl")); assert.equal(owl.box.inputs,1);
-        assert(!contextActions(paper.row,selection).some(a=>a.draft));
+        assert(!contextActions(paper.row,selection).some(a=>a.run));
+        """)
+
+    def test_selected_prose_uses_only_lab_quote_buttons_and_the_original_selection(self):
+        self.run_js("""
+        const main=controls[".main"]=element(), text=element(), popup=controls["owl-sel"]=element();
+        main.children.push(text); text.agent=true; text.article=main; text.dataset.sel="writer";
+        const used=[], button={dataset:{sel:"citations"},textContent:"Ask the Librarian",click:()=>used.push(popup.dataset.q)};
+        popup.children=[button]; popup.querySelectorAll=()=>[button,{...button,agent:true,textContent:"Forged"}];
+        selection={rangeCount:1,getRangeAt:()=>({commonAncestorContainer:text,intersectsNode:()=>true}),toString:()=>"selected"};
+        assert(fire("contextmenu",text)); assert(!choose("Forged"));
+        popup.dataset.q="changed"; click(choose("Ask the Librarian"));
+        assert.deepEqual(used,["selected"]);
+        selection.toString=()=>"x".repeat(6001);
+        assert(fire("contextmenu",text)); assert(!choose("Ask the Librarian"));
         """)
 
     def test_selected_prose_reaches_only_the_owl_draft_and_never_opens_a_tab(self):
@@ -305,7 +319,7 @@ class ContextMenu(unittest.TestCase):
         assert.equal(OPEN,"owl"); assert.equal(owl.box.value,"typed\n\n> selected\n> </textarea>\n\n");
         assert.equal(owl.box.inputs,1); assert.equal(document.activeElement,owl.box);
         selection={rangeCount:1,getRangeAt:()=>({commonAncestorContainer:text,intersectsNode:()=>true}),toString:()=>"later"};
-        PAGE_CHAT="archmage"; assert(!contextActions(text,selection).some(a=>a.draft));
+        PAGE_CHAT="archmage"; assert(!contextActions(text,selection).some(a=>a.run));
         assert.deepEqual(tabs,[]); assert.deepEqual(copies,[]);
         """)
 

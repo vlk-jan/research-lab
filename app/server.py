@@ -1560,11 +1560,11 @@ def shell(title, cur, body, toc=(), extra="", chat=None, page_marks=()):
     lab = dict(project=pname, projectId=project_id, opened=time.time(), machines=machines_client(), poll=POLL_S, portraits=portraits()[0], ids=sorted(scrub.RESERVED), id_pre=list(scrub.PREFIXES),
                ctl=sorted(scrub.CONTROLS), ctl_pre=list(scrub.CONTROL_PREFIXES), own=sorted(scrub.GENERATED))
     reg = castlib.registry(); face_of = lambda cid, default: (reg.get(cid) or {}).get("portrait") or default  # noqa: E731
-    adv = castlib.advisors()
+    adv = talkers()
     short = lambda c: c["name"][4:] if c["name"].startswith("The ") else c["name"]  # noqa: E731
     advisors_bar = "".join(f'<button class="pp adv" data-open="adv:{cid}" data-adv="{cid}" type="button" style="--c:{color_of(c)}" title="Talk with {E(c["name"][0].lower() + c["name"][1:])}">{pic(c["portrait"], 44)}'
-                           f'<span class="count" hidden></span><span class="shield" hidden></span><span class="pp-t">{E(short(c))}<small>idle</small></span></button>' for cid, c in talkers().items() if castlib.in_bar(c))
-    sel_words = {"citations": "Ask the Librarian", "proof": "Discuss with the Arithmancer", "skeptic": "Test this with the Duelist"}
+                           f'<span class="count" hidden></span><span class="shield" hidden></span><span class="pp-t">{E(short(c))}<small>idle</small></span></button>' for cid, c in adv.items() if castlib.in_bar(c))
+    sel_words = {"citations": "Ask the Librarian", "proof": "Discuss with the Arithmancer", "skeptic": "Test this with the Duelist", WRITER: "Discuss wording with the Writer"}
     sel_more = "".join(f'<button type="button" data-sel="{cid}">{pic(c["portrait"], 18)}{E(sel_words.get(cid, "Ask " + c["name"]))}</button>' for cid, c in reversed(list(adv.items())))
     seen = {}   # a name that appears twice ("Corrections") is numbered in the list from its second time, so the entries can be told apart
 

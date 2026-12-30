@@ -449,6 +449,17 @@ function contextActions(target, selection) {
           if (OPEN !== "owl") openDrawer("owl");
           if (OPEN === "owl") contextDraft(contextBox($("owl-form"), $("owl-in")), quote);
         }});
+        if (!message && !PAGE_CHAT && quote.length <= 6000) {
+          const menu = $("owl-sel");
+          for (const button of menu?.querySelectorAll('button[data-sel]:not([data-sel="owl"])') || []) {
+            if (!mine(button) || !isTalker(button.dataset.sel)) continue;
+            actions.push({label: button.textContent, run() {
+              if (!target.isConnected || scope !== own(".main") || !menu.contains(button)) return;
+              menu.dataset.q = quote;
+              button.click();
+            }});
+          }
+        }
       }
     }
   }
@@ -749,6 +760,7 @@ function owlBuild() {
 // Under a selected passage: ask the owl, discuss with the Arithmancer, ask the Librarian.
 addEventListener("mouseup", e => {
   const b = $("owl-sel"); if (!b || e.target.closest("#owl-sel")) return;
+  if (e.button !== 0) { b.hidden = true; return; }
   setTimeout(() => {
     const sel = getSelection(), txt = sel ? sel.toString().trim() : "", main = own(".main");
     if (txt.length < 3 || !main || !sel.rangeCount || !main.contains(sel.anchorNode)) { b.hidden = true; return; }
