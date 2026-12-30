@@ -521,11 +521,11 @@ class LabJobsNews(unittest.TestCase):
         self.follow(job="4721", exit=0, exit_t=NOW - 30)
         real, calls = server.exp_job_ended, []
 
-        def once(k, states):   # the record cannot be written the first time
+        def once(k, states, tasks):   # the record cannot be written the first time
             calls.append(k)
             if len(calls) == 1:
                 raise OSError("no space left")
-            real(k, states)
+            real(k, states, tasks)
         done = slurm_text([], [("4721", "COMPLETED")])
         with mock.patch.object(server, "exp_job_ended", once):
             got = self.polls(CLUSTER, [slurm_text(["4721"], []), done, done, done], None)
@@ -709,6 +709,19 @@ class LabJobsNews(unittest.TestCase):
             self.assertEqual([c.args[0] for c in self.item.call_args_list], [f"Job: {self.NAME}"])
             self.assertIn(f"the job 4802 of {self.NAME} on clusta ended 1 {word}", self.item.call_args.args[4])
             self.restart(); os.remove(self.file)
+
+    def test_partial_result_names_failed_array_tasks_from_each_job(self):
+        self.follow(self.THREE)
+        server.exp_exited(self.NAME, 0)
+        first = [("4801_2", "FAILED"), ("4801_3", "COMPLETED"), ("4801_4", "TIMEOUT")]
+        last = [("4802_2", "CANCELLED"), ("4803", "COMPLETED")]
+        self.polls(CLUSTER, [slurm_text(["4802", "4803"], [], follow=first), slurm_text([], last)], None)
+        missing = server.experiment.incomplete(self.rec()["launch"])
+        for task in ("4801_2", "4801_4", "4802_2"):
+            self.assertIn(task, missing)
+        self.assertNotIn("4801_3", missing)
+        self.assertNotIn("4803", missing)
+        self.assertEqual(self.scorings(), 0)
 
     def test_job_of_several_with_an_unknown_end(self):   # gone from the queue and the accounting while another runs: it is the current launch's job
         self.follow(self.THREE)

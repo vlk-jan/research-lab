@@ -26,6 +26,8 @@ class Partial(J.Base):
             X.main()
 
     def test_owner(self):
+        X.change(lambda d: d[NAME]["launch"].update(missing_tasks={"42": {"failed": ["42_7"]}}))
+        self.assertIn("42: 1 failed (42_7)", "".join(server.exp_header(NAME)))
         self.assertIsNotNone(X.record_scoring(NAME))
         self.assertFalse(X.may_score(X.load()[NAME], self.t))
         me = self.request("One <case> failed")
@@ -33,7 +35,7 @@ class Partial(J.Base):
         self.assertEqual(X.status(NAME)["partial"], "One <case> failed")
         h = "".join(server.exp_header(NAME))
         self.assertIn("One &lt;case&gt; failed", h)
-        self.assertIn("42: 1 failed", h)
+        self.assertIn("42: 1 failed (42_7)", h)
         self.assertNotIn('id="exp-partial"', h)
 
     def test_cli_requires_the_running_labs_authorization(self):

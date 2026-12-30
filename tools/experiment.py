@@ -557,7 +557,8 @@ RECORD = {"t": NUMBER, "command": str, "cwd": str, "machine": str, "host": str, 
 LAUNCH = {"bars_hash": str, "setup_hash": str, "cost_hash": str, "bars": str, "setup": str, "t": TIME, "where": str, "job": str, "minutes": NUMBER, "forced": str, "followed": bool,
           "missing": [str], "judge": bool, "seen": {"t": NUMBER, "of": str, "own": bool, "lowered": [str], "_need": ("t", "of")}, "note": str, "by": str, "pid": int, "pid_t": NUMBER, "command": str,
           "record": RECORD, "judge_notes": [NOTE], "cost": COST, "exit": int, "exit_t": NUMBER, "scoring_queued": NUMBER, "force_asked": str,
-          "until_exit": bool, "start_unknown": NUMBER, "start_over": NUMBER, "jobs": [str], "jobs_ended": {"*": {"*": int}}, "job_ended": NUMBER, "job_states": {"*": int}, "owner_stop": {"t": NUMBER, "label": str, "n": NUMBER}}
+          "until_exit": bool, "start_unknown": NUMBER, "start_over": NUMBER, "jobs": [str], "jobs_ended": {"*": {"*": int}},
+          "missing_tasks": {"*": {"*": [str]}}, "job_ended": NUMBER, "job_states": {"*": int}, "owner_stop": {"t": NUMBER, "label": str, "n": NUMBER}}
 RUN = {"launch": LAUNCH, "partial": str, "ended": NUMBER, "scored": NUMBER, "estimate": {"t": TIME, "ends": NUMBER, "by": str, "_need": ("ends",)}, "returns": [{"run": str, "who": str, "t": NUMBER, "action": str}], "stopped": str}
 WITHDRAWAL = {"t": NUMBER, "reason": str, "by": str, "ready": READY, "approval": APPROVAL, "until": NUMBER, "how": str}
 SHAPE = dict(RUN, history=[RUN], ready=READY, approval=APPROVAL, withdrawn=WITHDRAWAL, withdrawals=[WITHDRAWAL], family=str, approval_cut=NUMBER, offered=str,
@@ -1332,7 +1333,12 @@ JOB_TERMINAL = {"completed", "failed", "cancelled", "timeout", "node_fail", "out
 
 def incomplete(ln):
     by_job = ln.get("jobs_ended") or {ln.get("job") or "run": ln.get("job_states") or {}}
-    missing = [f"{job}: {n} {state}" for job, states in by_job.items() for state, n in states.items() if state != "completed"]
+    missing = []
+    for job, states in by_job.items():
+        for state, n in states.items():
+            if state != "completed":
+                tasks = ((ln.get("missing_tasks") or {}).get(job) or {}).get(state)
+                missing.append(f"{job}: {n} {state}" + (f" ({', '.join(tasks)})" if tasks else ""))
     if not ln.get("job_ended"):
         missing.extend(f"{job}: end unknown" for job in job_ids(ln) if job not in (ln.get("jobs_ended") or {}))
     return ", ".join(missing)

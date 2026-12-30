@@ -501,7 +501,7 @@ def poll_machines():
         for h in hosts.values():   # the jobs that ended end their runs; one that fails loses none of the news
             for k, states in (h.get("ends") or {}).items():
                 try:
-                    exp_job_ended(k, states)
+                    exp_job_ended(k, states, h.get("job_states"))
                 except Exception as e:  # noqa: BLE001
                     print(f"rules: job {k}: {e!r}", flush=True)
         PREV.update({n: snapshot(h) if h.get("ok") else dict(PREV.get(n) or {}, ok=False) for n, h in hosts.items()})   # the launches of the last answer stay
@@ -6516,10 +6516,10 @@ def exp_exited(name, code, t=None, over=False):
                              f"For the Archmage: the start command of {name} ended with code {code} after {took}. The last lines of its output: {last}")
 
 
-def exp_job_ended(key, states):
+def exp_job_ended(key, states, tasks=None):
     """A machine check found the job of a launch ended (app/labjobs.py; key as own() makes it, so a relaunch's earlier job changes
     nothing). The run ends now if every other job of the launch and its start command have ended too, or if the launch was not
-    the Lab's. states: the accounting's {state: count}, none on a box."""
+    the Lab's. states: the accounting's {state: count}, none on a box. tasks: the full Slurm accounting by id."""
     # ponytail: the job id is the one the command printed (job_in_log); a wrong id that is a real ended job of the owner's ends the run early
     name, now, job = key.split("|", 1)[0], time.time(), key.split("|", 2)[2]
 
@@ -6534,6 +6534,14 @@ def exp_job_ended(key, states):
         import seal
         seal.observe(name, ln, job=job, states=states)
         ln["jobs_ended"] = ends = dict(ends, **{job: states})
+        if states.keys() - {"completed"}:
+            missing = {}
+            prefix = labjobs.base(job) + "_"
+            for task, state in (tasks or {}).items():
+                if state in states and state != "completed" and task.startswith(prefix) and task[len(prefix):].isdigit():
+                    missing.setdefault(state, []).append(task)
+            if missing:
+                ln["missing_tasks"] = {**(ln.get("missing_tasks") or {}), job: missing}
         if any(i not in ends for i in ids):
             return False   # another job of the launch still runs
         total = collections.Counter()
