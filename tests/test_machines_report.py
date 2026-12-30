@@ -170,9 +170,10 @@ class MachinesReport(unittest.TestCase):
         self.assertNotIn("Gres:24", server.SLURM_CMD)
 
     def test_control_character_is_not_understood(self):
-        r = server.probe_slurm(sample((NODE.replace("nx01", "nx\x1b[31m01"),)))
-        self.assertEqual(r["skipped"], 1)
-        self.assertEqual(r["pools"], {})
+        for name in ("nx\x1b[31m01", "\tnx01", "nx01\t"):
+            r = server.probe_slurm(sample((NODE.replace("nx01", name),)))
+            self.assertEqual(r["skipped"], 1, name)
+            self.assertEqual(r["pools"], {}, name)
 
     def test_overlapping_partitions_count_each_node_once(self):
         r = server.probe_slurm(sample(POOLS))
@@ -279,7 +280,7 @@ class MachinesReport(unittest.TestCase):
         self.assertEqual((r["skipped"], r["pools"]["vendor_modelz_longname"]["limits"]), (0, dict(poolx=None, poolxfast=1800)))
 
     def test_unreadable_time_limit_is_counted_and_the_node_kept(self):
-        for t in ("4 hours;x", "4:00:\x1b[31m", "n/a", ""):
+        for t in ("4 hours;x", "4:00:\x1b[31m", "n/a", "", "\t4:00:00", "infinite\t", "4:60:00", "30:69"):
             r = server.probe_slurm(sample((NODE.replace("4:00:00", t),)))
             d = r["pools"]["vendor_modelz_longname"]
             self.assertEqual((r["skipped"], d["free"], d["nodes"], d["limits"]), (1, 5, 1, dict(poolx=None)), t)

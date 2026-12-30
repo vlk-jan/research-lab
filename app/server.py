@@ -71,7 +71,7 @@ SLURM_CMD = r'''echo "#jobs"; squeue -u "$USER" -h -o "%i|%j|%T|%M|%l|%P|%b|%C|%
 echo "#nodes"; sinfo -h -N PARTS -O "Partition:|,NodeList:|,StateCompact:|,CPUsState:|,Gres:|,GresUsed:|,Time:|"
 echo "#done"; sacct -u "$USER" -S today -n -P -o JobID,JobName,State,Elapsed,Timelimit,ReqMem,MaxRSS,AllocCPUS,TotalCPU,Partition
 echo "#end"'''
-LIMIT = r"(?:\d{1,3}-)?\d{1,2}:\d{2}:\d{2}|\d{1,3}:\d{2}"   # a partition's longest job: D-HH:MM:SS, H:MM:SS or M:SS
+LIMIT = r"(?:(?:[0-9]{1,3}-)?[0-9]{1,2}:[0-5][0-9]|[0-9]{1,3}):[0-5][0-9]"   # a partition's longest job: D-HH:MM:SS, H:MM:SS or M:SS
 STATUS = {"hosts": {}, "updated": 0}
 LOCK = threading.Lock()
 
@@ -298,7 +298,7 @@ def probe_slurm(out, names=None):
             jobs[-1]["array"] = True
     nodes = {}   # one line per node and partition: a node listed by several partitions is one node
     for ln in b.get("nodes", []):
-        p = [x.strip() for x in ln.rstrip().removesuffix("|").split("|")]   # each field ends with the "|"
+        p = [x.strip(" ") for x in ln.rstrip(" ").removesuffix("|").split("|")]   # remove sinfo padding, keep control characters for validation
         if len(p) != 7 or not re.fullmatch(r"\d{1,9}/\d{1,9}/\d{1,9}/\d{1,9}", p[3]) or not "|".join(p[:6]).isprintable():
             skipped += 1; continue
         # a GPU count that is not a number (N/A) or usage missing for a node with GPUs is not read as all free
