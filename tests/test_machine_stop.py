@@ -50,7 +50,7 @@ def probes():
                mine=[dict(pid="4242", elapsed="01:00:00", cpu=99.0, gb=1.0, cmd="train.py --lr 0.1", sum=SUM),
                      dict(pid="4343", elapsed="01:00:00", cpu=99.0, gb=1.0, cmd="old.py")])   # no sum: no Stop
     clus = dict(ok=True, kind="slurm", via="clus", done=[], lab={f"expc|{T}|202": ["expc", "202", "Cluster"]},
-                jobs=[dict(JOB, id="123_4", name="train-a"), dict(JOB, id="124_[0-3]", name="sweep", state="pending"),
+                jobs=[dict(JOB, id="123_4", name="train-a"), dict(JOB, id="124_[0-3]", name="sweep", state="pending", array=True),
                       dict(JOB, id="125", name="side"), dict(JOB, id="202_1", name="exp-c", lab="expc"), dict(JOB, id="202", name="exp-c", lab="expc")])
     return dict(boxa=box, clus=clus)
 
@@ -68,6 +68,44 @@ DRIVE = """<script>(async () => {
   const pre = document.createElement("pre"); pre.id = "res";
   pre.textContent = JSON.stringify(Object.assign(GOT, {ids, text: $("drawer-b").innerText, imgs: document.querySelectorAll("#drawer-b img").length})); document.body.append(pre);
 })()</script>"""
+
+
+class ArrayStop(unittest.TestCase):
+    def test_confirm_the_listed_array_and_stop_its_launch_once(self):
+        import machine_stop
+        hosts = probes()
+        hosts["clus"]["jobs"].extend([dict(JOB, id="124_5"), dict(JOB, id="1240_1")])
+        data = {"sweep": {"launch": {"t": T, "where": "clus", "by": "lab", "exit_t": T + 1,
+                                     "job": "125", "jobs": ["125", "124"], "followed": True}}}
+        h = mock.Mock(headers={"Sec-Fetch-Site": "same-origin"})
+        with mock.patch.object(server, "machines_cfg", return_value=MACHINES), mock.patch.dict(server.STATUS["hosts"], hosts), \
+                mock.patch.object(server.experiment, "change", lambda fn: fn(data)), mock.patch.object(server, "ssh", return_value="#rc 0") as ssh:
+            def stop(i, **body):
+                return machine_stop.stop(h, "clus", dict(id=i, **body))
+            for bad in ("124", "124_[0-4]", "124_[0-3];", "124_[1-2:0]"):
+                self.assertIn("error", stop(bad))
+            row = "124_[0-3]"
+            q = stop(row)
+            self.assertIn("4 waiting, 1 running", q["ask"])
+            self.assertIn("error", stop(row, token="wrong"))
+            ssh.assert_not_called()
+            self.assertIn("said", stop(row, token=q["token"]))
+            self.assertIn("error", stop(row, token=q["token"]))
+            ssh.assert_called_once_with("clus", machine_stop.command("slurm", "124"), timeout=30)
+            rec = data["sweep"]
+            self.assertIn("owner_stop", rec["launch"])
+            with mock.patch.object(server.experiment, "queue_scoring") as score:
+                server.exp_job_ended(f"sweep|{T}|124", {"cancelled": 4, "completed": 1})
+                self.assertFalse(rec.get("ended"))
+                self.assertTrue(server.experiment.partial_problem(rec, "end checked"))
+                server.exp_job_ended(f"sweep|{T}|125", {"completed": 1})
+                score.assert_not_called()
+            self.assertEqual(rec["stopped"], "stopped by the owner from the card of Cluster")
+            self.assertFalse(server.experiment.may_score(rec, T))
+            self.assertTrue(server.experiment.partial_problem(rec, "use one task"))
+            self.assertIsNone(server.experiment.partial_problem(rec, "End checked, use one task"))
+            self.assertEqual(server.experiment.incomplete(rec["launch"]), "124: 4 cancelled")
+        self.assertEqual(machine_stop.waiting_tasks("98_[0-6:2,9%3]"), 5)
 
 
 class MachineStop(unittest.TestCase):
@@ -118,7 +156,7 @@ class MachineStop(unittest.TestCase):
         self.assertIn("Stopped", r["said"])
 
     def test_b_ids_not_listed_never_reach_ssh(self):
-        for name, i in (("clus", "999"), ("clus", "123;rm -rf ~"), ("clus", "124_[0-3]"), ("clus", "-1"), ("clus", "123\n"), ("clus", 123), ("clus", "１２３"),
+        for name, i in (("clus", "999"), ("clus", "123;rm -rf ~"), ("clus", "124_[0-4]"), ("clus", "-1"), ("clus", "123\n"), ("clus", 123), ("clus", "１２３"),
                         ("boxa", "4343"), ("boxa", "4242 "), ("nosuch", "123"), ("clus", "123_4$(id)")):
             for body in ({"id": i}, {"id": i, "token": "x"}):
                 code, d = self.post(name, body)
@@ -343,7 +381,7 @@ class MachineStop(unittest.TestCase):
         m = re.search(r'<pre id="res">(.*?)</pre>', p.stdout, re.S)
         self.assertTrue(m, p.stderr[-500:])
         got = json.loads(htmllib.unescape(m.group(1)))
-        self.assertEqual(got["ids"], ["123_4", "125", "202_1", "202"])   # no Stop for a pending array
+        self.assertEqual(got["ids"], ["123_4", "124_[0-3]", "125", "202_1", "202"])
         self.assertEqual(got["asked"], ["Stop job 123_4 (<img src=x>) on Cluster? Slurm cancels it."])
         self.assertEqual([b for _, b in got["posts"]], [{"id": "123_4"}, {"id": "123_4", "token": "t1"}])
         self.assertEqual({u for u, _ in got["posts"]}, {"/api/machine/clus@far/stop"})

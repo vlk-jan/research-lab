@@ -45,12 +45,17 @@ def port():
         return project.config()["port"]
 
 
+class Offline(SystemExit):
+    """No connection to the Lab. A refusal or a malformed reply is a different failure."""
+
+
 def call(path, body=None, timeout=30, headers=None, at=None):
     req = urllib.request.Request(f"http://127.0.0.1:{at or port()}{path}", data=None if body is None else json.dumps(body).encode(), headers={"Content-Type": "application/json", **(headers or {})})
     try:
         return json.loads(urllib.request.urlopen(req, timeout=timeout).read())
     except (urllib.error.URLError, OSError, ValueError) as e:
-        sys.exit(f"The Lab did not answer ({e}). This tool asks through the running Lab" + (". An agent cannot start it: tell the owner, and go on with what does not need the answer."
+        failure = Offline if isinstance(e, OSError) and not isinstance(e, urllib.error.HTTPError) else SystemExit
+        raise failure(f"The Lab did not answer ({e}). This tool asks through the running Lab" + (". An agent cannot start it: tell the owner, and go on with what does not need the answer."
                  if os.environ.get("LAB_SENT_BY") else f": start it with `{project.LABREL}/lab serve`."))
 
 

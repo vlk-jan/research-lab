@@ -10,7 +10,7 @@ Used from the project root:
     python <Lab folder>/tools/experiment.py complete <page folder>            the last attempt has run (or runs now): the page is scored after it
     python <Lab folder>/tools/experiment.py withdraw <page folder> "<reason>"   take a page that was declared ready out of the queue
     python <Lab folder>/tools/experiment.py end      <page folder>
-    python <Lab folder>/tools/experiment.py score    <page folder> [--surprise "<bar>: expected holds, failed" ...]
+    python <Lab folder>/tools/experiment.py score    <page folder> [--partial "<reason>" (authenticated Archmage only)] [--surprise "<bar>: expected holds, failed" ...]
     python <Lab folder>/tools/experiment.py status   <page folder>
     python <Lab folder>/tools/experiment.py approved <page folder>            the Bars, the cost and the Setup as the owner approved them
     python <Lab folder>/tools/experiment.py estimate <page folder> --minutes <minutes from now until the run ends> [--by speed]
@@ -47,10 +47,8 @@ stored command by itself, from the top of the project, as soon as all of this ho
    quantity higher or not read on either side, another machine or partition, or any change of a bar cancels it. Any
    other edit of the Setup or of the page needs a new ruling. The approval is offered to the owner only once the Judge
    has ruled "may launch" on the current text. What may launch is narrower than what was approved (app/seal.py): the
-   owner's click, kept in the memory of the running Lab, starts one launch of the ready record, the Setup and the
-   ruling it was given on (only the expected minutes of that record may be lower: more than 0 and at most the minutes approved). The next launch needs a new click
-   after a repeat, a relaunch, a page corrected and ruled on again, a `ready` given again (also a cheaper one), a
-   restart of the Lab, or a reading check that finished after the click;
+   owner's click covers the command and up to three explicit relaunches after observed ends. It allows a lower
+   cost and a corrected Setup with a fresh authenticated Judge ruling. Repeats and restarts need new clicks.
 3. no open flag that applies to the script and would save 10 minutes or more on this run is left: each is marked
    fixed, or put off for this page with a reason (`flag <id> notnow "<reason>"`).
 
@@ -93,14 +91,16 @@ end recorded at exit unless `ready` was given --detaches). Only the owner's clic
 other route. When a run ends (`end`, or the exit of the stored command unless `ready` was given --detaches), the rule "a run has
 ended" queues a Hand that scores the page (pages/guide/briefs/scoring.md). `relaunch` declares a new run of the same page under the same ruling
 when its Bars and Setup are unchanged, as `ready` does: with a command after `--` it stores that command, which the Lab starts
-after the owner's new click; without one it stores a launch by hand, which a second `relaunch` records through the running
+under a matching approval with starts left or after a new click. Without a command it stores a launch by hand, which a second `relaunch` records through the running
 Lab once the owner has clicked (refused, it changes nothing). A run still recorded as running goes on, and is recorded as
 stopped only when the new one is launched.
 A repair that may need several attempts is declared with `--attempts` (or `attempts <page folder>` before its run
 ends): the end of an attempt then queues no scoring but an item for the Archmage, and the page is scored once, after
 `complete` names the last attempt, against the bars approved before the first. `score` refuses while further attempts
 are declared, while a run the Lab started or its start command is still running or not known to have ended, while a job the Lab
-follows has not been seen to end, and for a run that was stopped or had a job that did not complete. Every attempt stays in the record.
+follows has not been seen to end, and for a run that was stopped or had a job that did not complete. For an ended run the owner can request partial scoring on its page.
+Only the Archmage in a running Lab turn may give `--partial "<reason>"` for missing results. Include "end checked" after verifying an owner stop or unknown job end.
+Every attempt stays in the record.
 
 A launch queues the Clockwright at once and the Vaultwarden a few minutes later; `score` queues the Judge and the
 Tracker. No reviewer and no rule stops a job.
@@ -409,6 +409,50 @@ def approval_cost(ap):
     return cost_of(ap["setup"] if isinstance(ap.get("setup"), str) else ""), True
 
 
+def command_paths(argv):
+    """Literal words only. Shell substitutions, imported files and directory contents are outside the approval."""
+    if len(argv) == 1:
+        try:
+            words = shlex.shlex(argv[0], posix=True, punctuation_chars=True)
+            words.whitespace_split = True
+            words.commenters = ""
+            argv = list(words)
+        except ValueError:
+            pass
+    for word in dict.fromkeys(argv):
+        path = os.path.join(ROOT, word)
+        if not inside(path, ROOT):
+            yield word, None
+        elif os.path.isfile(path):
+            yield word, path
+        elif os.path.exists(path):
+            yield word, None
+
+
+def command_files(argv):
+    files = {}
+    for word, path in command_paths(argv):
+        if path is not None:
+            path = os.path.realpath(path)
+            if not inside(path, ROOT):
+                raise OSError("the file moved outside the project")
+            digest = hashlib.sha256()
+            with open(path, "rb") as f:
+                for block in iter(lambda: f.read(1024 * 1024), b""):
+                    digest.update(block)
+            files[word] = digest.hexdigest()
+    return files
+
+
+def file_changes(ap, argv):
+    old = ap.get("files") or {}
+    try:
+        files = command_files(argv)
+    except OSError:
+        return ["a file in the start command could not be read"]
+    return [f"the file {word} changed since you approved" for word in sorted(files.keys() | old.keys()) if files.get(word) != old.get(word)]
+
+
 def approval_holds(ap, bars_hash, cost, argv=None):
     """Does an approval still hold for a page whose Bars have this mark and whose cost is this, and that would start
     the command argv? (holds, what changed).
@@ -421,6 +465,8 @@ def approval_holds(ap, bars_hash, cost, argv=None):
         return False, []
     old, legacy = approval_cost(ap)
     ch = ([] if ap["bars_hash"] == bars_hash else ["bars"]) + (["command"] if argv and ap.get("argv_mark") != cost_mark(argv) else [])
+    if argv and "command" not in ch:
+        ch += file_changes(ap, argv)
     cc, down, other = cost_compare(old, cost, legacy)
     return not ch and not other, ch + (cc if (ch or other) else down)
 
@@ -504,7 +550,7 @@ READY = {"t": NUMBER, "argv": [str], "where": str, "minutes": NUMBER, "until_exi
          "reading": str, "request": [str], "relaunch": bool, "done": bool, "bars_hash": str, "setup_hash": str,
          "force": {"reason": str, "t": NUMBER, "where": str, "job": str, "minutes": NUMBER}, "_need": ("t",)}
 APPROVAL = {"bars_hash": str, "setup_hash": str, "cost_hash": str, "t": NUMBER, "bars": str, "setup": str, "cost": COST, "cmd": str, "argv_mark": str,
-            "judge_run": str, "seal": str, "cancelled_for": str, "cancelled_t": NUMBER}
+            "files": {"*": str}, "judge_run": str, "seal": str, "cancelled_for": str, "cancelled_t": NUMBER}
 RECORD = {"t": NUMBER, "command": str, "cwd": str, "machine": str, "host": str, "by": str, "commit": str, "branch": str, "changed": [str], "diff_sha": str,
           "diff_cut": bool, "diff_file": str, "script": str, "python": str, "packages": {"*": str}, "python_path": str, "packages_note": str,
           "setup": str, "setup_from": str, "error": str}
@@ -512,7 +558,7 @@ LAUNCH = {"bars_hash": str, "setup_hash": str, "cost_hash": str, "bars": str, "s
           "missing": [str], "judge": bool, "seen": {"t": NUMBER, "of": str, "own": bool, "lowered": [str], "_need": ("t", "of")}, "note": str, "by": str, "pid": int, "pid_t": NUMBER, "command": str,
           "record": RECORD, "judge_notes": [NOTE], "cost": COST, "exit": int, "exit_t": NUMBER, "scoring_queued": NUMBER, "force_asked": str,
           "until_exit": bool, "start_unknown": NUMBER, "start_over": NUMBER, "jobs": [str], "jobs_ended": {"*": {"*": int}}, "job_ended": NUMBER, "job_states": {"*": int}, "owner_stop": {"t": NUMBER, "label": str, "n": NUMBER}}
-RUN = {"launch": LAUNCH, "ended": NUMBER, "scored": NUMBER, "estimate": {"t": TIME, "ends": NUMBER, "by": str, "_need": ("ends",)}, "returns": [{"run": str, "who": str, "t": NUMBER, "action": str}], "stopped": str}
+RUN = {"launch": LAUNCH, "partial": str, "ended": NUMBER, "scored": NUMBER, "estimate": {"t": TIME, "ends": NUMBER, "by": str, "_need": ("ends",)}, "returns": [{"run": str, "who": str, "t": NUMBER, "action": str}], "stopped": str}
 WITHDRAWAL = {"t": NUMBER, "reason": str, "by": str, "ready": READY, "approval": APPROVAL, "until": NUMBER, "how": str}
 SHAPE = dict(RUN, history=[RUN], ready=READY, approval=APPROVAL, withdrawn=WITHDRAWAL, withdrawals=[WITHDRAWAL], family=str, approval_cut=NUMBER, offered=str,
              judge_asked=str, judge_notes=[NOTE], surprises=[{"text": str, "t": NUMBER, "_need": ("text",)}], attempts={"open": bool, "t": NUMBER, "closed": NUMBER, "_need": ("t",)},
@@ -568,7 +614,7 @@ def reviews(page):
     out = []
     for cid, c in cast.registry().items():
         if c.get("kind") == "reviewer":
-            out += [r for r in cast.log_read(cid) if r.get("page") == page]
+            out += [r for r in cast.log_read(cid) if r.get("page") == page and not r.get("outside")]
     return sorted(out, key=lambda r: r.get("started") or 0)
 
 
@@ -695,6 +741,7 @@ def status(name, d=None):
         ap, ap_page = None, None
     pending = bool(rd and not rd.get("done"))   # declared ready, and no launch since
     holds, changed = approval_holds(ap, now["bars_hash"], cost, rd.get("argv") if pending else None)   # the command the Lab would start next
+    files_changed = [x for x in changed if x.startswith(("the file ", "a file "))]
     seen = dict(t=ap["t"], of=ap_page, own=ap_page == name, lowered=changed) if holds else None   # lowered: what went down since the approval
     repeats = repeats_of(text)
     launch, scored = rec.get("launch") if isinstance(rec.get("launch"), dict) else None, rec.get("scored")
@@ -706,6 +753,7 @@ def status(name, d=None):
         old, legacy = approval_cost(ap)
         differs = differences(ap.get("bars", ""), "", bars, "") if "bars" in changed else []
         differs += cost_changes(old, cost, legacy)
+        differs += files_changed
         if "command" in changed:
             differs.append(f"start command: {ap.get('cmd') or '(none)'} → {cmd}" + ("" if "argv_mark" in ap else " (approved before an approval was bound to the exact command)")
                            + ((" (now through bash -c)" if len(rd["argv"]) == 1 else " (now without a shell)") if "argv_mark" in ap and ap.get("cmd") == cmd else ""))   # the same words, run another way
@@ -736,9 +784,9 @@ def status(name, d=None):
     return dict(name=name, page=page, exists=text is not None, bars=bool(now["bars_hash"]), setup=bool(now["setup_hash"]), marks=now, bars_text=bars, setup_text=setup,
                 setup_lacks=setup_lacks(setup) if setup else [], judge=judge, judge_ok=judge_ok, judge_here=judge_here, stale=bool(judge and judge["ruling"] == "may launch" and not judge_ok),
                 repeats=repeats, seen=seen, last_seen=dict(t=ap["t"], of=ap_page) if ap else None, differs=differs, cost=cost,
-                launch=launch, ended=rec.get("ended"), scored=scored, scored_on_page=(not rec or scored_before) and on_page, audit=audit, reviews=revs, older=older, scored_before=scored_before,
+                launch=launch, partial=rec.get("partial"), ended=rec.get("ended"), scored=scored, scored_on_page=(not rec or scored_before) and on_page, audit=audit, reviews=revs, older=older, scored_before=scored_before,
                 needs_approval=needs_approval, offer=bool(needs_approval and pending and judge_ok and not stuck),
-                ready=rd, pending=pending, command=cmd, cmd_changed=not seen and "command" in changed, flags=flags, reading=reading, request=(rd or {}).get("request") or [],
+                ready=rd, pending=pending, command=cmd, cmd_changed=not seen and ("command" in changed or bool(files_changed)), flags=flags, reading=reading, request=(rd or {}).get("request") or [],
                 family=rec.get("family") or (rd or {}).get("family"), estimate=rec.get("estimate"), returned=returned, stopped=rec.get("stopped"),
                 bars_changed=bool(launch and launch.get("bars_hash") and now["bars_hash"] != launch["bars_hash"]), approved=ap, approved_on=ap_page,
                 attempts=rec.get("attempts"), attempt=len([h for h in hist if isinstance(h, dict) and h.get("launch")]) + 1 if launch else 0,
@@ -979,13 +1027,25 @@ def item_needed(kind, name):
     return True
 
 
-def shown_mark(st):
+def force_mark(rd):
+    try:
+        return cost_mark([rd.get("argv"), rd.get("force"), command_files(rd.get("argv") or [])])
+    except OSError:
+        return ""
+
+
+def shown_mark(st, files=None):
     """What the page with the approve button showed that the approval covers besides the bars, the cost and the
     command: the Setup, the Judge's ruling and the ready record. A page older than any of them approves nothing."""
-    return cost_mark([st["marks"].get("setup_hash"), (st["judge"] or {}).get("run"), st["ready"]])
+    if files is None:
+        try:
+            files = command_files((st["ready"] or {}).get("argv") or []) if st["pending"] else {}
+        except OSError:
+            return "unreadable"
+    return cost_mark([st["marks"].get("setup_hash"), (st["judge"] or {}).get("run"), st["ready"], files])
 
 
-SHOWN_CHANGED = "The Setup, the Judge's ruling or the ready record of this page changed since the page was shown. Load the page again, read it and press the button."
+SHOWN_CHANGED = "The Setup, a command file, the Judge's ruling or the ready record of this page changed since the page was shown. Load the page again, read it and press the button."
 
 
 def approve(name, marks=None, seal=None):
@@ -1003,11 +1063,15 @@ def approve(name, marks=None, seal=None):
             return "The Judge has not ruled \"may launch\" on this page as it is now; the approval is asked for after his ruling. Load the page again."
         if marks is not None and (marks.get("bars_hash") != st["marks"]["bars_hash"] or (marks.get("cost_hash") and marks["cost_hash"] != st["marks"]["cost_hash"])):
             return "The bars or the cost changed after the page was shown to you. Load it again and look at them as they are now."
-        if marks is not None and "shown" in marks and marks["shown"] != shown_mark(st):
-            return SHOWN_CHANGED
         argv = (st["ready"] or {}).get("argv") if st["pending"] else None
         shown = (marks.get("cmd") or None) if marks is not None and "cmd" in marks else cost_mark(argv) if argv else None   # the approval covers this command and no other
-        d.setdefault(name, {})["approval"] = dict(st["marks"], t=time.time(), bars=st["bars_text"], setup=st["setup_text"], cost=st["cost"],
+        try:
+            files = command_files(argv or [])
+        except OSError:
+            return "A file in the start command could not be read. Check the command and approve again."
+        if marks is not None and "shown" in marks and marks["shown"] != shown_mark(st, files):
+            return SHOWN_CHANGED
+        d.setdefault(name, {})["approval"] = dict(st["marks"], files=files, t=time.time(), bars=st["bars_text"], setup=st["setup_text"], cost=st["cost"],
                                                   cmd=st["command"] if st["pending"] and st["command"] else None, argv_mark=shown, judge_run=(st["judge"] or {}).get("run"))
         if seal:   # the running Lab's mark, from these values in memory, in the same write
             d[name]["approval"]["seal"] = seal(name, d[name]["approval"], st["ready"])
@@ -1132,8 +1196,7 @@ def settle(name):
             return True
         if change(mark_cancel):
             item_close(item_name(name), "the bars or the cost changed")
-            ch = approval_holds(ap, st["marks"]["bars_hash"], st["cost"], st["ready"].get("argv"))[1]
-            what = "a bar" if "bars" in ch else "the start command" if "command" in ch else "the cost"
+            what = "a bar" if ap.get("bars_hash") != st["marks"]["bars_hash"] else "the start command" if st["cmd_changed"] else "the cost"
             item_wait(item_name(name, "Approval cancelled"), "referee", page, "before an experiment starts",
                       f"Your approval of {name} was cancelled, because {what} changed: " + "; ".join(st["differs"]) + ". It is asked for again once the Judge has ruled on the new text.")
             did.append("approval cancelled")
@@ -1244,6 +1307,7 @@ def ask(kind, name):
 
 RULE_BEFORE, RULE_RUNNING, RULE_AFTER = "before an experiment starts", "an experiment is running", "after scoring"
 RULE_ENDED = "a run has ended"
+RULE_PARTIAL = "the owner requested partial scoring"
 RULE_FIX = "the Judge ruled not yet"
 SCORING_LIMIT_S = 60 * 60   # the scoring Hand's time limit
 
@@ -1260,6 +1324,45 @@ def scoring_ask(name, code=None, ended=None):
             f"`python3 {LABREL}/tools/experiment.py status {name}` and `approved {name}` print the state and the bars as approved."
             + (f" The page had {attempt_n(load().get(name) or {})} runs (attempts) under the same bars: score the last one, and keep each earlier one and its outcome visible on the page (`status` lists them)."
                if attempt_n(load().get(name) or {}) > 1 else ""))
+
+
+FOLLOW_DAYS = 14
+JOB_TERMINAL = {"completed", "failed", "cancelled", "timeout", "node_fail", "out_of_memory", "preempted", "boot_fail", "deadline", "revoked"}   # sacct's ended states: suspended, requeued and the rest are no end
+
+
+def incomplete(ln):
+    by_job = ln.get("jobs_ended") or {ln.get("job") or "run": ln.get("job_states") or {}}
+    missing = [f"{job}: {n} {state}" for job, states in by_job.items() for state, n in states.items() if state != "completed"]
+    if not ln.get("job_ended"):
+        missing.extend(f"{job}: end unknown" for job in job_ids(ln) if job not in (ln.get("jobs_ended") or {}))
+    return ", ".join(missing)
+
+
+def partial_problem(rec, reason):
+    ln = rec.get("launch") or {}
+    if not isinstance(reason, str) or not reason.strip() or len(reason) > 500:
+        return "give a partial scoring reason of 1 to 500 characters"
+    if not ln.get("t") or not rec.get("ended") or rec.get("scored") or rec.get("withdrawn"):
+        return "partial scoring needs an ended, unscored run"
+    if (rec.get("attempts") or {}).get("open") or rec.get("pending") or (rec.get("ready") and not rec["ready"].get("done")):
+        return "another attempt is open or a launch is pending"
+    if ln.get("by") == "lab" and not ln.get("exit_t"):
+        return "the start command has not been seen to end"
+    # Older records may predate job tracking. Never infer the end of a tracked job from its age.
+    legacy = not ln.get("followed") and not ln.get("jobs_ended") and time.time() - ln["t"] > FOLLOW_DAYS * 86400
+    if followed(ln) and not ln.get("job_ended") and not legacy:
+        return "a followed job may still be queued or running"
+    states = set(ln.get("job_states") or {})
+    for job in (ln.get("jobs_ended") or {}).values():
+        states.update(job)
+    if states - JOB_TERMINAL - {"state unknown"}:
+        return "a job is still queued or running"
+    unknown = "state unknown" in states or bool(ln.get("job") and not ln.get("job_ended"))
+    if not (unknown or rec.get("stopped") or ln.get("owner_stop") or states - {"completed"} or ln.get("exit") not in (0, None)):
+        return "the run can be scored normally"
+    if (unknown or ln.get("owner_stop") or (rec.get("stopped") and not states)) and "end checked" not in reason.lower():
+        return 'confirm the end by including "end checked" in the reason'
+    return None
 
 
 def unsafe(rec):
@@ -1341,7 +1444,7 @@ def queue_scoring(name, code, t):
     return change(put)
 
 
-def record_scoring(name, surprises=()):
+def record_scoring(name, surprises=(), partial=None, launch=None):
     """`score`: record that the page was scored now, and queue the two reviewers that look at a scoring. Returns None, or why the run may
     not be scored, with nothing recorded: tested on the record as it is written, so a launch recorded meanwhile counts. A page scored
     before may be scored again; a run started by hand that the Lab does not follow ends now. A Hand the rule "a run has ended" started
@@ -1352,8 +1455,14 @@ def record_scoring(name, surprises=()):
     def put(d):
         r = d.get(name) or {}
         why = "a later launch replaced the run this scoring was started for" if mine and mine.get("launch") != (r.get("launch") or {}).get("t") else unsafe(r)
+        if partial is not None:
+            if mine or not launch or (r.get("launch") or {}).get("t") != launch:
+                return "the scoring request does not match this launch"
+            why = partial_problem(r, partial)
         if why:
             return why
+        if partial is not None:
+            r["partial"] = partial.strip()
         if r.get("launch") and not r.get("ended"):
             r["ended"] = now
         r["scored"] = now
@@ -1605,7 +1714,7 @@ def record_words(r):
     return (f"run from commit {(r.get('commit') or '')[:7]}" if r.get("commit") else "run from no commit") + (f", with uncommitted changes in {n} file{'s' if n != 1 else ''}" if n else ", with no uncommitted changes")
 
 
-def launch_record(name, st, where=None, job=None, minutes=None, force=None, miss=(), by="hand", pid=None, command=None):
+def launch_record(name, st, where=None, job=None, minutes=None, force=None, miss=(), by="hand", pid=None, command=None, release=None):
     """Record a launch and queue the two reviewers that look at every run. Returns the note of the launch, or False
     when the ready record is no longer the one in st (nothing is then recorded)."""
     now, s, rd = time.time(), st["seen"], st["ready"] or {}
@@ -1623,6 +1732,12 @@ def launch_record(name, st, where=None, job=None, minutes=None, force=None, miss
         rec = d.setdefault(name, {})
         if (rec.get("ready") or {}) != rd:
             return False   # another ready record was stored since the launch was decided (by the Lab or by hand): it is not consumed, and nothing is recorded
+        if release is not None and (not release or release != force_mark(rd)):
+            return False
+        if s and sealed and not force and rd.get("argv"):   # collecting provenance can take seconds
+            ap, on = last_seen(name, d)
+            if not ap or not sealed(on, ap) or file_changes(ap, rd["argv"]):
+                return False
         if rec.get("launch") and not rec.get("ended") and rd.get("relaunch"):   # the run it replaces ends now, not when the relaunch was declared
             rec.update(ended=now, stopped="stopped to be launched again")
         if rec.get("launch"):
@@ -1645,7 +1760,7 @@ def launch_record(name, st, where=None, job=None, minutes=None, force=None, miss
     return note
 
 
-RUN_KEYS = ("launch", "ended", "scored", "estimate", "returns", "stopped")   # what belongs to one run of a page
+RUN_KEYS = ("launch", "partial", "ended", "scored", "estimate", "returns", "stopped")   # what belongs to one run of a page
 
 
 def end_record(name, stopped=None):
@@ -1687,6 +1802,8 @@ def audit_marks():
 def say(st):
     j, ln = st["judge"], st["launch"]
     out = [state_line(st), f"{st['name']}  ({LABREL}/pages/{st['page']})" + (f"  repeats {st['repeats']}" if st["repeats"] else "")]
+    if st.get("partial"):
+        out.append(f"  Partial result: {st['partial']} ({incomplete(ln) or st.get('stopped') or 'incomplete run'})")
     w = st.get("withdrawn")
     if w:
         out.append(f"  withdrawn:     at {when(w.get('t'))}: {w.get('reason')}. Nothing starts it; `ready` brings it back, with a new ruling of the Judge and a new approval.")
@@ -1866,6 +1983,7 @@ def main():
     ap.add_argument("--detaches", action="store_true", help="ready, relaunch: the start command returns before the run is done and prints no job id; its end is recorded with `end`. Without this flag its exit is the end of the run")
     ap.add_argument("--attempts", action="store_true", help="ready, relaunch: a repair that may need further attempts under the same bars; nobody scores the page until `complete`")
     ap.add_argument("--page", default=None, help="flag <id> notnow: the experiment page it is put off for")
+    ap.add_argument("--partial", metavar="REASON", help="score: authenticated Archmage only. Owners use the experiment page.")
     ap.add_argument("--surprise", action="append", default=None, metavar="BAR: EXPECTED, OUTCOME",
                     help="score: a bar whose outcome differs from the expectation written before the run, as \"<bar>: expected holds, failed\"; once per such bar")
     ap.add_argument("--by", default=None, help="estimate, flag add, flag edit, needs: who says so (speed, resources)")
@@ -1874,6 +1992,8 @@ def main():
     for o in ("saving", "share", "gpus", "cores", "mem-gb", "fix"):
         ap.add_argument("--" + o, type=float, default=None, help="flag add / flag edit / needs")
     a = ap.parse_intermixed_args(argv)
+    if a.partial is not None and a.verb != "score":
+        ap.error("--partial is only for score")
     tool = f"python3 {LABREL}/tools/experiment.py"
     if a.verb in ("ready", "launch", "relaunch") and a.minutes is not None and not (0 < a.minutes and time.time() + a.minutes * 60 < 1e11):   # also nan and inf; checked before anything is written
         sys.exit("--minutes needs a number of minutes above 0 (and an end that a clock can show). Nothing was recorded.")
@@ -2023,7 +2143,7 @@ def main():
                   + ("  IT HOLDS THE LAUNCH." if f["blocks"] else "  It does not hold the launch."))
         if st["request"]:
             print("  The request is more than the card says is needed: " + "; ".join(st["request"]) + ". This does not hold the launch.")
-        print("Still missing:\n" + "".join(f"  - {m}\n" for m in miss) if miss else f"Nothing else is missing, but the approval given before this `ready` starts nothing: it waits for the owner's new click on the page /{st['page']}."
+        print("Still missing:\n" + "".join(f"  - {m}\n" for m in miss) if miss else f"The running Lab checks whether the approval still covers this command. See /{st['page']}."
               if st["seen"] else "Nothing is missing.", end="" if miss else "\n")
         if st["command"]:
             print("The Lab starts the command by itself when nothing is missing and the owner has clicked for this very `ready`, and the Clockwright and the Vaultwarden then look at the run. Do not wait: report this and finish."
@@ -2047,7 +2167,7 @@ def main():
                     if need_owner:   # asked here, where the run is declared: a refused `relaunch` after it writes nothing
                         item_raise(st)
                     print(f"{name} is declared to be launched again with the same bars and setup" + (f". Stored start command: {st['command']}\n" if cmd else " (by hand).\n")
-                          + ("Still missing:\n" + "".join(f"  - {m}\n" for m in miss) if miss else f"It waits for the owner's click on the page /{st['page']}: one click starts one launch, so a relaunch needs a new one.\n")
+                          + ("Still missing:\n" + "".join(f"  - {m}\n" for m in miss) if miss else f"The running Lab checks for remaining starts under the approval. See /{st['page']}.\n")
                           + ("" if not running else "The current run goes on and is recorded as stopped only when the new one is launched.\n")
                           + ("" if cmd else f"After the owner's click, record the launch with  {tool} relaunch {name}  and start the job.\n"), end="")
                     return
@@ -2107,7 +2227,14 @@ def main():
         bad = [x for x in surprises if ":" not in x or "expected" not in x.lower()]
         if bad:
             sys.exit(f"A surprise is written \"<bar>: expected holds, failed\" (or \"expected fails, held\"); not: {bad[0]}. Nothing was recorded.")
-        why = record_scoring(name, surprises)
+        if a.partial is not None or os.environ.get("LAB_BECAUSE") == RULE_PARTIAL:
+            if not os.environ.get("LAB_CALLER") or not os.environ.get("LAB_PORT"):
+                sys.exit("Not scored: partial scoring needs an authorized Lab run. Use the experiment page or ask the Archmage.")
+            import runlog
+            runlog.send(score=name, surprises=surprises, partial=a.partial, launch=(st["launch"] or {}).get("t"))
+            why = None
+        else:
+            why = record_scoring(name, surprises)
         if why:
             sys.exit(f"Not scored: {name}: {why}. Nothing was recorded.")
         print(f"Scoring of {name} recorded at {when(now)}." + ("" if rec.get("launch") else " No launch of it was recorded.") + " The Judge and the Tracker have been queued by a rule; until the Tracker has ruled, "

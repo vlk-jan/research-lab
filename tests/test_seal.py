@@ -276,7 +276,7 @@ class Seal(J.Base):
         self.assertFalse(server.lab_launch(NAME))
         self.assertEqual(len(self.starts()), 1)
 
-    def test_relaunch_needs_a_click(self):   # the same page again, with no new ruling: the click was used
+    def test_relaunch_without_an_observed_exit_needs_a_click(self):   # a change to the record cannot establish an exit
         self.ruled_may_launch()
         self.route()
         server.EXP_PROCS.pop(NAME)
@@ -319,20 +319,17 @@ class Seal(J.Base):
         self.route()   # the page loaded again
         self.assertEqual(self.starts(), [["echo", "run"]])
 
-    def test_setup_changed_after_the_click(self):   # ruled on again by a run of the Judge this server started: still a new click
+    def test_setup_changed_after_the_click(self):
         self.ruled_may_launch()
         self.route(launch=False)
         J.finish_rule_runs()
         J.write_page(setup=J.SETUP.replace("- output: results/test.json", "- output: results/other.json"))
         J.ready()
         self.judge_run()
-        self.assertFalse(server.lab_launch(NAME))
-        self.assertIn("approval_cut", X.load()[NAME])
-        X.settle(NAME)
-        self.route()
+        self.assertTrue(server.lab_launch(NAME))
         self.assertEqual(self.starts(), [["echo", "run"]])
 
-    def test_cheaper_after_the_click_asks_again(self):
+    def test_cheaper_after_the_click(self):
         J.write_page(setup=J.CHEAP_SETUP)
         J.ready("rci", 70)
         J.judge("may launch")
@@ -342,10 +339,7 @@ class Seal(J.Base):
         J.write_page(setup=J.CHEAP_SETUP.replace("64 GB", "16 GB"))
         J.ready("rci", 50)
         self.judge_run()
-        self.assertFalse(server.lab_launch(NAME))
-        self.assertIn("approval_cut", X.load()[NAME])
-        X.settle(NAME)
-        self.route()
+        self.assertTrue(server.lab_launch(NAME))
         self.assertEqual(X.load()[NAME]["launch"]["minutes"], 50)   # the lower cost of the file
 
     def test_dearer_after_the_click_asks_again(self):
@@ -549,15 +543,10 @@ class Seal(J.Base):
         J.write_page(setup=J.CHEAP_SETUP.replace("32 cores", "16 cores"))
         J.ready("rci", 50)
         close = self.judge_run(close=closed_first)
-        if not closed_first:   # he has recorded "may launch", and the server has not closed his run yet: no ruling stands in for the click
+        if not closed_first:
             server.exp_tick()
-            self.assertEqual(self.starts(), [])
-            self.assertIn("approval_cut", X.load()[NAME])
             close()
         server.exp_tick()
-        self.assertEqual(self.starts(), [])
-        self.assertIn("approval_cut", X.load()[NAME])
-        self.route()
         self.assertEqual(self.starts(), [["echo", "run"]])
 
     def test_look_before_the_judges_run_is_closed(self):

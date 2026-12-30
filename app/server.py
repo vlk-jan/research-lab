@@ -281,6 +281,7 @@ def gpu_name(model):
 
 def probe_slurm(out, names=None):
     """names: lab.json's pools, a GRES model or partition name to a label; keys with the same label are one pool."""
+    import machine_stop
     b = blocks(out)
     jobs, skipped, lost = [], 0, set()   # skipped: lines of the answer that could not be read; lost: the job of each such row of the queue, "" when its id could not be read
     for ln in b.get("jobs", []):
@@ -290,6 +291,8 @@ def probe_slurm(out, names=None):
         if len(p) != 10 or not i:
             skipped += 1; lost.add(i); continue
         jobs.append(dict(id=p[0], name=p[1], state=p[2].lower(), elapsed=p[3], limit=p[4], partition=p[5], gres=p[6].replace("gres/", ""), cpus=p[7], mem=p[8], where=p[9]))
+        if jobs[-1]["state"] == "pending" and machine_stop.waiting_tasks(p[0]):
+            jobs[-1]["array"] = True
     nodes = {}   # one line per node and partition: a node listed by several partitions is one node
     for ln in b.get("nodes", []):
         p = [x.strip() for x in ln.rstrip().removesuffix("|").split("|")]   # each field ends with the "|"
@@ -515,6 +518,36 @@ def poll_machines():
         pass
 
 
+def machine_data(h):
+    """The owner’s processes and aggregate usage, without the other users or the Stop hashes."""
+    d = {k: h[k] for k in ("load", "cores", "mem_total", "mem_used", "gpus", "mine", "jobs", "done", "pools", "skipped") if h.get(k) is not None}
+    if "gpus" in d:
+        d["gpus"] = [dict(g, users=[dict(pid=u.get("pid"), gb=u.get("gb")) for u in g["users"] if u.get("mine")]) for g in d["gpus"]]
+    if "mine" in d:
+        d["mine"] = [{k: v for k, v in p.items() if k != "sum"} for p in d["mine"]]
+    return d
+
+
+def machine_read(q):
+    """Use the same probe as the machine card. A request never starts an SSH connection."""
+    name, job = q.get("machine"), q.get("job")
+    m = next((m for m in machines_cfg() if m["name"] == name), None)
+    if not m or set(q) != ({"state", "machine", "job"} if m["kind"] == "slurm" else {"state", "machine"}):
+        return dict(error="Give a configured box name, or a cluster name and a job id.")
+    if m["kind"] == "slurm" and (not isinstance(job, str) or not re.fullmatch("[0-9]+", job)):
+        return dict(error="A job id must contain only digits.")
+    with LOCK:
+        h = STATUS["hosts"].get(name)
+    if not h or not h.get("ok") or h.get("kind") != m["kind"] or h.get("via") not in m["ssh"]:
+        return dict(error="No successful check of this machine is available.")
+    if job is None:
+        return dict(checked=h["checked"], **machine_data(h))
+    rows = [j for j in h["jobs"] + h["done"] if labjobs.base(j["id"]) == job]
+    if not rows:
+        return dict(error="That job was absent from the last check. Its state is unknown.")
+    return dict(checked=h["checked"], jobs=rows)
+
+
 def machines_said():
     """What the last check read of each machine, as text for a reviewer whose commands reach no machine (rule_cmd). Of the
     processes on a card only the owner's own are told, and in a long queue the jobs the Lab launched come first."""
@@ -528,11 +561,7 @@ def machines_said():
         elif not h.get("ok"):
             out.append(name + f"did not answer at {f_when(h.get('checked'))}" + (f", last answered at {f_when(h['last_ok'])}" if h.get("last_ok") else ""))
         else:
-            d = {k: h[k] for k in ("load", "cores", "mem_total", "mem_used", "gpus", "mine", "jobs", "done", "pools", "skipped") if h.get(k) is not None}
-            if "gpus" in d:
-                d["gpus"] = [dict(g, users=[dict(pid=u.get("pid"), gb=u.get("gb")) for u in g["users"] if u.get("mine")]) for g in d["gpus"]]
-            if "mine" in d:
-                d["mine"] = [{k: v for k, v in p.items() if k != "sum"} for p in d["mine"]]
+            d = machine_data(h)
             if len(d.get("jobs") or []) > 40:
                 d.update(jobs=sorted(d["jobs"], key=lambda j: not j.get("lab"))[:40], jobs_left_out=len(d["jobs"]) - 40)
             out.append(name + f"read at {f_when(h.get('checked'))}")
@@ -690,8 +719,8 @@ def fold_text(text, k=2, label="Read the whole reply"):
     return f"<p>{E(h)}</p>" + (f'<details class="more"><summary>{E(label)}</summary><p>{E(r)}</p></details>' if r else "")
 
 
-def open_points(revs):
-    """{reviewer id: points open} from each reviewer's latest ruling (fine, flag or return) on a page. A flag or a return is
+def latest_points(revs):
+    """Each reviewer's latest ruling (fine, flag or return) on a page. A flag or a return is
     open unless its note says fine or for next time; a Painter ruling that links a check counts the findings the owner has not answered.
     A consultation (a row with a thread) is counted beside the reviewer's own runs: it can open a point, never settle one a review left."""
     last = {}
@@ -700,8 +729,14 @@ def open_points(revs):
             last[r.get("who"), bool(r.get("thread"))] = r
             if not r.get("thread"):   # a review settles what was said in a consultation before it
                 last.pop((r.get("who"), True), None)
+    return last.values()
+
+
+def open_points(revs):
+    """Number of open points by reviewer."""
     out = {}
-    for (who, _), r in last.items():
+    for r in latest_points(revs):
+        who = r.get("who")
         m = re.fullmatch(r"/look/([A-Za-z0-9]+)", str(r.get("link") or ""))
         c = checklib.load(m.group(1)) if m else None
         if c:   # a round-2 copy (of) is the same problem as its round-1 finding; any answer of the owner settles it; while the check is open, a finding without a status waits
@@ -711,6 +746,43 @@ def open_points(revs):
         if n:
             out[who] = max(n, out.get(who, 0))
     return out
+
+
+def point_controls(name, revs, reg):
+    rows = []
+    for r in latest_points(revs):
+        run, who = r.get("run"), r.get("who")
+        if not run or who == "viewer" or r["ruling"] == "fine" or str(r.get("link") or "").startswith("/look/"):
+            continue
+        note = ownernote.of(r, STATE) or {}
+        title = E((reg.get(who) or {}).get("name") or who)
+        if note.get("level") in ("fine", "next"):
+            if r.get("level_via") == "owner" and r.get("level_time"):
+                rows.append(f'<p class="muted">{title} · Settled by you on {E(exp_time(r["level_time"]))} · {ownernote.LEVELS[note["level"]]}</p>')
+        elif tok := approve_token(f"settle:{name}:{who}:{run}"):
+            what = E(note.get("verdict") or r.get("reason") or r["ruling"])
+            rows.append(f'<div class="sr-settle" data-who="{E(who)}" data-name="{E(name)}" data-run="{E(run)}" data-token="{tok}">'
+                        f'{title} · {what} <select aria-label="Settlement for {title}"><option value="fine">Fine</option>'
+                        '<option value="next">For next time</option></select> <button type="button">Settled</button> <span role="status"></span></div>')
+    return "".join(rows)
+
+
+def settle_point(handler, name, q):
+    who, run, level = q.get("who"), q.get("run"), q.get("level")
+    err = approve_refusal(handler, f"settle:{name}:{who}:{run}", q.get("token"))
+    if err:
+        return dict(error=err)
+    if level not in ("fine", "next") or not isinstance(run, str) or not run:
+        return dict(error="Refused: choose an open point and a valid level.")
+    revs = experiment.reviews(f"experiments/{name}/index.md")
+    r = next((r for r in latest_points(revs) if r.get("run") == run and r.get("who") == who), None)
+    if not r or r.get("who") == "viewer" or str(r.get("link") or "").startswith("/look/") or not open_points([r]):
+        return dict(error="Refused: that point is no longer open. Reload the page.")
+    try:
+        ownernote.set_level(run, level, by="owner", review=r)
+    except SystemExit as e:
+        return dict(error=str(e))
+    return dict(ok=True)
 
 
 def open_words(opened, audited):
@@ -782,6 +854,8 @@ def exp_index():
                 sline = experiment.state_line(experiment.status(name)) if state in ("running", "ran", "failed") else "being prepared" if state == "notstarted" else "scored"
             except Exception:  # noqa: BLE001
                 sline = STATE_WORDS.get(state, state)
+        if rec.get("partial"):
+            sline = "partial result"
         if not experiment.NAME.fullmatch(name):
             sline = experiment.BADNAME
         out[name] = dict(name=name, url="/" + page, page=page, title=title, state=state, older=older, sline=sline, date=name[:10] if re.match(r"\d{4}-\d\d-\d\d", name) else "",
@@ -1396,6 +1470,7 @@ def experiment_rows():
     """(date, url, title, outcome) from the table of experiments/index.md. The date cell may be written 28.11.2026 or
     2026-11-28; it is given back as 2026-11-28."""
     out = []
+    recs = experiment.load()
     for ln in read_text(os.path.join(PAGES, "experiments", "index.md")).splitlines():
         m = re.match(r"\|\s*(\d{4}-\d\d-\d\d|\d{1,2}\.\d{1,2}\.\d{4})\s*\|\s*\[([^\]]+)\]\(([^)]+)\)\s*\|\s*(.*?)\s*\|\s*$", ln)
         if m:
@@ -1403,7 +1478,8 @@ def experiment_rows():
             if "." in d:
                 dd, mm, yy = d.split(".")
                 d = f"{yy}-{int(mm):02d}-{int(dd):02d}"
-            out.append((d, "/experiments/" + m.group(3), m.group(2), m.group(4)))
+            partial = (recs.get(m.group(3).split("/")[0]) or {}).get("partial")
+            out.append((d, "/experiments/" + m.group(3), m.group(2), ("Partial result · " if partial else "") + m.group(4)))
     return out
 
 
@@ -2463,11 +2539,15 @@ def stable_python():
     return sys.executable
 
 
+def guard_root():
+    return os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "research-lab")
+
+
 def guard_home(*sub):
     """A folder of the owner's own, outside every project and lasting (XDG_STATE_HOME, else ~/.local/state, then
     research-lab): only this account can open it, and a run's hook still finds what it names after a restart."""
     import hashlib
-    top = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "research-lab")
+    top = guard_root()
     os.makedirs(top, mode=0o700, exist_ok=True)
     st = os.lstat(top)
     if stat.S_ISLNK(st.st_mode) or st.st_uid != os.getuid():
@@ -2551,6 +2631,7 @@ def sandbox_profile(role, root, labrel, app, areas=()):
     guard = guard_module()
     # .venv: the Lab runs its python outside any sandbox (a start command), so what lies in it is the owner's to change
     deny = [os.path.join(root, p) for p in (".git", ".claude", ".mcp.json", ".codex", ".venv", *guard.STANDING_ROOT)]
+    deny.append(guard_root())
     deny += [os.path.join(root, labrel, p) for p in ("lab", "tools", os.path.join("state", "lab_home"), os.path.join("state", "log"), *guard.STANDING)]
     code, common, _ = commitlib.git("-C", root, "rev-parse", "--git-common-dir")
     if code == 0:   # in a linked worktree .git is a file, and the repository lies elsewhere
@@ -5033,7 +5114,7 @@ def failure_words(out, err_file, got, blocked):
 
 def rule_retry(item, why):
     """Queue the same run once more, half a minute later. Returns the id of the new entry, or None."""
-    if item.get("retry_of") or item.get("no_retry"):
+    if item.get("retry_of") or item.get("no_retry") or item.get("because") == experiment.RULE_PARTIAL:
         return None
     if item.get("because") == experiment.RULE_ENDED and "launch" not in item:   # a scoring that names no launch (an earlier version's) would be taken for the newest
         return None
@@ -5055,6 +5136,9 @@ def rule_close(item, c, out, timeout, err):
     own when the reviewer wrote none, and the end in the queue."""
     import work as worklib   # the list of background work (tools/work.py)
     rid, who, now, got = item["id"], item["who"], time.time(), rule_output(out)
+    if item.get("because") == experiment.RULE_PARTIAL:
+        import owner
+        owner.PARTIAL.pop(rid, None)
     err = err or got["error"]
     limit = f_dur(rules.num(item.get("limit_s")))
     why = f"ran out of time: stopped after {limit}, the limit of a rule run" if timeout else (f"did not finish: {err}" if err else None)
@@ -5128,6 +5212,15 @@ def rules_tick():
                     i.update(status="waiting", started=None); n -= 1
         for i in items:   # a scoring starts only while its run may still be scored (experiment.may_score), the record read under its lock
             m = re.fullmatch(r"experiments/(.+)/index\.md", str(i.get("page")))
+            if i.get("status") == "waiting" and i.get("because") == experiment.RULE_PARTIAL:
+                import owner
+                grant = owner.PARTIAL.get(i["id"])
+                rec = exps.get(m and m.group(1)) or {}
+                if (not grant or not m or grant[:2] != (m.group(1), i.get("launch")) or grant[1] != (rec.get("launch") or {}).get("t")
+                        or experiment.partial_problem(rec, grant[2]) or grant[0] in EXP_PROCS):
+                    owner.PARTIAL.pop(i["id"], None)
+                    i.update(status="failed", ended=now, note="Partial scoring permission expired or the run changed.")
+                continue
             if i.get("status") != "waiting" or i.get("because") != experiment.RULE_ENDED:
                 continue
             rec = exps.get(m and m.group(1)) or {}
@@ -5376,12 +5469,16 @@ def lab_launch(name, click=None, hand=None):
         miss, force = experiment.missing(st)[0], rd.get("force")   # force: `experiment.py launch --force "<reason>"` asked for the stored command
         asked = str(force.get("reason") or "") if isinstance(force, dict) else ""
         # released only by the owner's click on this very request (owner.force_allow), passed here and kept nowhere, so no file an agent writes stands in for it
-        released = bool(click and isinstance(force, dict) and click[1] is not None and experiment.cost_mark([argv, force]) == click[1])
+        released = bool(click and isinstance(force, dict) and click[1] and experiment.force_mark(rd) == click[1])
+        if click and click[1] is not None and not released:
+            return False
         t = experiment.num(ap.get("t")) if ap else 0   # a written record may hold anything
         how = seal.starts(name, st, on) if ap and not miss else None
         # status already ignores an approval that is not this run's click; one that is, but starts nothing here (its launch taken, the record changed since), counts
         # there until cut. Either way the cut tells the tools, the briefing and the page, with or without a stored command
         if ap and not released and t > experiment.num(rec.get("approval_cut")) and (not seal.approved(on, ap) if miss else how is None):
+            if seal.KEY and on == name and seal.approved(on, ap):
+                seal.CLICKS.pop(on, None)
             experiment.approval_cut(name, t)
             return False
         if hand is not None:   # the request as it will be recorded, compared with what the owner clicked for, as the Lab's own launch is
@@ -5389,41 +5486,38 @@ def lab_launch(name, click=None, hand=None):
             good = how == "click" and seal.same_ready((seal.CLICKS.get(on) or {}).get("rd"), {k: v for k, v in hand.items() if k != "job"})
         if not good or (miss and not released) or (rec.get("launch") and not rec.get("ended") and not rd.get("relaunch")) or not released and seal.KEY and how != "click":   # a relaunch ends the run it replaces when it is recorded
             return False
-        # one click, one launch: taken out here, under EXP_LOCK and before the command starts, and put back only when nothing was recorded.
-        # So setting `done` back, a later time or clearing `ended` in the file starts nothing more
-        c = seal.CLICKS.get(on) if how == "click" else None
-        if c:
-            c["go"] = False
-
-        def put_back():
-            if c:
-                c["go"] = True
+        # EXP_LOCK serializes starts. Consume only after the record was written.
+        c = seal.CLICKS.get(on) if how == "click" and seal.KEY else None
         if hand is not None:
             j = hand["job"]
             if experiment.launch_record(name, st, hand["where"], None if j is None else str(j), hand["minutes"], command=st["command"]) is False:   # the command is the one clicked for
-                put_back()   # the ready record was replaced while the record was made: nothing recorded, the new one waits for its own click
                 return False
+            if c:
+                c.update(go=False, left=0)
             return True
         os.makedirs(experiment.state_dir(name), exist_ok=True)
         log = open(experiment.run_log(name), "ab")
         log.write(b"\n" * bool(log.tell()) + f"# {time.strftime('%Y-%m-%d %H:%M:%S')} the Lab starts{' (launched without approval: ' + asked + ')' if released and miss else ''}: {st['command']}\n".encode()); log.flush()
         if released:
-            done = experiment.launch_record(name, st, where=force.get("where"), job=force.get("job"), minutes=force.get("minutes"), force=asked, miss=miss, by="lab")
+            done = experiment.launch_record(name, st, where=force.get("where"), job=force.get("job"), minutes=force.get("minutes"), force=asked, miss=miss, by="lab", release=click[1])
         else:
             done = experiment.launch_record(name, st, by="lab")
         if done is False:   # another command was stored while the record was made: neither is started, the new one stays queued
             log.write(b"# not started: the start command changed meanwhile\n"); log.close()
-            put_back()
             return False
+        if c:
+            c.update(go=False, left=c["left"] - 1, finished=None)
         env = {k: v for k, v in child_env(True).items() if k not in ("LAB_SENT_BY", "LAB_BECAUSE", "LAB_TURN", "LAB_SUMMON", "LAB_RULE_RUN")}
         env["LAB_EXPERIMENT"] = name   # a program the Lab started: it cannot approve (see approve_refusal)
         try:
             proc = subprocess.Popen(argv if len(argv) > 1 else ["/bin/bash", "-c", argv[0]], cwd=ROOT, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
         except OSError as e:
-            log.write(f"# the command could not be started: {e!r}\n".encode()); log.close()   # the launch is recorded, so the click stays used: another try needs a new one
+            log.write(f"# the command could not be started: {e!r}\n".encode()); log.close()   # the failed launch counts as one start under this approval
 
             def failed(d):   # it never ran: ended at once and failed, whatever --until-exit says, with nothing to score
                 d[name]["ended"] = time.time()
+                if c:
+                    c["finished"] = d[name]["launch"]["t"]
                 d[name]["stopped"] = "the start command could not be started"
                 d[name]["launch"]["scoring_queued"] = d[name]["ended"]
             experiment.change(failed)
@@ -5440,6 +5534,8 @@ def lab_launch(name, click=None, hand=None):
                 d[name]["launch"]["force_asked"] = asked
             return d[name]["launch"].get("minutes"), d[name]["launch"]["t"]
         minutes, t0 = experiment.change(pid)
+        if c:
+            c.update(launched=t0, waiting=set(), observed=set(), exited=False)
         # the reviewers of a running experiment, only now that it runs
         rules.put("speed", experiment.RULE_RUNNING, st["page"], experiment.ask("speed", name))
         rules.put("resources", experiment.RULE_RUNNING, st["page"], experiment.ask("resources", name), delay=max(180, (minutes or 0) * 6))
@@ -5476,6 +5572,8 @@ def exp_exited(name, code, t=None, over=False):
         follow = labjobs.followed(ln, machines)   # its run ends with its job too, whatever --until-exit says
         if ln.get("job_ended") if follow else ln["until_exit"] if "until_exit" in ln else (rec.get("ready") or {}).get("until_exit"):   # a launch recorded before it kept its own
             exp_end(rec, ln, now)
+        import seal
+        seal.observe(name, ln, submitted=ids, exited=code is not None)
         return dict(ln, ended=rec.get("ended"), follow=follow)
     try:
         ln = experiment.change(put)
@@ -5512,6 +5610,8 @@ def exp_job_ended(key, states):
             return None   # an earlier launch's
         if job in ends or ln.get("job_ended"):
             return False
+        import seal
+        seal.observe(name, ln, job=job, states=states)
         ln["jobs_ended"] = ends = dict(ends, **{job: states})
         if any(i not in ends for i in ids):
             return False   # another job of the launch still runs
@@ -5574,6 +5674,8 @@ def exp_job_seen(name, t, tail=65536):
         ln = (d.get(name) or {}).get("launch") or {}
         if ln.get("t") == t and not ln.get("exit_t"):
             labjobs.add(ln, ids, machines)
+            import seal
+            seal.observe(name, ln, submitted=ids)
     experiment.change(put)
 
 
@@ -5940,6 +6042,7 @@ def sr_reviews(name, st, reg):
     ln, pending, older = st["launch"], st["pending"], st["older"]
     expected_pairs = {(w, m) for w, m, _ in experiment.EXPECTED}
     import review_run
+    import logbook
     waiting = [i for i in rules.load() if i.get("status") in ("waiting", "running") and i.get("page") == st["page"]]   # also one that runs and has not reported yet
     tags, text = [], read_text(os.path.join(PAGES, st["page"])) or ""
     live = {r.get("turn") for r in list(ADV_RUNS.values()) if r.get("busy")}
@@ -5952,6 +6055,7 @@ def sr_reviews(name, st, reg):
         c = reg.get(who)
         if not c:
             continue
+        outside = logbook.outside_text(st["page"], who, moment == "before")
         mine = [r for r in revs if r.get("who") == who]
         expected = (who, moment) in expected_pairs
         if who == "referee":
@@ -5986,6 +6090,8 @@ def sr_reviews(name, st, reg):
                 again = sr_summon(who, moment, name, c) if can else None
             elif expected and not past:
                 mark, word, finding = "notyet", "not yet", SR_NOT_YET.get((who, moment), "Not yet.")
+            elif outside:
+                mark, word = "info", "no ruling"
             else:
                 continue
         elif r is not None:
@@ -6011,7 +6117,7 @@ def sr_reviews(name, st, reg):
                     if st["stale"] and moment == "before" and r is st["judge"] and not ln:
                         word += ", older text"
                 word += ", consulted" if r.get("thread") else ""
-        tags.append(dict(stage=stage, key=sr_key(label), name=label, by=by or sr_the(c["name"]), mark=mark, word=word, finding=finding or "", url=url, on=on, again=again,
+        tags.append(dict(stage=stage, key=sr_key(label), name=label, by=by or sr_the(c["name"]), mark=mark, word=word, finding=finding or "", url=url, on=on, again=again, outside=outside,
                          title=finding if mark in ("notyet", "never", "failed") else f"{label}, by {by or sr_the(c['name'])}: {word}"))
 
     # a reviewer the list does not hold: in the stage where it happened, by its plain name
@@ -6020,8 +6126,13 @@ def sr_reviews(name, st, reg):
     for r in revs:
         if r.get("who") not in known and r.get("who") in reg:
             last[r["who"]] = sr_shown([x for x in revs if x.get("who") == r["who"]])
-    for who, r in last.items():
-        c = reg[who]
+    for who, c in reg.items():
+        if who in known or who not in last and c.get("kind") != "reviewer":
+            continue
+        outside = logbook.outside_text(st["page"], who, False)
+        if who not in last and not outside:
+            continue
+        r = last.get(who) or dict(ended=True, status="done")
         stage, label = SR_OTHER.get(who, (None, sr_the(c["name"])[4:] if c["name"].startswith("The ") else c["name"]))
         if stage is None:
             t = r.get("started") or 0
@@ -6044,7 +6155,7 @@ def sr_reviews(name, st, reg):
                 mark, word = sr_level(r, on, word)
             word += ", consulted" if r.get("thread") else ""
         tags.append(dict(stage=stage, key=sr_key(label), name=label, by=sr_the(c["name"]), mark=mark, word=word, finding=finding or "", url=url, on=on,
-                         title=f"{label}, by {sr_the(c['name'])}: {word}"))
+                         outside=outside, title=f"{label}, by {sr_the(c['name'])}: {word}"))
 
     # the open flags on the card of the family of scripts: notes the reviewers left on the shared code
     open_f = [f for f in st["flags"] if f.get("state") == "open" and not f.get("put_off_here") and not (f["blocks"] and pending)]
@@ -6380,6 +6491,16 @@ def exp_header(name):
         badge = ("todo", "Being prepared", "bars written" if st["bars"] else "")
     badge_h = (f'<span class="xt-badge {badge[0]}"><i></i><b>{E(badge[1])}</b>' + (f'<span class="xt-out">{E(badge[2])}</span>' if badge[2] else "") + "</span>")
 
+    if st.get("partial"):
+        missing = experiment.incomplete(ln) or st.get("stopped") or "incomplete run"
+        act.append(f'<p class="exp-note warn"><b>Partial result</b> {E(st["partial"])} · {E(missing)}</p>')
+    elif ln and st["ended"] and not scored and not pending and not experiment.partial_problem(st, "end checked"):
+        token = approve_token(f"partial:{name}:{ln['t']}")
+        act.append(f'<div class="exp-note warn"><p>{E(experiment.incomplete(ln) or st.get("stopped") or "Incomplete run")}</p>'
+                   '<label>Reason for a partial result (include “end checked” for a stopped or unconfirmed run) '
+                   '<input id="exp-partial-reason" maxlength="500" required></label> '
+                   f'<button type="button" id="exp-partial" data-name="{E(name)}" data-token="{E(token)}">Start a scoring Hand (uses model quota)</button>'
+                   '<span class="form-msg"></span></div>')
     # ---- what a person acts on, in full, between the badge and the block
     if pending:
         # the Judge's "not yet" and the approval are shown in their own boxes, with the badge: not repeated here
@@ -6410,7 +6531,7 @@ def exp_header(name):
         record.append(("warn" if bad else "", E(f"Attempt {i}: launched {eu_when(hl['t'])}" + (f" on {hl['where']}" if hl.get("where") else "")
                                                + (f", ended {eu_when(h['ended'])}, after {f_dur(h['ended'] - hl['t'])}" if h.get("ended") else ", end not recorded")
                                                + (f"; the start command ended with code {hl['exit']}" if hl.get("exit") not in (0, None) else "") + (f"; {h['stopped']}" if h.get("stopped") else "")
-                                               + ("; scored" if h.get("scored") else "; not scored") + ".")))
+                                               + ("; partial result: " + E(h["partial"]) if h.get("partial") else "; scored" if h.get("scored") else "; not scored") + ".")))
     at = st.get("attempts") or {}
     if at.get("open"):
         record.append(("warn", E(f"Further attempts were declared possible on {eu_when(at['t'])}: the end of a run is not scored until the last attempt is named "
@@ -6481,6 +6602,9 @@ def exp_header(name):
         if pending and st["command"]:
             shown += (f'<h4>Start command{" (through bash -c)" if len(rd["argv"]) == 1 else ""}</h4><pre class="exp-cmd">{E(st["command"])}</pre><p class="small">Pressing the button lets the Lab run this command, exactly as written, from the top of the project. '
                       "The Judge has ruled “may launch”, so it starts at once unless an open flag or a reading check that still runs holds it; a reading check that ends after your click asks for your click again.</p>")
+            uncovered = [word for word, path in experiment.command_paths(rd["argv"]) if path is None]
+            if uncovered:
+                shown += f'<p class="small">Not covered by file checks: {E(", ".join(uncovered))}</p>'
         where = str(rd.get("where") or "local")
         remote = where.lower() not in ("local", "laptop")
         g = commitlib.launch_check("\n".join(str(x or "") for x in (st["setup_text"], st["command"], rd.get("script"))), remote)
@@ -6501,23 +6625,29 @@ def exp_header(name):
         label = (("Approve and start anyway" if git_note else "I approve the bars and the cost: start it") if pending and st["command"]
                  else "Approve anyway: it may launch" if git_note else "I approve the bars and the cost: it may launch")
         cmd = experiment.cost_mark(rd["argv"]) if pending and st["command"] else ""   # the exact stored command shown above: the click starts only that one
+        snapshot = shown_mark(st)
         ask = (f'<div class="exp-ask"><h3>Needs your approval</h3>{shown}<div class="cform-f">{first}<button type="button" id="exp-approve" data-name="{E(name)}" data-bars="{E(st["marks"]["bars_hash"] or "")}" '
-               f'data-cost="{E(st["marks"]["cost_hash"] or "")}" data-cmd="{E(cmd)}" data-shown="{E(shown_mark(st))}" data-token="{E(approve_token(name + (":" + cmd if cmd else "") + "|" + shown_mark(st)))}">{label}</button><span class="form-msg muted small"></span></div>'
-               '<p class="muted small">You approve the bars and the cost. Your click starts one launch: of the ready record, the Setup and the ruling this page shows; if one of them changed since the page was loaded, the click is refused and you load the page again. '
-               'A change to a bar, a higher cost or another machine or partition cancels the approval, and the page then shows what changed. Fewer expected minutes in the same ready record still start; '
-               'anything else after your click and before the launch waits for a new click: a `ready` given again (also a cheaper one), a Setup corrected and ruled on again, a reading check that ended, a restart of the Lab. So do a relaunch and a page that repeats this one.</p></div>')
+               f'data-cost="{E(st["marks"]["cost_hash"] or "")}" data-cmd="{E(cmd)}" data-shown="{E(snapshot)}" data-token="{E(approve_token(name + (":" + cmd if cmd else "") + "|" + snapshot))}">{label}</button><span class="form-msg muted small"></span></div>'
+               '<p class="muted small">Your click covers this command and up to three relaunches after it ends. The bars, machine and command files must stay the same. '
+               'A lower cost is allowed. A corrected Setup needs a fresh ruling from the Lab’s Judge. Repeats and restarts need a new click. '
+               'Only files named directly in the command are checked. Imported files and shell expansions are outside this check.</p></div>')
     elif st["needs_approval"] and st["differs"] and st["last_seen"] and st["last_seen"]["of"] == name and pending:
         ls = st["last_seen"]
         ask = (f'<div class="exp-judge block"><h3>Your approval of {E(experiment.day(ls["t"]))} was cancelled</h3><p>A bar or the cost changed since. Old value, then new value:</p>'
                '<ul class="exp-diff">' + "".join(f"<li>{E(x)}</li>" for x in st["differs"]) + "</ul><p class=\"muted small\">You are asked again once the Judge has ruled “may launch” on the new text.</p></div>")
     if pending and st["command"] and isinstance(rd.get("force"), dict) and not (st["launch"] and not st["ended"]):   # `experiment.py launch --force` by an agent: nothing starts until the owner presses this
         fo = rd["force"]
-        cmd = experiment.cost_mark([rd["argv"], fo])   # this exact command with this request's reason, machine, minutes, job and time
+        cmd = experiment.force_mark(rd)   # this exact command with this request's reason, machine, minutes, job and time
         tok = approve_token(f"force:{name}:{cmd}")   # none of them may change between the page and the click
         ask += (f'<div class="exp-judge block"><h3>A launch without your approval waits for you</h3><p>Reason given: {E(str(fo.get("reason") or ""))}</p>'
                 + "".join(f"<p>Missing: {E(m)}</p>" for m in experiment.missing(st)[0]) + f'<pre class="exp-cmd">{E(st["command"])}</pre>'
                 f'<div class="cform-f"><button type="button" id="exp-force" data-name="{E(name)}" data-cmd="{E(cmd)}" data-token="{E(tok)}">Start it without approval</button>'
                 '<span class="form-msg muted small"></span></div></div>')
+    click = seal.CLICKS.get(name) if seal.KEY else None
+    if click and click.get("left") and seal.approved(name, ap) and cut < ap["t"]:
+        token = approve_token(f"withdraw:{name}:{click['seal']}")
+        ask += (f'<div class="cform-f">{click["left"]} starts left under this approval. '
+                f'<button type="button" id="exp-withdraw" data-name="{E(name)}" data-token="{E(token)}">Withdraw</button><span class="form-msg"></span></div>')
     # ---- the Judge before a launch: his blocking points, and his notes to fix, which do not block
     judge_h = ""
     if pending and j and st["judge_here"] and j["ruling"] == "not yet":
@@ -6558,6 +6688,8 @@ def exp_header(name):
                        E(todo) if todo.startswith("Missing at the launch") else "Left to do: " + E(todo[:1].lower() + todo[1:] if not re.match(r"[A-Z]{2}|I\b", todo) else todo)) + "</p>") + track)
         else:
             body = f'<p>{E(t["finding"])}</p>'
+        if t.get("outside"):
+            body += f'<p class="muted"><strong>Review not started by the Lab · information only</strong> {E(t["outside"])}</p>'
         if t.get("again"):
             import review_run
             body += review_run.button(name, t)
@@ -6581,7 +6713,8 @@ def exp_header(name):
               '<span><i class="never"></i>never checked</span><span><i class="failed"></i>review failed</span></p>') if tags else ""
     block = (f'<div class="sr"><div class="sr-cap">Steps and reviews</div><div class="sr-grid{"" if tags else " bare"}">{"".join(cells)}</div>{legend}'
              + ("".join(find_h(t) for t in tags) if tags else '<p class="sr-none">' + ("No reviews: this page is older than the reviews and the record of runs." if older
-                                                                                     else "No reviews yet: they start when the bars are written.") + "</p>") + "</div>")
+                                                                                     else "No reviews yet: they start when the bars are written.") + "</p>")
+             + point_controls(name, st["reviews"], reg) + "</div>")
 
     # ---- the parts put together
     when_t = (ln or {}).get("t") or rd.get("t")
@@ -10325,6 +10458,7 @@ def settings_page():
     o = ['<h1>Lab settings and manual</h1><p class="lead muted">The pages of the Lab itself: who works here, the rules they follow, what the reviewers wrote. The panel on the left keeps to the research.</p>']
     pick = lambda v, t: f'<label><input type="radio" name="bar-mode" value="{v}"> {t}</label>'  # noqa: E731
     o.append('<div class="set-grid"><section><h2 id="appearance">Appearance</h2><p class="muted small">The top bar, kept in this browser.</p>' + pick("pics", "Pictures only (name and status on hover)") + "<br>" + pick("auto", "Auto (text when it fits)") + "</section>")
+    o.append('<section><h2>Owner session</h2><button type="button" id="sign-out">Sign out in this browser</button></section>')
     o.append('<section><h2 id="cast">The cast</h2>' + items(cast) + "</section>")
     o.append('<section><h2 id="guide">Rules and guide</h2>' + items(guide) + "".join(f"<h3>{head}</h3>" + items(md_in(sub)) for sub, head in (("guide/briefs", "Briefs"), ("guide/lessons", "Lessons")) if md_in(sub)) + "</section>")
     rv = ([("/reviews/index.md", "Reviews", "the front page")] if ex("reviews/index.md") else []) + [(u, t, "") for u, t in section_pages("reviews")]
@@ -10565,7 +10699,7 @@ class H(BaseHTTPRequestHandler):
         flp = re.fullmatch(r"/api/flag/([a-z0-9][a-z0-9_-]*-\d+)/(fix|putoff)", path)
         plp = re.fullmatch(r"/api/line/([a-z0-9-]+)/plan", path)
         fdp = re.fullmatch(r"/api/finding/([a-z0-9-]+)/(confirm|plan)", path)
-        fx = re.fullmatch(r"/api/experiment/([A-Za-z0-9][A-Za-z0-9_-]*)/(force|fix)", path)
+        fx = re.fullmatch(r"/api/experiment/([A-Za-z0-9][A-Za-z0-9_-]*)/(force|fix|withdraw|partial)", path)
         rv = re.fullmatch(r"/api/experiment/([A-Za-z0-9][A-Za-z0-9_-]*)/review/([a-z]+)", path)
         hd = re.fullmatch(r"/api/experiment/([A-Za-z0-9][A-Za-z0-9_-]*)/hand", path)
         site = self.headers.get("Sec-Fetch-Site")
@@ -10593,6 +10727,16 @@ class H(BaseHTTPRequestHandler):
         if len(n) > 12 or int(n) > (4096 if hd else POST_MAX):   # the count of digits first: a very long one is too large without being converted
             return self.send(json.dumps(dict(error="The request is too large.")), "application/json", code=413)
         raw = self.rfile.read(int(n)) or b"{}"
+        if path == "/api/logout":
+            return self.send(json.dumps(owner.logout(self)), "application/json")
+        settle = re.fullmatch(r"/api/experiment/([A-Za-z0-9][A-Za-z0-9_-]*)/settle", path)
+        if settle:
+            try:
+                q = json.loads(raw)
+                r = settle_point(self, settle[1], q if isinstance(q, dict) else {})
+            except (ValueError, OSError):
+                r = dict(error="Refused: the point could not be read or saved.")
+            return self.send(json.dumps(r), "application/json", code=403 if r.get("error") else 200)
         if hd:   # `experiment.py launch` or `relaunch` by hand asks: only this process knows the owner's click, so it decides and records (lab_launch)
             import seal
             try:
@@ -10620,7 +10764,7 @@ class H(BaseHTTPRequestHandler):
                 state = None
             if not isinstance(state, str) or "\0" in state or os.path.realpath(state) != os.path.realpath(STATE):   # a stale port of one project may now be another project's Lab
                 return self.send(json.dumps(dict(error="Not checked: the Lab that answered is the Lab of another project.")), "application/json")
-            if not PAGECHECK.acquire(blocking=False):
+            if not PAGECHECK.acquire(timeout=50):
                 return self.send(json.dumps(dict(error="A page check is running; try again in a minute.")), "application/json")
             try:
                 c = subprocess.run([sys.executable, os.path.join(APP, "lab.py"), "check", project.LAB], capture_output=True, text=True, errors="replace", timeout=600, cwd=ROOT, env=child_env(), stdin=subprocess.DEVNULL)
@@ -10655,7 +10799,7 @@ class H(BaseHTTPRequestHandler):
         if fx:   # the owner releases the forced launch shown on the page; the command stored by `experiment.py ready` starts
             try:
                 q = json.loads(raw)
-                r = (owner.force_allow if fx.group(2) == "force" else owner.fix_round)(self, fx.group(1), q if isinstance(q, dict) else {})
+                r = {"force": owner.force_allow, "fix": owner.fix_round, "withdraw": owner.withdraw_approval, "partial": owner.partial_score}[fx.group(2)](self, fx.group(1), q if isinstance(q, dict) else {})
             except Exception as e:  # noqa: BLE001
                 r = dict(error=repr(e)[:300])
             return self.send(json.dumps(r), "application/json", code=403 if str(r.get("error") or "").startswith("Refused") else 200)
@@ -11277,6 +11421,8 @@ def serve(port=None):
     seal.start()   # a new key: an approval counts only when this run of the Lab recorded it
     exp_tick()   # before it answers a request: every approval in the file that could still start something is one this run did not record, so it is cut and offered again
     import owner
+    if warning := owner.restore():
+        print(warning)
     owner.install(port)   # before server.json: `lab open` may signal as soon as it exists
     castlib.write_atomic(os.path.join(STATE, "server.json"), json.dumps(dict(port=port, pid=os.getpid(), started=time.time())) + "\n")   # tools/ask.py finds the running Lab by it
     threading.Thread(target=poller, daemon=True).start()

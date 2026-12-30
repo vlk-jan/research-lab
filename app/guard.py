@@ -215,7 +215,9 @@ def bash(cmd, cwd, root, labrel):
         if tool == os.path.realpath(os.path.join(tools, "experiment.py")):   # status only prints; every other verb records or starts something
             if w[2:3] == ["status"] and len(w) <= 4 and not any(a.startswith("-") for a in w[3:]):
                 return None
-            return "of experiment.py he may run only status <folder> (send a Hand for anything else)"
+            if len(w) == 6 and w[2] == "score" and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", w[3]) and w[4] == "--partial" and w[5].strip():
+                return None
+            return "of experiment.py he may run only status <folder> or score <folder> --partial <reason> (send a Hand for anything else)"
     return "it is not one of the commands he may run"
 
 
@@ -4158,6 +4160,12 @@ def main():
         note(notes, blocked=str(d.get("tool_name")), what=asked(d), why=owhy[:KEPT],
              **(dict(agent=str(d.get("agent_type") or "helper")) if d.get("agent_id") else {}))
         print(f"Refused by the Lab: {owhy}. Do not try another way to write it; say in your report what ought to change there and why. A file of your own goes under {labrel}/state/scratch/.", file=sys.stderr)
+        return 2
+    command = str(d["tool_input"].get("command") or "") if isinstance(d.get("tool_input"), dict) else ""
+    if d.get("agent_id") and d.get("tool_name") == "Bash" and "experiment.py" in command and "--partial" in command:
+        why = "only the owner or the Archmage can request partial scoring"
+        note(notes, blocked="Bash", what=asked(d), why=why, agent=str(d.get("agent_type") or "helper"))
+        print(f"Refused by the Lab: {why}.", file=sys.stderr)
         return 2
     if profile == "open":   # a run that may do anything else: a reviewer started by a rule, the Archmage with "May do the work himself" on
         return 0

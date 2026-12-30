@@ -215,7 +215,7 @@ class Runner(unittest.TestCase):
         b = self.venv(os.path.join(own, "bin"))
         for path in (BIN, b):   # also of a Lab started with the .venv activated
             asked, run = [], subprocess.run
-            with mock.patch.dict(os.environ, {"PATH": path + os.pathsep + SYSTEM}), mock.patch.object(server, "SANDBOX_EXEC", "/usr/bin/false"), \
+            with mock.patch.dict(os.environ, {"PATH": os.pathsep.join((path, BIN, SYSTEM))}), mock.patch.object(server, "SANDBOX_EXEC", "/usr/bin/false"), \
                     mock.patch.object(server, "project_venv", server.project_venv if path == BIN else lambda: None), \
                     mock.patch.object(server.subprocess, "run", side_effect=lambda cmd, *a, **k: asked.append(cmd[0]) or run(cmd, *a, **k)):
                 self.assertEqual(self.post()[1].get("code"), 1)   # it came to the sandbox, which here runs nothing
@@ -236,10 +236,12 @@ class Runner(unittest.TestCase):
         put(os.path.join(d, "python3"), f"#!/bin/sh\ntouch {mark}\n"); os.chmod(os.path.join(d, "python3"), 0o755)
         links = os.path.join(TMP, "links"); os.makedirs(links); self.addCleanup(shutil.rmtree, links)
         os.symlink(os.path.join(d, "python3"), os.path.join(links, "python3"))   # and one linked to from outside
-        for path in (d, links):
-            with mock.patch.dict(os.environ, {"PATH": path + os.pathsep + SYSTEM}):
-                self.assertIn("lies in the project", self.post()[1].get("error", ""), path)
+        with mock.patch.dict(os.environ, {"PATH": links + os.pathsep + SYSTEM}):
+            self.assertIn("lies in the project", self.post()[1].get("error", ""))
         self.assertFalse(os.path.exists(mark)); self.assertEqual(calls(), [])
+        with mock.patch.dict(os.environ, {"PATH": os.pathsep.join((d, BIN, SYSTEM))}):   # the folder itself is passed over: the next python3 is found
+            self.assertEqual(self.post()[1].get("code"), 0)
+        self.assertFalse(os.path.exists(mark))
 
     def test_a_python3_that_is_a_program_which_picks_one(self):
         put(os.path.join(self.page, "fig.py"), DRAW)

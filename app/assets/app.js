@@ -72,7 +72,7 @@ const dotOf = h => !h ? "unknown" : !h.ok ? "down" : h.dot;
 // Rows of my jobs on a machine's card; every value is machine text, so each goes through esc, and never mdi.
 // r.stop: an id the server would stop (app/machine_stop.py); MSTOP: per machine, the answer of the last Stop, under the list.
 const MSTOP = {};
-const jobRows = (rows, name) => (rows.length ? `<ul class="work">${rows.map(r => `<li><div class="w-h"><span class="mono w-n">${esc(r.head)}</span><span class="pill ${r.state === "running" ? "mid" : "warn"}">${esc(r.state)}</span>${r.stop ? `<button type="button" class="quiet" data-mstop="${esc(name)}" data-id="${esc(r.stop)}">Stop</button>` : ""}</div><div class="muted small">${esc(r.sub)}</div></li>`).join("")}</ul>` : '<p class="muted">None of mine.</p>')
+const jobRows = (rows, name) => (rows.length ? `<ul class="work">${rows.map(r => `<li><div class="w-h"><span class="mono w-n">${esc(r.head)}</span><span class="pill ${r.state === "running" ? "mid" : "warn"}">${esc(r.state)}</span>${r.stop ? `<button type="button" class="quiet" data-mstop="${esc(name)}" data-id="${esc(r.stop)}">${r.array ? "Stop the whole array" : "Stop"}</button>` : ""}</div><div class="muted small">${esc(r.sub)}</div></li>`).join("")}</ul>` : '<p class="muted">None of mine.</p>')
   + (MSTOP[name] ? `<p class="small">${esc(MSTOP[name])}</p>` : "");
 // Stop asks the server, which answers with a sentence for confirm() and a token; the name and id are kept before any await, as load() redraws the card.
 document.addEventListener("click", async e => { const b = e.target.closest && e.target.closest("[data-mstop]"); if (!b || !mine(b)) return;
@@ -101,7 +101,7 @@ function slurmDetail(h, cap, name) {
     <div class="muted small">${d.parts.slice().sort((a, b) => (d.limits[a] || Infinity) - (d.limits[b] || Infinity) || (a < b ? -1 : 1)).map(p => esc(p) + (d.limits[p] ? " " + dur(d.limits[p]) : "")).join(", ")}${d.out ? " · " + esc(plural(d.out, "node")) + " out of service" : ""}</div>`; }).join("")
     + (cap ? `<div class="row"><span>my GPUs</span>${bar(h.gpus_in_use / cap, h.gpus_in_use >= cap ? "full" : "")}<span class="num">${h.gpus_in_use} of ${cap} allowed</span></div>`
       : `<div class="row"><span>my GPUs</span>${bar(0)}<span class="num">${h.gpus_in_use} in use</span></div>`) + `</div><p><b>My jobs</b></p>${jobRows(h.jobs.map(j => ({head: j.id + "  " + j.name, state: j.state,
-    sub: [j.partition + " · " + (j.gres || "no GPU") + ", " + j.cpus + " cores, " + j.mem, j.elapsed + " of " + j.limit, j.where].join(" · ") + (!j.lab ? "" : j.lab.startsWith("mark:") ? " · the Lab's job " + j.lab.slice(5) : " · experiment " + j.lab), stop: /^[0-9]+(_[0-9]+)?$/.test(j.id) && j.id})), name)}${h.skipped ? `<p class="muted small">${plural(h.skipped, "line")} not understood</p>` : ""}<p class="muted small">checked ${ago(h.checked)}${h.fallback ? ", through " + esc(h.via) : ""}</p>`;
+    sub: [j.partition + " · " + (j.gres || "no GPU") + ", " + j.cpus + " cores, " + j.mem, j.elapsed + " of " + j.limit, j.where].join(" · ") + (!j.lab ? "" : j.lab.startsWith("mark:") ? " · the Lab's job " + j.lab.slice(5) : " · experiment " + j.lab), array: j.array, stop: (j.array || /^[0-9]+(_[0-9]+)?$/.test(j.id)) && j.id})), name)}${h.skipped ? `<p class="muted small">${plural(h.skipped, "line")} not understood</p>` : ""}<p class="muted small">checked ${ago(h.checked)}${h.fallback ? ", through " + esc(h.via) : ""}</p>`;
 }
 function workItems() {
   const H = S.hosts, live = [], done = [], idle = [];
@@ -764,6 +764,15 @@ function render() {
 let LOAD_T = null;
 async function load(force) { try { const r = await fetch("/api/status" + (force ? "?refresh=1" : "")); S = await r.json(); render(); } catch (e) {} }
 all(".bar [data-open]").forEach(b => b.addEventListener("click", () => openDrawer(b.dataset.open)));
+$("sign-out")?.addEventListener("click", async () => {
+  try {
+    const r = await (await fetch("/api/logout", {method: "POST", headers: {"Content-Type": "application/json"}, body: "{}"})).json();
+    if (!r.ok) return alert(r.error || "Could not sign out.");
+    delete window.LAB_OWNER;
+    try { localStorage.removeItem("lab-owner"); } catch (e) {}
+    location.reload();
+  } catch (e) { alert("The Lab did not confirm sign-out. Please try again."); }
+});
 // /settings, Appearance: the top bar's look, kept in this browser (nb-bar); read before the first paint by the head's script
 all("[name=bar-mode]").forEach(r => { r.checked = r.value === (document.documentElement.dataset.bar || "pics"); });
 document.addEventListener("change", e => { const r = e.target; if (r.name !== "bar-mode" || !mine(r)) return;
@@ -818,9 +827,10 @@ if ($("exp-approve")) $("exp-approve").addEventListener("click", async e => {
     if (d.error) { m.textContent = d.error; m.classList.add("bad"); b.disabled = false; } else location.reload();
   } catch (err) { m.textContent = "The Lab's server did not answer."; m.classList.add("bad"); b.disabled = false; }
 });
-if ($("exp-force")) $("exp-force").addEventListener("click", async e => {
+for (const [action, button] of [["force", $("exp-force")], ["withdraw", $("exp-withdraw")], ["partial", $("exp-partial")]]) if (button) button.addEventListener("click", async e => {
   const b = e.currentTarget, m = b.parentNode.querySelector(".form-msg"); b.disabled = true;
-  try { const d = await (await fetch("/api/experiment/" + encodeURIComponent(b.dataset.name) + "/force", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({cmd: b.dataset.cmd, token: b.dataset.token})})).json();
+  if (action === "partial" && !$("exp-partial-reason").reportValidity()) { b.disabled = false; return; }
+  try { const d = await (await fetch("/api/experiment/" + encodeURIComponent(b.dataset.name) + "/" + action, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({cmd: b.dataset.cmd, token: b.dataset.token, reason: action === "partial" ? $("exp-partial-reason").value : undefined})})).json();
     if (d.error) { m.textContent = d.error; m.classList.add("bad"); } else location.reload();   // the token is spent: the button stays off until the page is loaded again
   } catch (err) { m.textContent = "The Lab's server did not answer."; m.classList.add("bad"); b.disabled = false; }
 });
@@ -840,6 +850,15 @@ all(".sr").forEach(sr => {
     sr.querySelectorAll(".sr-f").forEach(f => { f.hidden = f.dataset.k !== k; });
   };
   sr.addEventListener("click", e => { if (!mine(e.target)) return;   // every match below is the target or around it
+    const settle = e.target.closest(".sr-settle button");
+    if (settle) {
+      const row = settle.parentNode, {name, who, run, token} = row.dataset, level = row.querySelector("select").value;
+      settle.disabled = true;
+      fetch(`/api/experiment/${encodeURIComponent(name)}/settle`, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({who, run, token, level})})
+        .then(r => r.json()).then(r => { if (r.error) row.querySelector("span").textContent = r.error; else location.reload(); })
+        .catch(() => { row.querySelector("span").textContent = "Reload the page to check whether the point was settled."; });
+      return;
+    }
     const go = e.target.closest(".sr-go button");
     if (go) {   // the owner sends a reviewer on this page: the Lab starts him
       const m = go.parentNode.querySelector(".form-msg"); go.disabled = true; m.textContent = "Sending…";

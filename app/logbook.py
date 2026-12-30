@@ -102,6 +102,38 @@ def problem(r):
     return None
 
 
+def origin(me, who):
+    import server
+    if not me:
+        return dict(via="unvouched")
+    you = who and me.get("summon") == who
+    return {k: v for k, v in dict(via=f"{me['kind']}:{me['id']}", sent_by="you" if you else me.get("sent_by") if me.get("sent_by") in server.castlib.SENT_BY else None,
+                                 because="asked for from its page" if you else me.get("because"), turn=me.get("turn"), rule_run=me.get("rule_run")).items() if v}
+
+
+def outside_path(page, who, before):
+    import cast
+    key = hashlib.sha256(json.dumps([page, who, before]).encode()).hexdigest()
+    return os.path.join(cast.LOG_DIR, "outside", key + ".txt")
+
+
+def outside_text(page, who, before):
+    """Only the review cell reads this text. It never becomes a ruling in a character's log."""
+    import project
+    path = outside_path(page, who, before)
+    if not os.path.isfile(path) or not project.writable(path):
+        return ""
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.read(2048)
+    except (OSError, ValueError):
+        return ""
+
+
+def counts_as_review(me, mine, ruling):
+    return mine and (ruling != "may launch" or me["kind"] in ("rule", "job"))
+
+
 def post(q, key):
     import server
     S, X = server.castlib, server.experiment
@@ -109,7 +141,15 @@ def post(q, key):
     if not isinstance(state, str) or "\0" in state or os.path.realpath(state) != os.path.realpath(server.STATE):   # a stale port of one project may now be another project's Lab
         return dict(error="the Lab that answered is the Lab of another project.")
     me = caller(key)
-    via = f"{me['kind']}:{me['id']}" if me else "unvouched"   # who asked, kept in the row
+    if "machine" in q:
+        if not me:
+            return dict(error="Only a running Lab agent can read machine state.")
+        return server.machine_read(q)
+    if "score" in q:
+        import owner
+        return owner.score_report(me, q)
+    known = origin(me, q["row"].get("who") if isinstance(q.get("row"), dict) else None)
+    via = known["via"]
     if "level" in q:   # ownernote.py level: the point of a note is settled or open again
         import ownernote
         run, level, todo = q.get("run"), q["level"], q.get("todo")
@@ -127,29 +167,42 @@ def post(q, key):
     if bad:
         return dict(error=bad + ".")
     who, now, mine = r["who"], time.time(), plays(me, r["who"])
+    if r.get("ruling") and not counts_as_review(me, mine, r["ruling"]):
+        if mine:
+            return dict(error='"may launch" is taken only from the Judge in a run of his own: the Lab’s rule before a launch, or a job (`send.py hand ... --as referee`).')
+        # A terminal or a Hand can leave text, never a structured ruling.
+        if (not key or me and me["kind"] == "job" and me["who"] == "worker") and r["status"] == "done" and S.registry()[who].get("kind") == "reviewer":
+            old = next((x for x in S.log_read(who) if x.get("run") == r["run"]), None)
+            page = r.get("page") or (old or {}).get("page")
+            if old and (old.get("via") != via or old.get("ended") or old.get("ruling") or old.get("page") not in (None, page)):
+                return dict(error="That entry belongs to a different review.")
+            if X.name_of(page) and X.page_text(page) is not None:
+                words = r["ruling"] + " · " + (r.get("reason") or (r.get("owner_note") or {}).get("verdict") or r["name"])
+                S.write_atomic(outside_path(page, who, r["ruling"] in X.BEFORE), words[:2048])
+                if old:
+                    S.log_change(who, r["run"], lambda x: dict(x, ended=now, status="done", outside=True) if x == old else x)
+                return dict(outside=True)
     if not mine and any(k in r for k in RULES):
         return dict(error=f"the Lab knows no run of {who} that is going and that this comes from, so it takes no ruling, reason or note for the owner from it. "
                           "A reviewer's ruling counts when the Lab started the reviewer: by a rule, or from the Archmage's chat.")
-    if r.get("ruling") == "may launch" and me["kind"] not in ("rule", "job"):   # in a turn the helpers share one secret, and this ruling opens a launch
-        return dict(error="\"may launch\" is taken only from the Judge in a run of his own: the Lab's rule before a launch, or a job (`send.py hand ... --as referee`).")
     # a ruling is no older than the run that gives it: work.json, from which the start comes, is any agent's to write
     r.update(via=via, started=min(max(r["started"], me["t"]) if r.get("ruling") else r["started"], now), ended=now if r["status"] in ("done", "failed") else None)   # the end by the server's clock
     if mine:   # who started it, as the Lab knows it; "you": the owner asked for this character from its page
-        you = me.get("summon") == who
-        r.update({k: v for k, v in dict(sent_by="you" if you else me.get("sent_by") if me.get("sent_by") in S.SENT_BY else None, because="asked for from its page" if you else me.get("because"), turn=me.get("turn"), rule_run=me.get("rule_run")).items() if v})
+        r.update(known)
 
     def fits(old):
         """Why the row that is there may not be changed by this caller, or None."""
         if old.get("ended"):
             return "that run has ended, and its row stays as it is"
         was = str(old.get("via"))
-        if not (was in (via, "unvouched") or was.startswith("turn:") and via.startswith("turn:") and not old.get("ruling")):   # the Archmage may close in a later turn what an earlier one opened
+        close_worker = me and r["ended"] and S.registry()[who].get("kind") == "worker" and not old.get("ruling") and not any(k in r for k in RULES)
+        if was not in (via, "unvouched") and not close_worker:
             return "that run was opened by another"
         if old.get("page") and r.get("page") and old["page"] != r["page"]:
             return f"that run was opened for the page {old['page']}, not {r['page']}"
         return None
 
-    no = []
+    no, recorded = [], []
 
     def change(old):
         why = fits(old) if old else None
@@ -158,8 +211,16 @@ def post(q, key):
             return old
         old = old if not r.get("ruling") or old and old.get("via") == via else None   # a ruling takes nothing over from a row another run wrote
         page = r.get("page") or (old or {}).get("page")
-        return S.log_merge(old, dict(r, **(X.marks_of(page) if r.get("ruling") and X.name_of(page) else {})))   # the Bars the ruling is given on, read here
+        row = S.log_merge(old, dict(r, **(X.marks_of(page) if r.get("ruling") and X.name_of(page) else {})))
+        recorded.append(row)
+        return row
     S.log_change(who, r["run"], change, add=True)
     if no:
         return dict(error=no[0] + ". Start a new entry.")
+    if who == "referee" and recorded and r.get("ruling") in X.BEFORE:
+        import seal
+        row = recorded[0]
+        c = seal.CLICKS.get(X.name_of(row.get("page")))
+        if c and me["kind"] in ("rule", "job") and now >= c["t"]:
+            c["ruling"] = seal.ruling(row)
     return dict(ok=True)

@@ -9,6 +9,7 @@ never reset between steps, so the steps also prove that it is computed again whe
 """
 import atexit
 import html
+import io
 import json
 import os
 import re
@@ -82,6 +83,45 @@ class OpenPoints(unittest.TestCase):
         self.addCleanup(lambda: os.path.exists(checks.path(c["id"])) and os.remove(checks.path(c["id"])))
         return c["id"]
 
+    def test_outside_reviews_are_text_only(self):
+        import logbook
+        import work
+        with tempfile.TemporaryDirectory(dir=server.STATE) as tmp, mock.patch.object(cast, "LOG_DIR", tmp), \
+                mock.patch.object(work, "PATH", os.path.join(tmp, "work.json")), \
+                mock.patch("runlog.send", side_effect=lambda **body: logbook.post(dict(state=server.STATE, **body), None)):
+            self.rule("audit", "flag")
+            before = self.title()
+            for word in ("fine", "flag", "return", "not yet", "may launch"):
+                who = "referee" if word in experiment.BEFORE else "audit"
+                args = ["Outside", "--who", who, "--page", PAGE]
+                work.main(["start", *args])
+                more = ["--blocking", "No setup"] if word == "not yet" else []
+                work.main(["done", *args, "--ruling", word, "--reason", "<test>", *more])
+                self.assertEqual(self.title(), before)
+                self.assertIsNone(experiment.status(NAME)["judge"])
+                self.assertEqual(len(experiment.reviews(PAGE)), 1)
+                self.assertTrue(cast.log_read(who)[-1]["ended"])
+                self.assertNotIn("ruling", work.load()[-1])
+                self.assertEqual(work.load()[-1]["status"], "done")
+                page = server.exp_header(NAME)[0]
+                self.assertIn("Review not started by the Lab", page)
+                self.assertIn(word + " · &lt;test&gt;", page)
+            self.rule("audit", "fine")
+            self.assertEqual(self.e()["state"], "audited")
+
+    def test_hand_review_cannot_close_a_different_run(self):
+        import logbook
+        with tempfile.TemporaryDirectory(dir=server.STATE) as tmp, mock.patch.object(cast, "LOG_DIR", tmp), \
+                mock.patch.object(logbook, "caller", return_value=dict(kind="job", who="worker", id="hand")):
+            row = dict(run=cast.new_run(), name="Outside", who="viewer", page=PAGE, started=self.t, status="done", ruling="flag")
+            q = dict(state=server.STATE, row=row)
+            self.assertEqual(logbook.post(q, "secret"), dict(outside=True))
+            self.assertIn("Review not started by the Lab", server.exp_header(NAME)[0])
+            self.assertFalse(experiment.reviews(PAGE))
+            cast.log_put(dict(row, via="rule:other", status="running", ruling=None))
+            self.assertIn("error", logbook.post(q, "secret"))
+            self.assertEqual(cast.log_read("viewer")[0]["status"], "running")
+
     def test_the_tracker_alone_audits(self):
         self.rule("audit", "fine")
         self.assertEqual(self.e()["state"], "audited")
@@ -94,6 +134,56 @@ class OpenPoints(unittest.TestCase):
         self.assertNotIn("not yet audited", self.title())
         ownernote.set_level(run, "fine")
         self.assertEqual(self.e()["state"], "audited")
+
+    def settle(self, run, token, level="fine", session="test", site="same-origin"):
+        import owner
+        body = json.dumps(dict(who="referee", run=run, level=level, token=token)).encode()
+        h = mock.Mock(path=f"/api/experiment/{NAME}/settle", rfile=io.BytesIO(body))
+        h.headers = {"Content-Length": str(len(body)), "X-Lab-Owner": session, "Sec-Fetch-Site": site}
+        with mock.patch.object(owner, "SESSIONS", ["test"]):
+            server.H.do_POST(h)
+        return json.loads(h.send.call_args.args[0])
+
+    def point_token(self, run):
+        with mock.patch.object(server.REQ, "browser", True, create=True):
+            page = server.exp_header(NAME)[0]
+        return re.search(rf'data-who="referee" data-name="{NAME}" data-run="{run}" data-token="([^"]+)"', page)[1]
+
+    def test_settlement_is_bound_to_the_owner_page_and_current_ruling(self):
+        run = self.rule("referee", "flag", dict(level="result"))
+        tok = self.point_token(run)
+        self.assertIn("error", self.settle(run, tok, session=""))
+        self.assertIn("error", self.settle(run, tok, site="cross-site"))
+        self.assertIn("error", self.settle("missing", self.point_token(run)))
+        self.assertIn("error", self.settle(run, self.point_token(run), level="result"))
+        self.assertEqual(self.e()["state"], "problems")
+        self.assertEqual(self.settle(run, tok), {"ok": True})
+        self.assertIn("error", self.settle(run, tok))
+        self.assertEqual(self.e()["state"], "scored")
+        self.assertIn("Settled by you", server.exp_header(NAME)[0])
+        later = self.rule("referee", "flag")
+        self.assertEqual(self.e()["state"], "problems")
+        stale = self.point_token(later)
+        self.rule("referee", "return")
+        self.assertIn("error", self.settle(later, stale))
+
+    def test_same_run_in_another_log_is_not_settled(self):
+        run = self.rule("referee", "flag")
+        cast.log_put(dict(cast.log_read("referee")[0], who="audit", owner_note=NOTE))
+        with self.assertRaisesRegex(SystemExit, "More than one review"):
+            ownernote.set_level(run, "fine")
+        self.assertTrue(self.settle(run, self.point_token(run))["ok"])
+        self.assertEqual(cast.log_read("audit")[0]["owner_note"]["level"], "result")
+        self.assertEqual(cast.log_read("referee")[0]["owner_note"]["level"], "fine")
+
+    def test_settle_for_next_time_without_a_note_and_keep_painter_answers_separate(self):
+        run = self.rule("referee", "return")
+        self.rule("viewer", "flag")
+        self.assertTrue(self.settle(run, self.point_token(run), level="next")["ok"])
+        self.assertEqual(cast.log_read("referee")[-1]["owner_note"]["level"], "next")
+        self.assertIn("Settled by you", server.exp_header(NAME)[0])
+        with mock.patch.object(server.REQ, "browser", True, create=True):
+            self.assertNotIn('class="sr-settle"', server.exp_header(NAME)[0])
 
     def test_a_flag_for_next_time_is_not_open(self):
         self.rule("audit", "fine")
@@ -175,9 +265,13 @@ class OpenPoints(unittest.TestCase):
         self.assertNotIn("<img", row)
 
     def test_the_marks_have_a_key_made_from_the_same_table(self):
-        nav = server.nav_html("/")
-        self.assertEqual(nav.count('class="mk-key"'), 1)
-        key = re.search(r'<details class="mk-key".*?</details>', nav, re.S).group(0)
+        page = server.shell("Test", "/" + PAGE, "")
+        self.assertNotIn('<details class="mk-key"', page)
+        bar = re.search(r'<header class="bar">.*?</header>', page, re.S).group(0)
+        self.assertIn('popovertarget="mk-key"', bar)
+        key = re.search(r'<div id="mk-key" popover.*?</div>', page, re.S).group(0)
+        with mock.patch.object(server, "exp_index", return_value={}):
+            self.assertNotIn('popovertarget="mk-key"', server.shell("Test", "/", ""))
         for k, w in server.STATE_WORDS.items():
             self.assertIn(f"m-{'scored' if k == 'older' else k}", key)
             self.assertIn(server.E(w), key)

@@ -42,7 +42,7 @@ the launch. A reviewer that returns a running experiment adds `--saves <minutes>
 relaunching saves; the Lab passes it on with the return.
 
 Each finished run is also kept for good in <Lab folder>/state/log/<who>.jsonl (see tools/cast.py). Only the running Lab writes
-there: this tool asks it, and when the Lab does not run or refuses, nothing is recorded and the tool says why. A ruling is
+there. If it is offline after retries, the work list is saved with a warning. A refusal changes nothing. A ruling is
 taken only from a run that the Lab started and that is still going.
 
 Entries live in <Lab folder>/state/work.json. The app shows running ones under "Working now" and those that ended
@@ -54,6 +54,7 @@ In a project the command is the wrapper <Lab folder>/tools/work.py, which finds 
 import argparse
 import json
 import os
+import sys
 import time
 
 import cast
@@ -136,6 +137,7 @@ def main(argv=None, keep=None):
         if page is None or experiment.page_text(page) is None:
             print(f"(note: there is no page {a.page!r} under pages/; kept as written)")
         a.page = page or a.page
+    lost_ruling = False
     items, now = load(), time.time()
     # The entry this call is about. Several runs may carry the same name at once (two experiments, each with its
     # Clockwright): a run that the Lab started by a rule is told apart by the id of its rule run, any other by its page.
@@ -180,9 +182,26 @@ def main(argv=None, keep=None):
                    result=cur.get("result") or cur.get("say") or (cur.get("note") if cur["ended"] else None), link=given.get("link"), model=cur.get("model"),
                    tokens_in=cur.get("tokens_in"), tokens_out=cur.get("tokens_out"), tokens_total=cur.get("tokens_total"), cost_usd=cur.get("cost_usd"),
                    ruling=a.ruling, reason=a.reason, blocking=a.blocking, to_fix=a.to_fix, saving_min=a.saves, owner_note=note, page=given.get("page"), **{k: cur.get(k) for k in ("sent_by", "because", "task")})
-        if keep is None:   # first, so that nothing is recorded anywhere when the Lab does not run or refuses
+        if keep is None:
+            import ask
             import runlog
-            runlog.send(row=new)
+            deadline = time.monotonic() + 20
+            while True:
+                try:
+                    reply = runlog.send(row=new)
+                    if not (reply or {}).get("outside"):
+                        break
+                    print("Review not started by the Lab. Shown for information only. No ruling was accepted.", file=sys.stderr)
+                except ask.Offline as e:
+                    left = deadline - time.monotonic()
+                    if left > 0:
+                        time.sleep(min(2, left))
+                        continue
+                    print(f"Warning: only the work list will be saved. {e}", file=sys.stderr)
+                    lost_ruling = a.ruling is not None
+                for field in ("ruling", "reason", "blocking", "to_fix", "saving_min", "owner_note"):
+                    cur.pop(field, None)
+                break
             fresh = load()   # others may have written the list while the Lab answered
             at = next((i for i, w in enumerate(fresh) if w.get("run") == cur["run"]), len(fresh))
             fresh[at:at + 1] = [cur]
@@ -193,6 +212,8 @@ def main(argv=None, keep=None):
             except Exception as e:  # noqa: BLE001  the list of work must not fail because the log could not be written
                 print(f"(log not written: {e!r})")
     save(items)
+    if lost_ruling:
+        sys.exit("The Lab did not receive the ruling. Send it again once the Lab is running.")
     if keep is None:
         print(f"{a.name}: {cur['status']}")
 

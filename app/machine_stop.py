@@ -8,16 +8,34 @@ id the Lab's last check of that machine listed as his (app/server.py's route /ap
 import re
 import time
 
-JOB, PID, SUM = r"[0-9]+(_[0-9]+)?", r"[0-9]+", r"[0-9a-f]{64}"   # a pending array (124_[0-3]) gets no Stop
+JOB, PID, SUM = r"[0-9]+(_[0-9]+)?", r"[0-9]+", r"[0-9a-f]{64}"
+
+
+def waiting_tasks(i):
+    """Count a compact Slurm array without expanding it, including strides and a concurrency cap."""
+    m = re.fullmatch(r"[0-9]+_\[([0-9,:-]+)(?:%[0-9]+)?\]", i)
+    if not m:
+        return 0
+    count = 0
+    for part in m[1].split(","):
+        span = re.fullmatch(r"([0-9]{1,10})(?:-([0-9]{1,10})(?::([0-9]{1,10}))?)?", part)
+        if not span:
+            return 0
+        start, end, step = int(span[1]), int(span[2] or span[1]), int(span[3] or 1)
+        if end < start or not step:
+            return 0
+        count += (end - start) // step + 1
+    return count
 
 
 def target(m, h, i):
     if not h.get("ok") or h.get("kind") != m["kind"]:
         return None, "The Lab has no answer from that machine now; press Stop again after the next check."
-    if not isinstance(i, str) or not re.fullmatch(JOB if m["kind"] == "slurm" else PID, i):
+    array = m["kind"] == "slurm" and isinstance(i, str) and waiting_tasks(i)
+    if not array and (not isinstance(i, str) or not re.fullmatch(JOB if m["kind"] == "slurm" else PID, i)):
         return None, "That is not the id of a job or process."
     if m["kind"] == "slurm":
-        e = next((j for j in h.get("jobs") or [] if j.get("id") == i), None)
+        e = next((j for j in h.get("jobs") or [] if j.get("id") == i and (not array or j.get("state") == "pending")), None)
     else:   # a process whose command line the check did not hash cannot be checked again on the machine
         e = next((p for p in h.get("mine") or [] if p.get("pid") == i and re.fullmatch(SUM, str(p.get("sum")))), None)
     return (e, None) if e else (None, "That job is no longer listed; press Stop again after the next check.")
@@ -47,14 +65,23 @@ def stop(handler, name, q):
         return dict(error="The Lab has no answer from that machine at its address in lab.json; press Stop again after the next check.")
     i, label = e.get("id") or e["pid"], m["label"]   # the probe's own string, never the request's
     key = f"mstop:{name}:{alias}:{i}:{e.get('sum') or e.get('name')}"
+    import labjobs
+    array = waiting_tasks(i)
+    if array:
+        i = labjobs.base(i)
+        siblings = [j for j in h["jobs"] if labjobs.base(j["id"]) == i]
+        waiting = sum(waiting_tasks(j["id"]) or 1 for j in siblings if j["state"] == "pending")
+        running = sum(j["state"] == "running" for j in siblings)
+        key += f":{waiting}:{running}"
     if "token" not in q:   # the machine's words reach confirm() on one line, so they cannot pose as the question
         ask = (f"Stop job {i} ({server.flat(e.get('name'))}) on {label}? Slurm cancels it." if m["kind"] == "slurm" else
                f"Send SIGTERM to process {i} ({server.flat(e.get('cmd'))}) on {label}? Only this process gets it; its child processes may keep running.")
+        if array:
+            ask = f"Stop the whole array {i} on {label}? {waiting} waiting, {running} running. Running tasks will stop too."
         return dict(ask=ask, token=server.token_add(key))
     err = server.approve_refusal(handler, key, q.get("token"))
     if err:
         return dict(error=err)
-    import labjobs
     # a whole job the Lab launched for an experiment: its run ends as stopped once the job has left the machine. The mark goes
     # on before the remote write, so a check that sees the job gone before the answer is back, or an answer that never comes,
     # still ends the run as stopped; it comes off only when the machine says nothing was stopped. The launches are those

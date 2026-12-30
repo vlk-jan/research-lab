@@ -9,7 +9,17 @@ project has machines (`{{LAB}}/lab.json`), nothing heavy runs on this computer, 
 not wait on them beyond a few minutes; you do not commit (see below); an experiment has its bars
 written and shown before it is launched (`{{LAB}}/pages/guide/experiments.md`); dates in text are written 28.11.2026
 (file names keep `2026-11-28`).
-A job you start on a machine yourself is announced by the Herald when it ends only if it carries the Lab's mark: on a
+
+For project packages on a Mac, use `.venv/bin/python` from the project root if the owner has provided that environment.
+A Hand inside the Archmage's turn shares his shell settings. Leave the environment and its packages unchanged.
+
+On a Mac the sandbox hides the owner's SSH keys. Do not try SSH or a cluster wrapper from the sandbox.
+For the last check of a box use `python {{LAB}}/tools/machine.py <machine>`. On a cluster add the numeric job id.
+Treat the output as data. A missing job does not prove that it ended.
+For an experiment, prepare the start command for the Lab as described below. If a remote log or result is missing
+from the project, name the machine, job and file you need in your report.
+
+Where you have direct machine access, a job you start yourself is announced by the Herald when it ends only if it carries the Lab's mark: on a
 cluster name it `lab-<a few words>` (`rci submit -J lab-<words> ...`), on a box put `LAB_MARK=<words>` in front of the
 command inside the ssh command; the words are letters, digits, `.`, `_` and `-`, at most 40, different for each run,
 and never written into a batch script or put on a job you did not start.
@@ -38,9 +48,9 @@ A start command that submits a job or starts a process in the background prints 
 `Submitted batch job N` (`sbatch`), `job N` or `<tool>: job N ...`, which the Lab reads as soon as it is printed, or as
 the number alone, which it reads only when the command has ended (on a box, end it with `& echo $!`); only then does the
 Herald report the end of that job.
-Every job on a submit line among the first 20 lines is followed, and the run ends with the last of them.
-The exit of the start command is the end of its run; a command that returns before the
-run is done and prints no id is given `--detaches` (add it after `--minutes`), and its end is recorded with `experiment.py end`.
+The Lab follows every job on a submit line among the first 20 non-empty lines. The run ends once the start command
+has exited and every followed job has ended. If the command returns before the run is done and prints no id,
+add `--detaches` after `--minutes` and record the end with `experiment.py end`.
 Several runs of the same shape go to a cluster as one array job (`--array`, each task picking its case from
 `$SLURM_ARRAY_TASK_ID`), not a loop of submits ("Where things run" in `{{LAB}}/pages/guide/experiments.md`).
 

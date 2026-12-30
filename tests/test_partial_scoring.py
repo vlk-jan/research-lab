@@ -1,0 +1,172 @@
+"""Partial results require an explicit request for one ended run."""
+import os
+import sys
+import time
+from unittest import mock
+
+from test_seal import J, NAME, X, server
+import owner
+
+
+class Partial(J.Base):
+    def setUp(self):
+        super().setUp()
+        now = time.time()
+        self.t = now - 60
+        self.ln = dict(t=self.t, by="lab", job="42", where="rci", followed=True, exit_t=now - 50, exit=0,
+                       job_ended=now - 40, jobs_ended={"42": {"failed": 1, "completed": 9}}, job_states={"failed": 1, "completed": 9})
+        X.change(lambda d: d.update({NAME: dict(launch=self.ln, ended=now - 40, stopped="its job did not complete")}))
+        for table in (owner.PARTIAL, server.EXP_PROCS):
+            patch = mock.patch.dict(table, clear=True)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def cli(self, reason):
+        with mock.patch.object(sys, "argv", ["experiment.py", "score", NAME, "--partial", reason]):
+            X.main()
+
+    def test_owner(self):
+        self.assertIsNotNone(X.record_scoring(NAME))
+        self.assertFalse(X.may_score(X.load()[NAME], self.t))
+        me = self.request("One <case> failed")
+        self.assertEqual(owner.score_report(me, dict(score=NAME, launch=self.t, surprises=[])), {"ok": True})
+        self.assertEqual(X.status(NAME)["partial"], "One <case> failed")
+        h = "".join(server.exp_header(NAME))
+        self.assertIn("One &lt;case&gt; failed", h)
+        self.assertIn("42: 1 failed", h)
+        self.assertNotIn('id="exp-partial"', h)
+
+    def test_cli_requires_the_running_labs_authorization(self):
+        import logbook
+        import runlog
+        with mock.patch.dict(os.environ, {}, clear=True), self.assertRaisesRegex(SystemExit, "experiment page"):
+            self.cli("One failed")
+        self.assertFalse(X.status(NAME)["scored"])
+        with mock.patch.dict(server.ARCH_RUN, turn="score-test", trace=[]), mock.patch.dict(server.SERVER, port=8000):
+            env = logbook.give("score-test", "turn", "main")
+            self.addCleanup(logbook.drop, "score-test")
+
+            def answer(path, q, headers, at):
+                self.assertEqual((path, at), ("/api/log", 8000))
+                return logbook.post(q, headers["X-Lab-Caller"])
+
+            with mock.patch.object(runlog.ask, "call", side_effect=answer):
+                with mock.patch.dict(os.environ, LAB_CALLER="score-test.invalid", LAB_PORT="8000"), self.assertRaises(SystemExit):
+                    self.cli("One failed")
+                self.assertFalse(X.status(NAME)["scored"])
+                with mock.patch.dict(os.environ, env):
+                    self.cli("One failed")
+        self.assertEqual(X.status(NAME)["partial"], "One failed")
+
+    def test_refusals(self):
+        for state in ("queued", "running", "pending", "suspended", "RUNNING", "completing"):
+            ln = dict(self.ln, job_states={state: 1})
+            self.assertTrue(X.partial_problem(dict(launch=ln, ended=1), "end checked"))
+        for rec in (dict(launch=self.ln), dict(launch=dict(self.ln, exit_t=None), ended=1),
+                    dict(launch=dict(self.ln, job_ended=None), ended=1), dict(launch=self.ln, ended=1, attempts=dict(open=True))):
+            self.assertTrue(X.partial_problem(rec, "end checked"))
+        with self.assertRaises(SystemExit):
+            self.cli("   ")
+        with mock.patch.dict(os.environ, LAB_SENT_BY="rule", LAB_RULE_RUN="job"), self.assertRaises(SystemExit):
+            self.cli("one failure")
+        self.assertFalse(X.status(NAME)["scored"])
+
+    def test_checked_end(self):
+        for extra in (dict(owner_stop={"label": "rci"}), dict(job_states={"state unknown": 1})):
+            rec = dict(launch=dict(self.ln, **extra), ended=1)
+            self.assertTrue(X.partial_problem(rec, "use nine cases"))
+            self.assertIsNone(X.partial_problem(rec, "End checked, use nine cases"))
+
+    def test_old_record_without_job_end(self):
+        ln = dict(t=time.time() - 15 * 86400, job="42", where="rci")
+        rec = dict(launch=ln, ended=1)
+        with mock.patch.object(X, "on_machine", return_value=True):
+            self.assertTrue(X.partial_problem(rec, "use nine cases"))
+            self.assertIsNone(X.partial_problem(rec, "End checked, use nine cases"))
+            self.assertIn("42: end unknown", X.incomplete(ln))
+            ln["followed"] = True
+            self.assertTrue(X.partial_problem(rec, "End checked, use nine cases"))
+
+    def request(self, reason="one failed"):
+        self.assertIn('id="exp-partial"', "".join(server.exp_header(NAME)))
+        with mock.patch.object(server, "approve_refusal", return_value="Refused"):
+            self.assertIn("error", owner.partial_score(None, NAME, {"reason": reason}))
+        with mock.patch.object(server, "approve_refusal", return_value=None):
+            self.assertEqual(owner.partial_score(None, NAME, {"reason": reason}), {"ok": True})
+        item = next(i for i in server.rules.load() if i.get("because") == X.RULE_PARTIAL)
+        return dict(id=item["id"], kind="rule", who="worker", because=X.RULE_PARTIAL)
+
+    def test_one_time_same_origin_token(self):
+        handler = mock.Mock(headers={"Sec-Fetch-Site": "cross-site"})
+        token = lambda: server.token_add(f"partial:{NAME}:{self.t}")  # noqa: E731
+        q = dict(reason="one failed", token=token())
+        with mock.patch.object(server, "peer_pid", return_value=None):
+            self.assertIn("error", owner.partial_score(handler, NAME, q))
+            handler.headers["Sec-Fetch-Site"] = "same-origin"
+            self.assertIn("error", owner.partial_score(handler, NAME, q))
+            q.update(token=token())
+            self.assertEqual(owner.partial_score(handler, NAME, q), {"ok": True})
+            self.assertIn("token", owner.partial_score(handler, NAME, q)["error"])
+
+    def test_only_a_fresh_click_retries_a_failed_hand(self):
+        old = self.request()
+        handler = mock.Mock(headers={"Sec-Fetch-Site": "same-origin"})
+
+        def click():
+            q = dict(reason="retry after failure", token=server.token_add(f"partial:{NAME}:{self.t}"))
+            with mock.patch.object(server, "peer_pid", return_value=None):
+                return owner.partial_score(handler, NAME, q)
+
+        self.assertIn("error", click())
+        server.rules.change(lambda items: items[0].update(status="running", started=time.time()))
+        self.assertIn("error", click())
+        server.rules.change(lambda items: items[0].update(status="failed", ended=time.time()))
+        self.assertIsNone(server.rule_retry(server.rules.load()[0], "failed"))
+        with mock.patch.dict(server.RULE_LIVE, {old["id"]: mock.Mock()}):
+            self.assertIn("error", click())
+        self.assertEqual(click(), {"ok": True})
+        self.assertIn("error", click())
+        failed, retry = server.rules.load()
+        self.assertEqual((failed["status"], retry["status"]), ("failed", "waiting"))
+        self.assertNotEqual(failed["id"], retry["id"])
+        q = dict(score=NAME, launch=self.t, surprises=[])
+        self.assertIn("error", owner.score_report(old, q))
+        self.assertEqual(owner.score_report(dict(old, id=retry["id"]), q), {"ok": True})
+        self.assertEqual(X.status(NAME)["partial"], "retry after failure")
+        self.assertIn("error", click())
+
+    def test_timeout_retry_does_not_change_automatic_scoring(self):
+        old = self.request()
+        server.rules.change(lambda items: items[0].update(status="ran out of time", started=self.t, ended=time.time()))
+        self.assertIsNone(server.rules.put("worker", X.RULE_PARTIAL, f"experiments/{NAME}/index.md", "repeat", launch=self.t))
+        with mock.patch.object(server, "approve_refusal", return_value=None):
+            self.assertEqual(owner.partial_score(None, NAME, {"reason": "retry"}), {"ok": True})
+        self.assertNotIn(old["id"], owner.PARTIAL)
+
+    def test_live_command_blocks_a_stale_end_record(self):
+        server.EXP_PROCS[NAME] = mock.Mock()
+        with mock.patch.object(server, "approve_refusal", return_value=None):
+            self.assertIn("still running", owner.partial_score(None, NAME, {"reason": "one failed"})["error"])
+        q = dict(score=NAME, launch=self.t, surprises=[], partial="one failed")
+        self.assertIn("still running", owner.score_report(dict(kind="turn", who="main", id="turn"), q)["error"])
+        self.assertFalse(X.status(NAME)["scored"])
+
+    def test_explicit_worker(self):
+        me = self.request()
+        q = dict(score=NAME, launch=self.t, surprises=[])
+        self.assertIn("error", owner.score_report(me, dict(q, partial="another reason")))
+        self.assertIn("error", owner.score_report(dict(me, id="unknown"), q))
+        self.assertEqual(owner.score_report(me, q), {"ok": True})
+        self.assertEqual(X.status(NAME)["partial"], "one failed")
+        self.assertIn("error", owner.score_report(me, q))
+
+    def test_replaced(self):
+        me = self.request()
+        X.change(lambda d: d[NAME]["launch"].update(t=time.time()))
+        self.assertIn("error", owner.score_report(me, dict(score=NAME, launch=self.t, surprises=[])))
+        self.assertFalse(X.status(NAME)["scored"])
+
+    def test_archmage(self):
+        q = dict(score=NAME, launch=self.t, surprises=[], partial="one failed")
+        self.assertIn("error", owner.score_report(dict(kind="job", who="worker", id="hand"), q))
+        self.assertEqual(owner.score_report(dict(kind="turn", who="main", id="turn"), q), {"ok": True})

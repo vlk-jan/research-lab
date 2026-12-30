@@ -91,7 +91,7 @@ SERVER_IDS = {
     "inv-flags", "lesson-form", "lesson-in", "lessons", "lib-n", "lib-none", "lib-q", "links", "listed", "missing", "narrowing-down",
     "nav-all", "nav-exps", "nav-finds", "nav-lib", "nav-lines", "nav-now", "nav-papers", "nav-q", "nc-table", "nc-text", "need", "news-n", "news-s",
     "not-in-one", "notes", "now", "oi-look", "open", "other", "overturn", "owl-sel", "pages", "paper", "pictures", "pp-arch",
-    "refresh", "rests", "reviews", "run-record", "settings", "settings-form", "short-status", "side", "summon", "summon-form", "table",
+    "refresh", "rests", "reviews", "run-record", "settings", "settings-form", "short-status", "side", "sign-out", "summon", "summon-form", "table",
     "taken-back", "taken-by", "text", "threads", "to-confirm", "upd", "where", "who", "working", "ah", "ahv", "full-record", "why",
     "going-on", "how-it-went", "still-open", "what-next", "mains", "advisors", "workers", "reviewers", "voices", "claim", "limit",
     "background", "where-it-was-stated", "why-it-was-taken-back", "term-pop", "objection"}

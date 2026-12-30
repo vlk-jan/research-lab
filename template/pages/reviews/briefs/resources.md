@@ -22,9 +22,10 @@ an experiment".
    line `machine request` in the Setup section of the page. Read the card of the family (`{{LAB}}/pages/cards/`): it
    says what earlier runs really used. If the run has no family yet, choose one as the Clockwright's brief says
    (`python3 {{LAB}}/tools/experiment.py family <folder> <family>`) and name it in your report.
-2. **Take the use from the state the Lab gives you.** Your request ends with "State of the machines" and names a file: what
-   the Lab last read of each machine, and when. Read all of it. Your commands cannot reach the machines, so contact
-   none, by ssh or by a wrapper of the project, and do not look for another way.
+2. **Take the use from the state the Lab gives you.** If your request names a file under "State of the machines",
+   read it in full. It gives the Lab's last check of each machine and the time of the check. The Mac sandbox hides
+   the owner's SSH keys. On every platform use the supplied state and never contact a machine directly or through
+   a project wrapper.
    - A machine of kind `box`: `gpus` (`util` in percent, `mem_used` and `mem_total` in GB, and our processes on the
      card), `load`, `cores`, and `mine`, at most the 12 busiest of our Python and shell processes (`elapsed` since it
      started, `cpu` in percent of one core on average over that time, `gb` of memory). Others, and idle ones, may be

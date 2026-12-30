@@ -42,6 +42,33 @@ BUSY = "".join(f"{i}, GPU-{i}, NVIDIA A100, 30000, 50000, 90\n" for i in (0, 1, 
 IDLE = BUSY.replace("30000", "0").replace(", 90\n", ", 0\n")
 
 
+class MachineRead(unittest.TestCase):
+    def test_only_authenticated_fixed_queries_read_the_last_check(self):
+        import logbook
+        machines = [dict(name="pc", kind="box", ssh=["pc"]), dict(name="lab", kind="slurm", ssh=["lab"])]
+        pc = server.probe_box(box(BUSY, "owner, 12, 100, GPU-0\nother, 13, 200, GPU-1\n"))
+        pc.update(kind="box", via="pc", checked=100, mine=[dict(pid="12", sum="secret")])
+        lab = dict(kind="slurm", via="lab", checked=200, ok=True, jobs=[dict(id="12_0"), dict(id="123")], done=[dict(id="12_1")])
+        with mock.patch.object(server, "machines_cfg", return_value=machines), mock.patch.object(server, "ssh") as ssh, \
+                mock.patch.dict(server.STATUS, hosts=dict(pc=pc, lab=lab)), mock.patch.object(logbook, "caller") as caller:
+            def read(name, **args):
+                return logbook.post(dict(state=server.STATE, machine=name, **args), "key")
+            caller.return_value = None
+            self.assertIn("error", read("pc"))
+            caller.return_value = dict(kind="job", who="worker")
+            for name, args in [("-o", {}), ("unknown", {}), ("pc", dict(cmd="ls")), ("pc", dict(job=None)),
+                               ("lab", {}), ("lab", dict(job="12x")), ("lab", dict(job="１２")), ("lab", dict(job="13"))]:
+                self.assertIn("error", read(name, **args))
+            self.assertEqual(read("lab", job="12"), dict(checked=200, jobs=[dict(id="12_0"), dict(id="12_1")]))
+            reply = read("pc")
+            self.assertEqual(reply["mine"], [dict(pid="12")])
+            self.assertEqual(reply["gpus"][0]["users"][0]["pid"], "12")
+            self.assertFalse(reply["gpus"][1]["users"])
+            pc["via"] = "old"
+            self.assertIn("error", read("pc"))
+            ssh.assert_not_called()
+
+
 class BoxCard(unittest.TestCase):
     def setUp(self):
         path = mock.patch.dict(os.environ, {"PATH": "/usr/bin:/bin"}); path.start(); self.addCleanup(path.stop)   # no real claude
@@ -121,6 +148,12 @@ def sample(nodes=(NODE,), jobs=(), done=()):
 
 
 class MachinesReport(unittest.TestCase):
+    def test_only_waiting_compact_arrays_offer_a_whole_array_stop(self):
+        rows = [f"{i}|train|{state}|0:00|1:00|gpu|gpu:1|4|16G|node" for i, state in
+                [("11_[1-5%2]", "PENDING"), ("12_[1-3]", "RUNNING"), ("13_4", "PENDING"), ("14_[1-]", "PENDING")]]
+        self.assertEqual([j["id"] for j in server.probe_slurm(sample(jobs=rows))["jobs"] if j.get("array")], ["11_[1-5%2]"])
+
+
     def test_long_gres_name_keeps_its_partition(self):
         r = server.probe_slurm(sample())
         self.assertEqual((r["pools"]["vendor_modelz_longname"]["total"], r["pools"]["vendor_modelz_longname"]["free"]), (8, 5))

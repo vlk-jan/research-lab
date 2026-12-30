@@ -35,13 +35,13 @@ import time
 import cast
 import experiment
 
-DAYS = 14
+DAYS = experiment.FOLLOW_DAYS
 MAX_MARKS = 20   # sentences about marks per machine and check
 WORDS = r"[A-Za-z0-9._-]{1,40}"   # a mark is text a machine answers with: only these reach the Herald
 ANNOUNCED = set()   # launches whose end was announced: told once; their run ends by the record (job_ended), which may fail and be tried again
 HELD = {}   # per machine, the box processes that shared a mark with a launch: the launch speaks for them, also after it ended
 FILE = os.path.join(experiment.STATE, "herald_jobs.json")   # the three above across a restart; agents can write it too
-TERMINAL = {"completed", "failed", "cancelled", "timeout", "node_fail", "out_of_memory", "preempted", "boot_fail", "deadline", "revoked"}   # sacct's ended states: suspended, requeued and the rest are no end
+TERMINAL = experiment.JOB_TERMINAL
 UNKNOWN = "state unknown"
 KEY = re.compile("(" + experiment.NAME.pattern + r")\|(\d{1,11}(?:\.\d+)?)\|([^|]{1,80})|mark:(" + WORDS + ")")   # a launch's key, as own() makes it, or a mark's
 

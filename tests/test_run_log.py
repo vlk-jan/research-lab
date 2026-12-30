@@ -43,6 +43,48 @@ NOTE = ["--verdict", "Let it run.", "--effect", "The bars can be read.", "--todo
 RULE = ["done", "Protocol check", "--who", "referee", "--page", PAGE, "--ruling", "may launch", "--reason", "checked"]
 
 
+class OfflineWork(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(dir=project.STATE)
+        self.addCleanup(tmp.cleanup)
+        for patch in (mock.patch.object(work, "PATH", os.path.join(tmp.name, "work.json")),
+                      mock.patch.object(cast, "LOG_DIR", tmp.name)):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def test_only_the_list_survives_an_outage(self):
+        import ask
+        with mock.patch("runlog.send", side_effect=ask.Offline("offline")) as send, \
+                mock.patch.object(work, "time", wraps=time) as clock:
+            clock.monotonic.side_effect = [0, 1, 21, 0, 21]
+            clock.sleep.return_value = None
+            work.main(["start", "A job", "--who", "worker"])
+            self.assertEqual(send.call_count, 2)
+            clock.sleep.assert_called_once_with(2)
+            with self.assertRaisesRegex(SystemExit, "did not receive the ruling"):
+                work.main(RULE)
+        self.assertEqual([x["status"] for x in work.load()], ["running", "done"])
+        self.assertNotIn("ruling", work.load()[1])
+        self.assertFalse(cast.log_read("referee"))
+
+    def test_refusal_does_not_save_or_retry(self):
+        with mock.patch("runlog.send", side_effect=SystemExit("refused")) as send, self.assertRaises(SystemExit):
+            work.main(["start", "A job", "--who", "worker"])
+        self.assertEqual(send.call_count, 1)
+        self.assertEqual(work.load(), [])
+
+    def test_another_run_closes_only_workers(self):
+        import logbook
+        for who in ("worker", "referee"):
+            row = dict(run=cast.new_run(), name="Work", who=who, started=time.time(), status="running")
+            cast.log_put(dict(row, via="turn:old"))
+            me = dict(kind="turn", id="new", who=who, t=time.time())
+            with mock.patch.object(logbook, "caller", return_value=me):
+                result = logbook.post(dict(state=project.STATE, row=dict(row, status="done")), "key")
+            self.assertEqual(bool(result.get("ok")), who == "worker")
+            self.assertEqual(bool(cast.log_read(who)[0].get("ended")), who == "worker")
+
+
 class RunLog(unittest.TestCase):
     def setUp(self):
         files = [SERVER_JSON, work.PATH, *(cast.log_path(c) for c in ("referee", "speed", "worker", "citations", "main"))]
@@ -88,9 +130,20 @@ class RunLog(unittest.TestCase):
     def row(self, **kw):
         return dict(dict(run=cast.new_run(), who="referee", name="Protocol check", status="done", started=time.time(), page=PAGE), **kw)
 
-    def test_a_ruling_with_no_run_is_refused(self):
+    def test_a_terminal_review_is_only_a_note_even_if_it_claims_a_rule(self):
+        import logbook
+        with tempfile.TemporaryDirectory(dir=project.STATE) as tmp, mock.patch.object(cast, "LOG_DIR", tmp):
+            for env in ({}, dict(LAB_SENT_BY="rule", LAB_RULE_RUN="r1")):
+                result = self.tool("work.py", *RULE, **env)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("information only", result.stderr)
+                self.assertEqual(logbook.outside_text(PAGE, "referee", True), "may launch · checked")
+                self.assertNotIn("ruling", work.load()[-1])
+                self.assertEqual(cast.log_read("referee"), [])
+
+    def test_an_invalid_key_is_refused(self):
         going = self.give()["LAB_CALLER"].split(".")[0]   # the id of a run is no secret
-        for env in ({}, dict(LAB_SENT_BY="rule", LAB_RULE_RUN="r1"), dict(LAB_CALLER="r1.guess"), dict(LAB_CALLER=going), dict(LAB_CALLER=going + ".guess")):   # what a caller says of itself counts for nothing
+        for env in (dict(LAB_CALLER="r1.guess"), dict(LAB_CALLER=going), dict(LAB_CALLER=going + ".guess")):   # what a caller says of itself counts for nothing
             self.refused(self.tool("work.py", *RULE, **env), "no run of referee")
         self.assertEqual((cast.log_read("referee"), work.load()), ([], []))
 
@@ -147,15 +200,6 @@ class RunLog(unittest.TestCase):
         self.assertIn("ok", [r["result"] for r in cast.log_read("main")])   # his own turn is recorded by the server itself
         with mock.patch.dict(os.environ, env):   # a Lab started by an agent hands the agent's own secret to nobody
             self.assertFalse({"LAB_CALLER", "LAB_PORT"} & set(server.child_env()))
-
-    def test_without_a_running_lab_nothing_is_recorded(self):
-        env = self.give()
-        for port in (None, 1):   # never started here, and stopped since
-            os.remove(SERVER_JSON) if port is None else cast.write_atomic(SERVER_JSON, json.dumps(dict(port=port)))
-            for e in ({}, dict(env, LAB_PORT="1")):
-                self.refused(self.tool("work.py", "start", "A job", "--who", "worker", **e), "Lab")
-                self.refused(self.tool("work.py", *RULE, **e), "Lab")
-        self.assertEqual((cast.log_read("worker"), cast.log_read("referee"), work.load()), ([], [], []))
 
     def test_the_secret_goes_to_the_lab_that_gave_it(self):
         env = self.give()
@@ -231,6 +275,15 @@ class RunLog(unittest.TestCase):
         self.assertIn("error", self.post(self.row(who="speed", ruling="may launch"), self.give(who="speed")["LAB_CALLER"])[1])
         self.assertIn("error", self.post(None, key)[1])
         self.assertEqual((cast.log_read("referee"), cast.log_read("speed")), ([], []))
+
+    def test_machine_tool_needs_an_active_run(self):
+        machine = dict(name="cluster", kind="slurm", ssh=["cluster"])
+        h = dict(kind="slurm", via="cluster", checked=100, ok=True, jobs=[dict(id="7", state="running")], done=[])
+        with mock.patch.object(server, "machines_cfg", return_value=[machine]), mock.patch.dict(server.STATUS, hosts=dict(cluster=h)):
+            self.refused(self.tool("machine.py", "cluster", "7"), "running Lab agent")
+            r = self.tool("machine.py", "cluster", "7", **self.give(kind="job", who="worker"))
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(json.loads(r.stdout), dict(checked=100, jobs=h["jobs"]))
 
     def test_the_other_tools_ask_too(self):
         r = self.tool("library.py", "found", "A work, 2020", "--does", "the same")

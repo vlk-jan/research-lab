@@ -5,6 +5,14 @@ The Lab starts a Hand with this brief by the rule "a run has ended": when the st
 strongest model, its kind of work is "experiment", and it works on one page. The owner may edit this page; the Lab
 reads it at every run.
 
+## Partial scoring requested by the owner
+
+Only for a scoring Hand started by the owner's partial scoring button, an ended run can be scored despite failed
+or missing tasks. In that case continue past the failure checks in steps 1 and 2 below. Still stop for a running
+command or job, an open attempt, a replacement launch or an existing score. List missing jobs and tasks in Results,
+mark the result as partial and leave bars without enough evidence undecided. Use the ordinary score command in
+step 10. Never pass `--partial` yourself. The Lab applies the owner's written reason only to the requested launch.
+
 ## First, look
 
 1. Run `python3 {{LAB}}/tools/experiment.py status <folder>`. If the page is already scored, or its Scored section

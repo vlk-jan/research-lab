@@ -1,0 +1,132 @@
+"""Owner sessions across restarts, using an isolated state directory and no listener."""
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import time
+import unittest
+from unittest import mock
+
+from test_owner import server
+import owner
+
+
+class Restart(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        for patch in (mock.patch.dict(os.environ, XDG_STATE_HOME=os.path.realpath(tmp.name)),
+                      mock.patch.object(sys, "platform", "darwin"), mock.patch.object(server, "settings_file", return_value={}),
+                      mock.patch.object(owner, "CODES", {}), mock.patch.object(owner, "SESSIONS", []),
+                      mock.patch.object(owner, "SAVED", {}), mock.patch.object(owner, "SESSION_FILE", None)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.assertIsNone(owner.restore())
+        self.path = Path(owner.SESSION_FILE)
+
+    def sign_in(self):
+        h = mock.Mock()
+        owner.login(h, owner.login_url(8000).split("/")[-1])
+        location = h.send_header.call_args_list[0].args[1]
+        return mock.Mock(headers={"X-Lab-Owner": location.split("=")[1], "Sec-Fetch-Site": "same-origin"})
+
+    def test_restart_expiry_and_logout(self):
+        h = self.sign_in()
+        secret = h.headers["X-Lab-Owner"]
+        raw = self.path.read_text()
+        self.assertNotIn(secret, raw)
+        self.assertEqual(list(json.loads(raw)), [hashlib.sha256(secret.encode()).hexdigest()])
+        self.assertEqual(self.path.stat().st_mode & 0o777, 0o600)
+        self.assertIsNone(owner.restore())
+        self.assertIsNone(owner.refusal(h, "/api/commit"))
+        self.assertTrue(owner.refusal(mock.Mock(headers=dict(h.headers, **{"X-Lab-Owner": "wrong"})), "/api/commit"))
+        with mock.patch.object(time, "time", return_value=time.time() + 31 * 86400):
+            self.assertTrue(owner.refusal(h, "/api/commit"))
+            owner.restore()
+            self.assertTrue(owner.refusal(h, "/api/commit"))
+        owner.restore()
+        self.assertTrue(owner.logout(h)["ok"])
+        self.assertFalse(json.loads(self.path.read_text()))
+        owner.restore()
+        self.assertTrue(owner.refusal(h, "/api/commit"))
+
+    def test_sign_out_route_requires_owner_and_revokes_only_that_browser(self):
+        def post(headers):
+            h = object.__new__(server.H)
+            h.path = "/api/logout"
+            h.server = mock.Mock(server_address=("127.0.0.1", 8000))
+            h.headers = {"Host": "127.0.0.1:8000", "Content-Length": "2", **headers}
+            h.rfile = io.BytesIO(b"{}")
+            h.send = lambda s, mime, code=200: (code, json.loads(s))
+            return h.do_POST()
+        first, second = self.sign_in(), self.sign_in()
+        self.assertEqual(post({})[0], 403)
+        self.assertEqual(post(first.headers), (200, {"ok": True}))
+        owner.restore()
+        self.assertEqual(post(first.headers)[0], 403)
+        self.assertIsNone(owner.refusal(second, "/api/commit"))
+
+    def test_restoring_a_session_does_not_restore_an_approval(self):
+        import seal
+        with mock.patch.object(seal, "KEY", None), mock.patch.object(seal, "CLICKS", {}), mock.patch.object(seal, "SAW", {}), mock.patch.object(seal.experiment, "sealed"):
+            seal.start()
+            ap = {"seal": seal.sign("test", {})}
+            self.assertTrue(seal.approved("test", ap))
+            h = self.sign_in()
+            seal.start()
+            owner.restore()
+            self.assertIsNone(owner.refusal(h, "/api/commit"))
+            self.assertFalse(seal.approved("test", ap))
+
+    def test_only_ten_browsers(self):
+        first, *rest = [self.sign_in() for _ in range(11)]
+        owner.restore()
+        self.assertTrue(owner.refusal(first, "/api/commit"))
+        self.assertTrue(all(owner.refusal(h, "/api/commit") is None for h in rest))
+
+    def test_loose_linked_or_invalid_file_is_ignored(self):
+        h = self.sign_in()
+        self.path.chmod(0o644)
+        self.assertTrue(owner.restore())
+        self.assertTrue(owner.refusal(h, "/api/commit"))
+        self.path.chmod(0o600)
+        moved = self.path.rename(self.path.with_suffix(".old"))
+        self.path.symlink_to(moved)
+        self.assertTrue(owner.restore())
+        self.assertTrue(owner.refusal(h, "/api/commit"))
+        self.path.unlink()
+        self.path.hardlink_to(moved)
+        self.assertTrue(owner.restore())
+        self.assertTrue(owner.refusal(h, "/api/commit"))
+        self.path.unlink()
+        moved.rename(self.path)
+        self.path.write_text("invalid")
+        self.assertTrue(owner.restore())
+        self.assertTrue(owner.refusal(h, "/api/commit"))
+
+    def test_no_sandbox_or_linked_parent_cannot_restore(self):
+        h = self.sign_in()
+        with mock.patch.object(server, "sandbox_profile", return_value={}):
+            self.assertTrue(owner.restore())
+            self.assertTrue(owner.refusal(h, "/api/commit"))
+        home = self.path.parent
+        target = home.rename(home.with_suffix(".old"))
+        home.symlink_to(target, target_is_directory=True)
+        self.assertTrue(owner.restore())
+        self.assertTrue(owner.refusal(h, "/api/commit"))
+
+    def test_disabled_on_linux_or_with_an_unprotected_directory(self):
+        with mock.patch.object(sys, "platform", "linux"), mock.patch.object(server, "guard_home", side_effect=AssertionError):
+            owner.restore()
+            h = self.sign_in()
+            self.assertIsNone(owner.refusal(h, "/api/commit"))
+            owner.restore()
+            self.assertTrue(owner.refusal(h, "/api/commit"))
+        for setting in ({"excludedCommands": ["tool"]}, {"filesystem": {"allowWrite": [str(self.path.parent)]}}):
+            with mock.patch.object(server, "settings_file", return_value={"sandbox": setting}):
+                self.assertTrue(owner.restore())
+                self.sign_in()
+                self.assertFalse(self.path.exists())

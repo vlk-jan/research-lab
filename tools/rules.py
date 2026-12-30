@@ -73,10 +73,10 @@ def change(fn):
     return out
 
 
-def put(who, because, page, request, delay=0, limit_s=None, file=None, model=None, profile=None, each=False, launch=None):
+def put(who, because, page, request, delay=0, limit_s=None, file=None, model=None, profile=None, each=False, launch=None, retry_failed=False):
     """Queue one run. Nothing is added when the same reviewer already waits for the same page (and file) under the same rule;
     with each, only when he waits with the same request; with launch, when an entry for that launch is in the queue at all,
-    but one refused before it started.
+    except one refused before it started. With retry_failed an explicit request may also replace a failed or timed-out run.
     A waiting entry queued without a launch (by an earlier version) is bound to it (bind).
     model: the model for this run instead of the one on the character's page; profile: the guard's profile instead of "open"."""
     now = time.time()
@@ -89,7 +89,13 @@ def put(who, because, page, request, delay=0, limit_s=None, file=None, model=Non
         if launch is not None:
             for i in mine:
                 bind(i, launch, now)
-        if any((i.get("launch") == launch and not (i.get("status") == "failed" and not i.get("started"))) if launch is not None else i.get("status") == "waiting" and (not each or i.get("request") == request) for i in mine):
+            for i in mine:
+                if i.get("launch") != launch or (i.get("status") == "failed" and not i.get("started")):
+                    continue
+                if retry_failed and i.get("status") in ("failed", "ran out of time"):
+                    continue
+                return None
+        elif any(i.get("status") == "waiting" and (not each or i.get("request") == request) for i in mine):
             return None
         items.append(item)
         return item

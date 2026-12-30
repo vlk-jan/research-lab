@@ -26,6 +26,7 @@ import json
 import os
 import re
 import sys
+import time
 
 LEVELS = {"fine": "fine", "next": "for next time", "result": "touches the result"}   # level: the tag shown in the block
 FIELDS = ("verdict", "effect", "todo", "level")
@@ -132,7 +133,7 @@ def of(rec, state):
     return side(state).get(str(rec.get("run") or "")) or None
 
 
-def set_level(run, level, todo=None, by=None):
+def set_level(run, level, todo=None, by=None, review=None):
     """Change the level (and the todo, if given) of the note of a run, on its log record or in the side store.
     A record with no note gets one in the side store (it counts as an open point until settled). Returns (where, new note);
     exits with a message when there is no such record or the new note breaks a limit. The running Lab calls it, for the
@@ -149,15 +150,27 @@ def set_level(run, level, todo=None, by=None):
             sys.exit("\n".join(p))
         return n
 
+    if review is not None:
+        # The side store is keyed only by run. An owner click belongs to one exact review.
+        def settle(old):
+            if old != review:
+                sys.exit("The review changed. Reload the page.")
+            note = of(old, STATE) or dict(verdict="Settled.", effect="The point is settled." if level == "fine" else "The result stands.", todo=NOTHING)
+            return dict(old, owner_note=changed(note), level_via=by, level_time=time.time())
+        row = cast.log_change(review["who"], run, settle)
+        if not row:
+            sys.exit("The review is no longer available.")
+        return "the log record of " + review["who"], row["owner_note"]
+
     logs = sorted(f[:-6] for f in os.listdir(cast.LOG_DIR) if re.fullmatch(r"[a-z]+\.jsonl", f)) if os.path.isdir(cast.LOG_DIR) else []
-    seen = False
-    for cid in logs:
-        for r in cast.log_read(cid):
-            seen = seen or r.get("run") == run
-            if r.get("run") == run and isinstance(r.get("owner_note"), dict):
-                new = changed(r["owner_note"])
-                cast.log_change(cid, run, lambda old: dict(old, owner_note=new, **(dict(level_via=by) if by else {})))
-                return f"the log record of {cid}", new
+    matches = [(cid, r) for cid in logs for r in cast.log_read(cid) if r.get("run") == run]
+    if len(matches) > 1:
+        sys.exit("More than one review has this run id. Use the settlement button on its experiment page.")
+    seen, r = matches[0] if matches else (None, {})
+    if isinstance(r.get("owner_note"), dict):
+        new = changed(r["owner_note"])
+        cast.log_change(seen, run, lambda old: dict(old, owner_note=new, **(dict(level_via=by, level_time=time.time()) if by else {})))
+        return f"the log record of {seen}", new
     p = side_path(STATE)
     try:
         d = json.load(open(p, encoding="utf-8"))
@@ -170,6 +183,8 @@ def set_level(run, level, todo=None, by=None):
     if run in notes:
         notes[run] = changed(notes[run])
         cast.write_atomic(p, json.dumps(d, indent=1, ensure_ascii=False) + "\n")
+        if seen and by:
+            cast.log_change(seen, run, lambda old: dict(old, level_via=by, level_time=time.time()))
         return "the side store", notes[run]
     sys.exit(f"No review record has the run id {run!r}.")
 

@@ -1,5 +1,6 @@
 """What a tool has to say to the log of the runs, sent to the running Lab, which alone writes <Lab folder>/state/log/.
 
+    send(machine=..., job=...) the last machine check for a running agent (machine.py)
     send(row=...)              the row of a run (work.py, library.py found)
     send(run=..., level=...)   another level for the note of a run (ownernote.py level)
 
@@ -19,7 +20,7 @@ def send(**body):
     try:
         port = int(at or json.load(open(os.path.join(project.STATE, "server.json"), encoding="utf-8"))["port"])
     except (OSError, ValueError, KeyError, TypeError):
-        sys.exit(f"Not recorded: the Lab does not run, and only the running Lab writes the log of the runs. Start it with `{project.LABREL}/lab serve`.")
+        raise ask.Offline(f"Not recorded: the Lab does not run, and only the running Lab writes the log of the runs. Start it with `{project.LABREL}/lab serve`.")
     d = ask.call("/api/log", dict(state=project.STATE, **body), headers={"X-Lab-Caller": os.environ.get("LAB_CALLER") or ""}, at=port)
     if d.get("error"):
         sys.exit("Not recorded: " + d["error"])

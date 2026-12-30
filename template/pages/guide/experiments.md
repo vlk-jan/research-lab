@@ -28,9 +28,9 @@ A start command that submits a job or starts a process in the background prints 
 `Submitted batch job N` (`sbatch`), `job N` or `<tool>: job N ...`, which the Lab reads as soon as it is printed, or as
 the number alone, which it reads only when the command has ended (on a box, end it with `& echo $!`); only then does the
 Herald report the end of that job.
-Every job on a submit line among the first 20 lines is followed, and the run ends with the last of them.
-The exit of the start command is the end of its run; a command that returns before the
-run is done and prints no id is given `--detaches` (add it after `--minutes`), and its end is recorded with `experiment.py end`.
+The Lab follows every job on a submit line among the first 20 non-empty lines. The run ends once the start command
+has exited and every followed job has ended. If the command returns before the run is done and prints no id,
+add `--detaches` after `--minutes` and record the end with `experiment.py end`.
 
 The command returns at once, and nobody waits. From there the Lab does the rest by rules:
 
