@@ -62,6 +62,7 @@ a line "armed": the server stops the run if that line is missing, since then Cla
 import ast
 import collections
 import fnmatch
+import fcntl
 import functools
 import glob as globbing
 import itertools
@@ -3545,6 +3546,8 @@ def line_writes(raw, cwd, guarded, names, tools, root, depth=0, filled=False, pa
             # after a cd the check cannot follow, a relative path is read from each folder where it could name a guarded one
             for at_ in ([at] + ([was] if was else []) if at is not None else ["/"] if p.startswith(("/", "~")) else bases):
                 full, in_ = os.path.normpath(os.path.join(at_, os.path.expanduser(p))), () if sets else inner(at_, at)
+                if HAND_ENV and full.startswith(HAND_ENV["TMPDIR"] + os.sep) and not inside(full, HAND_ENV["TMPDIR"]):
+                    return True
                 if at is None and at_ in closed and fold(full).startswith(fold(at_) + os.sep):
                     to = os.path.realpath(full) if begins(p, at_) else full   # a link in it may lead out
                     if any((fold(x) + os.sep).startswith(g + os.sep) for x in (full, to) for g, _ in closed[at_]) or set("*?[") & set(full) and could(full, closed[at_]) or not fold(to).startswith(fold(at_) + os.sep) and hit(to, in_):
@@ -3672,6 +3675,7 @@ def line_writes(raw, cwd, guarded, names, tools, root, depth=0, filled=False, pa
     takes = any(os.path.basename(t).lower() in ("xargs", "parallel", "read", "mapfile", "readarray") for t in toks)   # names from its input become the words of a command
     if takes and any(whole_venv(w, cwd) for x in body for w in x.split()):
         return "a here-document gives the project's .venv itself to a program that takes names from its input, which may put another folder in its place"
+    vals.update(HAND_ENV)
     vals.update(HOME=os.path.expanduser("~"), VIRTUAL_ENV=os.path.join(root, ".venv"), **({"PWD": cwd} if cwd else {}))   # what the shells of the runs have set: $PWD/.venv/bin is a path too
     alt = bool(re.search(r"(?<![\w$-])PATH\+?=", raw)) or renamed(raw) or renamed(CALL[0])   # a PATH the line sets may name another program by the name of one that reads: its words are all read
     sub = lambda w: re.sub(r"\$\{?([A-Za-z_]\w*)\}?", lambda m: vals.get(m.group(1), m.group(0)), w) if vals and "$" in w else w  # noqa: E731  $NAME of an assignment earlier on the line, as the shell has it there
@@ -4113,6 +4117,65 @@ def compiled(word, root):
 SECONDS = 20   # the hooks give the guard 30; past those it would not be the guard that decides
 
 
+HAND_ENV = {}   # the private shell paths of a standalone Hand, never an exception to the write rules
+
+
+def hand_paths(root, labrel, marker):
+    """The server records a freshly created directory's identity, never an arbitrary path from the job."""
+    name, dev, ino = marker.split(":")
+    if not re.fullmatch("hand-[0-9a-f]{32}", name):
+        raise ValueError("invalid scratch name")
+    top = os.path.join(os.path.realpath(root), labrel, "state", "scratch", name)
+    st = os.lstat(top)
+    if (os.path.realpath(top) != top or not inside(top, root) or not stat.S_ISDIR(st.st_mode)
+            or st.st_uid != os.getuid() or st.st_mode & 0o077 or (st.st_dev, st.st_ino) != (int(dev), int(ino))):
+        raise ValueError("the Hand's private scratch folder changed")
+    return dict(TMPDIR=top)
+
+
+def hand_export(path, text, protected):
+    """Claude Code sources this file. No project file, link, shared file, guard note or hook may become that script."""
+    parent = os.path.realpath(os.path.dirname(path), strict=True)
+    file = os.path.join(parent, os.path.basename(path))
+    if not os.path.isabs(path) or any(may_be(candidate, folder) for folder in (*protected, *STANDING_HOME) if folder for candidate in {path, file}):
+        raise ValueError("unsafe shell environment file")
+    fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK
+        with os.fdopen(os.open(os.path.basename(path), flags, 0o600, dir_fd=fd), "ab", buffering=0) as out:
+            st = os.fstat(out.fileno())
+            if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_uid != os.getuid() or st.st_mode & 0o022:
+                raise ValueError("unsafe shell environment file")
+            data = text.encode("utf-8")
+            if out.write(data) != len(data):
+                raise OSError("incomplete shell export")
+    finally:
+        os.close(fd)
+
+
+def scratch_state(notes, marker, publish=None):
+    """SessionStart can repeat. Invalidate the previous decision before exporting, under the same lock as readers."""
+    flags = os.O_NOFOLLOW | os.O_NONBLOCK | (os.O_WRONLY | os.O_CREAT if publish else os.O_RDONLY)
+    fd = os.open(notes + ".scratch", flags, 0o600)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_nlink != 1 or st.st_mode & 0o077:
+            raise ValueError("invalid scratch record")
+        fcntl.flock(fd, fcntl.LOCK_EX if publish else fcntl.LOCK_SH)
+        if publish:
+            os.ftruncate(fd, 0)  # a failed or interrupted export leaves nothing a tool call can trust
+            data = (marker + (":on" if publish() else ":off")).encode("ascii")
+            if os.write(fd, data) != len(data):
+                raise OSError("incomplete scratch record")
+        else:
+            data = os.read(fd, 256).decode("ascii")
+            if data not in (marker + ":on", marker + ":off"):
+                raise ValueError("missing scratch decision")
+            return data == marker + ":on"
+    finally:
+        os.close(fd)
+
+
 def main():
     root, labrel, notes = sys.argv[1:4]
     TOOLS[:2] = [os.path.join(root, labrel, "tools"), root]
@@ -4137,19 +4200,41 @@ def main():
     if not isinstance(d, dict):
         print("The Lab's check could not read this call, so it is refused.", file=sys.stderr)
         return 2
+    marker = os.environ.get("LAB_HAND_SCRATCH") if profile == "open" else None
     if d.get("hook_event_name") == "SessionStart":
-        note(notes, armed=True)
         v, f = venv_dir(root), os.environ.get("CLAUDE_ENV_FILE")
-        # Claude Code applies this file to the shell commands it runs, and to nothing it starts by name; "novenv": the
-        # person's sandbox excludes a command by a bare name, which the venv's bin would then answer outside the sandbox
-        shell = sys.argv[6:7]
+        # Claude Code applies this file to shell commands only. An excluded command must not run a program in the venv.
+        shell, exports = sys.argv[6:7], ""
         if v and f and shell != ["novenv"] and (profile == "open" or (profile != "archmage" and shell == ["reader-venv"])):
+            exports = f"export VIRTUAL_ENV={shlex.quote(v)}\nexport PATH={shlex.quote(os.path.join(v, 'bin'))}:\"$PATH\"\n"
+        if marker:
+            def publish():
+                if not f:
+                    print("No shell environment file was supplied. The Hand keeps its default temporary folder.", file=sys.stderr)
+                    return False
+                tmp = hand_paths(root, labrel, marker)["TMPDIR"]
+                hand_export(f, exports + f"export TMPDIR={shlex.quote(tmp)}\n", (root, app, os.path.dirname(notes), here))
+                return True
+            try:
+                scratch_state(notes, marker, publish)
+            except (OSError, ValueError):
+                print("The Hand's shell environment could not be written. Its guard is not armed.", file=sys.stderr)
+                return 2
+        elif exports:
             try:
                 with open(f, "a", encoding="utf-8") as out:
-                    out.write(f"export VIRTUAL_ENV={shlex.quote(v)}\nexport PATH={shlex.quote(os.path.join(v, 'bin'))}:\"$PATH\"\n")
+                    out.write(exports)
             except OSError:
                 pass
+        note(notes, armed=True, **(dict(scratch=bool(f), scratch_id=marker) if marker else {}))
         return 0
+    if marker:
+        try:
+            if scratch_state(notes, marker):
+                HAND_ENV.update(hand_paths(root, labrel, marker))
+        except (OSError, ValueError):
+            print("The Hand's scratch directory or startup record changed. Stop this job.", file=sys.stderr)
+            return 2
     try:   # a second line of defence after the server's own check: in a project with private images (or a lab.json that cannot be read) no step runs
         raw = json.load(open(os.path.join(root, labrel, "lab.json"), encoding="utf-8"), object_pairs_hook=once)   # a key written twice is refused, as the server does
         images = raw.get("private_images", False) is not False or any(re.search("private|image", k, re.I) for k in raw if k not in ("private", "private_words", "private_images"))

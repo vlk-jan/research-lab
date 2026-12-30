@@ -2960,8 +2960,9 @@ def arch_guard(sid, profile="archmage", role=None, text=""):
     if not rules.ID.fullmatch(str(sid)):   # it names a file that is removed: a session id comes from a state file
         raise ValueError("not a session id of the Lab")
     notes = os.path.join(guard_home(), f"guard_{sid}.jsonl")   # not in the project: an agent could write "armed" there itself
-    if os.path.exists(notes):
-        os.remove(notes)
+    for path in (notes, notes + ".scratch"):
+        if os.path.lexists(path):
+            os.remove(path)
     # a check that fails blocks: Claude Code lets a call through when a hook ends with any code other than 2, unless the
     # hook says onFailure "block" (checked with Claude Code 2.1.332); the "|| exit 2" holds the same if that field is ever dropped
     if not os.path.isfile(GUARD_HOOK["path"]):   # the owner removed it while the server ran
@@ -3010,7 +3011,7 @@ def arch_guard(sid, profile="archmage", role=None, text=""):
 def drop_notes(notes):
     """Removes the notes file of a guarded run that has ended, the settings file it was started with and its copy of the owner's skills."""
     __import__("own_skills").drop(notes)
-    for p in (notes, notes.removesuffix(".jsonl") + ".settings.json"):
+    for p in (notes, notes + ".scratch", notes.removesuffix(".jsonl") + ".settings.json"):
         if os.path.lexists(p):
             os.remove(p)
 
@@ -3079,7 +3080,7 @@ def sandbox_unavailable():
 
 def guard_notes(notes):
     """(armed, the refused calls in order) from the notes file of the guard."""
-    armed, blocked = False, []
+    armed, blocked, scratch_id = False, [], None
     # not by read_text, which reads the project's files: the notes are read only in the owner's folder (guard_home),
     # as a regular file and through no link
     raw = read_inside(notes, guard_home()) if notes else None
@@ -3089,8 +3090,15 @@ def guard_notes(notes):
         except ValueError:
             continue
         armed = armed or bool(d.get("armed"))
+        if d.get("armed"):
+            scratch_id = d.get("scratch_id")
         if d.get("blocked"):
             blocked.append(d)
+    if scratch_id:
+        try:
+            guard_module().scratch_state(notes, scratch_id)
+        except (OSError, ValueError, TypeError):
+            armed = False
     return armed, blocked
 
 
@@ -5177,7 +5185,7 @@ def child_env(venv=False):
     passes it: a program found by name in `.venv/bin` (`claude`, `git`, `node`) would run outside the sandbox, and a
     Hand may write there. An agent's own shell gets the venv from the guard's SessionStart instead."""
     mine = {os.path.realpath(sys.prefix)} | {os.path.realpath(p).split(os.sep + "lib" + os.sep)[0] for p in sys.path if os.sep + "lib" + os.sep in p and "site-packages" in p}
-    env = {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE") and k not in ("UV_RUN_RECURSION_DEPTH", "LAB_RULE_STUB", "LAB_RULE_KEEP", "LAB_DEV", "LAB_RULE_MODEL", "METACENTRUM_API_KEY", "LAB_CALLER", "LAB_PORT")}   # the key is for Codex only; the secret of a run is for that run (app/logbook.py)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE") and k not in ("UV_RUN_RECURSION_DEPTH", "LAB_RULE_STUB", "LAB_RULE_KEEP", "LAB_DEV", "LAB_RULE_MODEL", "METACENTRUM_API_KEY", "LAB_CALLER", "LAB_PORT", "LAB_HAND_SCRATCH")}   # the key is for Codex only; the secret of a run is for that run (app/logbook.py)
     env["PATH"] = os.pathsep.join(d for d in env.get("PATH", "").split(os.pathsep) if os.path.realpath(os.path.dirname(d.rstrip(os.sep))) not in mine)
     if os.path.realpath(env.get("VIRTUAL_ENV") or os.sep) in mine:
         env.pop("VIRTUAL_ENV", None); env.pop("VIRTUAL_ENV_PROMPT", None)
@@ -5628,12 +5636,50 @@ def arch_inbox(owner_only=False):
         ARCH_RUN.update(busy=False, activity="", partial="", proc=None, stopped=False, trace=[], refused=0)
 
 
+def hand_scratch(marker=None):
+    """Allocate a private directory in the existing write area, or remove it only if still ours and empty."""
+    import secrets
+    flags = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY
+    top = os.path.realpath(ROOT)
+    path = os.path.join(top, LABREL, "state", "scratch")
+    guard = guard_module()
+    if not guard.inside(path, top) or guard.may_be(path, guard_root()) or guard.may_be(guard_root(), path):
+        return None
+    fd = os.open(top, flags)
+    try:
+        for part in [*LABREL.split(os.sep), "state", "scratch"]:
+            if part in ("", ".", ".."):
+                return None
+            if part == "scratch" and os.path.samefile(fd, STATE):
+                try:
+                    os.mkdir(part, mode=0o700, dir_fd=fd)
+                except FileExistsError:
+                    pass
+            child = os.open(part, flags, dir_fd=fd)
+            os.close(fd)
+            fd = child
+            st = os.fstat(fd)
+            if st.st_uid != os.getuid() or st.st_mode & 0o022:
+                return None
+        if marker is not None:
+            guard.hand_paths(ROOT, LABREL, marker)
+            os.rmdir(marker.split(":")[0], dir_fd=fd)
+            return None
+        name = "hand-" + secrets.token_hex(16)
+        os.mkdir(name, mode=0o700, dir_fd=fd)
+        st = os.stat(name, dir_fd=fd, follow_symlinks=False)
+        return f"{name}:{st.st_dev}:{st.st_ino}"
+    finally:
+        os.close(fd)
+
+
 def rule_follow(item, adopt=False):
     """Start one rule run (or take up one that a server before this one started) and follow it to its end."""
     import engines
     import logbook
     rid, c = item["id"], castlib.registry().get(item["who"]) or {}
     job = item.get("kind") == "job"
+    scratch = None
     adopted_review = adopt and not job   # the cast can change across restarts, so never rely on it for process identity
     stopped = signalled = False
     out, proc, err, timeout, pid = os.path.join(joblib.DIR if job else RULE_DIR, rid + ".jsonl"), None, None, False, item.get("pid")
@@ -5665,6 +5711,13 @@ def rule_follow(item, adopt=False):
                 if engines.off_claude(item, c) and castlib.family_now(c)[0] == "metacentrum":   # child_env strips it; Codex on MetaCentrum needs it
                     env.update((k, v) for k, v in castlib.codex_env("metacentrum").items() if k == "METACENTRUM_API_KEY")
                 cmd = rule_cmd(item, c)
+                if c.get("kind") == "worker" and c.get("subagent") == "hand" and not os.environ.get("LAB_RULE_STUB") and not engines.off_claude(item, c):
+                    try:
+                        scratch = hand_scratch()
+                        if scratch:
+                            env["LAB_HAND_SCRATCH"] = scratch
+                    except (OSError, ValueError):
+                        pass   # a linked or shared state folder keeps the old shell environment
                 with open(stream_open(out), "w") as fo, open(stream_open(out + ".err"), "w") as fe:
                     # The reviewer wrapper receives the chosen family as its first argument.
                     family = cmd[2] if engines.off_claude(item, c) and not os.environ.get("LAB_RULE_STUB") else "claude"
@@ -5744,6 +5797,11 @@ def rule_follow(item, adopt=False):
                     JOB_STOP.pop(rid, None)
     finally:
         RULE_LIVE.pop(rid, None); JOB_LIVE.pop(rid, None)
+        if scratch and (proc is None or proc.returncode is not None):
+            try:
+                hand_scratch(scratch)
+            except (OSError, ValueError):
+                pass   # never recursively delete an agent-written tree or use a replacement directory
 
 
 RULE_KEEP_FAILED = 20   # the output of this many failed rule runs is kept in state/rules/, to read why they failed
