@@ -228,6 +228,32 @@ class Broker(unittest.TestCase):
         self.assertIn("usage limit", say); self.assertIn("Claude", say)
         self.assertEqual([(r["status"], r["model"]) for r in cast.log_read("writer")], [("failed", "chatgpt"), ("done", "opus")])
 
+    def test_failed_codex_output_is_never_a_finished_draft(self):
+        for reason, explicit, retry in ((CODEX_LIMIT, None, True), (CODEX_LIMIT, "chatgpt", False), ("stream disconnected", None, False)):
+            with self.subTest(reason=reason, by=explicit):
+                self.limited("chatgpt", "claude", dict(codex=reason))
+                with open(os.path.join(BIN, "codex"), "w", encoding="utf-8") as f:
+                    f.write(STUB.replace("    sys.exit(1)", '    open(args[args.index("-o") + 1], "w").write("Partial draft.")\n    sys.exit(1)'))
+                code, d = self.post(dict(task="Write.", by=explicit, quiet=True))
+                self.assertEqual((code, d["code"], d["out"].strip()), (200, 0, "Claude text.") if retry else (200, 1, ""))
+                self.assertIn(reason, d["err"])
+                self.assertEqual([c["name"] for c in calls()], ["codex", "claude"] if retry else ["codex"])
+                self.assertEqual([r["status"] for r in cast.log_read("writer")], ["failed", "done"] if retry else ["failed"])
+                self.assertEqual(len(server.news_today()), int(retry))
+
+    def test_codex_limit_report_as_plain_error_text(self):
+        self.limited("chatgpt", "claude", dict(codex=CODEX_LIMIT))
+        with open(os.path.join(BIN, "codex"), "w", encoding="utf-8") as f:
+            f.write(STUB.split("    print(json.dumps(dict(type=")[0] + f"""
+    os.remove(args[args.index("-o") + 1])
+    print(json.dumps(dict(type="turn.failed", error={CODEX_LIMIT!r})))
+    sys.exit(1)
+""")
+        _, d = self.post(dict(task="Write.", quiet=True))
+        self.assertEqual((d["code"], d["out"].strip()), (0, "Claude text."), d)
+        self.assertIn(CODEX_LIMIT, d["err"])
+        self.assertEqual([c["name"] for c in calls()], ["codex", "claude"])
+
     def test_a_limit_of_claude_is_written_on_chatgpt_where_nothing_forbids_it(self):
         self.limited("claude", "chatgpt", dict(claude=CLAUDE_LIMIT))
         code, d = self.post(dict(task="Write.", quiet=True))

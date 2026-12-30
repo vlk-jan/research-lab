@@ -9,8 +9,8 @@ Who writes: the Writer's entry in <Lab folder>/cast.json decides. Its `family` "
 the `claude` command line, in print mode, with only the tools that read (Read, Grep, Glob) and no session kept; the
 model is its `settings.model`, or the alias `opus` (the newest Opus) when that is empty. Its `family` "chatgpt" sends
 the brief to the ChatGPT model through `codex exec`, with `settings.model` when set. --by opus or --by chatgpt
-overrides the family for one call; the model setting is then used only if it belongs to that family. An agent of
-the Lab gets that family only (Claude, where the privacy settings forbid it): the running Lab refuses another.
+overrides the family for one call, using its model setting only if it belongs to that family. An agent can ask for
+Claude or the project's active ChatGPT Writer. An explicit choice disables retries.
 
 A --from file named .env (or .env.*) is refused, and so is one that a Read deny rule of the person's or the project's
 Claude Code settings names when the running Lab runs the Writer for an agent.
@@ -396,7 +396,8 @@ if __name__ == "__main__":
             r = cast.provider_text(["codex", "exec", "-s", "read-only", "--ephemeral", "--color", "never", "--json", "-C", ROOT, *args, "-o", tmp, "-" if external else prompt],
                                family=family if own else "chatgpt", timeout=900, env=cast.codex_env(family if own else "chatgpt"),
                                prompt=prompt if external else None, before_start=verify)
-            text = open(tmp, encoding="utf-8").read().strip()
+            # A failed turn can leave a partial draft in the output file.
+            text = Path(tmp).read_text(encoding="utf-8").strip() if r.returncode == 0 else ""
             model, (tin, tout) = (cast.codex_model("writer", me["settings"]) if own else None) or label, cast.codex_usage(r.stdout)   # Codex does not say which model it chose
             ok = bool(text)
             if not ok:
@@ -420,7 +421,7 @@ if __name__ == "__main__":
     except subprocess.TimeoutExpired:
         sys.exit("The Writer did not answer within fifteen minutes. Nothing was written.")
     finally:
-        os.remove(tmp)
+        Path(tmp).unlink(missing_ok=True)
         try:
             row = dict(run=run, who="writer", name="Writing", asked=a.task, started=t0, status="done" if ok else "failed",
                        result=(f"{len(text.split())} words" + (f", saved to {a.out}" if a.out else ", returned to the caller")) if ok else "no text",

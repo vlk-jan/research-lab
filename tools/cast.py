@@ -337,7 +337,9 @@ def codex_error(stdout, stderr=""):
         except ValueError:
             continue
         if isinstance(ev, dict) and ev.get("type") in ("error", "turn.failed"):
-            msg = str(ev.get("message") or (ev.get("error") or {}).get("message") or msg)
+            error = ev.get("error")
+            detail = error.get("message") if isinstance(error, dict) else error
+            msg = next((v for v in (ev.get("message"), detail) if isinstance(v, str) and v), msg)
     return (msg or ((stderr or "").strip().splitlines() or ["no answer"])[-1])[:300]
 
 
