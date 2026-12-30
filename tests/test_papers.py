@@ -497,6 +497,86 @@ class PaperRows(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertIn("second", body)
 
+    def dashboard(self):
+        def shell(title, cur, body, toc, *a):
+            self.dashboard_toc = [name for key, name in toc]
+            return body
+
+        with mock.patch.object(server, "shell", side_effect=shell), \
+                mock.patch.object(server, "arch_start", side_effect=AssertionError), mock.patch.object(server.rules, "put", side_effect=AssertionError):
+            return papers_web.page("ral-support-maps")
+
+    def test_dashboard_prioritizes_recorded_questions_and_moves_raw_build_details_last(self):
+        self.put("support-maps.md", "# Support maps\n\nPaper: ral-support-maps\n\nStatus: Draft two\n\n## Background\n\nLong history.\n\n"
+                 "## Open questions\n\nWhich baseline?\n\n## Submission checklist\n\n- [ ] Collect data\n- [x] Edit abstract\n\n"
+                 "## Owner decisions\n\nChoose a venue. <script>alert(1)</script>\n")
+        self.put("sm-review.md", "# Review <img>\n\nNote on: ral-support-maps\n")
+        with open(os.path.join(self.base, "ral-support-maps", "main.log"), "w") as log:
+            log.write("! Error <tag>\nLaTeX Warning: Citation X undefined\nOutput written on main.pdf (2 pages, 40 bytes).")
+        body = self.dashboard()
+        self.assertEqual(self.dashboard_toc, ["Open questions", "Submission checklist", "Owner decisions", "Background"])
+        for text in ("Draft two", "Which baseline?", "Collect data", "Edit abstract", "Choose a venue."):
+            self.assertEqual(body.count(text), 1)
+            self.assertLess(body.index(text), body.index("Long history."))
+        self.assertIn('href="/papers/sm-review.md"', body)
+        self.assertIn("Review &lt;img&gt;", body)
+        self.assertNotIn("<script>alert", body)
+        self.assertIn("pages 2, errors 1, undefined citations 1", body)
+        self.assertLess(body.index("pages 2,"), body.index("Which baseline?"))
+        self.assertLess(body.index("Long history."), body.index("<details><summary>2 files"))
+        self.assertLess(body.index("Long history."), body.index("<details><summary>The end of main.log"))
+        self.assertLess(body.index("<details><summary>The end of main.log"), body.index("! Error &lt;tag&gt;"))
+
+    def test_dashboard_links_only_recorded_research_with_current_status(self):
+        from pathlib import Path
+        self.put("support-maps.md", "# Maps\n\nPaper: ral-support-maps\n\n[Direct](/line/direct)\n\n"
+                 "[Another](../experiments/paper-direct/index.md)\n\n[Offsite](https://elsewhere/line/other)")
+        for name, head in (("paper-main", "Paper: ral-support-maps\nLine: related\nAlso: second"),
+                           ("paper-direct", ""), ("paper-out", "Paper: second"), ("paper-late", "## History\nPaper: ral-support-maps")):
+            folder = Path(server.PAGES, "experiments", name)
+            folder.mkdir(parents=True)
+            self.addCleanup(shutil.rmtree, folder)
+            (folder / "index.md").write_text(f"# Name of {name} & result\n\n{head}\n")
+        lines = [dict(id=k, title="Line " + k, state="closed" if k == "second" else "open") for k in ("related", "second", "direct", "other", "standalone")]
+        inv = Path(server.PAGES, "investigations", "standalone.md")
+        inv.parent.mkdir(exist_ok=True)
+        inv.write_text("# Investigation\n\nPaper: ral-support-maps\n\n## Short status\n\n**Concluded.** Done.")
+        self.addCleanup(inv.unlink)
+        with mock.patch.object(server.lines, "load", return_value=dict(lines=lines, proposed={})), mock.patch.dict(server._EXPX, key=None), \
+                mock.patch.object(server.experiment, "load", return_value={"paper-main": dict(launch=dict(t=1))}):
+            body = self.dashboard()
+            for word in ("Line related", "Line second", "Line direct", "Line standalone", "Concluded", "Closed", "Name of paper-main &amp; result",
+                         "Name of paper-direct &amp; result", "running", "not started"):
+                self.assertIn(word, body)
+            for word in ("Line other", "paper-out", "paper-late"):
+                self.assertNotIn(word, body)
+            server._EXPX["key"] = None
+            server.experiment.load.return_value["paper-main"].update(ended=2)
+            self.assertIn("ran, not scored yet", self.dashboard())
+
+    def test_headers_ignore_hard_links_and_code_examples(self):
+        self.put("example.md", "# Example\n\n```\nPaper: pretend\n```\n")
+        with tempfile.TemporaryDirectory() as tmp:
+            src = os.path.join(tmp, "secret")
+            with open(src, "w") as f:
+                f.write("Paper: private-paper\n")
+            os.link(src, os.path.join(self.dir, "private.md"))
+            self.assertIsNone(papers_web.row("papers/private.md"))
+        self.assertIsNone(papers_web.row("papers/example.md"))
+        self.assertIsNone(papers_web.row_text("    Paper: example"))
+
+    def test_only_declarations_in_the_page_head_assign_a_paper(self):
+        for example in ("# Paper: Maps", "> Paper: Maps", "- Paper: Maps", "<!-- Paper: Maps -->",
+                        "<!--\nPaper: Maps\n-->", "<!-- hidden\nNote on: Maps\n-->", "Paper: Maps\n===="):
+            with self.subTest(example=example):
+                self.put("support-maps.md", example + "\n\nPaper: ral-support-maps\n")
+                self.assertEqual(papers_web.row("papers/support-maps.md"), ("Paper", "ral-support-maps"))
+        for label in ("Paper", "Note on"):
+            for row in (f"{label}: Maps", f"**{label}:** Maps", f"**{label}**: `Maps`",
+                        f"`{label}:` Maps", f"**{label}: Maps**"):
+                with self.subTest(row=row):
+                    self.assertEqual(papers_web.row_text(row), (label, "Maps"))
+
     def test_registered_only(self):
         conf = server.project.config()
         with mock.patch.object(server.project, "config", lambda: dict(conf, papers=["ral-support-maps", "second"])):

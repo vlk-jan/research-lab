@@ -797,6 +797,7 @@ def exp_index():
     """Every experiment page as the panel and the line pages need it, by folder name: title, state, line, the times
     of its last change and of a ruling "flag" or "return", what it asked and how it ended. Computed again only when
     a page, the record of experiments, a log of the reviewers or lines.json changed."""
+    import papers_web
     key = exp_sig()
     if _EXPX["key"] == key:
         return _EXPX["value"]
@@ -859,7 +860,8 @@ def exp_index():
             sline = "partial result"
         if not experiment.NAME.fullmatch(name):
             sline = experiment.BADNAME
-        out[name] = dict(name=name, url="/" + page, page=page, title=title, state=state, older=older, sline=sline, date=name[:10] if re.match(r"\d{4}-\d\d-\d\d", name) else "",
+        paper = papers_web.row_text(text) if "Paper" in text[:20000] else None
+        out[name] = dict(name=name, url="/" + page, page=page, paper=paper[1] if paper and paper[0] == "Paper" else None, title=title, state=state, older=older, sline=sline, date=name[:10] if re.match(r"\d{4}-\d\d-\d\d", name) else "",
                          changed=changed, problem_t=problem_t, scored=scored, scored_today=bool(scored and time.strftime("%Y-%m-%d", time.localtime(scored)) == today),
                          audit=None if older or not scored else ("ok" if audit and audit["ruling"] == "fine" else "bad" if audit else "none"),
                          line=pl["line"], also=pl["also"], open=[(reg.get(w, {}).get("name") or w, n) for w, n in opened.items()], line_row=pl["line_row"], also_row=pl["also_row"], pline=prop.get("line"), palso=prop.get("also"),
@@ -1108,8 +1110,8 @@ def inside(path, base):
     return path == base or path.startswith(base + os.sep)
 
 
-def read_inside(full, base, tail=0):
-    """The bytes of full (only its last tail bytes when tail is given), or None unless the file opened is a regular file and the one inside base: a link put in after
+def read_inside(full, base, tail=0, *, head=0):
+    """The bytes of full (only the first head or last tail bytes when given), or None unless the file opened is a regular file and the one inside base: a link put in after
     a check of the name is not followed (the last part by O_NOFOLLOW, a folder above by comparing what was opened with
     the name), a file that also has a name elsewhere (a hard link) is not shown, and a pipe is not waited on."""
     try:
@@ -1121,7 +1123,7 @@ def read_inside(full, base, tail=0):
         if stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and inside(full, base) and os.path.samestat(st, os.stat(full)):
             with open(fd, "rb", closefd=False) as f:
                 f.seek(max(0, st.st_size - tail) if tail else 0)
-                return f.read(tail or -1)   # a file still being written is not read past tail
+                return f.read(head or tail or -1)   # a file still being written is not read past tail
     except OSError:
         pass
     finally:

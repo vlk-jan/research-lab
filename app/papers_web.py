@@ -13,7 +13,7 @@ main.pdf is older than its sources.
     pdf(name)       the path of the paper's main.pdf that the server sends (/paper/<name>/main.pdf), or None
     read(full)      the bytes of such a main.pdf, read without following a link put in since (the server's read_inside), or None
 
-Only the names and times of files are read here, and the end of main.log, which is printed as text. A name from an address is only compared
+The dashboard uses the existing paper page, notes and research index. Build details are escaped plain text. A name from an address is only compared
 with the names listed; a folder or file that leads out of the papers folder is left out. The status page an
 agent writes is rendered like any page, below the Lab's own facts: the page whose head holds `Paper: <name>`, or else
 pages/papers/<name>.md or pages/papers/<name>/index.md; a page whose head holds `Note on: <name>` is a note of the paper.
@@ -23,6 +23,7 @@ import html
 import json
 import os
 import re
+from html.parser import HTMLParser
 from itertools import islice
 
 from dates import eu_when
@@ -33,7 +34,7 @@ NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
 LIMIT = 1000   # entries looked at in one folder: a huge or deep folder cannot stall the page
 TAIL = 200000   # bytes read from the end of main.log: a huge log cannot stall the page; the end holds the outcome
 ERROR = re.compile(r"!|\S[^:]*:\d+: ")   # "! ...", "!pdfTeX error: ..." or, under -file-line-error, "./main.tex:12: ..."
-ROW = re.compile(r"^\W*(Paper|Note on)\W*?:[ \t]*(\S.*)$", re.M)   # as the Line: row of an experiment page; bold or backticks around it are allowed
+ROW = re.compile(r"(\*{0,2}|`)(Paper|Note on)(?:\1:|:\1)[ \t]+(.+)")   # plain or matching emphasis/code marks around the label
 SOURCES = (".tex", ".bib", ".sty", ".cls", ".bst", ".pdf", ".png", ".jpg", ".jpeg", ".svg", ".eps")
 
 
@@ -49,17 +50,49 @@ def base():
 def row(rel):
     sv = S()
     full = os.path.join(sv.PAGES, rel)
-    try:
-        if not sv.inside(full, sv.PAGES):
-            return None
-        with open(full, encoding="utf-8", errors="replace") as f:
-            head = f.read(20000).split("\n## ", 1)[0]   # only the head: a huge page cannot stall the panel
-    except OSError:
+    if not sv.inside(full, sv.PAGES):
         return None
-    for m in ROW.finditer(head):
-        v = m.group(2).strip().strip("*`").strip()
-        if NAME.fullmatch(v) and not v.endswith(".") and ".." not in v:   # a link, a space or a path is not a name
-            return m.group(1), v
+    data = sv.read_inside(os.path.realpath(full), sv.PAGES, head=80000)
+    return row_text(data.decode("utf-8", "replace")) if data else None
+
+
+def _unmark(value):
+    for marker in ("**", "*", "`"):
+        if value.startswith(marker) and value.endswith(marker):
+            return value[len(marker):-len(marker)].strip()
+    return value
+
+
+def row_text(text):
+    """Only an actual row in the page head, never a later section or a fenced example."""
+    fence = ""
+    comment = False
+    lines = text[:20000].splitlines()
+    for i, line in enumerate(lines):
+        if comment:
+            comment = "-->" not in line.rsplit("<!--", 1)[-1]
+            continue
+        if fence:
+            if re.fullmatch(r" {0,3}" + fence[0] + "{" + str(len(fence)) + r",}\s*", line):
+                fence = ""
+            continue
+        if start := re.match(r" {0,3}(```+|~~~+)", line):
+            fence = start[1]
+            continue
+        if line.startswith(("    ", "\t")):
+            continue
+        if "<!--" in line:
+            comment = "-->" not in line.rsplit("<!--", 1)[1]
+            continue
+        if re.match(r" {0,3}##[ \t]+", line):
+            break
+        line = line.strip()
+        m = ROW.fullmatch(line) or ROW.fullmatch(_unmark(line))
+        if not m or (i + 1 < len(lines) and re.fullmatch(r" {0,3}(?:=+|-+)\s*", lines[i + 1])):
+            continue
+        v = _unmark(m[3])
+        if NAME.fullmatch(v) and not v.endswith(".") and ".." not in v:
+            return m[2], v
     return None
 
 
@@ -157,12 +190,75 @@ def log_facts(folder):
             "cites": flat.count("LaTeX Warning: Citation"), "tail": lines[-40:]}
 
 
+class _References(HTMLParser):
+    """Match actual links in the scrubbed status page against known local routes."""
+    def __init__(self, body):
+        super().__init__()
+        self.paths = set()
+        self.feed(body)
+        self.close()
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "a":
+            href = dict(attrs).get("href") or ""
+            if href.startswith("/"):
+                self.paths.add(re.split(r"[?#]", href, 1)[0])
+
+
+def _cards(heading, rows):
+    if not rows:
+        return ""
+    links = "".join(f'<a href="{E(url)}"><b>{E(title)}</b><span>{E(state)}</span></a>' for url, title, state in rows)
+    return f'<section class="paper-links"><h2>{heading}</h2><div>{links}</div></section>'
+
+
+def _related(name, notes, body):
+    sv = S()
+    paths = _References(body).paths
+    linked, experiments, investigations = set(), [], []
+    for item in sv.exp_index().values():
+        url = sv.path_url(item["url"])
+        direct = url in paths or (url.endswith("/index.md") and url.removesuffix("index.md") in paths)
+        if item.get("paper") != name and not direct:
+            continue
+        linked.update((item.get("line"), item.get("also")))   # confirmed links, never a proposed placement
+        state = sv.STATE_WORDS[item["state"]]
+        if item.get("sline") == "partial result" or str(item.get("sline")).startswith("withdrawn:"):
+            state = item["sline"]
+        experiments.append((url, item["title"], state))
+    for line in sv.lines.load()["lines"]:
+        lid = line["id"]
+        if not isinstance(lid, str) or not re.fullmatch(r"[a-z0-9-]+", lid):
+            continue
+        url = "/line/" + lid
+        inv = sv.inv_read(lid)
+        attached = inv and (sv.path_url("/" + inv["rel"]) in paths or row_text(inv["text"]) == ("Paper", name))
+        if lid in linked or url in paths or attached:
+            investigations.append((url, line["title"], sv.inv_status_word(line)))
+    cards = [(sv.path_url("/" + rel), sv.title_of(os.path.join(sv.PAGES, rel)), rel[len(DIR) + 1:]) for rel in notes]
+    return _cards("Investigations", investigations) + _cards("Experiments", experiments) + _cards("Notes", cards)
+
+
+def _status(body):
+    """Keep the original markup, including heading ids and checkboxes, in agent boxes. Move whole sections only."""
+    sv = S()
+    title, rest = sv.title_split(body)
+    first, later = [], []
+    dest = first
+    for part in sv.agent_parts(rest):
+        if re.match(r"<h2\b", part):
+            heading = html.unescape(re.sub("<[^>]+>", "", part)).strip().casefold()
+            dest = first if re.search(r"\b(status|open questions?|checklist|before submission|owner[’']?s? decisions?|text edits?|data needed|experiments needed)\b", heading) else later
+        dest.append(part)
+    return title, sv.agent_box("".join(first)), sv.agent_box("".join(later)) if later else ""
+
+
 def page(name):
     sv = S()
     p = next((p for p in papers() if p[0] == name), None) if NAME.fullmatch(name) else None
     if not p:
         return None
-    _, folder, rel, _ = p
+    _, folder, rel, notes = p
     fs, cut = files(folder) if folder else ([], False)
     fs = dict(fs)
     st = stale(folder, fs)
@@ -172,18 +268,31 @@ def page(name):
     li = "".join(f"<li>{E(r)} <span class=\"muted\">{E(eu_when(t))}</span></li>" for r, t in sorted(fs.items()))
     lf = log_facts(folder) if folder else None
     det = f'<details><summary>{len(fs)} files in {source}/{E(name)}{f" (only the first {LIMIT} entries were looked at)" if cut else ""}</summary><ul>{li}</ul></details>' if folder else ""
-    log = "" if lf is None else '<p class="muted">main.log could not be read.</p>' if not lf else (
-        f'<p>main.log: pages {E(lf["pages"] or "not written")}, errors {len(lf["errors"])}, undefined citations {lf["cites"]}.</p>'
-        + (f'<pre>{E(chr(10).join(lf["errors"]))}</pre>' if lf["errors"] else "")
-        + f'<details><summary>The end of main.log</summary><pre>{E(chr(10).join(lf["tail"]))}</pre></details>')
-    try:
-        body, toc = sv.render_md(rel)[:2] if rel else (None, ())
-    except (OSError, UnicodeDecodeError):   # not text the Lab can read: the folder and the log are still shown
-        body, toc = '<p class="muted">The status page could not be read as text.</p>', ()
-    body = body if body is not None else (f'<p class="muted">No status page yet: a page under pages/{DIR} with the row <code>Paper: {E(name)}</code> in its head, such as pages/{DIR}/{E(name)}.md.</p>')
-    title = sv.title_of(os.path.join(sv.PAGES, rel)) if rel else name
+    summary = "" if lf is None else '<p class="muted">main.log could not be read.</p>'
+    log = ""
+    if lf:
+        when = f' · {E(eu_when(fs["main.log"]))}' if "main.log" in fs else ""
+        summary = (f'<p><b>Last build log</b>{when}<br>main.log: pages {E(lf["pages"] or "not written")}, '
+                   f'errors {len(lf["errors"])}, undefined citations {lf["cites"]}.</p>')
+        errors = f'<pre>{E(chr(10).join(lf["errors"]))}</pre>' if lf["errors"] else ""
+        log = f'<details><summary>The end of main.log</summary>{errors}<pre>{E(chr(10).join(lf["tail"]))}</pre></details>'
+    title, heading, body, later, toc = name, "", "", "", ()
+    status = f'<p class="muted">No status page yet: a page under pages/{DIR} with the row <code>Paper: {E(name)}</code> in its head, such as pages/{DIR}/{E(name)}.md.</p>'
+    if rel:
+        try:
+            body, toc, title = sv.render_md(rel)
+            heading, status, later = _status(body)
+            if later:
+                ids = re.findall(r'<h[1-6]\b[^>]*? id="([^"]*)"', status + later)
+                order = {html.unescape(key): i for i, key in enumerate(ids)}
+                toc = sorted(toc, key=lambda pair: order.get(pair[0], len(order)))
+        except (OSError, UnicodeDecodeError, ValueError):
+            status = '<p class="muted">The status page could not be read as text.</p>'
+    heading = heading or f"<h1>{E(title)}</h1>"
+    related = _related(name, notes, body)
     md = "<script>window.NB_MD = " + json.dumps(rel).replace("<", "\\u003c") + ";</script>" if rel else ""   # the status page's own path, for the advisors (app.js owlPage)
-    return sv.shell(title, f"/paper/{name}", f'<article class="prose"><p>{head}</p>{det}{log}{body}</article>', toc, md)
+    return sv.shell(title, f"/paper/{name}", f'<article class="prose">{heading}<div class="paper-build"><p>{head}</p>{summary}</div>'
+                    f'{status}{related}{later}{det}{log}</article>', toc, md)
 
 
 def pdf(name):

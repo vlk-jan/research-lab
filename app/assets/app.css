@@ -754,6 +754,14 @@ details.exp-run > *:not(summary) { margin-left: .8rem !important; margin-right: 
 .lib-talk { margin-left: auto; display: inline-flex; align-items: center; gap: .3rem; color: var(--fg3); font-variant-numeric: tabular-nums; } .lib-talk:hover { color: var(--fg); text-decoration: none; }
 .lib-index { margin: 1rem 0 0; border-top: 1px solid var(--rule); padding-top: .8rem; } .lib-index > summary { cursor: pointer; color: var(--fg2); font-weight: 500; }
 .lib-index-b { margin-top: .6rem; } .lib-index-b > * { max-width: 46rem; }
+/* Paper dashboard: the Lab's build summary and links stay outside the status page's prose. */
+.paper-build, .paper-links > div { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr)); gap: .65rem; }
+.paper-build { border-block: 1px solid var(--rule); padding: .8rem 0; margin-bottom: 1.15rem; align-items: center; }
+.paper-build p { margin: 0; color: var(--fg2); font-size: .88rem; overflow-wrap: anywhere; }
+.paper-links { margin-bottom: 1rem; }
+.paper-links > div > a { display: grid; align-content: start; gap: .35rem; padding: .8rem .95rem; border: 1px solid var(--rule); background: var(--panel); border-radius: 9px; overflow-wrap: anywhere; }
+.paper-links > div > a:is(:hover, :focus-visible) { border-color: var(--link); text-decoration: none; }
+.paper-links > div > a > span { color: var(--fg2); font-size: .83rem; }
 .paper-disc { margin-top: 2.8rem; padding-top: .3rem; border-top: 1px solid var(--rule); }
 .pd-log { display: flex; flex-direction: column; gap: .8rem; margin: 0 0 1rem; }
 .pd-m { font-size: .92rem; } .pd-m.you { align-self: flex-end; max-width: 88%; background: var(--midbg); border-radius: 10px 10px 2px 10px; padding: .5rem .8rem; }
