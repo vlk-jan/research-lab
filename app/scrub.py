@@ -88,7 +88,7 @@ SERVER_IDS = {
     "chat-page", "checks", "chk-msg", "claude-models", "cm-builder", "cm-commit", "cm-count", "cm-done", "cm-form", "cm-msg", "cm-push",
     "cm-push-b", "cm-staged", "confirm", "consultations", "cost", "decide", "discuss", "done", "drawer", "drawer-b", "drawer-size",
     "drawer-t", "drawer-tab", "earlier", "exp-approve", "findings", "fl-reason", "guide", "history", "hosts", "instruction",
-    "inv-flags", "lesson-form", "lesson-in", "lesson-suggestion", "lessons", "lib-n", "lib-none", "lib-q", "links", "listed", "missing", "narrowing-down",
+    "inv-flags", "lab-appearance", "lesson-form", "lesson-in", "lesson-suggestion", "lessons", "lib-n", "lib-none", "lib-q", "links", "listed", "missing", "narrowing-down",
     "nav-all", "nav-exps", "nav-finds", "nav-lib", "nav-lines", "nav-now", "nav-papers", "nav-q", "nc-table", "nc-text", "need", "news-n", "news-s",
     "not-in-one", "notes", "now", "oi-look", "open", "other", "overturn", "owl-sel", "pages", "paper", "pictures", "pp-arch",
     "refresh", "rests", "reviews", "run-record", "settings", "settings-form", "short-status", "side", "sign-out", "summon", "summon-form", "table",
@@ -100,7 +100,7 @@ SERVER_PREFIXES = ("prefs-", "owner=", "finding-", "flag-", "lane-", "obj-", "op
 # details, a), those the script finds by id (taken from app.js below) and the names it reads from the address (a drawer,
 # an option, the owner's key). No link of an agent names one, on any page; the others are plain anchors, which a link to
 # a page the Lab makes itself keeps (tests/test_scrub.py checks the server's markup and app.js against this).
-CONTROL_IDS = {"all-experiments", "earlier", "taken-back", "full-record", "claude-models", "meta-models", "lesson-form", "summon-form", "settings-form",
+CONTROL_IDS = {"lab-appearance", "all-experiments", "earlier", "taken-back", "full-record", "claude-models", "meta-models", "lesson-form", "summon-form", "settings-form",
                "work", "owl", "archmage", "news", "needs"}
 CONTROL_PREFIXES = ("prefs-", "owner=", "adv:", "opt-", "tab-")
 # the first part of a path the Lab answers with a page of its own (server.py, do_GET), not one of the pages folder

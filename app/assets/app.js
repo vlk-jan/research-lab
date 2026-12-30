@@ -536,7 +536,11 @@ function pickMenu(box, id, get, set) {
   };
   const option = (name, value, text, cur, why, more) => `<label${why ? ` title="${esc(more || why)}"` : ""}><input type="radio" name="${name}" value="${esc(value)}"${value === cur ? " checked" : ""}${why ? " disabled" : ""}>${name === "family" ? providerMark(value) : ""}${esc(text)}${why ? ` (${esc(why)})` : ""}</label>`;
   box.addEventListener("keydown", e => {
-    if (e.key === "Escape" && box.open) { e.stopPropagation(); box.open = false; sum.focus(); }
+    if (e.key === "Escape" && box.open) {
+      e.stopPropagation();
+      body.onchange = null;   // blurring a cancelled custom model must not select it
+      box.open = false; sum.focus();
+    }
     if (e.key === "Enter" && e.target.tagName === "INPUT") { e.preventDefault(); e.target.blur(); sum.focus(); }
   });
   let request = 0;
@@ -1622,8 +1626,11 @@ function prefsPatch(rows, marks, read) {
 }
 (function projectSettings() {
   const root = $("prefs-page");
-  if (!root || !/^\/settings\/?$/.test(location.pathname)) return;
-  if (/^#(cast|guide|reviews|open|other)$/.test(location.hash)) { location.replace("/manual" + location.hash); return; }
+  if (!root) return;
+  const direct = /^\/settings\/?$/.test(location.pathname);
+  if (direct && /^#(cast|guide|reviews|open|other)$/.test(location.hash)) { location.replace("/manual" + location.hash); return; }
+  let selected = direct && location.hash === "#appearance" ? "prefs-appearance" : direct ? location.hash.slice(1) : "";
+  let timer, closing = false, writing = false, source;
   const editor = $("prefs-editor"), status = $("prefs-status"), error = $("prefs-error"), retry = $("prefs-retry");
   let version = 0, rows = [], marks, busy = false, dirty = false, editorHtml = "";
   const row = i => editor.querySelector('[data-index="' + i + '"]');
@@ -1636,7 +1643,7 @@ function prefsPatch(rows, marks, read) {
   function filter() {
     const split = prefsSplit(rows, read);
     const words = $("prefs-query").value.toLowerCase().trim().split(/\s+/);
-    let count = 0;
+    let count = 0, first;
     for (const section of editor.querySelectorAll("section")) {
       const h = section.querySelector("h2");
       let any = false;
@@ -1648,8 +1655,16 @@ function prefsPatch(rows, marks, read) {
         item.hidden = inactive || !words.every(w => text.includes(w));
         if (!item.hidden) { any = true; count++; }
       }
-      section.hidden = !any;
+      if (any) first ||= h.id;
       editor.querySelector('a[href="#' + h.id + '"]').hidden = !any;
+    }
+    if (![...editor.querySelectorAll("nav a:not([hidden])")].some(a => a.hash === "#" + selected)) selected = first;
+    for (const section of editor.querySelectorAll("section")) {
+      const id = section.querySelector("h2").id, current = selected === id;
+      section.hidden = !current;
+      const link = editor.querySelector('a[href="#' + id + '"]');
+      if (current) link.setAttribute("aria-current", "page");
+      else link.removeAttribute("aria-current");
     }
     $("prefs-count").textContent = count + (count === 1 ? " setting" : " settings");
     $("prefs-none").hidden = !!count;
@@ -1662,20 +1677,20 @@ function prefsPatch(rows, marks, read) {
     });
     const n = patch.changed.length;
     dirty = !!n;
-    $("prefs-save").disabled = busy || !dirty;
-    $("prefs-changes").textContent = n ? n + (n === 1 ? " change" : " changes") + " to save" : "No unsaved changes";
+    $("prefs-changes").textContent = n ? "Changes pending" : "";
     rows.forEach((r, i) => { row(i).querySelector("[data-reset]").disabled = !patch.changed.includes(i); });
     return {body: patch.body, problem};
   }
   function lock() {
+    clearTimeout(timer); closing = writing = false;
     version++;
     marks = null; editorHtml = ""; rows = []; editor.replaceChildren();
     busy = dirty = false;
-    status.textContent = "";
+    status.title = status.textContent = "";
     retry.hidden = false;
   }
   $("sign-out").addEventListener("click", () => {
-    if (!busy && (!dirty || confirm("Discard unsaved changes and sign out?"))) signOut(lock);
+    if (!busy && (!dirty || confirm("Discard unsaved changes and sign out?"))) { clearTimeout(timer); signOut(lock); }
   });
   function mount(d) {
     const query = $("prefs-query")?.value || "";
@@ -1690,23 +1705,47 @@ function prefsPatch(rows, marks, read) {
     });
     for (const radio of editor.querySelectorAll("[name=bar-mode]")) radio.checked = radio.value === (document.documentElement.dataset.bar || "pics");
     shortcutControls();
+    document.dispatchEvent(new Event("lab-settings-mounted"));
     $("prefs-query").value = query;
     filter();
   }
+  function save() {
+    clearTimeout(timer);
+    if (!marks || busy) return;
+    const {body, problem} = changed();
+    if (!dirty) { warn(""); if (closing) close(); return; }
+    const invalid = editor.querySelector("input:invalid, select:invalid, textarea:invalid");
+    if (problem || invalid) {
+      closing = false;
+      const item = problem ? editor.querySelector(".prefs-hosts") : invalid;
+      const group = item.closest("section")?.querySelector("h2").textContent;
+      warn((group ? group + " · " : "") + (problem || invalid.validationMessage));
+      return;
+    }
+    request(body);
+  }
+  function schedule(delay = 0) {
+    source = pressed();
+    changed();
+    clearTimeout(timer);
+    timer = setTimeout(save, delay);
+  }
   async function request(body) {
     if (busy) return;
-    busy = true;
+    clearTimeout(timer);
+    const sent = body && rows.map((r, i) => JSON.stringify(read(r, i)));
+    busy = true; writing = !!body;
     const id = ++version, saving = !!body, abort = new AbortController();
     const timeout = setTimeout(() => abort.abort(), 30000);
     warn(""); retry.hidden = true;
     status.textContent = saving ? "Saving changes…" : "Loading settings…";
     if (marks) {
-      $("prefs-fields").disabled = $("prefs-reload").disabled = $("prefs-save").disabled = true;
+      $("prefs-fields").disabled = !saving; $("prefs-reload").disabled = true;
       $("prefs-changes").textContent = status.textContent;
     }
     try {
       const response = await fetch("/api/settings/" + (saving ? "save" : "read"), {method: "POST", headers: {"Content-Type": "application/json"},
-        body: JSON.stringify(body || {}), cache: "no-store", signal: abort.signal});
+        body: JSON.stringify(body || {}), cache: "no-store", signal: abort.signal, agent: saving ? source : pressed()});
       const data = await response.json().catch(() => null);
       if (id !== version) return;
       if (response.status === 401 || response.status === 403) {
@@ -1718,26 +1757,34 @@ function prefsPatch(rows, marks, read) {
         warn(data?.error || "The Lab returned an incomplete response. Reload saved settings to check the files.");
         return;
       }
-      mount(data);
-      document.documentElement.dataset.colors = data.lab.colors;
-      status.textContent = saving ? "Changes saved. Reopen other pages to see them there." : "";
-      if (saving && data.recovery) status.textContent += " Previous files kept temporarily in " + data.recovery;
-      if (!saving && location.hash) {
-        const target = location.hash === "#appearance" ? "prefs-appearance" : location.hash.slice(1);
-        if (target.startsWith("prefs-")) $(target)?.scrollIntoView();
-      }
+      if (saving) {
+        // Keep the actual controls and any edits made while this request was in flight.
+        marks = data.marks;
+        const split = prefsSplit(rows, (_, i) => JSON.parse(sent[i]));
+        rows.forEach((r, i) => {
+          if (r.separate !== undefined && r.separate !== split) return;
+          r.saved = sent[i];
+          r.value = JSON.parse(r.saved);
+        });
+      } else mount(data);
+      document.dispatchEvent(new CustomEvent("lab-project-colors", {detail: data.lab.colors}));
+      status.textContent = saving ? "Saved" : "";
+      status.title = data.recovery ? "Previous files kept temporarily in " + data.recovery : "";
     } catch (e) {
       if (id === version) warn(saving ? "The Lab did not confirm the save. Reload saved settings to check before trying again." : "Could not load settings. Check the connection and try again.");
     } finally {
       clearTimeout(timeout);
       if (id === version) {
-        busy = false;
-        if (!error.hidden) status.textContent = "";
+        busy = writing = false;
+        if (!error.hidden) { closing = false; status.textContent = ""; }
         retry.hidden = !!marks;
         if (marks) {
           $("prefs-fields").disabled = $("prefs-reload").disabled = false;
           changed();
-          if (saving && error.hidden) $("prefs-changes").textContent = "Changes saved";
+          if (saving && error.hidden) {
+            if (dirty) save();
+            else if (closing) close();
+          }
         }
       }
     }
@@ -1749,17 +1796,28 @@ function prefsPatch(rows, marks, read) {
     filter();
   }
   editor.addEventListener("input", e => {
-    if (!mine(e.target) || busy) return;
+    if (!mine(e.target) || !marks || pressed()) return;
     if (e.target.id === "prefs-query") filter();
     else if (!e.target.closest("[data-local]")) {
       if (rows[e.target.closest(".prefs-row")?.dataset.index]?.key === "run_limits") switchLimits(e.target);
-      changed();
+      schedule(e.target.matches("select,[type=checkbox]") ? 0 : 450);
     }
   });
+  editor.addEventListener("change", e => {
+    if (mine(e.target) && marks && !pressed() && e.target.closest(".prefs-row:not([data-local])")) schedule();
+  });
   editor.addEventListener("click", e => {
+    const link = e.target.closest(".prefs-index nav a");
+    if (link && mine(link)) {
+      e.preventDefault(); selected = link.hash.slice(1);
+      filter(); $("prefs-form").scrollTop = 0;
+      if (direct && location.protocol !== "file:") history.replaceState(null, "", link.hash);
+      return;
+    }
     const b = e.target.closest("button");
-    if (!b || !mine(b) || busy) return;
+    if (!b || !mine(b) || pressed()) return;
     if (b.id === "prefs-reload") {
+      if (busy) return;
       if (!dirty || confirm("Discard unsaved changes and read the settings from disk?")) request();
     } else if (b.hasAttribute("data-clear")) {
       $("prefs-query").value = ""; filter(); $("prefs-query").focus();
@@ -1772,33 +1830,44 @@ function prefsPatch(rows, marks, read) {
         return;
       }
       row(i).outerHTML = prefsRow(rows[i], i);
-      changed(); filter(); row(i).querySelector("input,select,[data-add]")?.focus();
+      schedule(); filter(); row(i).querySelector("input,select,[data-add]")?.focus();
     } else if (b.hasAttribute("data-add")) {
       b.insertAdjacentHTML("beforebegin", prefsMachine({name:"", label:""}, true));
       b.previousElementSibling.querySelector("input").focus(); changed();
     } else if (b.hasAttribute("data-remove")) {
-      b.closest(".prefs-machine").remove();
-      editor.querySelector("[data-add]").focus(); changed();
+      const machine = b.closest(".prefs-machine");
+      if (machine.querySelector("[readonly]") && !confirm("Remove this machine from the project?")) return;
+      machine.remove();
+      editor.querySelector("[data-add]").focus(); schedule();
     }
   });
   editor.addEventListener("submit", e => {
     e.preventDefault();
-    if (!mine(e.target) || busy || !marks) return;
-    const {body, problem} = changed();
-    if (!dirty) return;
-    if (problem || !e.target.checkValidity()) {
-      $("prefs-query").value = ""; filter();
-      if (problem) warn(problem); else e.target.reportValidity();
-      return;
-    }
-    request(body);
+    if (mine(e.target) && !pressed()) save();
+  });
+  function close() {
+    if (writing) { closing = true; return; }
+    if (dirty && error.hidden) { closing = true; save(); return; }
+    if (dirty && !confirm("Discard the changes that could not be saved?")) return;
+    root.close(); lock();
+    if (direct) location.replace("/");
+  }
+  function open() {
+    if (!root.open) { root.showModal(); request(); }
+  }
+  root.addEventListener("cancel", e => { e.preventDefault(); close(); });
+  root.addEventListener("keydown", e => e.stopPropagation());
+  $("prefs-close").addEventListener("click", close);
+  document.addEventListener("click", e => {
+    if (!e.target.closest('a[href="/settings"]') || !mine(e.target) || e.defaultPrevented || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey || e.button) return;
+    e.preventDefault(); open();
   });
   retry.addEventListener("click", () => request());
-  addEventListener("beforeunload", e => { if (dirty) { e.preventDefault(); e.returnValue = true; } });
+  addEventListener("beforeunload", e => { if (dirty || writing) { e.preventDefault(); e.returnValue = true; } });
   addEventListener("pagehide", lock);
-  addEventListener("pageshow", e => { if (e.persisted) request(); });
-  addEventListener("storage", e => { if (e.key === "lab-owner" || e.key === null) { lock(); warn("The owner session changed. Load settings again to continue."); } });
-  request();
+  addEventListener("pageshow", e => { if (e.persisted && root.open) request(); });
+  addEventListener("storage", e => { if (root.open && (e.key === "lab-owner" || e.key === null)) { lock(); warn("The owner session changed. Load settings again to continue."); } });
+  if (direct) open();
 })();
 
 // /settings, Appearance: the top bar's look, kept in this browser (nb-bar); read before the first paint by the head's script
@@ -1838,12 +1907,33 @@ if (CP) {
     if (del) { if (del.dataset.sure) { const d = await post("lesson", {delete: del.dataset.delLesson}); if (d.error) alert(d.error); else location.reload(); } else { del.dataset.sure = 1; del.textContent = "Delete? Press again"; setTimeout(() => { delete del.dataset.sure; del.textContent = "Delete"; }, 4000); } }
   });
   CP.addEventListener("change", e => { const n = e.target.closest(".v-note"); if (n && mine(n)) { const f = n.closest(".run-f"); if (f.dataset.verdict !== "none") verdict(f, f.dataset.verdict); } });
+  CP.addEventListener("change", async e => {
+    const field = e.target, f = field.closest("#settings-form");
+    if (!f || !field.name || !mine(field) || pressed() || !field.reportValidity()) return;
+    const value = field.type === "checkbox" ? field.checked : field.value.trim();
+    const controls = [...f.querySelectorAll("[name]")];
+    controls.forEach(x => x.disabled = true);
+    tell(f, {}, "Saving…");
+    const result = await post("settings", {was:f.dataset.was, [field.name]:value, refresh:field.name === "family" || undefined});
+    controls.forEach(x => x.disabled = false);
+    if (!tell(f, result, "Saved.")) {
+      if (field.type === "checkbox") field.checked = field.defaultChecked;
+      else field.value = field.options ? ([...field.options].find(o => o.defaultSelected) || field.options[0]).value : field.defaultValue;
+      return;
+    }
+    if (result.form) {
+      f.nextElementSibling.remove();
+      f.outerHTML = result.form;
+      $("settings-form").elements.family.focus();
+    } else if (field.type === "checkbox") field.defaultChecked = value;
+    else if (field.options) for (const option of field.options) option.defaultSelected = option.value === value;
+    else field.defaultValue = value;
+  });
   CP.addEventListener("submit", async e => {
     if (!mine(e.target)) return; e.preventDefault(); const f = e.target;
-    if (f.id === "lesson-form") { if (tell(f, await post("lesson", {add: $("lesson-in").value}), "Added.")) { history.replaceState(null, "", location.pathname + "#lessons"); location.reload(); } }
+    if (f.id === "settings-form") document.activeElement?.blur();
+    else if (f.id === "lesson-form") { if (tell(f, await post("lesson", {add: $("lesson-in").value}), "Added.")) { history.replaceState(null, "", location.pathname + "#lessons"); location.reload(); } }
     else if (f.classList.contains("instr-form")) { if (tell(f, await post("instruction", {which: +f.dataset.which, text: f.querySelector("textarea").value}), "Saved at " + new Date().toTimeString().slice(0, 5) + ". Used from the next run.")) location.reload(); }
-    else if (f.id === "settings-form") { const b = {was: f.dataset.was}; f.querySelectorAll("[name]").forEach(i => {   // only what was changed here: another tab may have saved the rest since this page was built
-      const was = i.options ? ([...i.options].find(o => o.defaultSelected) || i.options[0]).value : i.defaultValue; if (i.type === "checkbox" ? i.checked !== i.defaultChecked : i.value !== was) b[i.name] = i.type === "checkbox" ? i.checked : i.value.trim(); }); if (tell(f, await post("settings", b), "Saved.")) setTimeout(() => location.reload(), 600); }
     else if (f.id === "summon-form") { const t = f.querySelector("textarea"); if (tell(f, await post("summon", {text: t.value}), "Sent to the Archmage.")) { t.value = ""; if (OPEN !== "archmage") openDrawer("archmage"); else archLoad(); } }
   });
 }
@@ -2222,7 +2312,7 @@ function commandChoices(filter) {
     add(title, () => { if (OPEN !== key) openDrawer(key); $("chat-tog").focus(); });
   }
   add("Home", () => { location.href = "/"; });
-  add("Settings", () => { location.href = "/settings"; });
+  add("Settings", () => { const link = $("side")?.querySelector("a.foot-set"); if (link) link.click(); else location.href = "/settings"; });
   add("Manual", () => { location.href = "/manual"; });
   for (const b of SIDE.querySelectorAll(".pv-tabs [data-tab]")) {
     if (mine(b)) add("Tab · " + b.title, () => { peekSide(true); b.click(); b.focus(); });

@@ -1547,6 +1547,7 @@ def marks_popup(marks):
 def shell(title, cur, body, toc=(), extra="", chat=None, page_marks=()):
     """The frame of every page: the bar, the drawer, the left panel, the page. chat: the id of the chat that this page
     shows by itself (/chat/<id>), which then fills the window."""
+    import settings_ui
     import websec   # the server's own scripts carry the nonce of the request; body never does
     nc, n = websec.nonced, websec.nonce()
     cfg = project.config()
@@ -1598,6 +1599,7 @@ def shell(title, cur, body, toc=(), extra="", chat=None, page_marks=()):
 <aside id="drawer" class="drawer" hidden><header><h2 id="drawer-t"></h2><span class="dw-b"><a id="drawer-note" href="/guide/notation.md" target="_blank" rel="noopener" hidden>Notation</a><a id="drawer-tab" target="_blank" rel="opener" hidden title="Open this chat in a tab of its own, for a second window or monitor"><span class="w">Own tab </span>↗</a><span id="drawer-size" class="nc-view" role="group" aria-label="Chat size"><button type="button" data-size="full">Full</button><button type="button" data-size="half">Half</button><button type="button" data-size="narrow">Narrow</button></span></span></header><div id="drawer-b"></div></aside>
 <div id="owl-sel" class="sel-menu" hidden><button type="button" data-sel="owl">{pic(face_of("owl", "owl"), 18, 'class="round" alt=""')}Ask the owl</button>{sel_more}</div>
 <div class="frame"><aside class="side" id="side">{side}{key_button}{key}</aside>{nc(PANEL_JS)}<main class="main{' wide' if not toc else ''}">{body}</main>{tocs}</div>
+{settings_ui.dialog() if cur != "/settings" else ""}
 <script nonce="{n}" defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
 <script nonce="{n}" defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"></script>
 <script nonce="{n}">window.NB_CAST = {json.dumps(cast_client()).replace("<", "\\u003c")}; window.NB_LAB = {json.dumps(lab).replace("<", "\\u003c")};</script>
@@ -4896,7 +4898,7 @@ def settings_html(c, recs=()):
         note += f" The active fallback is {E(chat_pick.NAMES.get(now['family'], now['family']))}. The settings above apply to the selected provider."
     if ignored is not None:
         note += f" <code>cast.json</code> names the family {E(repr(ignored))} for this character, but it runs on Claude only, so that entry has no effect."
-    return f'<form id="settings-form" class="cform" data-was="{E(was)}">{"".join(o)}<div class="cform-f"><button type="submit">Save settings</button><span class="form-msg muted small"></span></div></form><p class="muted small">{note}</p>'
+    return f'<form id="settings-form" class="cform" data-was="{E(was)}">{"".join(o)}<div class="cform-f"><span class="form-msg muted small" role="status">Changes save automatically.</span></div></form><p class="muted small">{note}</p>'
 
 
 def cast_page(cid, page=0, lesson=None, mark=None):
@@ -5192,7 +5194,9 @@ def cast_post(cid, act, q):
             new["may_interrupt"] = bool(q["may_interrupt"])
         if (new or family) and not castlib.set_settings(cid, new, was, family):   # the checks above were for the provider it had
             return dict(error=CAST_CHANGED)
-        return dict(ok=True, settings=(castlib.registry()[cid].get("settings") or {}), agent_model=agent_model(c) if c.get("agent") else None)
+        saved = castlib.registry()[cid]
+        return dict(ok=True, settings=(saved.get("settings") or {}), agent_model=agent_model(c) if c.get("agent") else None,
+                    form=settings_html(saved) if family and q.get("refresh") else None)
     if act == "summon":
         text = str(q.get("text") or "").strip()
         if c.get("kind") not in ("reviewer", "worker"):   # a Searcher is sent by the Librarian only

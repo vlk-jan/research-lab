@@ -45,7 +45,7 @@ Example `lab.json`:
 }
 ```
 
-Open **Settings** from the gear after signing in with the owner address. Search for a setting, reset individual rows to the values you opened, then save the project changes together. The links to the cast, rules and reviews are in **Manual**. Only the owner session can load the form or save it. The form leaves other fields alone, including private words, skill approvals, MCP definitions and agent permissions. Edit machines with extra settings by hand to rename or remove them.
+Open **Settings** from the gear after signing in with the owner address. Choose a category or search across categories. Changes save automatically, including on each character’s settings form. Text fields save after a pause or when you leave the field. The port changes on the next server start. Press Escape to return to the page underneath. The links to the cast, rules and reviews are in **Manual**. Only the owner session can load the form or save it. The form leaves other fields alone, including private words, skill approvals, MCP definitions and agent permissions. Edit machines with extra settings by hand to rename or remove them.
 
 Settings checks both files against the versions you opened. If either changed, reload and reapply your edits. Close other editors before saving. Settings shows the private temporary folder holding previous files after a save. Check it before temporary files are cleared if an editor wrote through an old file descriptor. Settings uses the same file permissions and filesystem requirements as repair below. It stages the files, swaps each changed file under the lock and rolls back a failed save. Other programs reading files directly can see the interval between swaps.
 

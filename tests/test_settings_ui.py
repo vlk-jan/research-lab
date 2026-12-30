@@ -35,7 +35,9 @@ class SettingsUI(unittest.TestCase):
                 self.assertIn('id="' + section + '"', manual)
             for path in ("/settings", "/cast", "/machines", "/proposals", "/commit"):
                 self.assertIn('href="' + path + '"', manual)
+        self.assertIn('<dialog id="prefs-page"', shell)
         editor = settings_ui.editor()
+        self.assertNotIn("prefs-save", editor)
         for name in ("General", "Agents", "Machines", "Schedule", "Privacy", "Appearance", "Advanced"):
             self.assertIn(f'href="#prefs-{name.lower()}"', editor)
             self.assertIn(f'data-group="{name}"', editor)
@@ -82,7 +84,7 @@ assert.throws(() => prefsMachineValue(machine({ignore_gpus:"bad"})));
         mock_data = json.dumps(dict(DATA, editor=settings_ui.editor()))
         keys = JS[JS.index("const SHORTCUTS ="):JS.index("if (marks) marks.addEventListener")]
         setup = """
-const own = () => null, sideMarks = () => {}, applySize = () => {};
+const pressed = () => false, own = () => null, sideMarks = () => {}, applySize = () => {};
 const localStorage = {getItem: () => null, setItem: (k,v) => localStorage[k] = v, removeItem: k => delete localStorage[k]};
 const $ = id => document.getElementById(id), mine = () => true, signOut = () => {}, confirm = () => discard;
 let discard = true;
@@ -95,6 +97,10 @@ await tick();
 const assert = (ok, what) => { if (!ok) throw Error(what); };
 const input = (el, v) => { el.value = v; el.dispatchEvent(new Event("input", {bubbles:true})); };
 const q = $("prefs-query");
+const page = () => [...document.querySelectorAll("#prefs-fields section:not([hidden])")].map(s => s.querySelector("h2").textContent).join();
+assert($("prefs-page").open && page() === "General", "full settings dialog");
+document.querySelector('a[href="#prefs-advanced"]').click();
+assert(page() === "Advanced", "switch pages");
 input(q, "keyboard shortcuts");
 const bindings = $("prefs-shortcuts"), select = bindings.querySelector("select");
 const bind = key => { select.value = key; select.dispatchEvent(new Event("change",{bubbles:true})); };
@@ -105,7 +111,7 @@ assert(document.activeElement === select, "cross-tab updates keep focus");
 bind("]");
 assert(select.value === "f" && bindings.querySelector("[role=status]").textContent.includes("assigned"), "collision");
 bind("p");
-assert(JSON.parse(localStorage["nb-shortcuts"]).search === "p" && $("prefs-save").disabled, "local edit");
+assert(JSON.parse(localStorage["nb-shortcuts"]).search === "p" && calls.length === 1, "local edit");
 bindings.querySelector("[data-keys] button").click();
 assert(select.value === "f", "single shortcut reset");
 bind("");
@@ -122,30 +128,36 @@ input(hands, "17");
 assert(!$("prefs-form").checkValidity(), "enforce maximum");
 discard = false;
 toggle.click();
-assert(toggle.checked && hands.value === "17" && !$("prefs-save").disabled, "keep pending limits");
+assert(toggle.checked && hands.value === "17" && $("prefs-changes").textContent, "keep pending limits");
 discard = true;
 toggle.closest(".prefs-row").querySelector("[data-reset]").click();
 assert(!toggle.checked && hands.value === "4", "confirm discard on reset");
-assert($("prefs-form").checkValidity() && $("prefs-save").disabled, "ignore inactive values");
+assert($("prefs-form").checkValidity() && !$("prefs-changes").textContent, "ignore inactive values");
 input(q, "gpu");
 assert($("prefs-general").parentElement.hidden && !$("prefs-machines").parentElement.hidden, "search");
 input(q, "");
 input($("prefs-input-0"), "new");
-assert(!$("prefs-save").disabled, "changed");
+assert($("prefs-changes").textContent, "changed");
 document.querySelector("[data-reset]").click();
-assert($("prefs-input-0").value === "Demo" && $("prefs-save").disabled, "reset");
+assert($("prefs-input-0").value === "Demo" && !$("prefs-changes").textContent, "reset");
 document.querySelector("[data-add]").click();
 assert(document.querySelectorAll(".prefs-machine").length === 2, "add");
 document.querySelector(".prefs-hosts [data-reset]").click();
 assert(document.querySelectorAll(".prefs-machine").length === 1, "reset machines");
 input($("prefs-input-0"), "edit");
 reply = async () => ({ok:false, status:409, json:async () => ({error:"lab.json changed"})});
-$("prefs-save").click(); await tick();
+$("prefs-input-0").dispatchEvent(new Event("change",{bubbles:true})); await tick();
 assert(calls[1][0] === "/api/settings/save" && JSON.stringify(calls[1][1]) === JSON.stringify({marks:data.marks, lab:{project:"edit"}, cast:{}}), "payload");
 assert($("prefs-input-0").value === "edit" && $("prefs-error").textContent === "lab.json changed", "conflict");
-reply = async () => ({ok:true, json:async () => ({...data, editor:undefined, marks:{lab:"c",cast:"d"}, lab:{...data.lab,project:"edit"}})});
-$("prefs-save").click(); await tick();
-assert($("prefs-input-0").value === "edit" && $("prefs-save").disabled, "save");
+const success = project => ({ok:true, json:async () => ({...data, editor:undefined, marks:{lab:"c",cast:"d"}, lab:{...data.lab,project}})});
+reply = () => new Promise(resolve => release = () => resolve(success("edited")));
+input($("prefs-input-0"), "edited");
+$("prefs-input-0").dispatchEvent(new Event("change",{bubbles:true})); await tick();
+input($("prefs-input-0"), "latest");
+reply = async () => success("latest");
+release(); await tick(); await tick();
+assert(calls.length === 4 && calls[3][1].marks.lab === "c" && calls[3][1].lab.project === "latest", "queued edit");
+assert($("prefs-input-0").value === "latest" && !$("prefs-changes").textContent, "save");
 reply = () => new Promise(resolve => release = () => resolve({ok:true,json:async () => data}));
 $("prefs-reload").click();
 dispatchEvent(new StorageEvent("storage", {key:"lab-owner"}));

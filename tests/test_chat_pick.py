@@ -76,12 +76,15 @@ FORGET_DRIVE = """<script>(async () => {
   document.body.insertAdjacentHTML("beforeend", "<pre id=res></pre>"); document.getElementById("res").textContent = JSON.stringify(got);
 })()</script>"""
 
-# the settings form of the owl's page: saved untouched, then with another effort, then with another provider
+# The owl's settings save only the changed field. A refused change restores its previous value.
 FORM_DRIVE = """<script>(async () => {
   const sleep = ms => new Promise(r => setTimeout(r, ms)), posts = [];
   window.fetch = (u, o) => { if (o && o.method === "POST") posts.push([u, JSON.parse(o.body)]); return Promise.resolve({ok: false, json: async () => ({error: "no"})}); };
-  await sleep(300); const f = document.getElementById("settings-form"), save = async () => { f.querySelector("[type=submit]").click(); await sleep(100); };
-  await save(); f.effort.value = "high"; await save(); f.family.value = "claude"; await save();
+  await sleep(300); const f = document.getElementById("settings-form");
+  const change = async (field, value) => { field.value = value; field.dispatchEvent(new Event("change", {bubbles:true})); await sleep(100); };
+  if (f.querySelector("[type=submit]")) posts.push("manual save");
+  await change(f.effort, "high"); if (f.effort.value !== "low") posts.push("failed to restore");
+  await change(f.family, "claude");
   document.body.insertAdjacentHTML("beforeend", "<pre id=res></pre>"); document.getElementById("res").textContent = JSON.stringify(posts);
 })()</script>"""
 
@@ -293,8 +296,10 @@ class Pick(Served):
     def test_her_page_sets_the_default_provider(self):
         sm.herald("chatgpt", cid="owl", model="gpt-x", effort="high")
         sm.fallback("owl", "claude")
-        d = self.set_family("owl", "claude", model="gpt-x", effort="high")   # the form still holds the model of the old family
+        d = self.set_family("owl", "claude", model="gpt-x", effort="high", refresh=True)   # the form still holds the model of the old family
         self.assertTrue(d.get("ok"), d)
+        self.assertIn('data-was="claude"', d["form"])
+        self.assertNotIn("Save settings", d["form"])
         her = cast.registry()["owl"]
         self.assertEqual((her["family"], her["settings"], "fallback" in her), ("claude", dict(model="", effort="high"), False))
         self.assertEqual(self.ask().get("family"), "claude")
@@ -355,7 +360,7 @@ class Pick(Served):
     def test_the_form_sends_what_was_changed_only(self):
         sm.herald("chatgpt", cid="owl", model="gpt-x", effort="low")
         got = self.browse(FORM_DRIVE, "/cast/owl")
-        self.assertEqual(got, [["/api/cast/owl/settings", dict(was="chatgpt", **b)] for b in ({}, dict(effort="high"), dict(effort="high", family="claude"))])
+        self.assertEqual(got, [["/api/cast/owl/settings", dict(was="chatgpt", **b)] for b in (dict(effort="high"), dict(family="claude", refresh=True))])
 
     def test_a_form_built_for_another_provider_saves_nothing(self):
         save = lambda **q: self.get("/api/cast/writer/settings", q, **{"Content-Type": "application/json", "Sec-Fetch-Site": "same-origin", "X-Lab-Owner": "pick-test"})  # noqa: E731

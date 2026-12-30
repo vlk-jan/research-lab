@@ -3,23 +3,31 @@
 
 def page():
     import server
-    return server.shell("Settings", "/settings", """
-<div id="prefs-page">
-  <h1>Settings</h1>
-  <p class="muted">Changes apply to this project. For the cast, rules and reviews, see the <a href="/manual">Manual</a>.</p>
-  <p id="prefs-status" role="status" aria-live="polite">Checking the owner session…</p>
-  <p id="prefs-error" role="alert" hidden></p>
+    return server.shell("Settings", "/settings", dialog())
+
+
+def dialog():
+    return """
+<dialog id="prefs-page" aria-labelledby="prefs-title">
+  <header>
+    <h1 id="prefs-title">Settings</h1>
+    <span id="prefs-status" role="status" aria-live="polite">Checking the owner session…</span>
+    <button type="button" class="quiet" id="prefs-close" aria-label="Close settings" title="Close settings (Esc)">×</button>
+  </header>
+  <div id="prefs-error" role="alert" hidden></div>
   <button type="button" id="prefs-retry" hidden>Try again</button>
-  <noscript>Enable JavaScript and open the owner address printed by <code>lab serve</code> to edit settings.</noscript>
-  <button type="button" class="quiet" id="sign-out">Sign out in this browser</button>
   <div id="prefs-editor"></div>
-</div>""")
+  <footer>
+    <a href="/manual">Manual</a>
+    <button type="button" class="quiet" id="sign-out">Sign out in this browser</button>
+  </footer>
+</dialog><noscript>Enable JavaScript to edit settings.</noscript>"""
 
 
 def editor():
     sections = ("General", "Agents", "Machines", "Schedule", "Privacy", "Appearance", "Advanced")
     nav = "".join(f'<a href="#prefs-{name.lower()}">{name}</a>' for name in sections)
-    bar = """<fieldset class="prefs-row" data-local>
+    bar = """<div id="lab-appearance" data-local></div><fieldset class="prefs-row" data-local>
       <legend>Top bar</legend>
       <span class="muted small">Applies immediately in this browser.</span>
       <label><input type="radio" name="bar-mode" value="pics"> Pictures only</label>
@@ -42,17 +50,15 @@ def editor():
     <input id="prefs-query" type="search" autocomplete="off" placeholder="Name or description">
     <span id="prefs-count" class="muted small" role="status"></span>
     <nav aria-label="Settings sections">{nav}</nav>
-    <a href="/manual">Manual</a>
   </div>
   <form id="prefs-form" autocomplete="off" novalidate>
-    <fieldset id="prefs-fields"><legend class="muted small">Reset restores the saved value of a project setting.</legend>
+    <fieldset id="prefs-fields"><legend class="muted small">Changes are saved automatically.</legend>
       {groups}
     </fieldset>
     <p id="prefs-none" hidden>No matching settings. <button type="button" class="quiet" data-clear>Clear search</button></p>
     <div class="prefs-actions">
       <span id="prefs-changes" class="small" role="status"></span>
       <button type="button" class="quiet" id="prefs-reload">Reload saved settings</button>
-      <button type="submit" id="prefs-save" disabled>Save changes</button>
     </div>
   </form>
 </div>"""

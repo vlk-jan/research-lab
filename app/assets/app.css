@@ -731,14 +731,29 @@ details.exp-run > *:not(summary) { margin-left: .8rem !important; margin-right: 
 
 /* Project settings and the Manual */
 .side .side-foot { display: flex; flex-wrap: wrap; }
-#prefs-page { container-type: inline-size; max-width: 76rem; }
+body:has(#prefs-page[open]) { overflow: hidden; }
+#prefs-page { container-type: inline-size; box-sizing: border-box; width: 100%; height: 100dvh;
+  max-width: none; max-height: none; margin: 0; padding: 0; border: 0; background: var(--bg); color: var(--fg); font-size: 13px; }
+#prefs-page[open] { display: flex; flex-direction: column; }
+#prefs-page > header, #prefs-page > footer { display: flex; align-items: center; gap: 1rem; padding: .6rem 1.3rem; }
+#prefs-page > header { border-bottom: 1px solid var(--rule); }
+#prefs-page > footer { border-top: 1px solid var(--rule); justify-content: space-between; }
+#prefs-title { font: 600 1rem/1.4 var(--display); margin: 0 auto 0 0; }
+#prefs-status { color: var(--fg2); font-size: 12px; }
+#prefs-close { font-size: 1.3rem; line-height: 1; }
+#prefs-editor { flex: 1; min-height: 0; overflow: auto; }
+#prefs-form { min-width: 0; overflow: auto; padding: 1rem clamp(1rem, 5vw, 5rem); }
+#prefs-form > * { max-width: 54rem; margin-inline: auto; }
+#prefs-form section h2 { font-size: 1.25rem; font-weight: 600; }
+#prefs-form [data-reset]:disabled { visibility: hidden; }
 #prefs-page [hidden] { display: none; }
 #prefs-error { background: var(--badbg); color: var(--bad); padding: .8rem 1rem; border-radius: .5rem; overflow-wrap: anywhere; scroll-margin-top: 6rem; }
-.prefs-layout { display: grid; grid-template-columns: 12rem minmax(0, 1fr); align-items: start; gap: 2rem; }
-.prefs-index { position: sticky; top: 5rem; display: grid; gap: .55rem; font-size: .9rem; max-height: calc(100vh - 6rem); overflow: auto; }
+.prefs-layout { display: grid; grid-template-columns: 15rem minmax(0, 1fr); height: 100%; }
+.prefs-index { display: grid; align-content: start; gap: .55rem; padding: 1.25rem 1rem; font-size: 13px; overflow: auto; border-right: 1px solid var(--rule); background: var(--panel); }
 .prefs-index nav { display: grid; gap: .2rem; }
 .prefs-index nav a { display: block; padding: .35rem .5rem; color: var(--fg2); border-radius: .35rem; }
-.prefs-index nav a:hover, .prefs-index nav a:focus-visible { background: var(--panel); color: var(--fg); }
+.prefs-index nav a:hover, .prefs-index nav a:focus-visible { background: var(--bg); color: var(--fg); }
+.prefs-index nav a[aria-current] { background: var(--midbg); color: var(--mid); font-weight: 600; }
 #prefs-fields, .prefs-row { margin: 0; min-width: 0; padding: 0; border: 0; }
 #prefs-page h2 { scroll-margin-top: 5rem; margin: 1.4rem 0 .45rem; }
 #prefs-page input:not([type=checkbox],[type=radio]), #prefs-page select, #prefs-page textarea {
@@ -765,8 +780,8 @@ details.exp-run > *:not(summary) { margin-left: .8rem !important; margin-right: 
   position: sticky; bottom: 0; background: var(--bg); border-top: 1px solid var(--rule); }
 #prefs-changes { margin-right: auto; }
 @container (max-width: 47rem) {
-  .prefs-layout { grid-template-columns: minmax(0, 1fr); gap: 1rem; }
-  .prefs-index { position: static; max-height: none; }
+  .prefs-layout { grid-template-columns: minmax(0, 1fr); height: auto; }
+  .prefs-index { padding: .6rem 1rem; border: 0; border-bottom: 1px solid var(--rule); }
   .prefs-index nav { display: flex; flex-wrap: wrap; }
   .prefs-row { grid-template-columns: minmax(0, 1fr) auto; }
   .prefs-row > div:first-child { grid-column: 1 / -1; }
