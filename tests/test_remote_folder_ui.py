@@ -5,6 +5,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -14,6 +15,8 @@ import test_judge_first as J  # noqa: E402
 
 APP = Path(J.APP) / "app"
 sys.path.insert(0, str(APP))
+import logbook  # noqa: E402
+import remote_read  # noqa: E402
 import owner  # noqa: E402
 import seal  # noqa: E402
 import server  # noqa: E402
@@ -48,16 +51,72 @@ class RemoteFolderUI(J.Base):
         return dict(cmd=attrs["cmd"], shown=attrs["shown"], token=attrs["token"], bars_hash=attrs["bars"],
                     cost_hash=attrs["cost"], remote_folder="/runs/one", remote_mark=re.search(r'data-mark="([^"]+)"', field)[1])
 
-    def post(self, payload):
+    def owner_post(self, action, payload):
         raw = json.dumps(payload).encode()
-        h = mock.Mock(path=f"/api/experiment/{J.NAME}/approve", rfile=io.BytesIO(raw),
-                      headers={"Content-Length": str(len(raw)), "Sec-Fetch-Site": "same-origin"})
+        h = mock.Mock(path=f"/api/experiment/{J.NAME}/{action}", rfile=io.BytesIO(raw),
+                      headers={"Content-Length": str(len(raw)), "Sec-Fetch-Site": "same-origin", "X-Lab-Owner": "test"})
         h.send.side_effect = lambda body, *a, **kw: json.loads(body)
-        with mock.patch.object(owner, "refusal", return_value=None), mock.patch.object(server, "peer_pid", return_value=None), \
-                mock.patch.object(server, "lab_launch", return_value=True) as launch:
-            result = server.H.do_POST(h)
+        with mock.patch.object(owner, "SESSIONS", ["test"]), mock.patch.object(server, "peer_pid", return_value=None):
+            return server.H.do_POST(h)
+
+    def post(self, payload):
+        with mock.patch.object(server, "lab_launch", return_value=True) as launch:
+            result = self.owner_post("approve", payload)
         self.assertEqual(launch.called, result.get("ok", False))
         return result
+
+    def test_remote_roundtrip(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name).resolve()
+        folder = root / "run"
+        folder.mkdir()
+        (folder / "train.log").write_text("old\n" + "ok\n" * 100)
+        (folder / "data.bin").write_bytes(b"\x00\xff")
+        stub = root / "ssh"
+        stub.write_text(f"""#!{sys.executable}
+import os, shlex, sys
+assert sys.argv[-2] == "test-host"
+with open({str(root / 'calls')!r}, "a") as out:
+    print("read", file=out)
+os.execv(sys.executable, [sys.executable, *shlex.split(sys.argv[-1])[1:]])
+""")
+        stub.chmod(0o700)
+        for patch in (mock.patch.object(remote_read, "SSH", str(stub)),
+                      mock.patch.object(server, "guard_home", return_value=str(root)),
+                      mock.patch.object(server, "ssh", side_effect=AssertionError("unexpected SSH")),
+                      mock.patch.dict(server.EXP_PROCS, clear=True)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.addCleanup(setattr, J.X, "sealed", J.X.sealed)
+        seal.start()
+        payload = dict(self.request(), remote_folder=str(folder))
+        with mock.patch.object(J.X, "provenance", return_value={}), mock.patch.object(server.threading, "Thread"):
+            self.assertEqual(self.owner_post("approve", payload), {"ok": True})
+        proc = server.EXP_PROCS[J.NAME]
+        self.assertEqual(proc.wait(timeout=5), 0)
+        self.assertEqual(J.X.load()[J.NAME]["launch"]["pid"], proc.pid)
+
+        query = dict(state=server.STATE, machine=self.machine["name"], experiment=J.NAME)
+        log = dict(query, log="train.log")
+        key = logbook.give("roundtrip", "job", "hand")["LAB_CALLER"]
+        self.addCleanup(logbook.drop, "roundtrip")
+        self.assertEqual(logbook.post(log, key), {"log": "ok\n" * 100})
+        result = logbook.post(dict(query, fetch="data.bin"), key)
+        dest = Path(J.LAB) / "state" / "fetched" / J.NAME / "data.bin"
+        self.assertEqual(result, dict(fetched=str(dest.relative_to(J.PROJECT)), bytes=2))
+        self.addCleanup(dest.unlink)
+        self.assertEqual(dest.read_bytes(), b"\x00\xff")
+
+        logbook.drop("roundtrip")
+        self.assertIn("error", logbook.post(log, key))
+        key = logbook.give("roundtrip", "job", "hand")["LAB_CALLER"]
+        token = re.search(r'id="exp-withdraw"[^>]*data-token="([^"]+)"', self.page())[1]
+        self.assertEqual(self.owner_post("withdraw", dict(token=token)), {"ok": True})
+        self.assertIsNotNone(logbook.caller(key))
+        for request in (log, dict(query, fetch="other.bin")):
+            self.assertIn("No approved remote folder", logbook.post(request, key)["error"])
+        self.assertEqual((root / "calls").read_text().splitlines(), ["read", "read"])
 
     def test_explicit_folder_and_replay(self):
         payload = self.request()
