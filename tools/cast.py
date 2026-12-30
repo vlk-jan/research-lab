@@ -392,7 +392,7 @@ class ProviderBlocked(ValueError):
     """Privacy changed while the caller prepared its command."""
 
 
-def provider_start(family, cmd, **kwargs):
+def provider_start(family, cmd, *, before_start=None, **kwargs):
     """Serialize only the last privacy check and process creation with Settings and lab repair."""
     folder = os.open(project.LAB, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
@@ -405,6 +405,8 @@ def provider_start(family, cmd, **kwargs):
             project._CACHE["mtime"] = None
             if why := forbidden(family):
                 raise ProviderBlocked(why)
+            if before_start:
+                before_start()   # Writer snapshots may have lost their outside read grant
             if family == "claude":
                 # Includes calls with no settings file. An inherited 0 forces memory on.
                 kwargs["env"] = dict(kwargs["env"] if kwargs.get("env") is not None else os.environ, CLAUDE_CODE_DISABLE_AUTO_MEMORY="1")
@@ -413,9 +415,9 @@ def provider_start(family, cmd, **kwargs):
         os.close(folder)
 
 
-def provider_text(cmd, *, family, env, cwd=None, prompt=None, timeout=None):
+def provider_text(cmd, *, family, env, cwd=None, prompt=None, timeout=None, before_start=None):
     """One synchronous provider request. Never hold the launch locks while sending or waiting."""
-    with provider_start(family, cmd, cwd=cwd, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    with provider_start(family, cmd, before_start=before_start, cwd=cwd, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                         stdin=subprocess.DEVNULL if prompt is None else subprocess.PIPE) as proc:
         try:
             out, err = proc.communicate(prompt, timeout=timeout)
@@ -513,7 +515,7 @@ def family_now(c, *, gemini_ok=False):
     return family, c.get("settings") or {}
 
 
-def claude_json(prompt, schema=None, model=None, effort=None, read=False, timeout=300, deny=()):
+def claude_json(prompt, schema=None, model=None, effort=None, read=False, timeout=300, deny=(), *, before_start=None):
     """One call of `claude -p` that changes nothing and keeps no session. Returns a dict: answer (an object of the form of
     the schema, or the text when no schema is given; None when there is none), error (in words, or None), model (the one
     that answered), tokens_in, tokens_out. It never raises. With read, it runs at the top of the project with the tools
@@ -542,7 +544,7 @@ def claude_json(prompt, schema=None, model=None, effort=None, read=False, timeou
             with os.fdopen(os.open(settings, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600), "w", encoding="utf-8") as f:
                 json.dump(dict(autoMemoryEnabled=False, disableSkillShellExecution=True, hooks=dict(PreToolUse=[dict(matcher="*", hooks=[dict(hook, onFailure="block")])], SessionStart=[dict(hooks=[hook])]), **(dict(permissions=dict(deny=list(deny))) if deny else {})), f)
             cmd += ["--settings", settings, "--strict-mcp-config"]
-        r = provider_text(cmd, family="claude", prompt=prompt, timeout=timeout, cwd=ROOT if read else empty, env=env)
+        r = provider_text(cmd, family="claude", prompt=prompt, timeout=timeout, cwd=ROOT if read else empty, env=env, before_start=before_start)
         armed = not read or os.path.exists(notes) and '{"armed": true' in open(notes, encoding="utf-8").read()
     except ProviderBlocked as e:
         return dict(out, error=str(e))

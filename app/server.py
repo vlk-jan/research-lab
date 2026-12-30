@@ -10006,7 +10006,7 @@ def text_writer(cid):
         if type(p["k"]) is not int or p["k"] < 0 or os.path.islink(out):   # k comes from the check file: a path in it, or a link, would lead the draft elsewhere
             checklib.change(cid, lambda dd, k=p["k"]: next(x for x in dd["passages"] if x["k"] == k).update(error="refused: the file of its rewrite would lie outside the check's folder"))
             continue
-        r = writer_run([task, "--from", c["target"], *src, "--out", out, "--no-mark"], writer_env())
+        r = writer_run([task, "--from", c["target"], *src, "--out", out, "--no-mark"], dict(writer_env(), LAB_WRITER_OUTSIDE="0"))
         text = writelib.strip_mark(read_text(out)) if r.returncode == 0 else ""   # the note on unaudited sources is never text for the page
         checklib.change(cid, lambda dd, k=p["k"], text=text, err=(r.stderr or r.stdout).strip()[-300:], src=src: next(x for x in dd["passages"] if x["k"] == k).update(
             rewrite=text or None, error=None if text else ("the Writer returned nothing: " + err), sources=src))
@@ -10255,12 +10255,14 @@ def writer_post(q, key=None):
     try:
         import logbook
         me = logbook.caller(key)
+        if not me and any(writelib.listed(s) for s in src):
+            return dict(error="Not written: outside Writer sources require a verified Lab caller.")
         origin = logbook.origin(me, "writer")
         if me and me["kind"] == "job":
             origin["job"] = me["id"]
         env = {k: v for k, v in writer_env().items() if k not in WRITER_ORIGIN}
         env["LAB_SENT_BY"] = origin.get("sent_by", "unvouched")
-        r = writer_run([*opts, "--", task], dict(env, LAB_WRITE_DIRECT="1", LAB_WRITER_DENY=json.dumps(deny)), origin, q.get("by"))
+        r = writer_run([*opts, "--", task], dict(env, LAB_WRITE_DIRECT="1", LAB_WRITER_DENY=json.dumps(deny), LAB_WRITER_OUTSIDE="1" if me else "0"), origin, q.get("by"))
     except subprocess.TimeoutExpired:
         return dict(error="The Writer did not answer within the time limit. Nothing was written.")
     finally:

@@ -31,6 +31,7 @@ project is read from that folder; the app's own folder holds no project data.
 import errno
 import json
 import os
+from pathlib import Path
 import re
 import stat
 import subprocess
@@ -44,7 +45,7 @@ POLL_S = 90
 CLAUDE_MODEL = "claude-opus-5-6"   # the Claude model of the Herald and of the second model when none is named
 SCHEMES = {"current": "Current neutral", "slate": "Night slate", "oak": "Lamp and oak", "desk": "Lit desk"}   # app/assets/app.css holds their colors
 KEYS = ("project", "port", "machines", "private_words", "watch", "commit_large_file_mb", "builder_evening", "report_dir", "papers_dir", "colors", "chatelaine_morning", "chatelaine_evening",
-        "screen_width", "second_model", "run_limit", "run_limits", "archmage_bypass", "private", "private_images", "lab_is_project", "papers", "skills")   # every key of lab.json the Lab knows: check_config reads them, and the guard reads lab_is_project (app/guard.py)
+        "screen_width", "second_model", "run_limit", "run_limits", "archmage_bypass", "private", "private_images", "lab_is_project", "papers", "skills", "outside_folders")   # every key of lab.json the Lab knows: check_config reads them, and the guard reads lab_is_project (app/guard.py)
 IMAGES = "This project may hold private images (private_images in lab.json, or a lab.json that cannot be trusted): the Lab calls no model for it until OS-level separation exists."
 
 
@@ -112,6 +113,50 @@ RECOVER = "A Settings save was interrupted. Check lab.json and cast.json against
 SETTINGS_LOCK = threading.RLock()   # no server thread sees the intermediate step of a two-file save
 
 
+def outside_folder(path):
+    """Only a real owner folder. The Writer also opens each component without following links at use time."""
+    if not isinstance(path, str) or not path.startswith("/") or len(path) > 1024 or not path.isprintable():
+        return False
+    folder = Path(path)
+    if str(folder) != path or folder.anchor != "/" or any(part.startswith(".") for part in folder.parts):
+        return False
+    home = Path.home().resolve()
+    try:
+        # Match aliases on volumes which fold case or Unicode, also for a parent of the project.
+        if folder.resolve(strict=True) != folder:
+            return False
+        for other in (Path(ROOT), Path(LAB), Path(APP), home):
+            if any(folder.samefile(p) for p in (other, *other.parents)):
+                return False
+            if other != home and any(other.samefile(p) for p in folder.parents):
+                return False
+        if any(part.casefold() in ("library", "keychains", "credentials", "secrets") for part in folder.parts):
+            return False
+        st = folder.lstat()
+        if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o077:
+            return False
+        for parent in folder.parents:
+            st = parent.lstat()
+            if st.st_uid not in (0, os.getuid()) or st.st_mode & 0o022 and not st.st_mode & stat.S_ISVTX:
+                return False
+    except (OSError, RuntimeError, ValueError):
+        return False
+    return True
+
+
+def outside_lists(value, problems):
+    """Reserve the write list until both the editing tools and the shell enforce it."""
+    empty = dict(read=[], write=[])
+    if not isinstance(value, dict) or set(value) - {"read", "write"} or value.get("write", []) != [] or not isinstance(value.get("read", []), list):
+        problems.append("outside_folders must give a read list and an empty write list. No outside sources are available.")
+        return empty
+    for i, folder in enumerate(value.get("read", [])):
+        if not outside_folder(folder):
+            problems.append(f"outside_folders.read[{i}] {folder!r} must be a private absolute folder of this account outside the project, without links or hidden names. No outside sources are available.")
+            return empty
+    return dict(read=list(value.get("read", [])), write=[])
+
+
 def check_config(raw):
     """(config, problems). The config always has every field; a machine with a problem is left out and named."""
     problems = []
@@ -125,7 +170,7 @@ def check_config(raw):
         return []
     if not isinstance(raw, dict):
         return dict(project="", port=8000, machines=[], private_words=[], watch=[], commit_large_file_mb=1, builder_evening="18:00", report_dir=None, papers_dir="papers", colors="current",
-                    chatelaine_morning="07:00", chatelaine_evening="19:00", screen_width=1500, second_model=dict(family="chatgpt", model=""), run_limit=4, run_limits={}, archmage_bypass=True, private=True, private_images=True, papers=None, skills=[]), ["lab.json must hold one object"]
+                    chatelaine_morning="07:00", chatelaine_evening="19:00", screen_width=1500, second_model=dict(family="chatgpt", model=""), run_limit=4, run_limits={}, archmage_bypass=True, private=True, private_images=True, papers=None, skills=[], outside_folders=dict(read=[], write=[])), ["lab.json must hold one object"]
     port = raw.get("port", 8000)
     if not isinstance(port, int) or not 1024 <= port <= 65535:
         problems.append(f"port {port!r} is not a number from 1024 to 65535; 8000 is used"); port = 8000
@@ -229,7 +274,7 @@ def check_config(raw):
                 private = images = True
     return dict(project=str(raw.get("project") or "")[:80], port=port, machines=machines, private_words=[w.strip() for w in words if w.strip()], watch=watch,
                 commit_large_file_mb=big, builder_evening=eve, report_dir=rep, papers_dir=papers_dir, colors=colors, screen_width=width, second_model=second, run_limit=limit, run_limits=dict(limits), archmage_bypass=bypass,
-                private=private, private_images=images, papers=reg, skills=skills(raw), **hours), problems
+                private=private, private_images=images, papers=reg, skills=skills(raw), outside_folders=outside_lists(raw.get("outside_folders", {}), problems), **hours), problems
 
 
 def _once(pairs):
@@ -279,6 +324,11 @@ def _config():
                 if not stat.S_ISREG(os.fstat(fd).st_mode):
                     raise OSError(errno.EINVAL, "expected a regular file")
                 value, problems = parse_config(f.read())
+                if value["outside_folders"]["read"]:
+                    st = os.fstat(fd)
+                    if st.st_uid != os.getuid() or st.st_nlink != 1 or st.st_mode & 0o022 or not os.path.samestat(st, os.lstat(CONFIG)):
+                        problems.append("outside_folders requires an owner-controlled lab.json without links or shared writes.")
+                        value["outside_folders"] = dict(read=[], write=[])
         except (OSError, ValueError, RecursionError) as e:
             value, problems = check_config({})
             value["private"] = value["private_images"] = True   # an unreadable file may be a private project's: send nothing out

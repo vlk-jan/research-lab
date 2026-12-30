@@ -208,6 +208,20 @@ The Librarian works at three depths. From the shelf, he uses the Library and pro
 
 The Librarian can report that a work already does something we thought was new with `python3 lab/tools/library.py found "<work>" --does "<what it does that we thought was new>"`. After the Herald judges the report, the server marks it “now” and “needs you”, whatever she wrote. When “may interrupt me” is off for the Librarian, the report is kept for later and still marked “needs you”.
 
+## Outside text sources for the Writer
+
+By default the Writer uses project files. To approve a private folder of source material, add an entry like this to the existing `lab.json` object.
+
+```json
+{"outside_folders":{"read":["/absolute/path/to/notes"],"write":[]}}
+```
+
+Use the real absolute path to a directory owned by your account with mode `0700`. Keep `lab.json` under your ownership without shared writes or links. Run `lab check` after editing. Leave `write` empty. An invalid entry disables all outside sources. This setting gives no new access to the shell, editors, advisors or reviewers.
+
+Pass each file by absolute name, for example `--from /absolute/path/to/notes/result.md`. Automatic rewrites omit outside sources. Supply them explicitly each time. Claude Code's `sandbox.filesystem.denyRead` entries must be literal absolute paths or outside sources are disabled. The Writer accepts UTF-8 files ending in `.md`, `.markdown`, `.txt`, `.rst`, `.csv`, `.tsv`, `.tex` or `.bib`, up to 64 KiB of outside text per request. Hidden paths and links are refused. Output stays in the project.
+
+Only approve folders whose contents may go to the Writer's provider, including a configured fallback. Source text can also appear in drafts. Keep images, credentials and confidential material out of these folders.
+
 ## The Writer in a chat
 
 The control "Talk with the Writer about this page", at the top of experiment, finding and investigation pages, opens the chat drawer on the page's newest open thread or a new one. Threads are kept in `state/advisors/writer.json` and listed on `/cast/writer`; the Writer also has a portrait in the bar. Each turn runs with `guide/briefs/writer_chat.md`, `guide/writer.md` and `guide/writing.md` as his instruction: on Claude through Claude Code with the tools that only read (Read, Grep, Glob), on ChatGPT or MetaCentrum through `codex exec` in its read-only sandbox.
