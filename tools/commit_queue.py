@@ -175,6 +175,9 @@ def commit_all(tok, s):
     dict(ok, done [{short, summary, files, message}]) or dict(done, error)."""
     import commit
     same = "The changes are not the same as when the page was loaded. Load the page again and look before committing."
+    why = next(filter(None, (commit.private_refusal(e["message"]) for e in s)), None)   # before the first: a series does not stop halfway for a word
+    if why:
+        return dict(done=[], error=f"Nothing was committed: {why}.")
     ch = commit.changes()
     paths = [ticks(ch, e) for e in s]
     later = list(dict.fromkeys(x for ps in paths[1:] for x in ps))

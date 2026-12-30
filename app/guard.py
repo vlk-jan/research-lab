@@ -50,9 +50,10 @@ CLAUDE.md and the files like it, any .claude folder of the project, or this guar
 that choose which copy of it runs, the log of the runs (<Lab>/state/log), or the folders of this guard's copy and of the notes (program_refusal), which also
 refuses a shell line that writes any of these or a standing instruction. The owner changes them.
 
-What may leave the machine: in an advisor's run every WebSearch and WebFetch call, his own or a Searcher's, is read
-first. It is refused when its query, address or question contains an entry of the list "private_words" of lab.json
-(whole words, upper and lower case alike, accents ignored). If lab.json cannot be read, web calls are refused.
+What may leave the machine: in every profile, and for every helper, a WebSearch or WebFetch call is read first, and so is
+what an advisor tells a Searcher. It is refused when its query, address or question contains an entry of the list
+"private_words" of lab.json (whole words, upper and lower case alike, accents ignored). If lab.json cannot be read, web
+calls are refused. tools/commit.py reads commit messages with the same private_word().
 
 Ending with code 2 refuses the call, and what was written to standard error is shown to the agent. Every refusal is
 also written to the notes file, which the server counts after the run. At the start of the session the same file gets
@@ -281,10 +282,17 @@ def strings(x):
             yield from strings(v)
 
 
+def once(pairs):
+    """An object of lab.json, read with each key once, as the server does: json keeps the last of a repeated key."""
+    if len(dict(pairs)) < len(pairs):
+        raise ValueError("a key is written twice in one object")
+    return dict(pairs)
+
+
 def private_word(inp, root, labrel):
-    """The first entry of private_words (lab.json) that a web call contains, or None. Raises when lab.json cannot be
+    """The first entry of private_words (lab.json) that a web call, or the message of a commit, contains, or None. Raises when lab.json cannot be
     read or the list is not a list of words: the caller then refuses the call."""
-    words = json.load(open(os.path.join(root, labrel, "lab.json"), encoding="utf-8")).get("private_words", [])   # as tools/project.py: only a missing key means no words
+    words = json.load(open(os.path.join(root, labrel, "lab.json"), encoding="utf-8"), object_pairs_hook=once).get("private_words", [])   # as tools/project.py: only a missing key means no words
     if not isinstance(words, list) or not all(isinstance(w, str) and w.strip() for w in words):
         raise ValueError("private_words is not a list of words")
     raw = " ".join(strings(inp))
@@ -364,7 +372,7 @@ def judge_advisor(d, root, labrel, profile):
     name, inp = d.get("tool_name"), d.get("tool_input")
     inp = inp if isinstance(inp, dict) else {}
     if name in WEB:
-        return web(inp, root, labrel) if p["web"] else ("refuse", "the web is not on the list", "")
+        return ("allow", "", "") if p["web"] else ("refuse", "the web is not on the list", "")   # main() has looked for private words
     why = read_refusal(name, inp, str(d.get("cwd") or root), root) if name in ADV_READ else None   # his own reading and a Searcher's stay in the project
     if why:
         return "refuse", why, ""
@@ -3775,7 +3783,7 @@ def main():
                 pass
         return 0
     try:   # a second line of defence after the server's own check: in a project with private images (or a lab.json that cannot be read) no step runs
-        raw = json.load(open(os.path.join(root, labrel, "lab.json"), encoding="utf-8"), object_pairs_hook=lambda p: dict(p) if len(dict(p)) == len(p) else 1 / 0)   # a key written twice is refused, as the server does
+        raw = json.load(open(os.path.join(root, labrel, "lab.json"), encoding="utf-8"), object_pairs_hook=once)   # a key written twice is refused, as the server does
         images = raw.get("private_images", False) is not False or any(re.search("private|image", k, re.I) for k in raw if k not in ("private", "private_words", "private_images"))
     except Exception:  # noqa: BLE001
         images = True
@@ -3783,6 +3791,12 @@ def main():
         note(notes, blocked=str(d.get("tool_name")), why="private images")
         print("Refused by the Lab: this project may hold private images, and the Lab calls no model for it until OS-level separation exists. Stop here.", file=sys.stderr)
         return 2
+    if d.get("tool_name") in ("WebSearch", "WebFetch"):   # for every profile and every helper: no private word goes to the web
+        verdict, why, _ = web(d.get("tool_input"), root, labrel)
+        if verdict == "refuse":
+            note(notes, blocked=d["tool_name"], what=asked(d), why=why[:KEPT], private=True, **(dict(agent=str(d.get("agent_type") or "helper")) if d.get("agent_id") else {}))
+            print(f"Refused by the Lab: {why}. Do not try another way.", file=sys.stderr)
+            return 2
     as_ = ADVISES.get(agent_of(d)) if profile in ("archmage", "open") else None
     as_ = as_ if d.get("agent_id") or as_ == "steward" else None
     profile = as_ or profile

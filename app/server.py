@@ -8262,6 +8262,11 @@ def commit_row(f, child=False):
             f'<span class="num muted small">{f_size(f["size"]) if f["status"] != "deleted" else ""}</span>{marks}{diff}</li>')
 
 
+def private_html(message):
+    why = commitlib.private_refusal(message)
+    return f'<p class="small cm-warn-t">This cannot be committed as it is: {E(why)}.</p>' if why else ""
+
+
 def commit_page():
     import commit_queue
     ch = commitlib.changes()
@@ -8286,6 +8291,7 @@ def commit_page():
                 + (f' Only the files under {E(", ".join(x for x in include if isinstance(x, str)))} are ticked.' if named else " The proposal named no file that exists, so none is ticked." if named == 0 else "") + "</p>")
         if p.get("head") and p["head"] != ch["head"]:
             prop += f'<p class="small cm-warn-t">The branch has moved since the proposal (it was made at <code>{E(p["head"][:7])}</code>).</p>'
+        prop += private_html(p["message"])
     else:
         prop = '<p class="muted small">No commit has been proposed. You can still tick files and write a message here.</p>'
     groups = []
@@ -8334,7 +8340,7 @@ def commit_page():
         commitlib.apply_include(c, e["include"])
         rows = "".join(f'<li class="cm-f"><span class="mono cm-p">{E(f["path"])}</span>' + (f'<details class="cm-diff" data-path="{E(f["path"])}"><summary>diff</summary><pre class="mono">loading…</pre></details>' if f["text"] else "")
                        + "</li>" for f in c["files"] if f["tick"])
-        nxt += (f'<details><summary><b>{E(commit_queue.subject(e["message"]))}</b></summary><pre class="mono small">{E(e["message"])}</pre>'
+        nxt += (f'<details><summary><b>{E(commit_queue.subject(e["message"]))}</b></summary>{private_html(e["message"])}<pre class="mono small">{E(e["message"])}</pre>'
                 f'<ul class="cm-list">{rows or "<li class=muted>No changed file is under its names.</li>"}</ul></details>')
     if good or bad:
         nxt = (f'<section class="cm-next"><h3>Next in line ({len(good)})</h3><p class="muted small">Each comes up here after the commit before it.</p>{nxt}'

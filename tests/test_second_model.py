@@ -470,6 +470,21 @@ class Herald(Base):
                     self.assertEqual([(c["name"], 'model_provider="metacentrum"' in c["args"]) for c in calls()], [("codex", family == "metacentrum")] * 5)
                     os.remove(CALLS)
 
+    def test_with_private_words_codex_runs_without_its_own_web_search(self):
+        import engines
+        os.environ["METACENTRUM_API_KEY"] = "k"
+        for words, off in (([], False), (["Doe"], True), ("Doe", True)):   # a list that is not one may have held words
+            private_words(words)
+            for family in ("chatgpt", "metacentrum"):
+                with self.subTest(words=words, family=family):
+                    herald(family)
+                    args = cast.codex_args("herald")
+                    self.assertEqual([a for k, a in zip(args, args[1:]) if k == "-c" and "web_search" in a], ['web_search="disabled"'] * off)
+                    write(json.dumps(dict(applies=[])))
+                    engines.run_json("Q", cards.SCHEMA, "low", dict(family=family, model=""))
+                    args = calls()[-1]["args"]
+                    self.assertEqual([a for k, a in zip(args, args[1:]) if k == "-c" and "web_search" in a], ['web_search="disabled"'] * off)
+
     def test_private_words_stop_a_web_search_and_not_a_provider(self):
         import guard
         for words, query, got in ((["Doe"], "the work of Doe", "refuse"), (["Doe"], "optimal transport", "allow"), ("Doe", "optimal transport", "refuse")):   # with a list that is not one no web call passes

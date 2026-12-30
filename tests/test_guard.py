@@ -173,6 +173,28 @@ class Guard(unittest.TestCase):
         finally:
             setup_root()
 
+    def test_private_words_are_kept_out_of_the_web_calls_of_every_agent(self):
+        horses = ("WebSearch", {"query": "prikladny horses"})
+        words = ["Příklad", "My project"]
+        calls = [(words, tool, inp, True) for tool, inp in (("WebSearch", {"query": "the work of PRIKLAD"}), ("WebSearch", {"query": "my_project tracking"}), ("WebFetch", {"url": "https://example.org/p%C5%99%C3%ADklad", "prompt": "p"}),
+                                                            ("WebFetch", {"url": "https://example.org/", "prompt": "is My-Project named"}))]
+        calls += [(words, *horses, False), ("Příklad", *horses, True)]   # a list that is not one lets nothing out
+        runs = [(p, None) for p in (*PROFILES, "reader")]   # each run itself, then the helpers inside a turn, a job or a rule run
+        runs += [(p, who) for p in ("archmage", "open") for who in ("hand", "my-worker", "review-code", "Explore", "general-purpose", "searcher", "web-fetch")] + [("librarian", "searcher")]
+        web = ("archmage", "open", "librarian", "librarian-check")   # the others have no web at all
+        try:
+            for words, tool, inp, bad in calls:
+                with open(os.path.join(ROOT, "lab", "lab.json"), "w", encoding="utf-8") as f:
+                    json.dump({"private_words": words}, f)
+                for profile, who in runs:
+                    with self.subTest(words=words, profile=profile, who=who, tool=tool, inp=inp):
+                        code, err, notes = run_guard(dict(hook_event_name="PreToolUse", tool_name=tool, tool_input=inp, cwd=ROOT, **(dict(agent_id="a1", agent_type=who) if who else {})), profile)
+                        self.assertEqual(code, 2 if bad or profile not in web else 0, err)
+                        if bad:
+                            self.assertIn("private word", err); self.assertEqual((notes[0].get("private"), notes[0].get("agent")), (True, who))
+        finally:
+            setup_root()
+
     def test_invalid_json_on_stdin_is_refused(self):
         code, stderr, notes = run_guard("not json", "archmage")
         # The message pins the 2 to the unreadable input, not to a rule further down.

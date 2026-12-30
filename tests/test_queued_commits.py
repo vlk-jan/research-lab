@@ -120,6 +120,44 @@ class QueuedCommits(unittest.TestCase):
         self.assertIsNone(p)
         self.assertEqual(len(C.load()["next"]), 9)
 
+    def private_words(self, value):
+        path = C.cast.project.CONFIG
+        kept = open(path, encoding="utf-8").read()
+        self.addCleanup(C.cast.write_atomic, path, kept)
+        C.cast.write_atomic(path, json.dumps(dict(json.loads(kept), private_words=value)))
+
+    def test_a_message_with_a_private_word_is_neither_proposed_nor_committed(self):
+        self.private_words(["Příklad", "My project", "zebrafish"])
+        head = C.out("rev-parse", "HEAD")
+        for bad in ("Change a\n\nAsked for by PRIKLAD.", "Change a for my-project", "Change a\n\nThis is my\nproject."):
+            with self.subTest(message=bad):
+                p, why = C.propose(bad, include=["a.txt"])
+                self.assertIsNone(p); self.assertIn("nothing was proposed", why); self.assertFalse(C.load().get("proposal"))
+                r = C.do_commit(["a.txt"], bad, token=C.changes()["token"])
+                for text in (why, r["error"]):
+                    self.assertIn("private_words", text); self.assertIn(C.commit_queue.subject(bad), text); self.assertNotIn("zebrafish", text)
+                self.assertEqual(C.out("rev-parse", "HEAD"), head)
+        self.assertTrue(C.do_commit(["a.txt"], "Change the prikladny a", token=C.changes()["token"]).get("ok"))
+
+    def test_a_list_of_private_words_that_is_none_stops_a_commit(self):
+        self.private_words("Doe")
+        self.assertIn("not a list of words", C.propose("Change a", include=["a.txt"])[1])
+        self.assertIn("not a list of words", C.do_commit(["a.txt"], "Change a", token=C.changes()["token"])["error"])
+        with open(C.cast.project.CONFIG, "w", encoding="utf-8") as f:   # as every other reader of lab.json: a key written twice is no list to trust
+            f.write('{"private_words": ["Doe"], "private_words": []}')
+        self.assertIn("could not be checked", C.propose("Change a for Doe", include=["a.txt"])[1])
+        self.assertIn("could not be checked", C.do_commit(["a.txt"], "Change a for Doe", token=C.changes()["token"])["error"])
+
+    def test_a_series_with_a_private_word_makes_no_commit_and_the_page_says_so(self):
+        self.two()   # proposed before the owner listed the word
+        self.assertNotIn("private_words", str(server.commit_page()))
+        self.private_words(["x", "zebrafish"])
+        page = str(server.commit_page())
+        self.assertEqual(page.count("a word of private_words"), 1); self.assertNotIn("zebrafish", page)
+        head = C.out("rev-parse", "HEAD")
+        r = C.commit_queue.commit_all(C.changes()["token"], C.commit_queue.series(C.commit_queue.read(C.load())))
+        self.assertIn("“Change x”", r["error"]); self.assertEqual((r["done"], C.out("rev-parse", "HEAD")), ([], head))
+
     def test_a_plain_proposal_withdraws_the_whole_series(self):
         self.two()
         C.propose("Other", include=["a.txt"])

@@ -243,7 +243,14 @@ def codex_args(cid, effort=None, s=None, family=None):
         out += ["-m", model]
     if eff in EFFORTS:
         out += ["-c", f'model_reasoning_effort="{eff}"']
-    return out
+    return out + codex_web()
+
+
+def codex_web():
+    """The arguments that turn Codex's own web search off when lab.json lists private_words: the guard, which keeps those words
+    out of Claude Code's searches, does not see one of Codex. Also for a list that is not one: it may have held words."""
+    cfg = project.config()
+    return ["-c", 'web_search="disabled"'] if cfg["private_words"] or any(p.startswith("private_words ") for p in cfg.get("problems") or []) else []
 
 
 _CODEX = dict(t=0, problem=None)
@@ -344,7 +351,7 @@ LIMIT_RX = r"usage limit|rate limit|(?:hour|weekly|session|opus|sonnet) limit re
 def forbidden(family):
     """What the privacy settings in lab.json say against this family, as a sentence, or None. No command line is asked, so a
     caller that did something slow after family_problem asks it again right before the call. private_words is no part of it:
-    those words are kept out of web searches (app/guard.py), not from a provider."""
+    those words are kept out of web searches (app/guard.py, codex_web) and commit messages, not from a provider."""
     cfg = project.config()
     if cfg["private_images"]: return project.IMAGES   # no family at all: its images may reach neither Claude nor ChatGPT
     if cfg["private"] and family != "claude":

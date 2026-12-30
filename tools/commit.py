@@ -25,7 +25,9 @@ proposal, those that wait behind it under next, the last commit made from the pa
 run). The library part is used by the server (app/server.py) for the page and the two buttons.
 """
 import argparse
+import functools
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -39,7 +41,7 @@ import time
 import cast
 import commit_queue
 import rules
-from project import LABREL, ROOT, STATE, config
+from project import APP, CONFIG, LABREL, ROOT, STATE, config
 
 FILE = os.path.join(STATE, "commit.json")
 BUILDER = os.path.join(STATE, "builder.json")
@@ -456,6 +458,23 @@ def without_trailers(message):
     return "\n".join(keep).rstrip() + "\n", [d.strip() for d in dropped]
 
 
+@functools.lru_cache(maxsize=None)
+def guard():
+    spec = importlib.util.spec_from_file_location("lab_guard", os.path.join(APP, "app", "guard.py")); mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
+    return mod
+
+
+def private_refusal(message):
+    """Why this message may not go into a commit, in words, or None: it holds an entry of private_words (lab.json), found as
+    the guard finds one in a web search. The words themselves are not said."""
+    name = f"“{commit_queue.subject(message)[:120]}”"
+    try:
+        hit = guard().private_word(message, os.path.dirname(CONFIG), "")
+    except Exception as e:  # noqa: BLE001
+        return f"the message of the commit {name} could not be checked for the private_words of lab.json ({e})"
+    return f"the message of the commit {name} contains a word of private_words in lab.json" if hit else None
+
+
 def item_wait(message, by):
     subject = commit_queue.subject(message)[:120]
     subprocess.run([sys.executable, WORK, "wait", ITEM, "--who", by if isinstance(by, str) and by in cast.registry() else "worker", "--no-log", "--link", "/commit",
@@ -501,6 +520,9 @@ def propose(message, group=None, by=None, include=None, after=False):
              sent_by=os.environ.get("LAB_SENT_BY") or None, turn=os.environ.get("LAB_TURN") or None))   # as the page reads it: what is stored, shown and committed is one text
     if not p["message"].strip():
         return None, "the message is empty once its control characters are taken out; nothing was proposed"
+    why = private_refusal(p["message"])
+    if why:
+        return None, why + "; nothing was proposed"
 
     def put(d):
         old = None if after else (commit_queue.read(d)["proposal"] or {}).get("builder_run")   # a plain proposal replaces this one, and takes over its run
@@ -613,6 +635,9 @@ def do_commit(paths, message, staged_choice=None, token=None, proposal_t=None, e
         return dict(error="Nothing is ticked, so nothing was committed.")
     if not message.strip():
         return dict(error="The message is empty, so nothing was committed.")
+    why = private_refusal(message)
+    if why:
+        return dict(error=f"Nothing was committed: {why}.")
     ch = changes(set(paths))
     if ch["busy"]:
         return dict(error=f"Nothing was committed: {ch['busy']}. Finish or abort it in a terminal first.")

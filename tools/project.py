@@ -9,7 +9,7 @@ project is read from that folder; the app's own folder holds no project data.
     LABREL    the Lab folder as written from ROOT, for example "lab"
     PAGES     LAB/pages          STATE    LAB/state (never in git)
     config()  lab.json, checked: project name, port, machines, private_words (words that may not leave the machine in a
-              web search of an advisor; they say nothing of which provider is used), watch (files outside the Lab whose change starts a character by a rule), and for
+              web search or a commit message; they say nothing of which provider is used), watch (files outside the Lab whose change starts a character by a rule), and for
               the commit page commit_large_file_mb (files above it are marked; 1), builder_evening (when the Builder looks
               at the code changed on a day without a proposal; "18:00") and report_dir (the folder of the report, from
               the top; by default docs/report, report or paper when one exists), and colors (the color scheme of the app:
@@ -146,7 +146,7 @@ def check_config(raw):
         machines.append(dict(name=name, label=str(m.get("label") or name)[:24], kind=kind, ssh=aliases, partitions=parts, gpu_cap=cap, ignore_gpus=ign, pools=pools, skills=skills(m, f"machine {name}: ")))
     words = raw.get("private_words", [])   # only a missing key means no words: false, null or "" may be a list gone wrong
     if not isinstance(words, list) or not all(isinstance(w, str) and w.strip() for w in words):
-        problems.append("private_words must be a list of words; until it is, no web search of an advisor is let through"); words = []
+        problems.append("private_words must be a list of words; until it is, no web search and no commit message is let through"); words = []
     watch = []
     for w in raw.get("watch") or [] if isinstance(raw.get("watch") or [], list) else [None]:
         glob, who = (str(w.get("glob") or ""), w.get("who")) if isinstance(w, dict) else ("", None)
