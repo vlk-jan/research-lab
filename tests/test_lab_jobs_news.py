@@ -807,7 +807,7 @@ class LabJobsNews(unittest.TestCase):
                 server.rules.change(lambda items: [i.update(queued=queued) for i in items if i["id"] == old["id"]])
             return put
 
-        def claimed(replace):   # the server stopped after taking the entry and before starting its process
+        def claimed(replace):   # a crash before saving the pid leaves it unknown whether the process started
             def put():
                 server.rules.change(lambda items: [i.update(status="running", started=NOW) for i in items if i.get("page") == page])
                 if replace:
@@ -914,7 +914,7 @@ class LabJobsNews(unittest.TestCase):
             ("one job completed, another runs, record of an earlier version", two(jobs_ended={"4740": {"completed": 1}}), nothing, False, 0, False),
             ("no job has ended, machine taken out after", nothing, two(followed=True), True, 0, False),
             ("jobs never followed", two(), nothing, True, 1, True),
-            ("restart mid-start", nothing, claimed(False), True, 1, True),
+            ("restart mid-start", nothing, claimed(False), True, 0, True),
             ("restart mid-start, replaced", nothing, claimed(True), True, 0, True),
             ("one failed job alone", alone, nothing, False, 0, False),
             ("one failed job alone after", nothing, alone, True, 0, False),
@@ -947,9 +947,17 @@ class LabJobsNews(unittest.TestCase):
                 before()
                 server.experiment.queue_scoring(N, 0, T)
                 after()
-                with mock.patch.object(server, "rule_follow"), mock.patch.dict(server.RULE_LIVE), mock.patch.dict(server.ADV_RUNS, clear=True):
+                # Run adoption synchronously so it can retire an interrupted entry. Only stub new launches.
+                follow = server.rule_follow
+                with (mock.patch.object(server.threading.Thread, "start", autospec=True, side_effect=lambda t: t.run()),
+                      mock.patch.object(server, "rule_follow", side_effect=lambda item, adopt: follow(item, True) if adopt else None),
+                      mock.patch.object(server, "rule_cmd") as launch, mock.patch.object(server.castlib, "log_put"),
+                      mock.patch.dict(server.RULE_LIVE), mock.patch.dict(server.ADV_RUNS, clear=True)):
                     server.rules_tick()
+                    launch.assert_not_called()
             got = [i for i in server.rules.load() if i.get("page") == page and i.get("because") == server.experiment.RULE_ENDED]
+            if what.startswith("restart mid-start"):
+                self.assertEqual([(i["status"], i.get("review_unverified")) for i in got], [("failed", True)], what)
             self.assertEqual((any(i.get("launch") == T for i in got), [i.get("launch") for i in got if i["status"] == "running"]), (queued, [T] * started), (what, got))
             self.assertFalse([i for i in got if i["status"] == "waiting"], what)   # nothing is left to start later
             self.put.reset_mock(); was = self.rec().get("scored")
