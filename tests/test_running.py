@@ -202,6 +202,11 @@ class Running(unittest.TestCase):
         self.assertEqual([(r["kind"], r["state"]) for r in rows], [("chat", "running"), ("chat", "waiting")])
         self.assertEqual(rows[1]["name"], "And also the <b>plot</b>.")   # plain data: the page escapes it
 
+    def test_experiment_output_only_for_a_lab_launch(self):
+        recs = {n: dict(launch=dict(t=time.time(), by=n)) for n in ("lab", "hand")}
+        with mock.patch.object(server.experiment, "load", return_value=recs):
+            self.assertEqual({r["id"]: r["log"] for r in runlist.running() if r["kind"] == "experiment"}, {"lab": True, "hand": False})
+
     def test_experiments_that_wait_for_approval_or_the_judge(self):
         now = time.time()
         X = {"e1": dict(name="e1", page="experiments/e1/index.md", state="approval", sline="waiting for your approval"),

@@ -37,6 +37,55 @@ import papers_web  # noqa: E402
 server.castlib.USER_SETTINGS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "no-user-settings.json")   # never the developer's own settings
 
 
+class PapersDirectory(unittest.TestCase):
+    def test_invalid_folders_use_the_default(self):
+        for raw in ({}, []):
+            self.assertEqual(server.project.check_config(raw)[0]["papers_dir"], "papers")
+        for value in ("/tmp", "a/../b", "", "a\0b", 1, None):
+            conf, problems = server.project.check_config(dict(papers_dir=value))
+            self.assertEqual(conf["papers_dir"], "papers")
+            self.assertIn("papers_dir", problems[0])
+
+    def test_sources_move_but_status_pages_stay_under_pages_papers(self):
+        import contextlib
+        import io
+        from pathlib import Path
+        with tempfile.TemporaryDirectory(dir=server.ROOT) as folder:
+            source = Path(folder, "A&B")
+            for name in ("registered", "absent", "backup"):
+                (source / name).mkdir(parents=True)
+                (source / name / "main.tex").write_text("x")
+            (source / "registered" / "main.pdf").write_bytes(b"PDF")
+            pages = Path(server.PAGES, "papers")
+            if not pages.exists():
+                pages.mkdir()
+                self.addCleanup(pages.rmdir)
+            status = pages / "draft-ui19.md"
+            with status.open("x") as f:
+                f.write("# Draft\n\nPaper: registered\n")
+            self.addCleanup(status.unlink)
+            key = str(source.relative_to(server.ROOT))
+            cfg, problems = server.project.check_config(dict(papers_dir=key, papers=["registered", "absent"], report_dir="report"))
+            self.assertEqual((cfg["report_dir"], problems), ("report", []))
+            with mock.patch.object(server.project, "config", return_value=dict(cfg, problems=[])):
+                self.assertEqual(papers_web.papers(), [("absent", str(source / "absent"), None, []),
+                                                      ("registered", str(source / "registered"), "papers/draft-ui19.md", [])])
+                self.assertEqual(papers_web.read(papers_web.pdf("registered")), b"PDF")
+                self.assertIn("A&amp;B/absent", papers_web.page("absent"))
+                with contextlib.redirect_stdout(io.StringIO()) as out:
+                    server.check()
+                self.assertEqual([line for line in out.getvalue().splitlines() if "no status page" in line],
+                                 [f"NOTE {key}/absent: no status page under pages/papers"])
+                source.rename(source.with_name("old"))
+                with tempfile.TemporaryDirectory() as external:
+                    Path(external, "registered").mkdir()
+                    Path(external, "registered", "main.tex").write_text("x")
+                    Path(external, "registered", "main.pdf").write_bytes(b"outside")
+                    source.symlink_to(external)
+                    self.assertFalse(papers_web.folders())
+                    self.assertIsNone(papers_web.read(str(source / "registered" / "main.pdf")))
+
+
 class Papers(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

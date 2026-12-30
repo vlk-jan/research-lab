@@ -185,6 +185,42 @@ class Page(unittest.TestCase):
         with r:
             return r.status, r.read().decode("utf-8")
 
+    def test_experiment_log_is_owner_only_and_follows_the_launch(self):
+        name = "trial-ui31"
+        rid = "exp/" + name
+        log = server.experiment.run_log(name)
+        self.addCleanup(shutil.rmtree, os.path.join(server.PAGES, "experiments", name), True)
+        self.put(os.path.join(server.PAGES, "experiments", name, "index.md"), "# Test")
+        self.addCleanup(shutil.rmtree, os.path.dirname(log), True)
+        self.put(log, "oldest\n" + "kept\n" * 199 + "<script>alert(0)</script>\n")
+        rec = dict(launch=dict(by="lab", t=time.time(), where="node", command="run <task>"))
+        with mock.patch.object(server.experiment, "load", return_value={name: rec}):
+            self.assertEqual(self.get("/run/exp/missing")[0], 404)
+            self.assertEqual(self.get("/api/run/" + rid)[0], 403)
+            code, page = self.get("/run/" + rid)
+            self.assertEqual(code, 200)
+            self.assertIn(f'data-run="{rid}"', page)
+            self.assertNotIn("alert(0)", page)
+            d = self.ask(rid)
+            self.assertTrue(d["live"])
+            self.assertIn("/launch/" + name, d["head"])
+            self.assertIn("/experiments/" + name + "/index.md", d["head"])
+            self.assertNotIn("oldest", d["log"])
+            self.assertEqual(d["log"].count("kept"), 199)
+            self.assertIn("&lt;script&gt;alert(0)&lt;/script&gt;", d["log"])
+            self.assertIsNone(self.ask(rid, d["at"])["log"])
+            with open(log, "ab") as f:
+                f.write(b"last\xff")
+            rec.update(ended=time.time())
+            end = self.ask(rid, d["at"])
+            self.assertFalse(end["live"])
+            self.assertIn("last\ufffd", end["log"])
+            os.remove(log)
+            os.symlink(server.project.CONFIG, log)
+            self.assertNotIn("private_words", self.ask(rid)["log"])
+            rec["launch"]["by"] = "hand"
+            self.assertEqual(self.get("/api/run/" + rid, X_Lab_Owner="run-test", Sec_Fetch_Site="same-origin")[0], 404)
+
     def test_a_job_with_its_report_and_every_string_as_text(self):
         jid = "j0123abc"
         self.queue(id=jid, kind="job", who="worker", name="Count <i>fruit</i>", status="done", ended=time.time())

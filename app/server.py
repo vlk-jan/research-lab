@@ -11371,6 +11371,10 @@ def check():
         print("NOTE " + line)
     for line in __import__("own_skills").report():   # noticed, not counted: the runs go on without one that is left out
         print(line)
+    import papers_web
+    for _, folder, status, _ in papers_web.papers():
+        if folder and not status:
+            print(f"NOTE {os.path.relpath(folder, ROOT)}: no status page under pages/papers")
     for n in lines.experiments(True):
         if not experiment.NAME.fullmatch(n):
             print(f"NOTE experiments/{n}: {experiment.BADNAME}")

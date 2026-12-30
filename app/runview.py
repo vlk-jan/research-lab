@@ -19,6 +19,7 @@ They hold whatever the agent read, so every string is shown as text.
 """
 from collections import Counter
 from datetime import datetime
+import hashlib
 import json
 import os
 import re
@@ -33,16 +34,43 @@ DEEP = 8   # calls drawn inside one another; what lies deeper stands beside its 
 
 
 def get(path, qs, h):
-    m = re.fullmatch(r"(/api)?/run/([A-Za-z0-9_-]{1,64})/?", path)
+    m = re.fullmatch(r"(/api)?/run/(exp/[A-Za-z0-9][A-Za-z0-9_-]*|[A-Za-z0-9_-]{1,64})/?", path)
     if not m:
         return None
     if m.group(1):
         import owner
         if owner.refusal(h, ""):   # "": no open route. The events hold whatever the run read, so no other program of this computer is given them
             return json.dumps(dict(error="Only the owner is shown what a run did. Open the address `lab serve` printed in this browser, then load this page again.")), 403, "application/json"
-        d = parts(m.group(2), qs.get("at", [""])[0])
+    rid = m.group(2)
+    exp = rid.startswith("exp/")
+    if exp:
+        import server as S
+        name = rid[4:]
+        rec = S.experiment.load().get(name) or {}
+        index = os.path.join(S.PAGES, "experiments", name, "index.md")
+        if (rec.get("launch") or {}).get("by") != "lab" or not S.inside(index, S.PAGES) or not os.path.isfile(index):
+            return (json.dumps(dict(error="No such experiment.")), 404, "application/json") if m.group(1) else ("No such experiment.", 404, "text/plain")
+    if m.group(1):
+        at = qs.get("at", [""])[0]
+        d = experiment_log(name, rec, at) if exp else parts(rid, at)
         return json.dumps(d or dict(error="No such run.")), 200 if d else 404, "application/json"
-    return page(m.group(2)), 200, "text/html; charset=utf-8"
+    return page(rid), 200, "text/html; charset=utf-8"
+
+
+def experiment_log(name, rec, at):
+    """The owner sees up to 200 lines of the launcher's output, even for an enormous log."""
+    import server as S
+    launch, live = rec["launch"], not rec.get("ended")
+    raw = S.read_inside(S.experiment.run_log(name), S.STATE, REPORT) or b""
+    mark = hashlib.sha256(raw).hexdigest()
+    state = "running" if live else "ended"
+    head = (f'<p><a href="/experiments/{name}/index.md">Experiment</a> · <a href="/launch/{name}">Launch record</a> · {state}</p>'
+            '<p class="muted">Last 200 lines of the start command, up to 256 KiB. For a remote job this may show only its submission.</p>')
+    log = None
+    if mark != at:
+        text = "\n".join(raw.decode("utf-8", "replace").splitlines()[-200:])
+        log = f"<pre>{S.E(text)}</pre>" if text else '<p class="muted">No output to show.</p>'
+    return dict(name=name, request=launch.get("command") or "", state=state, live=live, at=mark, head=head, log=log, report="")
 
 
 def stamp(ev):

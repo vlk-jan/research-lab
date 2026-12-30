@@ -1,9 +1,9 @@
-"""The papers of a project in the Lab: one folder per paper under papers/ at the top of the project, each with its
+"""The papers of a project in the Lab: one folder per paper under lab.json's papers_dir (default papers/), each with its
 main.tex, and a page for each (/paper/<name>) that shows what the Lab knows about the folder, with a mark when
 main.pdf is older than its sources.
 
     row(rel)        ("Paper" or "Note on", name) of the first such row in the head of a page under pages/papers, or None
-    folders()       (name, folder) of each folder under papers/ that holds a main.tex
+    folders()       (name, folder) of each folder under papers_dir that holds a main.tex
     papers()        (name, folder or None, status page or None, [notes]) of each paper: the folders and the names of `Paper:` rows,
                     only those in lab.json's papers list when it has one
     files(folder)   (path in the folder, mtime) of its files, and whether the listing was cut at LIMIT entries
@@ -28,7 +28,7 @@ from itertools import islice
 from dates import eu_when
 
 E = html.escape
-DIR = "papers"   # the folder at the top of the project with one subfolder per paper
+DIR = "papers"   # status pages stay under pages/papers even when the source folder moves
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
 LIMIT = 1000   # entries looked at in one folder: a huge or deep folder cannot stall the page
 TAIL = 200000   # bytes read from the end of main.log: a huge log cannot stall the page; the end holds the outcome
@@ -43,7 +43,7 @@ def S():
 
 
 def base():
-    return os.path.join(S().ROOT, DIR)
+    return os.path.join(S().ROOT, S().project.config().get("papers_dir", DIR))
 
 
 def row(rel):
@@ -147,7 +147,7 @@ def log_facts(folder):
     full = os.path.join(folder, "main.log")
     if not os.path.lexists(full):
         return None
-    b = S().read_inside(full, base(), TAIL)   # a link is not read, nor a log whose folder leads out of the papers folder (as read() has it for the PDF)
+    b = read(full, TAIL)
     if b is None:
         return {}
     lines = b.decode("utf-8", "replace").splitlines()
@@ -166,11 +166,12 @@ def page(name):
     fs, cut = files(folder) if folder else ([], False)
     fs = dict(fs)
     st = stale(folder, fs)
-    head = f"No folder {DIR}/{E(name)} yet." if not folder else (f"main.pdf of {E(eu_when(fs['main.pdf']))}" + (" " + sv.pill_raw("warn", f"older than {st[0]}, changed {eu_when(st[1])}") if st else "") + "."
-            + (f' <a href="/paper/{name}/main.pdf" target="_blank">Open the PDF</a>' if pdf(name) else " A linked PDF is not served." if os.path.islink(os.path.join(folder, "main.pdf")) else "") if "main.pdf" in fs else "main.pdf is a link. A linked PDF is not served." if os.path.islink(os.path.join(folder, "main.pdf")) else f"No main.pdf in {DIR}/{E(name)} yet.")
+    source = E(sv.project.config().get("papers_dir", DIR).rstrip("/"))
+    head = f"No folder {source}/{E(name)} yet." if not folder else (f"main.pdf of {E(eu_when(fs['main.pdf']))}" + (" " + sv.pill_raw("warn", f"older than {st[0]}, changed {eu_when(st[1])}") if st else "") + "."
+            + (f' <a href="/paper/{name}/main.pdf" target="_blank">Open the PDF</a>' if pdf(name) else " A linked PDF is not served." if os.path.islink(os.path.join(folder, "main.pdf")) else "") if "main.pdf" in fs else "main.pdf is a link. A linked PDF is not served." if os.path.islink(os.path.join(folder, "main.pdf")) else f"No main.pdf in {source}/{E(name)} yet.")
     li = "".join(f"<li>{E(r)} <span class=\"muted\">{E(eu_when(t))}</span></li>" for r, t in sorted(fs.items()))
     lf = log_facts(folder) if folder else None
-    det = f'<details><summary>{len(fs)} files in {DIR}/{E(name)}{f" (only the first {LIMIT} entries were looked at)" if cut else ""}</summary><ul>{li}</ul></details>' if folder else ""
+    det = f'<details><summary>{len(fs)} files in {source}/{E(name)}{f" (only the first {LIMIT} entries were looked at)" if cut else ""}</summary><ul>{li}</ul></details>' if folder else ""
     log = "" if lf is None else '<p class="muted">main.log could not be read.</p>' if not lf else (
         f'<p>main.log: pages {E(lf["pages"] or "not written")}, errors {len(lf["errors"])}, undefined citations {lf["cites"]}.</p>'
         + (f'<pre>{E(chr(10).join(lf["errors"]))}</pre>' if lf["errors"] else "")
@@ -191,6 +192,7 @@ def pdf(name):
     return full if full and S().inside(full, base()) and os.path.isfile(full) and not os.path.islink(full) else None   # the folder or main.pdf may be a link out; read() refuses a linked main.pdf
 
 
-def read(full):
-    # pdf() checked the path, but main.pdf or its folder may have been swapped for a link since
-    return S().read_inside(full, base())
+def read(full, tail=0):
+    # A paper or the whole source directory may have been swapped for a link since listing.
+    b = os.path.realpath(base())
+    return S().read_inside(full, b, tail) if S().inside(b, S().ROOT) else None

@@ -12,7 +12,8 @@ project is read from that folder; the app's own folder holds no project data.
               web search or a commit message; they say nothing of which provider is used), watch (files outside the Lab whose change starts a character by a rule), and for
               the commit page commit_large_file_mb (files above it are marked; 1), builder_evening (when the Builder looks
               at the code changed on a day without a proposal; "18:00") and report_dir (the folder of the report, from
-              the top; by default docs/report, report or paper when one exists), and colors (the color scheme of the app:
+              the top; by default docs/report, report or paper when one exists), papers_dir (the source folder for the
+              Papers tab, "papers" by default), and colors (the color scheme of the app:
               "current" (Current neutral, the default), "slate" (Night slate), "oak" (Lamp and oak) or "desk" (Lit desk)), and
               chatelaine_morning and chatelaine_evening (when the Chatelaine looks at the open items and when the daily
               log is written; "07:00" and "19:00"), and screen_width (the width in pixels of the owner's screen, at which the
@@ -38,7 +39,7 @@ KINDS = ("box", "slurm")
 POLL_S = 90
 CLAUDE_MODEL = "claude-opus-5-6"   # the Claude model of the Herald and of the second model when none is named
 SCHEMES = {"current": "Current neutral", "slate": "Night slate", "oak": "Lamp and oak", "desk": "Lit desk"}   # app/assets/app.css holds their colors
-KEYS = ("project", "port", "machines", "private_words", "watch", "commit_large_file_mb", "builder_evening", "report_dir", "colors", "chatelaine_morning", "chatelaine_evening",
+KEYS = ("project", "port", "machines", "private_words", "watch", "commit_large_file_mb", "builder_evening", "report_dir", "papers_dir", "colors", "chatelaine_morning", "chatelaine_evening",
         "screen_width", "second_model", "run_limit", "private", "private_images", "lab_is_project", "papers", "skills")   # every key of lab.json the Lab knows: check_config reads them, and the guard reads lab_is_project (app/guard.py)
 IMAGES = "This project may hold private images (private_images in lab.json, or a lab.json that cannot be trusted): the Lab calls no model for it until OS-level separation exists."
 
@@ -116,7 +117,7 @@ def check_config(raw):
         problems.append(f"{where}skills must be a list of folders, each written from / or ~/, or as {{\"path\": folder, \"read\": the sum of its files that `lab check` prints}}; none is used")
         return []
     if not isinstance(raw, dict):
-        return dict(project="", port=8000, machines=[], private_words=[], watch=[], commit_large_file_mb=1, builder_evening="18:00", report_dir=None, colors="current",
+        return dict(project="", port=8000, machines=[], private_words=[], watch=[], commit_large_file_mb=1, builder_evening="18:00", report_dir=None, papers_dir="papers", colors="current",
                     chatelaine_morning="07:00", chatelaine_evening="19:00", screen_width=1500, second_model=dict(family="chatgpt", model=""), run_limit=4, private=True, private_images=True, papers=None, skills=[]), ["lab.json must hold one object"]
     port = raw.get("port", 8000)
     if not isinstance(port, int) or not 1024 <= port <= 65535:
@@ -170,6 +171,9 @@ def check_config(raw):
     rep = raw.get("report_dir")
     if rep is not None and (not isinstance(rep, str) or os.path.isabs(rep) or ".." in rep.split("/")):
         problems.append(f"report_dir {rep!r} must be a folder from the top of the project; it is not used"); rep = None
+    papers_dir = raw.get("papers_dir", "papers")
+    if not isinstance(papers_dir, str) or not papers_dir or "\0" in papers_dir or os.path.isabs(papers_dir) or ".." in papers_dir.split("/"):
+        problems.append(f"papers_dir {papers_dir!r} must be a folder from the top of the project; papers is used"); papers_dir = "papers"
     colors = raw.get("colors", "current")
     by_name = {v.lower(): k for k, v in SCHEMES.items()}
     if isinstance(colors, str) and (colors.lower() in SCHEMES or colors.lower() in by_name):
@@ -208,7 +212,7 @@ def check_config(raw):
             if near:
                 private = images = True
     return dict(project=str(raw.get("project") or "")[:80], port=port, machines=machines, private_words=[w.strip() for w in words if w.strip()], watch=watch,
-                commit_large_file_mb=big, builder_evening=eve, report_dir=rep, colors=colors, screen_width=width, second_model=second, run_limit=limit, private=private, private_images=images, papers=reg, skills=skills(raw), **hours), problems
+                commit_large_file_mb=big, builder_evening=eve, report_dir=rep, papers_dir=papers_dir, colors=colors, screen_width=width, second_model=second, run_limit=limit, private=private, private_images=images, papers=reg, skills=skills(raw), **hours), problems
 
 
 def _once(pairs):

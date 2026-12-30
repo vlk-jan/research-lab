@@ -47,6 +47,12 @@ CHAT = {"kind": "chat", "id": "t1", "who": "main", "name": "answering in the cha
 
 
 class WorkDrawer(unittest.TestCase):
+    def test_lab_experiment_links_to_its_log(self):
+        exp = dict(kind="experiment", id="trial-5", name="Run 5", state="running", log=True)
+        self.assertIn('href="/run/exp/trial-5"', drawn([exp]))
+        for row in (dict(exp, state="waiting"), dict(exp, log=False), dict(exp, id="../api/x")):
+            self.assertNotIn("/run/exp/", drawn([row]))
+
     def test_helpers_are_drawn_once_under_their_parent(self):
         agents = [{"who": "worker", "run": "w1", "name": "Its own entry", "status": "running"}, {"who": "main", "name": "Archmage", "status": "running"}]
         out = drawn([CHAT, dict(CHAT, id="q", state="waiting", name="a later message", children=[])], agents)

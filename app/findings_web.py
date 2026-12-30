@@ -606,18 +606,20 @@ def list_html(F, o):
     list yet, so this is the one function to swap). Claims, limits, background; the statements taken back folded."""
     live = [(s, F[s]) for s in o["seq"] if not F[s]["gone"]]
     gone = [(s, F[s]) for s in o["seq"] if F[s]["gone"]]
-    out = []
+    out, toc = [], []
     for role, (head, _) in ROLES.items():
         rows = [row_html(s, d, o["num"][s]) for s, d in live if (d["f"].get("paper") or "").lower() == role]
         if rows:
+            toc.append((role, head))
             out.append(f'<section class="fd-sec"><h2 class="inv-lbl" id="{role}">{head} <small>· {len(rows)}</small></h2><ol class="fd-rows">{"".join(rows)}</ol></section>')
     other = [row_html(s, d, o["num"][s]) for s, d in live if (d["f"].get("paper") or "").lower() not in ROLES]
     if other:
         out.append(f'<section class="fd-sec"><h2 class="inv-lbl">No role for the paper yet <small>· {len(other)}</small></h2><ol class="fd-rows">{"".join(other)}</ol></section>')
     if gone:
+        toc.append(("taken-back", "Taken back"))
         out.append(f'<details class="fd-fold" id="taken-back"><summary>Taken back <small>· {len(gone)} statements we believed and took back</small></summary>'
                    f'<ol class="fd-rows">{"".join(row_html(s, d, o["num"][s]) for s, d in gone)}</ol></details>')
-    return "".join(out)
+    return "".join(out), toc
 
 
 def list_page():
@@ -637,14 +639,15 @@ def list_page():
            + (". An established level reads “suggested” until the owner confirms it." if n_est and n_conf < live else ".") + "</p>"
            + '<ul class="fd-legend">' + "".join(f'<li>{mark(dict(gone=False, level=k, slug="", statement="", status=""), cls="fd-key")}<span>{E(LEVEL_DEF[k])}</span></li>' for k in LEVELS)
            + f'<li>{mark(dict(gone=True, level="", slug="", statement="", status="withdrawn"), cls="fd-key")}<span>Taken back: kept, with what took it back.</span></li></ul>']
-    out.append(list_html(F, o))
+    body, toc = list_html(F, o)
+    out.append(body)
     old = sv.render_md(f"{DIR}/index.md")[0] if os.path.isfile(os.path.join(sv.PAGES, DIR, "index.md")) else ""
     old = re.sub(r"<h1[^>]*>.*?</h1>", "", old, count=1, flags=re.S)
     old = re.sub(r'href="(?![a-z]+:|/|#)([^"]+)"', lambda m: f'href="/{DIR}/{m.group(1)}"', old)
     out.append(f'<details class="fd-fold" id="earlier"><summary>Earlier belief pages <small>· the pages of beliefs written before the findings, kept as they were</small></summary><div class="fd-old">{old}</div></details>')
     out.append(f'<p class="muted small fd-src">The order and the groups come from <a href="/{ORDER_REL}">the order of the findings</a>; each finding is a file under <code>{E(sv.LABREL)}/pages/{DIR}/</code>. How they are written: <a href="/guide/findings.md">the guide</a>.</p>')
     out.append("</article>")
-    toc = [(r, h) for r, (h, _) in ROLES.items()] + ([("taken-back", "Taken back")] if any(d["gone"] for d in F.values()) else []) + [("earlier", "Earlier belief pages")]
+    toc.append(("earlier", "Earlier belief pages"))
     return sv.shell("Findings", "/findings/index.md", "".join(out), toc)
 
 

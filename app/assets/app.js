@@ -117,6 +117,10 @@ function workItems() {
   for (const a of (S.agents || [])) (/(running|working|waiting)/.test(a.status) ? live : done).push(Object.assign({}, a, {kind: "agent"}));
   // Join live steps and helpers to work.py entries. Advisor turns, Hands and rules can run without one.
   for (const r of (S.running || [])) if (/^(running|stopping)$/.test(r.state)) {
+    if (r.kind === "experiment" && r.log && typeof r.id === "string" && /^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(r.id)) {
+      live.push({kind: "experiment", name: r.name, link: "/run/exp/" + r.id, status: r.state, since: typeof r.since === "number" ? ago(r.since) : ""});
+      continue;
+    }
     const kids = r.children || [], chat_turn = (r.kind === "chat" || r.kind === "advisor") && r.id;
     const its = a => {
       if (a.who && a.who !== r.who) return false;

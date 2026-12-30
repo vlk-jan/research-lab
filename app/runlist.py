@@ -64,9 +64,10 @@ def fill(out):
             out.append(row("job" if job else "rule", i.get("id"), i.get("who"), i.get("name") or i.get("because"), i.get("started") or i.get("queued"),
                            state="stopping" if stop else i["status"], step=live.get("step"), children=[dict(name=d) for d in list((live.get("bg") or {}).values())], task=i.get("task"),
                            model=model(S, reg.get(i.get("who")), i), sent_by=i.get("sent_by") or (None if job else "rule"), because=i.get("because"), page=i.get("page")))
-    for e in S.exp_running():
-        out.append(row("experiment", e["name"], None, e["name"], e.get("started"), page=e.get("page")))
     recs = S.experiment.load()
+    for e in S.exp_running():
+        launch = (recs.get(e["name"]) or {}).get("launch") or {}
+        out.append(row("experiment", e["name"], None, e["name"], e.get("started"), page=e.get("page"), log=launch.get("by") == "lab"))
     for e in S.exp_index().values():
         if e["state"] in ("approval", "ready"):   # waits for the owner's approval, or for the Judge
             out.append(row("experiment", e["name"], None, e["name"], recs[e["name"]]["ready"].get("t"), state="waiting", step=e["sline"] or S.STATE_WORDS[e["state"]], page="/" + e["page"]))
