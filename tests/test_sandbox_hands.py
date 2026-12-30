@@ -104,16 +104,20 @@ class Arguments(Base):
     def test_a_turn_of_the_archmage(self):
         cmds, state = [], dict(session=str(uuid.uuid4()), started=True, chat=[], waiting=[])
 
-        def turn(text, **kw):
+        import chat_pick
+        self.enterContext(mock.patch.object(chat_pick, "path", return_value=os.path.join(TMP, "protected-session.json")))
+
+        def turn(text, *, session=state["session"], transcript=state["session"]):
+            chat_pick.put("session/main", session=session, started=True)
             class Stop(Exception):
                 pass
-            with mock.patch.object(server, "arch_state", return_value=dict(state, **kw)), mock.patch.object(server, "arch_save"), mock.patch.object(server, "arch_work"), \
+            with mock.patch.object(server, "arch_state", return_value=dict(state, session=transcript)), mock.patch.object(server, "arch_save"), mock.patch.object(server, "arch_work"), \
                     mock.patch.object(server, "claude_follow", side_effect=lambda cmd, *a: cmds.append(cmd) or (_ for _ in ()).throw(Stop())), self.assertRaises((Stop, ValueError)):
                 server.arch_run(text)
             return cmds.pop() if cmds else None
         self.assertEqual(turn("hello - there")[2], "hello - there")
         self.assertEqual(turn("--invented-option=x")[2], " --invented-option=x")
-        cmd = turn("hi")
+        cmd = turn("hi", transcript="--not-an-option")
         self.assertEqual(cmd[cmd.index("--resume") + 1], state["session"])
         for bad in ("--invented-option", "-x", "../x", ["x"]):
             self.assertIsNone(turn("hi", session=bad), bad)
