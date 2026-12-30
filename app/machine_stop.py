@@ -35,7 +35,7 @@ def target(m, h, i):
     if not array and (not isinstance(i, str) or not re.fullmatch(JOB if m["kind"] == "slurm" else PID, i)):
         return None, "That is not the id of a job or process."
     if m["kind"] == "slurm":
-        e = next((j for j in h.get("jobs") or [] if j.get("id") == i and (not array or j.get("state") == "pending")), None)
+        e = next((j for j in h.get("jobs") or [] if j.get("id") == i and (not array or j.get("array") and j.get("state") == "pending")), None)
     else:   # a process whose command line the check did not hash cannot be checked again on the machine
         e = next((p for p in h.get("mine") or [] if p.get("pid") == i and re.fullmatch(SUM, str(p.get("sum")))), None)
     return (e, None) if e else (None, "That job is no longer listed; press Stop again after the next check.")

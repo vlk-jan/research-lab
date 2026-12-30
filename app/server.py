@@ -294,8 +294,14 @@ def probe_slurm(out, names=None):
         if len(p) != 10 or not i:
             skipped += 1; lost.add(i); continue
         jobs.append(dict(id=p[0], name=p[1], state=p[2].lower(), elapsed=p[3], limit=p[4], partition=p[5], gres=p[6].replace("gres/", ""), cpus=p[7], mem=p[8], where=p[9]))
-        if jobs[-1]["state"] == "pending" and machine_stop.waiting_tasks(p[0]):
-            jobs[-1]["array"] = True
+        if "_[" in p[0]:
+            if jobs[-1]["state"] == "pending" and machine_stop.waiting_tasks(p[0]):
+                jobs[-1]["array"] = True
+            else:   # a cut array bitmap cannot be counted as one waiting task
+                skipped += 1; lost.add(i)
+    for job in jobs:
+        if job.get("array") and ("queue-ok" not in b or "" in lost or labjobs.base(job["id"]) in lost):
+            job.pop("array")
     nodes = {}   # one line per node and partition: a node listed by several partitions is one node
     for ln in b.get("nodes", []):
         p = [x.strip(" ") for x in ln.rstrip(" ").removesuffix("|").split("|")]   # remove sinfo padding, keep control characters for validation

@@ -151,8 +151,17 @@ class MachinesReport(unittest.TestCase):
     def test_only_waiting_compact_arrays_offer_a_whole_array_stop(self):
         rows = [f"{i}|train|{state}|0:00|1:00|gpu|gpu:1|4|16G|node" for i, state in
                 [("11_[1-5%2]", "PENDING"), ("12_[1-3]", "RUNNING"), ("13_4", "PENDING"), ("14_[1-]", "PENDING")]]
-        self.assertEqual([j["id"] for j in server.probe_slurm(sample(jobs=rows))["jobs"] if j.get("array")], ["11_[1-5%2]"])
+        self.assertEqual([j["id"] for j in server.probe_slurm(sample(jobs=rows + ["#queue-ok"]))["jobs"] if j.get("array")], ["11_[1-5%2]"])
 
+    def test_whole_array_stop_requires_known_task_counts(self):
+        import machine_stop
+        row = "124_[0-3]|sweep|PENDING|0:00|1:00|gpu|gpu:1|4|16G|(Priority)"
+        for tail in ([], ["124_6|cut", "#queue-ok"], [row.replace("[0-3]", "[6-8,...]"), "#queue-ok"]):
+            probe = dict(server.probe_slurm(sample(jobs=[row, *tail])), kind="slurm")
+            self.assertFalse(probe["jobs"][0].get("array"), tail)
+            self.assertIsNone(machine_stop.target({"kind": "slurm"}, probe, "124_[0-3]")[0], tail)
+        other = server.probe_slurm(sample(jobs=[row, "1240_6|cut", "#queue-ok"]))
+        self.assertTrue(other["jobs"][0]["array"])
 
     def test_long_gres_name_keeps_its_partition(self):
         r = server.probe_slurm(sample())
