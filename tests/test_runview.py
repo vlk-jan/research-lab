@@ -110,6 +110,28 @@ class Timeline(unittest.TestCase):
         self.assertNotIn("Changed", line)
         self.assertNotIn("data-active", runview.draw(runview.timeline(lines + [STREAM.splitlines()[1]]), live=True))
 
+    def test_folded_group_reports_nested_failures_even_after_helper_completes(self):
+        def event(kind, **fields):
+            return json.dumps(dict(type=kind, **fields))
+        calls = [{"type": "tool_use", "name": "Read", "id": name, "input": {"file_path": name}} for name in ("<file>", "missing")]
+        lines = [self.call(0), self.call(1, "c0"),
+                 event("system", subtype="task_started", task_id="t", tool_use_id="c1"),
+                 event("assistant", parent_tool_use_id="c1", message=dict(content=calls)),
+                 event("system", subtype="permission_denied", tool_use_id="<file>"),
+                 event("user", message=dict(content=[dict(type="tool_result", tool_use_id="missing", is_error=True)])),
+                 event("system", subtype="task_notification", task_id="t", status="completed")]
+        line = runview.draw(runview.timeline(lines)).split("</summary>", 1)[0]
+        for word in ("refused", "&lt;file&gt;", "failed", "missing", "1 helper"):
+            self.assertIn(word, line)
+        self.assertNotIn("<file>", line)
+
+    def test_helper_failure_survives_late_launch_result(self):
+        start = dict(type="system", subtype="task_started", task_id="t", tool_use_id="c0")
+        end = dict(type="system", subtype="task_notification", task_id="t", status="failed")
+        result = dict(type="user", message=dict(content=[dict(type="tool_result", tool_use_id="c0", content="Started")]))
+        rows = runview.timeline([self.call(0), *map(json.dumps, [start, end, result])])
+        self.assertTrue(rows[0]["error"])
+
     def test_two_thousand_steps(self):
         lines = [self.call(n) for n in range(2000)]
         start = time.monotonic()

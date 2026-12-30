@@ -110,7 +110,7 @@ def timeline(lines):
                         into.append(row); nest[b["id"]] = (row["rows"], depth + 1) if depth < DEEP else (into, depth)
                     elif t == "user" and b.get("type") == "tool_result" and b.get("tool_use_id") in calls:
                         row = calls[b["tool_use_id"]]
-                        row.update(result=S.result_text(b), error=bool(b.get("is_error")), end=stamp(ev))
+                        row.update(result=S.result_text(b), error=row["error"] or bool(b.get("is_error")), end=stamp(ev))
                         if row["error"] and "Refused by the Lab" in row["result"]:
                             row["refused"] = True
             elif st == "permission_denied" and ev.get("tool_use_id") in calls:
@@ -123,8 +123,9 @@ def timeline(lines):
                 row["state"] = str(ev.get("description") or "working")[:300]; row["rows"].append(dict(k="state", text=row["state"]))
             elif st == "task_notification" and ev.get("task_id") in tasks:
                 u = ev.get("usage") or {}
-                tasks[ev["task_id"]].update(end=stamp(ev), error=ev.get("status") == "failed")
-                tasks[ev["task_id"]]["state"] = str(ev.get("status") or "ended") + (f", {S.f_dur(u['duration_ms'] / 1000)}" if u.get("duration_ms") else "") + (f", {S.f_tok(u['total_tokens'])} tokens" if u.get("total_tokens") else "")
+                row = tasks[ev["task_id"]]
+                row.update(end=stamp(ev), error=row["error"] or ev.get("status") == "failed")
+                row["state"] = str(ev.get("status") or "ended") + (f", {S.f_dur(u['duration_ms'] / 1000)}" if u.get("duration_ms") else "") + (f", {S.f_tok(u['total_tokens'])} tokens" if u.get("total_tokens") else "")
             elif t == "result":
                 tin, tout = S.claude_usage(ev)
                 S.f_tok(tin), S.f_tok(tout)   # a count that is no number: left out here, not an error of the page
@@ -144,11 +145,20 @@ def timeline(lines):
 def summary(group):
     import server as S
     actions = Counter()
-    problems = []
+
+    def failures(rows):
+        for row in rows:
+            if row["k"] != "tool":
+                continue
+            if row.get("refused") or row["error"]:
+                yield S.pill_raw("bad", "refused" if row.get("refused") else "failed") + " " + S.E(row["step"])
+            yield from failures(row["rows"])
+
+    problems = list(failures(group))
     for r in group:
         tool = r.get("tool")
         if r.get("refused") or r["error"]:
-            problems.append(S.pill_raw("bad", "refused" if r.get("refused") else "failed") + " " + S.E(r["step"]))
+            continue
         elif tool == "Bash":
             actions["ran", "command"] += 1
         elif tool in ("Read", "NotebookRead"):
