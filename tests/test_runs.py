@@ -164,7 +164,7 @@ class Stop(unittest.TestCase):
                 break
             time.sleep(0.1)
         child = int(open(pidf).read())
-        self.assertEqual(server.adv_post("writer", "stop", dict(thread=t["id"])), dict(ok=True))
+        self.assertEqual(server.adv_post("writer", "stop", dict(thread=t["id"], turn="t")), dict(ok=True))
         th.join(20)
         self.assertFalse(th.is_alive())
         for _ in range(100):

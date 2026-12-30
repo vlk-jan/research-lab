@@ -130,6 +130,76 @@ class WorkDrawer(unittest.TestCase):
         for h in rest:
             self.assertNotIn("all steps", h)
 
+    def test_only_the_run_supplies_a_stop_and_it_is_escaped(self):
+        action = dict(route="/api/archmage/stop", body=dict(turn='t1"><b>'))
+        w = dict(who="main", name="Archmage", status="running", run_stop=action)
+        self.assertNotIn("data-run-stop", drawn([], [w]))
+        out = drawn([dict(CHAT, stop=action, children=[])], [w])
+        self.assertEqual(out.count("data-run-stop"), 1)
+        self.assertIn("/api/archmage/stop", out)
+        self.assertIn("&lt;b&gt;", out)
+        self.assertIn("stopping", drawn([dict(CHAT, state="stopping")], [w]))
+        self.assertIn("data-run-stop", drawn([dict(JOB, state="waiting", stop=dict(route="/api/jobs/j0123456/stop", body={}))]))
+
+    def test_a_press_spanning_a_poll_never_stops_the_replacement_turn(self):
+        if not NODE:
+            self.skipTest("node is not installed")
+        handler = JS[JS.index("function turnStop("):JS.index("function archLog(")]
+        code = """
+const assert = require("node:assert/strict"), posts = [], buttons = {}, $ = id => buttons[id];
+function button(id) {
+  return {dataset:{}, isConnected:true, cloneNode: () => button(id), addEventListener(_, fn) { this.click = fn; },
+          replaceWith(b) { this.isConnected = false; buttons[id] = b; }};
+}
+const archPost = (url, body) => posts.push([url,body]);
+const advPost = (id, act, body) => { posts.push([id,act,body]); return {ok:true}; };
+const advHere = () => true, advLoad = () => {};
+""" + handler + """
+(async () => {
+  for (const id of [null, "writer"]) {
+    const key = id ? "adv-stop" : "arch-stop";
+    buttons[key] = button(key);
+    turnStop("first", id, "thread1");
+    const pressed = buttons[key], n = posts.length;
+    turnStop("first", id, "thread1");
+    assert.equal(buttons[key], pressed);
+    turnStop("next", id, "thread1");
+    assert.notEqual(buttons[key], pressed);
+    await pressed.click();
+    assert.equal(posts.length, n);
+    await buttons[key].click();
+    assert.deepEqual(posts[n], id ? ["writer","stop",{thread:"thread1",turn:"next"}] : ["/api/archmage/stop",{turn:"next"}]);
+    turnStop("", id, "thread1");
+    assert.ok(buttons[key].hidden);
+  }
+})();
+"""
+        subprocess.run([NODE, "-e", code], capture_output=True, text=True, check=True)
+
+    def test_stop_needs_two_clicks_on_the_same_button(self):
+        if not NODE:
+            self.skipTest("node is not installed")
+        handler = JS[JS.index("// The work drawer and /run"):JS.index("const advHere")]
+        code = """
+const posts = [], document = {addEventListener: (_, fn) => document.click = fn};
+const mine = b => !b.agent, OPEN = null, setTimeout = () => {};
+const advPost = (...args) => { posts.push(args); return {ok:true}; };
+const archPost = (...args) => { posts.push(args); return {ok:true}; };
+const button = (turn, agent=false, route="/api/advisor/writer/stop") => ({agent, dataset:{runStop:JSON.stringify({route,body:{turn,thread:"tw"}})}});
+const press = b => document.click({target:{closest: () => b}});
+""" + handler + """
+(async () => {
+  for (const b of [button("forged",true), button("invalid",false,"/api/commit")]) { await press(b); await press(b); }
+  const first = button("old"), second = button("new");
+  await press(first); await press(second);
+  if (posts.length || !second.textContent.includes("again")) throw new Error("premature stop");
+  await press(second); await press(second);
+  console.log(JSON.stringify(posts));
+})();
+"""
+        result = subprocess.run([NODE, "-e", code], capture_output=True, text=True, check=True)
+        self.assertEqual(json.loads(result.stdout), [["writer", "stop", dict(turn="new", thread="tw")]])
+
     def test_other_states_and_kinds_are_not_added(self):
         rows = [dict(JOB, state="waiting")] + [dict(JOB, kind=k) for k in ("chat", "experiment", "voice", "work")]
         self.assertEqual(live(rows), [])

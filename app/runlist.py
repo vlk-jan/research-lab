@@ -1,7 +1,7 @@
 """Everything that runs or waits at this moment, as one flat list ("running" in /api/status).
 
     running()    one row per run: kind (chat, advisor, rule, job, experiment, voice, work), id, who, name (the task
-                 in words), model, since, state (running, waiting, stopping), step, task, sent_by, because, page, and
+                 in words), model, since, state (running, waiting, stopping), step, task, sent_by, because, page, stop (route and body), and
                  children: the helpers that run inside it (who, sub, name, step, task, since, state, run)
 
 Read from what the server holds in memory and from its state files. A live entry of work.json is folded into the row
@@ -12,7 +12,20 @@ values are plain data: the page escapes them where it draws them.
 
 
 def row(kind, id, who, name, since, **more):
-    return dict(dict(kind=kind, id=id, who=who, name=name, model=None, since=since, state="running", step=None, task=None, sent_by=None, because=None, page=None, children=[]), **more)
+    return dict(dict(kind=kind, id=id, who=who, name=name, model=None, since=since, state="running", step=None, task=None, sent_by=None, because=None, page=None, stop=None, children=[]), **more)
+
+
+def stop_for(kind, rid, who=None, thread=None):
+    """Only live runs with their own stop route. A thread can start another turn before a click arrives."""
+    import send
+    if not rid:
+        return None
+    if kind == "job" and send.given(rid):
+        return dict(route=f"/api/jobs/{rid}/stop", body={})
+    if kind == "chat":
+        return dict(route="/api/archmage/stop", body=dict(turn=rid))
+    if kind == "advisor" and thread and who:
+        return dict(route=f"/api/advisor/{who}/stop", body=dict(thread=thread, turn=rid))
 
 
 def helpers(trace):
@@ -52,11 +65,12 @@ def running():
 def fill(out):
     import server as S
     reg = S.castlib.registry()
-    A = S.ARCH_RUN
+    A = dict(S.ARCH_RUN)
     if A["busy"]:
         st = (reg.get("main") or {}).get("settings") or {}
-        out.append(row("chat", A.get("turn"), "main", "answering in the chat", A["since"], state="stopping" if A.get("stopped") else "running",
-                       step=A.get("activity") or None, model=A.get("model") or st.get("model") or None, children=helpers(A.get("trace"))))
+        turn = A.get("turn") or A.get("log")
+        out.append(row("chat", turn, "main", "answering in the chat", A["since"], state="stopping" if A.get("stopped") else "running",
+                       stop=None if A.get("stopped") else stop_for("chat", turn), step=A.get("activity") or None, model=A.get("model") or st.get("model") or None, children=helpers(A.get("trace"))))
     try:
         waits = S.arch_state().get("waiting") or []
     except ValueError:   # a broken chat file: the chat page says so
@@ -74,7 +88,9 @@ def fill(out):
                     current = chat_pick.settings(c, picked).get("model") or ("opus" if picked["family"] == "claude" else None)
                 else:
                     current = S.model_now(c, chat=True)["model"]
-            out.append(row("advisor", r.get("turn"), r["who"], t.get("title"), r.get("since"), state="stopping" if r.get("stopped") else "running",
+            turn = r.get("turn") or r.get("log")
+            out.append(row("advisor", turn, r["who"], t.get("title"), r.get("since"), state="stopping" if r.get("stopped") else "running",
+                           stop=None if r.get("stopped") else stop_for("advisor", turn, r["who"], tid),
                            step=r.get("activity") or None, model=current or (None if r["who"] == S.WRITER else model(S, c)), children=helpers(r.get("trace"))))
     for i in S.rules.load():
         if isinstance(i, dict) and i.get("status") in ("waiting", "running"):
@@ -83,6 +99,7 @@ def fill(out):
             stop = job and (i.get("stop") or S.JOB_STOP.get(i.get("id")))
             info = model_info(S, reg.get(i.get("who")), i)
             out.append(row("job" if job else "rule", i.get("id"), i.get("who"), i.get("name") or i.get("because"), i.get("started") or i.get("queued"),
+                           stop=stop_for("job", i.get("id")) if job and not stop else None,
                            state="stopping" if stop else i["status"], step=live.get("step"), children=[dict(name=d) for d in list((live.get("bg") or {}).values())], task=i.get("task"),
                            **info, sent_by=i.get("sent_by") or (None if job else "rule"), because=i.get("because"), page=i.get("page")))
     recs = S.experiment.load()

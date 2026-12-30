@@ -2073,7 +2073,7 @@ def arch_start(text, summon=None, rule=None, mark=None, pick=None):
             arch_state()
         except ValueError as e:
             return str(e)
-        ARCH_RUN.update(busy=True, activity="", partial="", since=time.time(), stopped=False, trace=[], refused=0, activity_t=time.time())
+        ARCH_RUN.update(busy=True, turn=None, log=None, activity="", partial="", since=time.time(), stopped=False, trace=[], refused=0, activity_t=time.time())
     threading.Thread(target=arch_turn, args=(text, summon, rule, [dict(mark, text=text)] if mark else None, None, pick), daemon=True).start()
     return None
 
@@ -2994,24 +2994,38 @@ def arch_turn(*a):
         arch_work("fail", "did not finish: " + str(e)[:300])
 
 
+def stop_turn(run, q):
+    """Called under the lock that starts a turn. A stale Stop must never reach the replacement process."""
+    turn = q.get("turn") if isinstance(q, dict) else None
+    if not turn or not run.get("busy") or turn != (run.get("turn") or run.get("log")):
+        return dict(error="The turn is missing or has ended. Refresh the page to see what is running. Nothing was stopped.")
+    if not run.get("stopped"):
+        run["stopped"] = True
+        proc = run.get("proc")
+        if proc and proc.returncode is None:
+            threading.Thread(target=stop_group, args=(proc.pid,), daemon=True).start()
+    return dict(ok=True)
+
+
 def arch_view():
     import chat_pick
     with ARCH_LOCK:
+        run = dict(ARCH_RUN)
         try:
             d = arch_state()
         except ValueError as e:   # the page still gets a chat: the reason stands in it
             d = dict(chat=[dict(role="archmage", text=str(e), error=True, t=time.time())])
     chat = [dict(m, html=md_chat(m["text"]) if m["role"] != "you" else None) for m in d["chat"][-60:]]
-    busy, trace = ARCH_RUN["busy"], ARCH_RUN.get("trace") or [] if ARCH_RUN["busy"] else []
-    activity, act_t = ARCH_RUN["activity"], ARCH_RUN.get("activity_t") or ARCH_RUN["since"]
+    busy, trace = run["busy"], run.get("trace") or [] if run["busy"] else []
+    activity, act_t = run["activity"], run.get("activity_t") or run["since"]
     held = [r for r in trace if r.get("k") == "sent" and r.get("status") == "running"]
     if busy and held:   # his turn waits for a helper he started inside it: say so, and for how long
         r = held[0]
         who = "a Hand" if r.get("who") == "worker" else ((castlib.registry().get(r.get("who")) or {}).get("name") or "a helper")
         activity, act_t = f"waiting for {who}" + (f": {r['desc']}" if r.get("desc") else "") + (f" ({r['doing']})" if r.get("doing") else ""), r.get("t") or act_t
-    return dict(chat=chat, busy=busy, activity=activity, activity_t=act_t, since=ARCH_RUN["since"], trace=trace,
-                partial=md_chat(ARCH_RUN["partial"]) if busy and ARCH_RUN["partial"] else "", waiting=d.get("waiting") or [], jobs=jobs_view(), now=time.time(),
-                run_model=ARCH_RUN.get("model") if busy else None, model=model_now(castlib.registry().get("main") or {}), pick=chat_pick.now("main", "main"))
+    return dict(chat=chat, busy=busy, turn=run.get("turn") or run.get("log"), activity=activity, activity_t=act_t, since=run["since"], trace=trace,
+                partial=md_chat(run["partial"]) if busy and run["partial"] else "", waiting=d.get("waiting") or [], jobs=jobs_view(), now=time.time(),
+                run_model=run.get("model") if busy else None, model=model_now(castlib.registry().get("main") or {}), pick=chat_pick.now("main", "main"))
 
 
 def arch_refused():
@@ -3500,10 +3514,12 @@ def adv_view(cid):
 def adv_thread_view(cid, tid):
     import chat_pick
     import discuss
-    t = adv_thread(adv_state(cid), tid)
+    with ADV_LOCK:
+        run = dict(ADV_RUNS.get(tid) or {})
+        t = adv_thread(adv_state(cid), tid)
     if t is None:
         return dict(error="There is no such thread.")
-    run, c = ADV_RUNS.get(tid) or {}, castlib.registry()[cid]
+    c = castlib.registry()[cid]
     busy = bool(run.get("busy"))
     chat = [dict({k: v for k, v in m.items() if k != "rewrites"}, html=(md_chat(m["text"]) if m.get("opened") else writer_html(m["text"], i, m.get("rewrites")) if cid == WRITER else adv_html(m["text"], i)) if m["role"] != "you" else None)
             for i, m in enumerate(t["chat"])][-80:]
@@ -3511,7 +3527,7 @@ def adv_thread_view(cid, tid):
                 # the open item whose conversation this is, by the two marks a click on the item looks for (adv_post, open_it)
                 discuss=next((i["id"] for i in discuss.open_items(cid) if isinstance(i.get("id"), str) and (i.get("thread") == tid or i["id"] == t.get("discuss"))), None),
                 pending=None if t.get("started") or t["chat"] and t["chat"][0]["role"] == "you" else {k: t[k] for k in ("quote", "page") if t.get(k)} or None,
-                busy=busy, activity=run.get("activity") or "" if busy else "", since=run.get("since") or 0, trace=run.get("trace") or [] if busy else [],
+                busy=busy, turn=run.get("turn") or run.get("log"), activity=run.get("activity") or "" if busy else "", since=run.get("since") or 0, trace=run.get("trace") or [] if busy else [],
                 partial=md_chat(run["partial"]) if busy and run.get("partial") else "", run_model=run.get("model") if busy else None, model=model_now(c, chat=True), pick=chat_pick.now(cid, f"{cid}/{tid}"))
 
 
@@ -3618,13 +3634,11 @@ def adv_post(cid, act, q, session=False):
         chat_pick.put(f"{cid}/{tid}", pick=chat_pick.short(pick))
         return dict(ok=True)
     if act == "stop":
-        run = ADV_RUNS.get(tid) or {}
-        if run.get("busy"):
-            run["stopped"] = True
-            proc = run.get("proc")   # read once: the run may end meanwhile
-            if proc and proc.returncode is None:   # what his steps started goes too; stop_group waits, so not in the request
-                threading.Thread(target=stop_group, args=(proc.pid,), daemon=True).start()
-        return dict(ok=True)
+        with ADV_LOCK:
+            run = ADV_RUNS.get(tid) or {}
+            if run.get("who", cid) != cid:
+                return dict(error="That thread belongs to another advisor.")
+            return stop_turn(run, q)
     if act == "rename":
         title = " ".join(str(q.get("title") or "").split())[:100]
         if not title:
@@ -5031,7 +5045,7 @@ def arch_inbox():
         waiting = d.get("waiting") or []
         if waiting:
             d["waiting"] = []; arch_save(d)
-            ARCH_RUN.update(busy=True, activity="", partial="", since=time.time(), stopped=False, trace=[], refused=0, activity_t=time.time())
+            ARCH_RUN.update(busy=True, turn=None, log=None, activity="", partial="", since=time.time(), stopped=False, trace=[], refused=0, activity_t=time.time())
     if waiting:
         texts = [w["text"] for w in waiting]
         text = texts[0] if len(texts) == 1 else (f"The owner wrote these {len(texts)} messages while you were busy, in this order:\n\n" + "\n\n---\n\n".join(texts))
@@ -5045,7 +5059,7 @@ def arch_inbox():
         if not due:
             return
         jobwake.take({i["id"] for i in due})
-        ARCH_RUN.update(busy=True, activity="", partial="", since=time.time(), stopped=False, trace=[], refused=0, activity_t=time.time())
+        ARCH_RUN.update(busy=True, turn=None, log=None, activity="", partial="", since=time.time(), stopped=False, trace=[], refused=0, activity_t=time.time())
     try:   # until the turn's thread runs: a failure gives the reports back and leaves him free
         # the message is one argument of a command line, and Linux takes at most 128 KiB in one: the rest wait for the next turn
         n = 1
@@ -11106,11 +11120,9 @@ class H(BaseHTTPRequestHandler):
                 err = job_stop(js.group(1))
                 return self.send(json.dumps(dict(error=err) if err else dict(ok=True)), "application/json")
             if path == "/api/archmage/stop":
-                ARCH_RUN["stopped"] = True
-                proc = ARCH_RUN.get("proc")   # read once: the run may end meanwhile; not yet collected, so its id is still ours
-                if proc and proc.returncode is None:
-                    threading.Thread(target=stop_group, args=(proc.pid,), daemon=True).start()
-                return self.send(json.dumps(dict(ok=True)), "application/json")
+                with ARCH_LOCK:
+                    result = stop_turn(ARCH_RUN, q)
+                return self.send(json.dumps(result), "application/json")
             if path == "/api/archmage/new":
                 if ARCH_RUN["busy"]:
                     return self.send(json.dumps(dict(error="Stop him first.")), "application/json")

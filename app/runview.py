@@ -204,11 +204,11 @@ def turn(rid):
     import server as S
     main, runs = dict(S.ARCH_RUN), {k: dict(v) for k, v in list(S.ADV_RUNS.items())}   # before the chats: a reply is saved before its run counts as ended, so a turn is found in one of the two
     try:
-        chats = [("main", main, "Chat with the Archmage", S.arch_state()["chat"])]
+        chats = [("main", None, main, "Chat with the Archmage", S.arch_state()["chat"])]
     except ValueError:   # a broken chat file: the chat page says so
         chats = []
-    chats += [(cid, runs.get(t["id"]) or {}, t["title"], t["chat"]) for cid in S.talkers() for t in S.adv_state(cid)["threads"]]
-    for who, run, name, chat in chats:
+    chats += [(cid, t["id"], runs.get(t["id"]) or {}, t["title"], t["chat"]) for cid in S.talkers() for t in S.adv_state(cid)["threads"]]
+    for who, thread, run, name, chat in chats:
         n = next((i for i, m in enumerate(chat) if m.get("turn") == rid), None)
         live = n is None and run.get("busy") and run.get("log") == rid
         if n is None and not live:
@@ -219,7 +219,7 @@ def turn(rid):
                 break
             asked.insert(0, q["text"])
         ended = None if live else S.rules.num(m.get("t"))
-        return dict(id=rid, who=who, name=name, request="\n\n".join(asked), model_used=run.get("model") if live else m.get("model"), stop=live and run.get("stopped"),
+        return dict(id=rid, who=who, thread=thread, name=name, request="\n\n".join(asked), model_used=run.get("model") if live else m.get("model"), stop=live and run.get("stopped"),
                     started=run.get("since") if live else ended - S.rules.num(m.get("seconds")), ended=ended, note=m["text"] if m.get("error") else None,
                     status="running" if live else "failed" if m.get("error") else "stopped" if m.get("stopped") else "done")
     return None   # also when its events are still on disk: a chat that was cleared is not shown by another way
@@ -269,6 +269,13 @@ def parts(rid, at=""):
                                           "ran " + S.f_dur(S.rules.num(it["ended"]) - S.rules.num(it["started"])) if it.get("started") and it.get("ended") else "") if x)
     head = (f'<p>{S.pill_raw({"running": "mid", "done": "good", "waiting": "warn"}.get(state, "bad"), state)} <span class="muted">{head}</span></p>'
             + (f'<p>{E(str(it["note"]))}</p>' if it.get("note") else "") + ("" if live else refused(rid)))
+    if live and state != "stopping":
+        kind = "job" if job else "rule"
+        if folder == S.RUN_DIR:
+            kind = "chat" if it["who"] == "main" else "advisor"
+        action = runlist.stop_for(kind, rid, it.get("who"), it.get("thread"))
+        if action:
+            head += f'<button type="button" class="quiet" data-run-stop="{E(json.dumps(action))}">Stop</button>'
     report = S.read_inside(S.joblib.report_file(rid), S.STATE, REPORT) if job and not live else None   # written a moment before the job is marked as ended
     cut = '<p class="muted">Only the end of it is shown.</p>' if report and len(report) == REPORT else ""
     return dict(name=str(it.get("name") or it.get("because") or "A run"), request=str(it.get("request") or ""), state=state, live=live, at=mark, head=head, log=log,

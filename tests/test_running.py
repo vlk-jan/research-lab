@@ -83,6 +83,46 @@ class Running(unittest.TestCase):
         self.assertEqual((by["chat"]["id"], by["chat"]["who"], by["chat"]["since"]), ("t1", "main", now - 10))
         json.dumps(rows)   # plain data
 
+    def test_stops_name_only_the_displayed_turn_and_live_jobs(self):
+        import runview
+        now = time.time()
+        t = server.adv_new("writer", "Stop test")
+        tid = t["id"]
+        self.addCleanup(server.adv_change, "writer", lambda d: d.update(threads=[x for x in d["threads"] if x["id"] != tid]))
+        server.ADV_RUNS[tid] = dict(busy=True, who="writer", since=now, log="advturn", turn="advturn")
+        server.ARCH_RUN.update(busy=True, since=now, log="mainturn", turn="mainturn", stopped=False)
+        cast.write_atomic(rules.FILE, json.dumps([dict(kind=kind, id=rid, who="worker", status="waiting", queued=now)
+                                                 for kind, rid in (("job", "j1234567"), ("rule", "r1234567"), ("job", "bogus"))]))
+        actions = {r["id"]: r["stop"] for r in runlist.running()}
+        self.assertEqual(actions["advturn"], dict(route="/api/advisor/writer/stop", body=dict(turn="advturn", thread=tid)))
+        self.assertEqual(actions["mainturn"], dict(route="/api/archmage/stop", body=dict(turn="mainturn")))
+        self.assertEqual(actions["j1234567"], dict(route="/api/jobs/j1234567/stop", body={}))
+        self.assertIsNone(actions["r1234567"])
+        self.assertIsNone(actions["bogus"])
+        for rid in ("advturn", "mainturn", "j1234567"):
+            self.assertIn(server.E(json.dumps(actions[rid])), runview.parts(rid)["head"])
+        self.assertNotIn("data-run-stop", runview.parts("r1234567")["head"])
+        for body in ({}, dict(turn="old")):
+            self.assertIn("Refresh", server.stop_turn(server.ARCH_RUN, body)["error"])
+            self.assertIn("Refresh", server.adv_post("writer", "stop", dict(body, thread=tid))["error"])
+        self.assertFalse(server.ARCH_RUN["stopped"])
+        self.assertFalse(server.ADV_RUNS[tid].get("stopped"))
+        self.assertTrue(server.stop_turn(server.ARCH_RUN, actions["mainturn"]["body"])["ok"])
+        self.assertTrue(server.adv_post("writer", "stop", actions["advturn"]["body"])["ok"])
+        for r in runlist.running():
+            if r["kind"] in ("chat", "advisor"):
+                self.assertEqual(r["state"], "stopping")
+                self.assertIsNone(r["stop"])
+                self.assertNotIn("data-run-stop", runview.parts(r["id"])["head"])
+
+    def test_new_turn_does_not_inherit_the_last_stop_target(self):
+        server.ARCH_RUN.update(busy=False, turn=None, log="old")
+        with mock.patch.object(threading.Thread, "start"):
+            self.assertIsNone(server.arch_start("hello"))
+        self.assertIsNone(runlist.running()[0]["stop"])
+        self.assertIn("error", server.stop_turn(server.ARCH_RUN, dict(turn="old")))
+        self.assertFalse(server.ARCH_RUN["stopped"])
+
     def test_entries_of_a_turn(self):
         now = time.time()
         cast.write_atomic(rules.FILE, json.dumps([dict(id="j2", kind="job", who="worker", name="Plot it", status="running", queued=now - 9, started=now - 8, sent_by="archmage", turn="t1")]))

@@ -750,7 +750,10 @@ class WriterChat(Served):
         end = time.time() + 20
         while not (server.ADV_RUNS[self.tid].get("proc")):
             self.assertLess(time.time(), end); time.sleep(0.02)
-        self.post("stop")
+        turn = self.get(f"/api/advisor/writer/thread/{self.tid}")["turn"]
+        self.assertIn("Refresh", self.post("stop")["error"])
+        self.assertIn("Refresh", self.post("stop", turn="earlier")["error"])
+        self.assertTrue(self.post("stop", turn=turn)["ok"])
         self.assertEqual(self.wait()["text"], "Stopped.")
         self.assertEqual(cast.log_read("writer")[-1]["status"], "stopped")
 
@@ -826,6 +829,15 @@ class ClaudeOnly(Served):
             self.assertEqual(self.flags(self.turn(cid, self.thread(cid)), "--model", "--effort"), ("opus", None))   # another thread keeps the default
             self.assertTrue(self.post(path, thread=t["id"], pick=None).get("ok"))
             self.assertEqual(self.flags(self.turn(cid, t), "--model", "--effort"), ("opus", None))
+
+    def test_stop_refuses_an_old_archmage_turn(self):
+        with mock.patch.dict(server.ARCH_RUN, busy=True, turn="current", stopped=False, proc=None):
+            turn = self.get("/api/archmage")["turn"]
+            self.assertIn("Refresh", self.post("/api/archmage/stop")["error"])
+            self.assertIn("Refresh", self.post("/api/archmage/stop", turn="earlier")["error"])
+            self.assertFalse(server.ARCH_RUN["stopped"])
+            self.assertTrue(self.post("/api/archmage/stop", turn=turn)["ok"])
+            self.assertTrue(server.ARCH_RUN["stopped"])
 
     def test_the_archmages_chat_runs_on_its_pick_until_a_new_conversation(self):
         sm.herald("claude", cid="main", model="claude-own")

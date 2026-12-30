@@ -114,9 +114,9 @@ function workItems() {
       for (const j of h.done) done.push({kind: "job", where: m.label, name: j.name, status: j.state, since: "ran " + j.elapsed, note: j.max_gb ? `used ${j.max_gb.toFixed(1)} of ${j.req_gb.toFixed(0)} GB` : "", flags: j.flags});
     }
   }
-  for (const a of (S.agents || [])) (/(running|working|waiting)/.test(a.status) ? live : done).push(Object.assign({}, a, {kind: "agent"}));
+  for (const a of (S.agents || [])) (/(running|working|waiting)/.test(a.status) ? live : done).push(Object.assign({}, a, {kind: "agent", run_stop: null}));
   // Join live steps and helpers to work.py entries. Advisor turns, Hands and rules can run without one.
-  for (const r of (S.running || [])) if (/^(running|stopping)$/.test(r.state)) {
+  for (const r of (S.running || [])) if (/^(running|stopping)$/.test(r.state) || (r.kind === "job" && r.state === "waiting" && r.stop)) {
     if (r.kind === "experiment" && r.log && typeof r.id === "string" && /^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(r.id)) {
       live.push({kind: "experiment", name: r.name, link: "/run/exp/" + r.id, status: r.state, since: typeof r.since === "number" ? ago(r.since) : ""});
       continue;
@@ -131,8 +131,8 @@ function workItems() {
     };
     const w = live.filter(a => a.kind === "agent" && its(a)).pop();   // the newest comes first: the run's own entry, not one of a helper it sent
     const reviewerModel = r.engine && [r.engine === "codex" ? (r.family === "metacentrum" ? "MetaCentrum" : "ChatGPT") + " through Codex" : r.family, r.model, r.effort && "effort " + r.effort].filter(Boolean).join(" · ");
-    if (w) Object.assign(w, {step: r.step, children: kids, chat_turn, reviewerModel});
-    else if ((r.kind === "job" || r.kind === "rule" || r.kind === "advisor" || kids.length) && CAST[r.who] && !(S.agents || []).some(its)) live.push({children: kids, reviewerModel, kind: "agent", who: r.who, name: r.name || r.because || (r.kind === "advisor" ? CAST[r.who].name : "a Hand"), status: r.state, job: r.kind === "job" && r.id, rule_run: r.kind === "rule" && r.id, chat_turn, since: typeof r.since === "number" ? ago(r.since) : "", started: r.since, note: r.step || "", task: r.task, sent_by: r.sent_by, because: r.because});
+    if (w) Object.assign(w, {step: r.step, children: kids, chat_turn, reviewerModel, run_stop: r.stop, status: r.state === "stopping" ? r.state : w.status});
+    else if (r.stop || ((r.kind === "job" || r.kind === "rule" || r.kind === "advisor" || kids.length) && CAST[r.who] && !(S.agents || []).some(its))) live.push({children: kids, reviewerModel, run_stop: r.stop, kind: "agent", who: r.who, name: r.name || r.because || (r.kind === "advisor" ? CAST[r.who]?.name || r.who : "a Hand"), status: r.state, job: r.kind === "job" && r.id, rule_run: r.kind === "rule" && r.id, chat_turn, since: typeof r.since === "number" ? ago(r.since) : "", started: r.since, note: r.step || "", task: r.task, sent_by: r.sent_by, because: r.because});
   }
   return {live, done, idle};
 }
@@ -200,9 +200,10 @@ const kid = c => `<li>${CAST[c.who] ? pic(faceOf(c), 24, 'alt=""') : '<span clas
     <div class="muted small">${[typeof c.since === "number" ? mins(c.since) : "", c.step ? mdi(c.step) : ""].filter(Boolean).join(" · ")}</div></div></li>`;
 function item(w) {
   const cls = /running|working/.test(w.status) ? "mid" : /completed|done/.test(w.status) ? "good" : /pending|waiting/.test(w.status) ? "warn" : "bad";
+  const stop = w.run_stop ? '<button type="button" class="quiet" data-run-stop="' + esc(JSON.stringify(w.run_stop)) + '">Stop</button>' : "";
   const name = onSite(w.link) ? `<a href="${esc(w.link)}">${esc(w.name)}</a>` : esc(w.name);
   const face = CAST[w.who] ? `<button type="button" class="face" data-say="${esc(sayKey(w))}" title="${esc(CAST[w.who].name)}${w.say ? ": hear the message again" : ""}">${pic(faceOf(w), 36)}</button>` : "";
-  return `<li>${face}<div class="w-h">${sentMark(w)}<span class="tag">${esc(w.kind)}</span><span class="mono w-n">${name}</span><span class="pill ${cls}">${esc(w.status)}</span></div>
+  return `<li>${face}<div class="w-h">${sentMark(w)}<span class="tag">${esc(w.kind)}</span><span class="mono w-n">${name}</span><span class="pill ${cls}">${esc(w.status)}</span>${stop}</div>
     <div class="muted small">${esc(w.where || "")}${w.reviewerModel ? " · " + esc(w.reviewerModel) : ""}${w.since ? " · " + esc(w.since) : ""}${w.note ? " · " + mdi(noteOf(w.note)) : ""}${w.step && w.step !== w.note ? " · " + mdi(w.step) : ""}${runPage(w.job || w.chat_turn, w.rule_run, w.status) ? ` · <a href="${runPage(w.job || w.chat_turn, w.rule_run, w.status)}">activity</a>` : ""}</div>${sentWords(w) ? `<div class="why">${mdi(sentWords(w))}</div>` : ""}
     ${(w.flags || []).length ? `<div class="flags">${w.flags.map(f => `<span class="pill warn">${esc(f)}</span>`).join(" ")}</div>` : ""}${(w.children || []).length ? `<ul class="kids">${w.children.map(kid).join("")}</ul>` : ""}</li>`;
 }
@@ -400,10 +401,27 @@ function sinceTick(root) { (root || document).querySelectorAll("[data-since]").f
 const finishQ = m => `<div class="owl-q by-button"><div class="why"><span class="corner btn" title="Written by the app from the item you clicked">✓</span> Sent by your click on <b>Have it finished</b></div>${esc(m.headline || "")}<details class="rule-text"><summary>The message</summary>${esc(m.text)}</details></div>`;
 // Under an answer, outside what the agent wrote: the model that wrote it (or is writing it) and how long it took.
 const modelLine = (m, s, more) => m ? `<div class="small muted">${esc(m)}${s != null ? " · " + secs(s) : ""}${more ? " · " + esc(more) : ""}</div>` : "";
+// A press may span a poll. A new turn gets a different button, and the old one never targets its successor.
+function turnStop(turn, id, tid) {
+  const prev = $(id ? "adv-stop" : "arch-stop");
+  if (!prev || prev.dataset.turn === turn) return;
+  const b = prev.cloneNode(true);
+  b.hidden = !turn;
+  b.dataset.turn = turn;
+  if (turn) b.addEventListener("click", async () => {
+    if (!b.isConnected) return;
+    if (!id) return archPost("/api/archmage/stop", {turn});
+    const d = await advPost(id, "stop", {thread: tid, turn});
+    if (!advHere(id, tid)) return;
+    if (d.error) return alert(d.error);
+    advLoad(id);
+  });
+  prev.replaceWith(b);
+}
 function archLog(sent) {
   const l = $("arch-log"); if (!l || !ARCH) return;
   const jb = $("arch-jobs"); if (jb) { const js = JSON.stringify((ARCH.jobs || []).map(j => [j.id, j.status, j.model, j.step, j.step_t, j.stopping, j.task, JOB_SURE.has(j.id)])); if (jb.dataset.n !== js) { jb.dataset.n = js; jb.innerHTML = jobsHtml(); jb.hidden = !(ARCH.jobs || []).length; } }
-  const follow = sent || logEnd(l), n = l.dataset.n, sig = ARCH.chat.length + "|" + JSON.stringify(ARCH.chat[ARCH.chat.length - 1] || 0) + "|" + ARCH.busy + "|" + ARCH.activity + "|" + ARCH.activity_t + "|" + (ARCH.partial || "").length + "|" + JSON.stringify(ARCH.trace || []) + "|" + JSON.stringify(ARCH.waiting || []) + "|" + ARCH.run_model + "|" + JSON.stringify(ARCH.model) + "|" + JSON.stringify(ARCH.pick);
+  const follow = sent || logEnd(l), n = l.dataset.n, sig = ARCH.chat.length + "|" + JSON.stringify(ARCH.chat[ARCH.chat.length - 1] || 0) + "|" + ARCH.busy + "|" + ARCH.activity + "|" + ARCH.activity_t + "|" + (ARCH.partial || "").length + "|" + JSON.stringify(ARCH.trace || []) + "|" + JSON.stringify(ARCH.waiting || []) + "|" + ARCH.run_model + "|" + JSON.stringify(ARCH.model) + "|" + JSON.stringify(ARCH.pick) + "|" + ARCH.turn;
   sinceTick(jb);
   if (n === sig) { sinceTick(l); return; }
   l.dataset.n = sig;
@@ -416,7 +434,7 @@ function archLog(sent) {
     + (ARCH.waiting || []).map(w => `<div class="owl-q waiting"><div class="why"><span class="pill warn">waiting</span> delivered when he ends ${ARCH.busy ? "this turn" : "what he is doing"} <button type="button" class="quiet" data-unwait="${esc(w.id || "")}" title="Take this message back; it has not been delivered">Remove</button></div>${w.via === "finish" ? `${esc(w.headline || "")}<details class="rule-text"><summary>The message</summary>${esc(w.text)}</details>` : esc(w.text)}</div>`).join("");
   logAfter(l, follow);
   if (typeof window.renderMathInElement === "function") renderMathInElement(l, MATH_D);
-  if ($("arch-stop")) $("arch-stop").hidden = !ARCH.busy;   // the input is never locked: a message written during a turn waits and is delivered after it
+  turnStop(ARCH.busy && ARCH.turn || "");   // the input is never locked: a message written during a turn waits and is delivered after it
   if ($("arch-in")) $("arch-in").placeholder = ARCH.busy ? "He is working; what you write now waits and is delivered when he is done…" : "Tell the Archmage what to do, or ask him…";
 }
 async function archLoad() { try { ARCH = await (await fetch("/api/archmage")).json(); archLog(); } catch (e) {} clearTimeout(ARCH_T); if (OPEN === "archmage") ARCH_T = setTimeout(archLoad, ARCH && (ARCH.busy || (ARCH.jobs || []).length || (ARCH.waiting || []).length) ? 2000 : 8000); }
@@ -440,7 +458,6 @@ function archBuild() {
       if (!d) { ARCH = false; const l = $("arch-log"); if (l) l.dataset.n = ""; await archLoad(); }   // what the server holds, not what was refused; until that is known (false) nothing can be sent
       if (PICKING.main === now) { delete PICKING.main; if (d) put(); ARCH_SHOW(!!d); }
       return !d; }); });
-  $("arch-stop").addEventListener("click", () => archPost("/api/archmage/stop"));
   $("arch-log").addEventListener("click", e => { const b = e.target.closest("[data-unwait]"); if (b && mine(b)) { b.disabled = true; archPost("/api/archmage/unwait", {id: b.dataset.unwait}); } });
   $("arch-jobs").addEventListener("click", e => { const b = e.target.closest("[data-stop]"); if (!b || !mine(b)) return; const id = b.dataset.stop;
     if (!JOB_SURE.has(id)) { JOB_SURE.add(id); archLog(); setTimeout(() => { JOB_SURE.delete(id); archLog(); }, 4000); return; }
@@ -453,6 +470,23 @@ const ADV = {};   // per advisor: {tid: the open thread or null for the list, li
 const advOf = () => OPEN && OPEN.startsWith("adv:") ? OPEN.slice(4) : null;
 const advSt = id => ADV[id] || (ADV[id] = {tid: (() => { try { return sessionStorage.getItem("nb-adv-" + id) || null; } catch (e) { return null; } })(), list: null, thread: null, t: null, draft: Object.create(null)});
 async function advPost(id, act, body, agent) { try { const r = await fetch(`/api/advisor/${id}/${act}`, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body || {}), agent}), d = await r.json(); return answered(r, d, "ok") ? d : {...d, error: d.error || "The Lab's server could not do it."}; } catch (e) { return {error: "The Lab's server did not answer."}; } }   // every success says ok
+// The work drawer and /run share this button. A redraw cancels the confirmation along with its old target.
+document.addEventListener("click", async e => {
+  const b = e.target.closest("button[data-run-stop]");
+  if (!b || !mine(b) || b.disabled) return;
+  const {route, body} = JSON.parse(b.dataset.runStop), advisor = /^\/api\/advisor\/([a-z]+)\/stop$/.exec(route);
+  if (!advisor && route !== "/api/archmage/stop" && !/^\/api\/jobs\/j[0-9a-f]{7}\/stop$/.test(route)) return;
+  if (!b.dataset.sure) {
+    b.dataset.sure = "yes"; b.textContent = "Stop it? Press again";
+    setTimeout(() => { if (!b.disabled) { delete b.dataset.sure; b.textContent = "Stop"; } }, 4000);
+    return;
+  }
+  b.disabled = true; b.textContent = "Stopping…";
+  const d = advisor ? await advPost(advisor[1], "stop", body) : await archPost(route, body, "ok");
+  if (advisor && d.error) alert(d.error);
+  if (!d || d.error) { delete b.dataset.sure; b.disabled = false; b.textContent = "Stop"; }
+  if (OPEN === "work") load();
+});
 const advHere = (id, tid) => advOf() === id && advSt(id).tid === tid;   // an answer that comes back after another conversation was opened is dropped
 function advOpen(id, tid) {
   if (PAGE_CHAT && PAGE_CHAT !== "adv:" + id) { window.open("/chat/" + id + (tid ? "/" + tid : ""), "_blank"); return; }
@@ -474,7 +508,7 @@ function advListHtml(id) {
 }
 function advLog(id, sent) {
   const a = advSt(id), T = a.thread, l = $("adv-log"), c = CAST[id]; if (!l || !T) return;
-  const sig = T.chat.length + "|" + JSON.stringify(T.chat[T.chat.length - 1] || 0) + "|" + T.busy + "|" + T.activity + "|" + (T.partial || "").length + "|" + JSON.stringify(T.trace || []) + "|" + l.querySelectorAll(".prop .pill.good").length + "|" + T.title + "|" + T.chat.map(m => (m.html || "").length).join(",") + "|" + T.run_model + "|" + JSON.stringify(T.model) + "|" + T.discuss + "|" + JSON.stringify(T.pick);
+  const sig = T.chat.length + "|" + JSON.stringify(T.chat[T.chat.length - 1] || 0) + "|" + T.busy + "|" + T.activity + "|" + (T.partial || "").length + "|" + JSON.stringify(T.trace || []) + "|" + l.querySelectorAll(".prop .pill.good").length + "|" + T.title + "|" + T.chat.map(m => (m.html || "").length).join(",") + "|" + T.run_model + "|" + JSON.stringify(T.model) + "|" + T.discuss + "|" + JSON.stringify(T.pick) + "|" + T.turn;
   if (l.dataset.n === sig) { const w = $("arch-since"); if (w && T.busy) w.textContent = mins(T.since); return; }
   const follow = sent || logEnd(l); l.dataset.n = sig;
   if (T.model) c.now = T.model; if (a.pickShow) a.pickShow(true);
@@ -492,7 +526,8 @@ function advLog(id, sent) {
   logAfter(l, follow);
   if (typeof window.renderMathInElement === "function") renderMathInElement(l, MATH_D);
   const q = $("adv-quote"); if (q) { q.hidden = !T.pending; q.innerHTML = T.pending ? `<span>${T.pending.quote ? esc(T.pending.quote.slice(0, 220)) + (T.pending.quote.length > 220 ? "…" : "") : ""}${T.pending.page ? `<i class="why">on ${esc(T.pending.page)}</i>` : ""}</span>` : ""; }
-  if ($("adv-stop")) $("adv-stop").hidden = !T.busy; if ($("adv-send")) $("adv-send").disabled = T.busy;
+  turnStop(T.busy && T.turn || "", id, T.id);
+  if ($("adv-send")) $("adv-send").disabled = T.busy;
   if ($("adv-title") && !$("adv-title-in")) $("adv-title").textContent = T.title;
   if ($("adv-arch")) $("adv-arch").textContent = T.archived ? "Restore" : "Archive";
   if ($("adv-done")) $("adv-done").hidden = !T.discuss;
@@ -536,7 +571,6 @@ function advBuild(id) {
       if (PICKING[key] === now) { delete PICKING[key]; if (!d.error) put(); if (advHere(id, tid)) a.pickShow(!d.error); }
       return d.error ? d : null; }); });
   if ($("adv-back")) $("adv-back").addEventListener("click", () => advOpen(id, null));
-  $("adv-stop").addEventListener("click", async () => { const d = await advPost(id, "stop", {thread: tid}); if (!advHere(id, tid)) return; if (d.error) return alert(d.error); advLoad(id); });
   $("adv-arch").addEventListener("click", async () => { const d = await advPost(id, "archive", {thread: tid, archived: !(a.thread && a.thread.archived)}); if (!advHere(id, tid)) return; if (d.error) return alert(d.error); advOpen(id, null); });
   $("adv-done").addEventListener("click", async () => { const T = a.thread; if (!T || T.id !== tid || !T.discuss) return; const d = await advPost(id, "discuss", {id: T.discuss}); if (!advHere(id, tid)) return; if (d.error) return alert(d.error); advLoad(id); });   // the item of the thread this head was drawn for: advLoad keeps no other thread under it
   $("adv-ren").addEventListener("click", () => {
