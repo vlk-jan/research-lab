@@ -1282,13 +1282,39 @@ const leadsTo = x => x.open && x.open.startsWith("page:") && onSite(x.open.slice
 function needsDetail() {
   const nd = needs(), fresh = nd.filter(x => !x.old), old = nd.filter(x => x.old);
   const row = x => { const c = CAST[x.who] || CAST.herald; return `<li data-need-key="${esc(x.key || "")}"><span class="face">${pic(c.img, 36)}</span><div class="w-h"><b>${x.open && x.open.startsWith("page:") && onSite(x.open.slice(5)) ? `<a href="${esc(x.open.slice(5))}">${esc(x.title || c.name)}</a>` : esc(x.title || c.name)}</b><span class="pill ${x.level === "bad" ? "bad" : "warn"}">${x.level === "bad" ? "did not finish" : "waits for you"}</span></div>
+    ${x.packages ? `<div class="small">Direct dependencies in pyproject.toml${x.packages.map(s => `<div><code>${esc(s)}</code></div>`).join("")}
+    Check spelling and publisher. These packages can run code with your rights. Only the listed wheels from PyPI will be installed in .venv, without dependencies.
+    ${x.package_output ? `<pre>${esc(x.package_output)}</pre>` : ""}
+    ${x.package_id ? `<button type="button" data-install="${esc(x.package_id)}"${PACKAGE_BUSY ? " disabled" : ""}>${PACKAGE_BUSY === x.package_id ? "Installing…" : "Install"}</button>` : ""}</div>` : ""}
     <div class="small">${esc(x.what || "")}</div><div class="muted small">${esc(c.name)} · ${esc(whenWords(x.t))} · ${x.open && x.open.startsWith("page:") && onSite(x.open.slice(5)) ? `<a class="nd-go" href="${esc(x.open.slice(5))}">Open the report →</a>` : "leads to " + leadsTo(x)}${x.key ? ` · <button type="button" class="quiet nd-x" data-dismiss="${esc(x.key)}"${x.local ? ' data-local="1"' : ""}>Dismiss</button>` : ""}${x.key && x.level === "bad" ? ` <button type="button" class="nd-fin" data-finish="${esc(x.key)}" title="Send this to the Archmage as your message: he finds what was left undone and has it completed">Have it finished</button>` : ""}</div></li>`; };
   const hd = S.handed || [], hrow = h => { const c = CAST[h.who] || CAST.herald; return `<li><span class="face">${pic(c.img, 28)}</span><div class="w-h"><b>${esc(h.title || c.name)}</b><span class="pill mid">handed ${esc(new Date(h.handed * 1000).toTimeString().slice(0, 5))}</span></div><div class="muted small">${esc(c.name)} · ${esc(h.what || "")}</div></li>`; };
-  return (fresh.length ? `<ul class="work">${fresh.map(row).join("")}</ul>` : '<p class="muted">Nothing new waits for you.</p>')
+  return (PACKAGE_MESSAGE ? `<div role="status"><pre>${esc(PACKAGE_MESSAGE)}</pre><button type="button" class="quiet" data-install-clear>Close</button></div>` : "")
+    + (fresh.length ? `<ul class="work">${fresh.map(row).join("")}</ul>` : '<p class="muted">Nothing new waits for you.</p>')
     + (old.length ? `<details><summary>${plural(old.length, "item")} older than a day</summary><ul class="work">${old.map(row).join("")}</ul></details>` : "")
     + (hd.length ? `<details class="nd-handed"${ND_HANDED_OPEN ? " open" : ""}><summary>Handed to the Archmage <span class="muted small">(${hd.length} today, latest ${esc(new Date(hd[0].handed * 1000).toTimeString().slice(0, 5))})</span></summary><ul class="work">${hd.map(hrow).join("")}</ul></details>` : "")
     + '<p class="muted small">Dismiss only takes an item off this list; Have it finished sends it to the Archmage as your message, to find what was left undone and finish it.</p>';
 }
+let PACKAGE_BUSY = "", PACKAGE_MESSAGE = "";
+document.addEventListener("click", async e => {
+  const b = e.target.closest("[data-install], [data-install-clear]");
+  if (!b || !mine(b) || PACKAGE_BUSY || b.disabled) return;
+  if (!b.dataset.install) { PACKAGE_MESSAGE = ""; renderDrawer(); return; }
+  const request = b.dataset.install, agent = pressed();
+  PACKAGE_BUSY = request; PACKAGE_MESSAGE = ""; b.disabled = true; b.textContent = "Installing…";
+  const post = async (action, token) => {
+    const r = await fetch("/api/packages/" + action, {method: "POST", agent, headers: {"Content-Type": "application/json"}, body: JSON.stringify({request, token})});
+    const d = await r.json();
+    if (!r.ok || d.error) throw new Error(d.error || "The Lab refused the request.");
+    return d;
+  };
+  try {
+    const grant = await post("token");
+    if (!grant.token) throw new Error("Review the current request in Needs you.");
+    const result = await post("install", grant.token);
+    PACKAGE_MESSAGE = result.output || "No installation result. Check .venv before retrying.";
+  } catch (err) { PACKAGE_MESSAGE = err.message || "No response. Check .venv before retrying."; }
+  finally { PACKAGE_BUSY = ""; renderDrawer(); load(); }
+});
 document.addEventListener("click", async e => {
   const b = e.target.closest("[data-dismiss]"); if (!b || !mine(b)) return; e.preventDefault(); b.disabled = true;
   if (b.dataset.local) store("nb-ack", store("nb-ack").concat([b.dataset.dismiss]));

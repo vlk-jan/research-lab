@@ -250,13 +250,15 @@ class GuardPaths(unittest.TestCase):
 
     def test_common_idioms_pass_and_their_attacks_stay_refused(self):
         here = "cat <<EOF > notes.md\nUse git branch names like feature/x, then git commit it.\nEOF"
-        for cmd in ("d=$(mktemp -d); python3 x.py > $d/out", "out=$(pwd)/build; cp a $out/", "for f in $(ls); do cp $f $f.bak; done", "read d; cp a $d/",
+        for cmd in ("d=$(mktemp -d); python3 x.py > $d/out", "out=$(pwd)/build; cp a $out/", "for f in $(ls); do cp $f $f.bak; done", "d=build; cp a $d/",
                     "tmp=$(mktemp); curl -s https://example.org > $tmp", "for f in a b; do echo ${f%.txt} > out/$f; done", "python3 train.py --out runs/$(date +%s)",
                     "find . | xargs grep -l git", "find . | xargs rg git", "find . | xargs grep -n 'git commit'", "xargs -n 1 grep git", here,
                     "echo \"run git commit later\" >> TODO.md", "printf '%s\\n' 'git push is the owner' > note.txt", "cat <<'EOF' > notes.md\nsee .git/config\nEOF",
                     "git status", "git log --oneline -5", "git show HEAD~1:src/a.py", "git remote -v", "git fetch", "git grep -n foo", "git describe --tags",
-                    "git check-ignore -v x", "mkdir -p build && cd build && cmake .. && make -j4", "sed -i 's/a/b/' src/a.py", "rm -rf build", "uv run pytest", "make test"):
+                    "git check-ignore -v x", "mkdir -p build && cd build && cmake .. && make -j4", "sed -i 's/a/b/' src/a.py", "rm -rf build", "uv run --no-sync pytest", "make test"):
             self.assertEqual(run_guard("Bash", {"command": cmd})[0], 0, cmd)
+        # read supplies an unknown destination, which could be a protected folder.
+        self.assertIn("Lab's own code", self.refused("Bash", {"command": "read d; cp a $d/"}))
         for cmd in ("p=.gi; echo evil > ${p}t/hooks/pre-commit", "echo x > $(echo; git commit -m x)", "d=$(git commit -m x); echo $d > out",
                     "echo commit | xargs git", "echo x | xargs env git commit", "echo x | xargs -I{} git commit -m {}", "echo x | xargs -I {} git commit -m {}",
                     "echo x | xargs -n 1 git commit", "echo x | xargs sh -c 'git commit'", here + " | sh", "cat <<EOF | sh\ngit commit -m x\nEOF",
@@ -502,13 +504,13 @@ class GuardPaths(unittest.TestCase):
         for refused, passes in (
                 # code that a pipe or a substitution hands over
                 (("cat way/c.sh | bash", "head -5 way/c.sh | sh -s", "cat way/c.sh | tee x | bash", "{ cat way/c.sh; } | bash", "cat way/c.sh | (cd sub && bash)", "f=way/c.sh; cat $f | bash", "cat way/*.sh | bash", "bash 0< way/c.sh",
-                  "cat way/c.py | python3", "cat way/c.py | python3 -m code", "cat way/c.py | uv run -", "bash <(cat way/c.sh)", ". <(cat way/c.sh)", ". /dev/stdin < way/c.sh", 'bash -c "$(cat way/c.sh)"', 'eval "$(<way/c.sh)"',
+                  "cat way/c.py | python3", "cat way/c.py | python3 -m code", "cat way/c.py | uv run --no-sync -", "bash <(cat way/c.sh)", ". <(cat way/c.sh)", ". /dev/stdin < way/c.sh", 'bash -c "$(cat way/c.sh)"', 'eval "$(<way/c.sh)"',
                   'X=$(cat way/c.sh); eval "$X"', 'bash <<< "$(cat way/c.sh)"', "bash < way/c.sh", "xargs git <<E\npush\nE", "echo a#b; git push", "echo <(git push)",
                   "bash < <(cat way/c.sh)", ". /dev/stdin < <(cat way/c.sh)", "python3 < <(cat way/c.py)"),
                  ("cat way/ok.sh | bash", "cat way/notes.md | grep x; python3 - <<'E'\nprint(1)\nE", "cat way/notes.md | python3 -m json.tool", "cat way/notes.md | python3 -c 'import sys; print(len(sys.stdin.read()))'",
                   'eval "$(ssh-agent -s)"', 'bash way/ok.sh "$(cat way/notes.md)"', "diff <(cat way/notes.md) <(sort sub/y)", "diff sub/y < <(cat way/c.sh)", "bash < <(cat way/ok.sh)")),
                 # a script by another spelling, and from the folder the line goes to
-                (("builtin . way/c.sh", "command . way/c.sh", "if . way/c.sh; then echo; fi", '. "$PWD/way/c.sh"', "way/c.sh", "way/python3", "bash way/c*.sh", "s=way/c.sh; bash $s", "nice ./way/c.sh", "uv run ./way/c.sh", "bash +e way/c.sh",
+                (("builtin . way/c.sh", "command . way/c.sh", "if . way/c.sh; then echo; fi", '. "$PWD/way/c.sh"', "way/c.sh", "way/python3", "bash way/c*.sh", "s=way/c.sh; bash $s", "nice ./way/c.sh", "uv run --no-sync ./way/c.sh", "bash +e way/c.sh",
                   "cd way; bash c.sh", "cd way; ./python3", "if cd way; then bash c.sh; fi", "env -C way bash c.sh", "env -C way ./c.sh", "sudo -D way bash c.sh", "env -S 'git push'", "env -S 'bash way/c.sh'",
                   "pnpm --dir way exec ./c.sh", "pnpm --dir=way exec bash c.sh"),
                  ("command -v git", "nice ls .", "time du -sh .", "if true; then . way/ok.sh; fi", "way/ok.sh", "bash way/ok*.sh", "s=way/ok.sh; bash $s", "cd way && bash ok.sh", "env -C way ls", "sudo cat ./way/c.sh", "env -S 'ls -l'", "pnpm --dir way exec bash ok.sh")),

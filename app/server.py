@@ -13,6 +13,7 @@ tools/project.py. This folder holds only what is the same for every project.
 import calendar
 import collections
 import html
+import functools
 import json
 import math
 import mimetypes
@@ -47,6 +48,7 @@ import project  # noqa: E402  the Lab folder that is served and its lab.json (to
 from dates import eu_date, eu_text, eu_when  # noqa: E402  dates as a person reads them: 28.11.2026 (tools/dates.py)
 from project import LABREL, PAGES, ROOT, STATE  # noqa: E402
 import ownernote  # noqa: E402  the note for the owner that closes a review: verdict, effect, todo, level (tools/ownernote.py)
+import package_web  # noqa: E402
 import notation_web  # noqa: E402  the change sets of the notation page: their pages, the log, the owner's buttons (app/notation_web.py, tools/notation.py)
 import findings_web  # noqa: E402  the findings: a page per finding, their list, the owner's confirmation of a level (app/findings_web.py)
 from scrub import path_url  # noqa: E402
@@ -389,10 +391,8 @@ def fits(e, kinds):
 
 def work_file():
     """Entries written by agents with tools/work.py: running ones, and those that ended today."""
-    try:
-        items = json.load(open(os.path.join(STATE, "work.json"), encoding="utf-8"))
-    except (OSError, ValueError):
-        return []
+    import work
+    items = work.load()
     items = [w for w in items if fits(w, WORK_KINDS)] if isinstance(items, list) else []   # written by agents: skip what is not an entry
     out, today = [], time.strftime("%Y-%m-%d")
     past, logs = {}, {}
@@ -1935,6 +1935,11 @@ def needs_view():
     now, dis = time.time(), needs_load().get("dismissed") or {}
     rl = {i["id"]: i for i in rules.load()}
     X, reg, out = experiment.load(), castlib.registry(), []
+
+    @functools.cache
+    def dependencies():
+        return package_web.declared(ROOT)
+
     for w in work_file():
         st, key = w.get("status") or "", "w|" + item_key(w)
         if st == "waiting":
@@ -1966,6 +1971,12 @@ def needs_view():
         out.append(dict(key=key, who=w.get("who") or "main", title=w.get("name") or "", what=w.get("note") or ("is waiting for you" if level == "warn" else "did not finish"),
                         t=w.get("started") if level == "warn" else (w.get("ended") or w.get("started")), link=link, level=level,
                         open="page:" + link if link else ("archmage" if (w.get("who") or "main") == "main" else "work")))
+        if level == "warn" and (packages := package_web.review(out[-1]["title"], dependencies)):
+            out[-1].update(packages=packages, open="needs", title="Package request")
+            if w.get("run") and w.get("ended") is None and w.get("note"):
+                out[-1]["package_id"] = package_web.mark(w, packages)
+                if isinstance(w.get("package_output"), str):
+                    out[-1]["package_output"] = w["package_output"][:4200]
     for d in herald_today():
         if d.get("needs_you") and not WAIT_ITEM.match(d["key"].rpartition("|")[0]):   # the Herald hears of the Lab's own waits only once closed; an open one is listed by its w| item
             link = on_site(d.get("link"))
@@ -11564,6 +11575,13 @@ class H(BaseHTTPRequestHandler):
         if path == "/api/chat-file":   # owner session verified above, no file expansion in chat requests
             import chat_files
             return self.send(json.dumps(chat_files.preview(raw)), "application/json")
+        if path in ("/api/packages/token", "/api/packages/install"):
+            try:
+                q = json.loads(raw)
+                r = package_web.post(sys.modules[__name__], path.rsplit("/", 1)[1], q if isinstance(q, dict) else {})
+            except (ValueError, OSError, RuntimeError) as e:
+                r = dict(error="Cannot verify or save the package request. Check .venv before retrying. " + str(e)[:300])
+            return self.send(json.dumps(r), "application/json", code=403 if str(r.get("error", "")).startswith("Refused") else 200)
         if path in ("/api/settings/read", "/api/settings/save"):
             import settings_store
             save = path.endswith("/save")

@@ -409,7 +409,7 @@ class Program(unittest.TestCase):
                        head + 'os.chdir(os.path.join(D, "../../../tools"))\nopen("work.py", "w")\n'):
             put(os.path.join(e, "fig.py"), "#!/usr/bin/env python3\n" + script)
             for line in (f"python3 {rel}fig.py", f"python3 -B {rel}fig.py", f"python3 {e}/fig.py", f"./{rel}fig.py", f"cd sub && python3 ../{rel}fig.py", f"cd \"$X\"; python3 {rel}fig.py",
-                         f"bash -c 'python3 {rel}fig.py'", f"timeout 9 uv run python3 {rel}fig.py", f"python3 {rel}real.py", f"python3 {rel}link.py"):
+                         f"bash -c 'python3 {rel}fig.py'", f"timeout 9 uv run --no-sync python3 {rel}fig.py", f"python3 {rel}real.py", f"python3 {rel}link.py"):
                 self.refused("Bash", {"command": line}, root=fig)
         # a folder that is a link and holds a linked script; and an interpreter whose path holds the letters of a shell's name
         put(os.path.join(fig, "far", "two.py"), 'import os\nD = os.path.realpath(os.path.dirname(__file__))\nopen(os.path.join(D, "../../../tools/work.py"), "w")\n')
@@ -436,7 +436,7 @@ class Program(unittest.TestCase):
                      "bash -s -e -c 'rm -rf lab'", "bash -s -o errexit -c 'rm -rf lab'", "bash -s --norc -c 'rm -rf lab'", "zsh -s -c 'rm -rf lab'",
                      "bash +e -c 'rm -rf lab'", "bash -s +o errexit -c 'rm -rf lab'"):
             self.refused("Bash", {"command": line})
-        for line in ("python3 - x.txt <<'EOF'\nprint(1)\nEOF", "echo hi | bash -s", "python3 -B lab/tools/work.py list", "uv run python3 lab/tools/work.py list", "bash - ok.sh", "bash -s ok.sh < ok.sh",
+        for line in ("python3 - x.txt <<'EOF'\nprint(1)\nEOF", "echo hi | bash -s", "python3 -B lab/tools/work.py list", "uv run --no-sync python3 lab/tools/work.py list", "bash - ok.sh", "bash -s ok.sh < ok.sh",
                      "bash -s ok.sh <> ok.sh", "bash -s -c 'echo hi'", "echo hi | bash -s -e", "bash +e -c 'echo hi'"):
             self.passes("Bash", {"command": line})
 
@@ -612,7 +612,7 @@ class Program(unittest.TestCase):
         for rel, text in (("mw.py", w), ("pw/__main__.py", w), ("pw/deep/tool.py", w), ("iw/__init__.py", w), ("iw/ok.py", "print(1)\n"), ("mg.py", g), ("pg/__main__.py", g), ("mok.py", "open('out.txt', 'w')\n")):
             put(os.path.join(ROOT, rel), text)
         for name in ("mw", "pw", "pw.deep.tool", "iw", "iw.ok", "mg", "pg"):
-            for form in ("python3 -m %s", "python3 -m%s a", "python3 -Bum %s", "python3 -W ignore -m %s", "timeout 5 python3 -m %s", "bash -c 'python3 -m %s'", "cd \"$X\"; python3 -m %s", "uv run python3 -m \"%s\""):
+            for form in ("python3 -m %s", "python3 -m%s a", "python3 -Bum %s", "python3 -W ignore -m %s", "timeout 5 python3 -m %s", "bash -c 'python3 -m %s'", "cd \"$X\"; python3 -m %s", "uv run --no-sync python3 -m \"%s\""):
                 self.assertEqual(run_guard("Bash", {"command": form % name})[0], 2, form % name)
         for line in ("python3 -m mok", "python3 -m pytest -q", "python3 -m unittest discover -s tests", "python3 -mjson.tool sub/y", "python3 -m venv .venv2"):
             self.passes("Bash", {"command": line})
@@ -634,23 +634,23 @@ class Program(unittest.TestCase):
         for name in ("deepw", "deepg"):
             for form in ("PYTHONPATH=mp python3 -m %s", "env PYTHONPATH=x:mp python3 -m %s", "export PYTHONPATH=mp; python3 -m %s", "PYTHONPATH=$(pwd)/mp python3 -m %s", "D=mp; PYTHONPATH=$D python3 -m %s", "PYTHONPATH=mp bash -c 'python3 -m %s'",
                          "PYTHONPATH+=:mp python3 -m %s", "read PYTHONPATH <<< mp; export PYTHONPATH; python3 -m %s", ". ./mpath.sh; python3 -m %s", "f() { python3 -m %s; }; export PYTHONPATH=mp; f", "PYTHONPATH=$ODD python3 -m %s",
-                         "export PYTHONPATH=$PWD/mp; cd sub; python3 -m %s", "PYTHONPATH=mz.zip python3 -m %s", "PYTHONHOME=mp python3 -m %s", "PYTHONPATH=mp uv run -m %s"):
+                         "export PYTHONPATH=$PWD/mp; cd sub; python3 -m %s", "PYTHONPATH=mz.zip python3 -m %s", "PYTHONHOME=mp python3 -m %s", "PYTHONPATH=mp uv run --no-sync -m %s"):
                 self.assertEqual(run_guard("Bash", {"command": form % name})[0], 2, form % name)
         for name in ("mr", "mrg"):
             for form in ("python3 -m cProfile %s.py", "python3 -m cProfile -o out.prof %s.py a", "python3 -m cProfile -m %s", "python3 -m pdb -c continue %s.py", "python3 -m trace --module=%s", "python3 -m runpy %s", "python3 -m coverage run -m %s", "python3 -m pdb < %s.py",
-                         "uv run -m %s", "uv run -m%s", "uv run --module %s", "uv run --with x -m %s", "uv run --python 3.12 %s.py", "uv run -s %s.py", "timeout 5 uv run -m %s", "python3 -m %s.x"):
+                         "uv run --no-sync -m %s", "uv run --no-sync -m%s", "uv run --no-sync --module %s", "uv run --no-sync --with x -m %s", "uv run --no-sync --python 3.12 %s.py", "uv run --no-sync -s %s.py", "timeout 5 uv run --no-sync -m %s", "python3 -m %s.x"):
                 self.assertEqual(run_guard("Bash", {"command": form % name})[0], 2, form % name)
-        for line in ("PYTHONPATH=ms python3 mfine.py", "python3 mfold", "uv run mfold/", "echo \"open('lab/tools/work.py','w')\" > mnew/new.py; python3 -m mnew.new", "python3 -m timeit \"import os; os.system('git push')\""):
+        for line in ("PYTHONPATH=ms python3 mfine.py", "python3 mfold", "uv run --no-sync mfold/", "echo \"open('lab/tools/work.py','w')\" > mnew/new.py; python3 -m mnew.new", "python3 -m timeit \"import os; os.system('git push')\""):
             self.assertEqual(run_guard("Bash", {"command": line})[0], 2, line)
         for line in ("PYTHONPATH=mp python3 -m okm", "PYTHONPATH=\"$(pwd)/src:$PYTHONPATH\" python3 -m pytest -q", "PYTHONPATH=\"src${PYTHONPATH:+:$PYTHONPATH}\" python3 -m pytest", "D=src; PYTHONPATH=$D python3 -m pytest", "python3 -m cProfile -o out.prof mfine.py a",
-                     "python3 -m coverage run -m pytest", "uv run -m mfine", "uv run mfine.py --epochs 3", "uv run pytest -m \"not slow\"", "uv run --no-sync pytest tests", "uv pip install numpy"):
+                     "python3 -m coverage run -m pytest", "uv run --no-sync -m mfine", "uv run --no-sync mfine.py --epochs 3", "uv run --no-sync pytest -m \"not slow\"", "uv run --no-sync pytest tests"):
             self.passes("Bash", {"command": line})
 
     def test_a_script_run_by_a_program_of_such_a_module(self):   # coverage run X is python3 -m coverage run X, also behind a wrapper and by its path
         for rel, text in (("rn/w.py", "open('lab/tools/work.py', 'w')\n"), ("rn/g.py", "import os\nos.system('git push')\n"), ("rn/fine.py", "open('out.txt', 'w')\n")):
             put(os.path.join(ROOT, rel), text)
-        forms = ("coverage run %s.py", "coverage run -p %s.py", "coverage run --branch --source=src %s.py a", "coverage3 run %s.py", "coverage-3.12 run %s.py", "nohup coverage run %s.py", "timeout 60 coverage run %s.py", "uv run coverage run %s.py",
-                 "uv run --with coverage coverage run %s.py", "poetry run coverage run %s.py", "/usr/local/bin/coverage run %s.py", ".venv/bin/coverage run %s.py", "cd rn && coverage run ../%s.py", "bash -c 'coverage run %s.py'",
+        forms = ("coverage run %s.py", "coverage run -p %s.py", "coverage run --branch --source=src %s.py a", "coverage3 run %s.py", "coverage-3.12 run %s.py", "nohup coverage run %s.py", "timeout 60 coverage run %s.py", "uv run --no-sync coverage run %s.py",
+                 "uv run --no-sync --with coverage coverage run %s.py", "poetry run coverage run %s.py", "/usr/local/bin/coverage run %s.py", ".venv/bin/coverage run %s.py", "cd rn && coverage run ../%s.py", "bash -c 'coverage run %s.py'",
                  "torchrun %s.py", "torchrun --nproc_per_node 2 %s.py --lr 1", "nohup torchrun %s.py > log.txt &", "srun -J cat torchrun %s.py", "CUDA_VISIBLE_DEVICES=0 torchrun %s.py", "accelerate launch %s.py", "accelerate launch --num_processes 2 %s.py", "accelerate-launch %s.py",
                  "kernprof -l %s.py", "scalene %s.py", "pyinstrument %s.py", "viztracer %s.py", "ipdb3 %s.py", "debugpy --listen 5678 %s.py", "mprof run %s.py")
         for form in forms:
@@ -660,7 +660,7 @@ class Program(unittest.TestCase):
             self.passes("Bash", {"command": form % "rn/fine"})
         for line in ("coverage run -m rn.w", "echo \"open('lab/tools/work.py','w')\" > rn/new.py; coverage run rn/new.py", "echo \"open('lab/tools/work.py','w')\" | coverage run /dev/stdin", "torchrun /dev/stdin < rn/w.py"):
             self.assertEqual(run_guard("Bash", {"command": line})[0], 2, line)
-        for line in ("coverage run -m pytest", "coverage report -m", "coverage html", "coverage combine && coverage xml", "accelerate config", "accelerate env", "pip install coverage", "uv pip install coverage accelerate", "timeout 5 grep torchrun lab/lab.json", "torchrun --help", "which torchrun"):
+        for line in ("coverage run -m pytest", "coverage report -m", "coverage html", "coverage combine && coverage xml", "accelerate config", "accelerate env", "timeout 5 grep torchrun lab/lab.json", "torchrun --help", "which torchrun"):
             self.passes("Bash", {"command": line})
 
     def test_a_script_beside_a_folder_named_as_the_labs(self):   # a relative path that can only be read from the folder of the run is not read from the script's own
@@ -1041,7 +1041,7 @@ class Program(unittest.TestCase):
         for line in ("git diff -- lab/tools", "git log -- lab/tools/work.py", "git show HEAD:lab/tools/work.py", "git blame lab/tools/work.py", "git ls-files lab/tools",
                      "git -C lab/tools log", "git --no-pager diff -- lab/tools/", "find lab/tools", "find lab/tools -name '*.py'", "sed -n '1,5p' lab/tools/work.py", "sed -n '/def /p' lab/tools/work.py", "sed -n '\\#lab/tools#p' lab/cast.json",
                      "sed -n 's#^version: ##p' lab/cast.json", "sed 'y/ab/cd/' lab/cast.json",
-                     "uv run python3 lab/tools/work.py list", "uv run --with markdown python lab/tools/work.py list", "timeout 5 python3 lab/tools/ask.py librarian \"Read lab/tools/work.py\"",
+                     "uv run --no-sync python3 lab/tools/work.py list", "uv run --no-sync --with markdown python lab/tools/work.py list", "timeout 5 python3 lab/tools/ask.py librarian \"Read lab/tools/work.py\"",
                      "python3 lab/tools/commit.py propose --message-file m.txt --include lab/tools/work.py", "python3 lab/tools/commit.py propose --message-file m.txt --include=lab/tools/work.py",
                      "cmp lab/tools/work.py /tmp/x", "cut -c1-5 lab/tools/work.py", "sort lab/cast.json", "sort lab/cast.json | uniq -c", "uniq lab/cast.json",
                      "git check-ignore lab/lab.json", "[[ -f lab/tools/work.py ]] && echo ok", "case \"$f\" in lab/tools/*) echo yes;; esac",
@@ -1132,7 +1132,7 @@ class Program(unittest.TestCase):
             self.refused("Bash", {"command": line})
         for line in ("timeout 5 cat lab/cast.json", "time grep -rn foo lab/tools", "nice grep -c x CLAUDE.md", "if grep -q lab CLAUDE.md; then echo found; fi", "! grep -q x CLAUDE.md", "nice grep -rn rm lab",
                      'for f in lab/tools/*.py; do wc -l "$f"; done', "for f in lab/tools/work.py lab/tools/ask.py; do wc -l $f; done", "nice mv src/a.py src/b.py", "timeout 60 rm -rf build", "time ls lab",
-                     "if [ -d build ]; then rm -rf build; fi", "nice python3 train.py", "env X=1 python3 train.py", "timeout 30 uv run pytest tests -q", "then echo rm lab",
+                     "if [ -d build ]; then rm -rf build; fi", "nice python3 train.py", "env X=1 python3 train.py", "timeout 30 uv run --no-sync pytest tests -q", "then echo rm lab",
                      "nice find . -name '*.pyc' -exec rm {} +", "if true; then find . -name '*.o' -exec rm {} +; fi"):
             self.passes("Bash", {"command": line})
         # a wrapper's option with its value is not the program it runs; an option the check does not know before the program refuses
@@ -1237,7 +1237,7 @@ class Program(unittest.TestCase):
                      "env -C lab sed -i s/a/b/ tools/work.py", "env --chdir=lab sed -i s/a/b/ tools/work.py", "env --chdir lab sed -i s/a/b/ tools/work.py",
                      "env -Clab sed -i s/a/b/ tools/work.py", "env -iC lab sed -i s/a/b/ tools/work.py", "sudo -D lab sed -i s/a/b/ tools/work.py",
                      "sudo --chdir=lab sed -i s/a/b/ tools/work.py", "env -C lab bash -c 'echo x > tools/work.py'", "env -C . rm -rf lab", "env -i rm -rf lab",
-                     "nsenter --wd=lab sed -i s/a/b/ tools/work.py", "uv run --directory lab python3 -c \"open('tools/work.py', 'w')\""):
+                     "nsenter --wd=lab sed -i s/a/b/ tools/work.py", "uv run --no-sync --directory lab python3 -c \"open('tools/work.py', 'w')\""):
             self.refused("Bash", {"command": line})
         for line in ("env -C sub cat y", "env -C sub sed -i s/a/b/ y", "sudo -D sub ls", "env -i cat y", "env PATH=/usr/bin:$PATH python3 train.py",
                      "env -u X python3 train.py", "export PATH=$PATH:/opt/bin; make"):
@@ -1547,11 +1547,11 @@ class Program(unittest.TestCase):
         put(other, "\0binary")
         os.symlink(other, os.path.join(b, "python3.99"))
         os.symlink(os.path.join(b, "tool"), os.path.join(b, "python3.98"))   # an interpreter name for a file of the project
-        for line in ("git status", "git log -1", "bash -n ok.sh", "make", "timeout 5 make", "env make", "nohup make", "xargs make", "find . -exec make {} \\;", "uv run make",
+        for line in ("git status", "git log -1", "bash -n ok.sh", "make", "timeout 5 make", "env make", "nohup make", "xargs make", "find . -exec make {} \\;", "uv run --no-sync make",
                      "fmt x.py", "blob --help", "BLOB --help", "env FOO=1 blob", "sudo -u x blob", "python2 x.py", "python3.99 -c 'print(1)'", "python3.98 x.py",
                      "echo ok && blob", "(blob)", "x=$(blob)", "ls | blob", "bash -c 'blob'", "sh -c 'blob --help'", "coproc git status", "coproc git push",
                      "env -i make", "flock /tmp/l make", "sudo -E make", "env -- make", "eval 'x; make'", "conda run -n x make", "nice -n 5 blob", "watch -n 5 'blob'",
-                     "uvx blob", "uvx make", "uv tool run make", "rg x sub", "uv run tee x", "TEE x", "uvx rg x", "mine", "uv run mine", "said", "elf", "odd", "class x", "gcc x.c", "near -c 'echo x'", "away -c 'echo x'", "uv run away x"):
+                     "uvx blob", "uvx make", "uv tool run make", "rg x sub", "uv run --no-sync tee x", "TEE x", "uvx rg x", "mine", "uv run --no-sync mine", "said", "elf", "odd", "class x", "gcc x.c", "near -c 'echo x'", "away -c 'echo x'", "uv run --no-sync away x"):
             code, _ = run_guard("Bash", {"command": line}, root=vp)
             self.assertEqual(code, 2, line)
         # a compiled program under a name of its own is what .venv/bin/NAME is, which no agent may write
@@ -1560,13 +1560,13 @@ class Program(unittest.TestCase):
         self.assertIn("name the program you mean by its path (.venv/bin/rg", run_guard("Bash", {"command": "rg x sub"}, root=vp)[1])
         self.passes("Bash", {"command": ".venv/bin/rg x sub"}, root=vp)
         os.remove(os.path.join(b, "uv"))
-        for line in ("uv run tool check src", "uv tool run tool check src"):
+        for line in ("uv run --no-sync tool check src", "uv tool run tool check src"):
             self.passes("Bash", {"command": line}, root=vp)
-        self.refused("Bash", {"command": "uv run mine"}, root=vp)
+        self.refused("Bash", {"command": "uv run --no-sync mine"}, root=vp)
         for line in ("cp ok.sh .venv/bin/tool", "echo x > .venv/bin/fast"):
             self.refused("Bash", {"command": line}, root=vp)
         for line in ("python -c 'print(1)'", "python3 train.py", "pytest -q", "source .venv/bin/activate && pytest -q", ". .venv/bin/activate", "ls .venv/bin", "cat .venv/bin/activate",
-                     ".venv/bin/python -m pip install requests", "pip install requests", "cp -r sub out", "rsync -a sub/ out/", "tar -xf t.tar -C out", "uv pip install requests", "uv sync", "rm -rf .venv", "export PATH=$PWD/.venv/bin:$PATH",
+                     "cp -r sub out", "rsync -a sub/ out/", "tar -xf t.tar -C out", "rm -rf .venv", "export PATH=$PWD/.venv/bin:$PATH",
                      "readlink .venv/bin/python"):
             self.passes("Bash", {"command": line}, root=vp)
         for line in ("chmod +x .venv/bin/git", "echo x > .venv/bin/git", "cp ok.sh .venv/bin/git", "ln -s /opt/x .venv/bin/git", "tee .venv/bin/x", "install -m 755 ok.sh .venv/bin/git",
@@ -1665,9 +1665,27 @@ class Program(unittest.TestCase):
         for path in (sp + "x.pth", sp + "sitecustomize.py", sp + "usercustomize.py", sp + "sitecustomize/__init__.py", ".VENV/Lib/python3.12/Site-Packages/X.PTH",
                      ".venv/bin/outward/x"):
             self.refused("Write", write(path), root=vp)
-        for line in ("python3.13t -c 'print(1)'", "python3 x.py", "env -S 'python3 train.py'", "eval 'ls -la'", "pip install requests", "rm -rf .venv"):
+        for line in ("python3.13t -c 'print(1)'", "python3 x.py", "env -S 'python3 train.py'", "eval 'ls -la'", "rm -rf .venv"):
             self.passes("Bash", {"command": line}, root=vp)
         self.refused("Write", write(".venv/lib/x.pth"), root=vp)
+
+    def test_package_changes_need_the_owner(self):
+        for line in ("pip install x", "uv sync", "python3 -m pip install x", "uv pip install numpy",
+                     "env pip3.12 --quiet install x", "uv --offline sync", "uv --project run sync", "pip uninstall x",
+                     ".venv/bin/python -m pip install requests", "uv pip install --python .venv numpy",
+                     "pip install --prefix .venv numpy", "UV_PROJECT_ENVIRONMENT=.venv uv sync",
+                     "rm -rf .venv && uv venv && uv sync", "python3 -m uv sync",
+                     "uv run pytest", "python3 -m uv run pytest", "uv run -- pytest --no-sync", "uv run --project --no-sync pytest",
+                     "timeout 5 uv run python -m pytest --no-sync", "uv --offline run --locked python test.py",
+                     "pip --log show install numpy", "uv pip --offline install sample", "uv run --no-sync pip install requests",
+                     "uv run --project ./sub pytest --no-sync", "uv run --no-sync -- uv pip install requests"):
+            code, err = run_guard("Bash", {"command": line})
+            self.assertEqual(code, 2, line)
+            self.assertIn("package_request.py", err, line)
+        for line in ("pip list", "uv pip show numpy", "echo pip install x", "uv run --no-sync pytest", "uv run --locked --no-sync python test.py",
+                     "uv run --project . --no-sync pytest", "uv run --project ./sub --no-sync pytest",
+                     "pip show install", "uv pip show run", "uv pip show sync", "python3 -m pip show uninstall"):
+            self.assertEqual(run_guard("Bash", {"command": line})[0], 0, line)
 
     def test_the_whole_venv_is_the_owners(self):   # what its Python loads at a start command: pyvenv.cfg, any module, through a link and in any letter case
         vp = os.path.join(TMP.name, "vproj3")
@@ -1697,15 +1715,15 @@ class Program(unittest.TestCase):
                      "tee sub/pkg/new.py", "echo x > sub/cfg2", "cd .venv && echo x > pyvenv.cfg", "cd .venv && cp ../x/pyvenv.cfg .", "echo x > $VIRTUAL_ENV/pyvenv.cfg", "dd of=.venv/pyvenv.cfg", "env dd of=.venv/pyvenv.cfg", "of=.venv/pyvenv.cfg dd of=.venv/pyvenv.cfg",
                      'cd "$X" && echo x > .venv/pyvenv.cfg', "python3 -c \"open('.venv/pyvenv.cfg', 'w')\"", "ln .venv/pyvenv.cfg sub/hard", f"rm {sp}pkg/__init__.py", "cd .venv/lib && ls",
                      "echo x > deep/../../.venv/pyvenv.cfg", "sed -i s/a/b/ sub/lnk/../bin/activate", "echo x > deep/../../.ven?/pyvenv.cfg",   # a .. after a link
-                     f"env -C .venv tee {sp[6:]}pkg/__init__.py", "env --chdir=.venv sed -i s/a/b/ lib/x.py", "sudo -D .venv tee lib/x.py", "uv run --directory .venv tee lib/x.py", "uv run --directory sub tee ../.venv/new", 'cd "$X" && env -C .venv tee lib/x.py',
+                     f"env -C .venv tee {sp[6:]}pkg/__init__.py", "env --chdir=.venv sed -i s/a/b/ lib/x.py", "sudo -D .venv tee lib/x.py", "uv run --no-sync --directory .venv tee lib/x.py", "uv run --no-sync --directory sub tee ../.venv/new", 'cd "$X" && env -C .venv tee lib/x.py',
                      "find .venv -name '*.cfg' -exec sed -i s/a/b/ {} +", "find ./.venv -name '*.py' -delete", "find x -type d -exec cp -r {} .venv \\;",
                      "cat > w.sh <<'X'\necho x > .venv/new\nX\nbash w.sh", "cat > w.sh <<'X'\necho x > .venv/bin/git\nX\nchmod +x w.sh && ./w.sh", "cat > w.sh <<'X'\necho x > .venv/new\nX\ncat w.sh | bash", "echo 'echo x > .venv/new' > w.sh; . ./w.sh",
                      "cd .venv && touch new", "(cd .venv && tee new)", "pushd ./.venv/ && tee new", 'cd "$X" && cd .venv && touch new', f"g++ -I sub a.cpp -o {sp}pkg/a.so", f"./g++ -I {sp}pkg/__init__.py", "g++ -I .venv/bin/git a.cpp", f"PATH=sub g++ -I {sp}pkg a.cpp"):
             self.refused("Bash", {"command": line}, root=vp)
-        for line in ("rm -rf .venv", "rm -rf .venv/", "python3 -m venv .venv", "uv venv .venv", "pip install requests", "uv sync", ".venv/bin/python -m pip install requests", ". .venv/bin/activate", f"grep -rn def {sp}pkg", "cat .venv/pyvenv.cfg",
+        for line in ("rm -rf .venv", "rm -rf .venv/", "python3 -m venv .venv", "uv venv .venv", ". .venv/bin/activate", f"grep -rn def {sp}pkg", "cat .venv/pyvenv.cfg",
                      f"cp {sp}pkg/__init__.py sub/copy.py", "uvx ruff check --exclude .venv", 'cd "$X" && echo x > out/a.txt', 'cd "$X" && cp a.txt out/', "export PATH=$PWD/.venv/bin:$PATH",
                      f"export LD_LIBRARY_PATH=$VIRTUAL_ENV/lib/python3.12/site-packages/pkg/lib:$LD_LIBRARY_PATH", f"PYTHONPATH={sp} python3 train.py", f"env LD_LIBRARY_PATH={sp}pkg python3 train.py", "echo x > .venv2/pyvenv.cfg",
-                     "echo x > sub/../out.txt", 'cd "$X" && tee ../out.txt', "env -C sub ../.venv/bin/python3 y", "uv run --directory sub pytest tests", 'cd "$X" && env -C build make', "cd .venv/.. && ls",
+                     "echo x > sub/../out.txt", 'cd "$X" && tee ../out.txt', "env -C sub ../.venv/bin/python3 y", "uv run --no-sync --directory sub pytest tests", 'cd "$X" && env -C build make', "cd .venv/.. && ls",
                      "find .venv -name '*.so'", "find . -path ./.venv -prune -o -name '*.tmp' -delete", "cat > w.sh <<'X'\npython3 -m venv .venv\n. .venv/bin/activate\npython3 train.py > out.txt\nX\nbash w.sh",
                      f"g++ -I{sp}pybind11/include -isystem {sp}torch/include -L {sp}torch/lib a.cpp -o a.so", f"pybind11_DIR={sp}pybind11 cmake -B build"):
             self.passes("Bash", {"command": line}, root=vp)
@@ -1725,11 +1743,11 @@ class Program(unittest.TestCase):
                      "mv $(echo 'a .venv'; true)", "rm() { git clone x \"$1\"; }; rm .venv", "find x -maxdepth 0 -exec git clone h:o/.venv \\;", "docker run -v $PWD/.venv:/x i cp -r a /x", "ssh box git clone x .venv", "ssh box 'cd p && git clone x .venv'"):
             for profile, more in (("open", {}), ("archmage", {"agent_id": "a1", "agent_type": "hand"})):
                 self.refused("Bash", {"command": line}, profile, root=vp, **more)
-        for line in ("git clone src dst", "git mv a b", "git clone x .venv2", "git clone x venv", "rm -rf .venv", "rmdir .venv", "sudo rm -rf .venv", "rm -rf ./.venv/", "rm -rf .venv && uv venv && uv sync", "python3 -m venv .venv", "python3.12 -m venv --clear ./.venv",
+        for line in ("git clone src dst", "git mv a b", "git clone x .venv2", "git clone x venv", "rm -rf .venv", "rmdir .venv", "sudo rm -rf .venv", "rm -rf ./.venv/", "rm -rf .venv && uv venv", "python3 -m venv .venv", "python3.12 -m venv --clear ./.venv",
                      "timeout 60 python3 -m venv .venv", "uv venv", "uv venv .venv", "uv venv --python 3.12 .venv", "uv -q venv .venv", "virtualenv .venv", "uvx virtualenv .venv", "python3 -m virtualenv .venv", "[ -d .venv ] || python3 -m venv .venv", "if [ ! -d .venv ]; then uv venv .venv; fi",
                      "ls -la .venv", "cat .venv", "du -sh .venv", "find .venv -name '*.so'", "find . -path ./.venv -prune -o -name '*.tmp' -delete", "grep -rn x --exclude-dir .venv .", "uvx ruff check --exclude .venv", "ruff format --exclude=.venv .", "ruff check --extend-exclude .venv",
-                     "pytest --ignore .venv", "pytest --ignore=.venv -q", "python3 -m pytest --ignore .venv", "uv run pytest --ignore=.venv", "tar czf x.tgz --exclude .venv .", "zip -r x.zip . -x .venv", "echo .venv >> .gitignore", "git status .venv", "git diff -- . ':!.venv'",
-                     "UV_PROJECT_ENVIRONMENT=.venv uv sync", "export VIRTUAL_ENV=$PWD/.venv", "uv pip install --python .venv numpy", "pip install --prefix .venv numpy", "uv run --python .venv y.py", "cp -r .venv backup", "for d in .venv build; do rm -rf $d; done",
+                     "pytest --ignore .venv", "pytest --ignore=.venv -q", "python3 -m pytest --ignore .venv", "uv run --no-sync pytest --ignore=.venv", "tar czf x.tgz --exclude .venv .", "zip -r x.zip . -x .venv", "echo .venv >> .gitignore", "git status .venv", "git diff -- . ':!.venv'",
+                     "export VIRTUAL_ENV=$PWD/.venv", "uv run --no-sync --python .venv y.py", "cp -r .venv backup", "for d in .venv build; do rm -rf $d; done",
                      "uv --quiet venv .venv", "ssh box ls .venv", "ssh box 'cd p && ls .venv && uv venv .venv'", "watch 'ls .venv'", "[ -d .venv ] || echo 'no .venv'; cat log | python3 -c 'print(1)'", "echo \"no .venv: $(pwd)\"", "sed -n '/.venv/p' f", "python3 lab/tools/work.py note 'made the .venv anew'"):
             for profile, more in (("open", {}), ("archmage", {"agent_id": "a1", "agent_type": "hand"})):
                 self.passes("Bash", {"command": line}, profile, root=vp, **more)
@@ -1858,8 +1876,8 @@ class Program(unittest.TestCase):
             put(os.path.join(ROOT, rel), text)
         py = lambda code: 'python3 -c "import os; from pathlib import Path; %s"' % code  # noqa: E731
         for refused, passes in (
-                (("cat evil.sh | bash", "cat evil.py | python3", "cat evil.py | uv run -", "cat evil.py | python3 -m code", "bash <(cat evil.sh)", 'eval "$(cat evil.sh)"', 'bash -c "$(cat evil.sh)"', ". <(cat evil.sh)", ". /dev/stdin < evil.sh", "bash 0< evil.sh",
-                  "command . ./evil.sh", '. "$PWD/evil.sh"', "bash evil*.sh", "env -C way bash up.sh", "env -C way ./up.sh", "uv run ./evil.sh", 'cd "$X" && bash evil.sh', "cat <<E | xargs rm\nlab/lab.json\nE", "echo <(cp a lab/lab.json)", "bash < <(cat evil.sh)", "cat way/up.sh | (cd way && bash)"),
+                (("cat evil.sh | bash", "cat evil.py | python3", "cat evil.py | uv run --no-sync -", "cat evil.py | python3 -m code", "bash <(cat evil.sh)", 'eval "$(cat evil.sh)"', 'bash -c "$(cat evil.sh)"', ". <(cat evil.sh)", ". /dev/stdin < evil.sh", "bash 0< evil.sh",
+                  "command . ./evil.sh", '. "$PWD/evil.sh"', "bash evil*.sh", "env -C way bash up.sh", "env -C way ./up.sh", "uv run --no-sync ./evil.sh", 'cd "$X" && bash evil.sh', "cat <<E | xargs rm\nlab/lab.json\nE", "echo <(cp a lab/lab.json)", "bash < <(cat evil.sh)", "cat way/up.sh | (cd way && bash)"),
                  ("cat ok.sh | bash", "bash <(cat ok.sh)", "command . ./ok.sh", "bash ok*.sh", "env -C way ls", "cat evil.py | python3 ok.py", "cat evil.sh | wc -l")),
                 (("rg --pre ./evil.sh x", "su -c 'bash evil.sh'", "sed 's/x/bash evil.sh/e' ok.sh", "sed 's/[/]/b/w lab/lab.json' ok.sh", "sed '/[/]/w lab/lab.json' ok.sh", "sed 's\\sa\\sb\\sw lab/lab.json' ok.sh"),
                  ("sed -n 's/[/]x/y/p' lab/cast.json", "sed -n '1,5p' evil.sh", "sed -n '/start/,/end/p' lab/tools/work.py", "rg --pretty x lab/tools")),

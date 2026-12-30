@@ -2917,7 +2917,47 @@ def reads_only(prog, args, cwd):
     return prog != "sed" or (cwd is not None and not any("\n" in a or any(re.search(r"[wWe:]", x) for x in sed_bare(a)) and not os.path.lexists(os.path.join(cwd, os.path.expanduser(a))) for a in args))
 
 
-PIP_VERBS = ("install", "uninstall", "sync", "download", "wheel", "compile", "config", "cache", "list", "show", "freeze", "check", "tree", "hash", "debug", "index", "inspect", "lock", "search", "completion")   # the first three write packages where pip is told to
+PACKAGE_REFUSAL = "Only the owner changes packages. Use uv run --no-sync for existing project packages. Ask with python3 {}/tools/package_request.py NAME[==VERSION] --why 'reason' --who ID."
+
+
+def changes_packages(prog, args):
+    pip = re.fullmatch(r"pip[0-9.]*", prog)
+    if not pip and prog != "uv":
+        return False
+    # Option values may themselves be verbs. Stop at the command, before any package names.
+    uv_values = ("--project", "--directory", "--config-file", "--cache-dir", "--color", "--python", "-p")
+    pip_values = ("--python", "--log", "--proxy", "--retries", "--timeout", "--exists-action", "--trusted-host",
+                  "--cert", "--client-cert", "--cache-dir", "--use-feature", "--use-deprecated", "--keyring-provider", "--resume-retries")
+    words = iter(args)
+
+    def verb(values):
+        for a in words:
+            if a in values:
+                next(words, None)
+            elif not a.startswith("-"):
+                return a.lower()
+        return ""
+
+    command = verb(pip_values if pip else uv_values)
+    if pip:
+        return command in ("install", "uninstall")
+    if command in ("tool", "pip"):
+        return verb(uv_values) in ("install", "uninstall", "sync", "upgrade")
+    if command != "run":
+        return command in ("sync", "install", "uninstall", "add", "remove")
+    # Only a uv option counts. A program's own arguments cannot disable project sync.
+    no_sync = False
+    for flag in words:
+        if flag == "--no-sync":
+            no_sync = True
+        elif flag in uv_values + ("--with", "--env-file", "--group", "--extra"):
+            next(words, None)
+        elif not (UV_PLAIN.fullmatch(flag) or re.fullmatch(r"--[\w-]+=.*", flag)):
+            program = next(words, "") if flag == "--" else flag
+            return not no_sync or changes_packages(os.path.basename(program).lower(), list(words))
+    return not no_sync
+
+
 # the options whose next word is what a program leaves out, so names nothing it writes
 SPARES = {"--exclude", "--exclude-dir", "--extend-exclude", "--force-exclude", "--ignore", "--ignore-dir", "--ignore-glob", "--skip", "--extend-skip", "--skip-glob", "--omit"}
 
@@ -3477,16 +3517,15 @@ def line_writes(raw, cwd, guarded, names, tools, root, depth=0, filled=False, pa
 
     def venv_target(prog, s, args, words_, uv, module, at):
         """Whether a command is given the .venv itself among words_, so that it may put another folder in its place. Not where it makes
-        or removes the whole of it, installs into it, or is told to leave it out. uv: the words after uv, where it runs the command."""
+        or removes the whole of it, or is told to leave it out. uv: the words after uv, where it runs the command."""
         while uv and (UV_PLAIN.fullmatch(uv[0]) or re.match("--[^=]+=", uv[0])):   # not past an option whose value may be the next word (--project venv)
             uv = uv[1:]
         verb, own = uv[0] if uv else "", "/" not in s[0] or s[0].startswith(("/bin/", "/usr/", "/opt/homebrew/bin/")) or in_venv(s[0], at)   # own: not a script of the project by such a name
-        pip = uv[1:] if verb == "pip" else args if own and re.fullmatch(r"pip[\d.]*", prog) else args[args.index("pip") + 1:] if module == "pip" and "pip" in args else []
         if REDEFINED.search(raw) or REDEFINED.search(CALL[0]):
             pass
         elif own and not alt and not any(os.path.basename(w).lower() in WRAPPERS and w not in CALM for w in whole[:len(whole) - len(args)]) and keeps(prog, args, at) is not None and not (keeps(prog, args, at) and sent(at)):
             return False
-        elif own and prog in ("rm", "rmdir", "virtualenv") or module in ("venv", "virtualenv") or verb == "venv" or next((a for a in pip if a in PIP_VERBS), "") in PIP_VERBS[:3]:
+        elif own and prog in ("rm", "rmdir", "virtualenv") or module in ("venv", "virtualenv") or verb == "venv":
             return False
         spares = lambda k: k and (words_[k - 1] in SPARES and prog not in ("git", "hg", "svn", "jj", "gh", "cmake") or words_[k - 1] == {"zip": "-x", "fd": "-E", "tree": "-I"}.get(prog) or uv and words_[k - 1] in ("-p", "--python")
                                or prog == "find" and re.fullmatch(r"-i?(?:path|name|wholename)", words_[k - 1]))  # noqa: E731
@@ -3730,7 +3769,10 @@ def line_writes(raw, cwd, guarded, names, tools, root, depth=0, filled=False, pa
         named_, s = s[:1], applet(s)
         whole, line_ = s, None   # line_: a line in one word that a wrapper runs, read below as such
         while s and os.path.basename(s[0].lstrip("\\")).lower() in WRAPPERS | {"eval"}:   # a wrapper and its words, then the line of the program it runs
-            w0, s = os.path.basename(s[0].lstrip("\\")).lower(), uv_run(s)
+            w0 = os.path.basename(s[0].lstrip("\\")).lower()
+            if w0 == "uv" and changes_packages(w0, s[1:]):
+                return PACKAGE_REFUSAL.format(os.path.dirname(names[0]))
+            s = uv_run(s)
             for key, val in map(ssh_option, ssh_words(s[1:])[0] if w0 == "ssh" else ()):   # ProxyCommand and the like: a line, run here
                 why = key in SSH_RUNS and line_writes(val, at, guarded, names, tools, root, depth + 1)
                 if why:
@@ -3833,6 +3875,8 @@ def line_writes(raw, cwd, guarded, names, tools, root, depth=0, filled=False, pa
                     fed.add((prog in SHELLS, at, here))   # the code comes from a pipe or a here-document, read from the folder it runs in
                     if src and script is None:
                         args.append(src); script = len(args) - 1   # code given through <: read its file as the script
+            if changes_packages(prog, args) or module and changes_packages(module, args[script + 1:]):
+                return PACKAGE_REFUSAL.format(os.path.dirname(names[0]))
             launcher = re.fullmatch(r"(?:\./)?" + re.escape(names[0]), s[0]) if at is None or "\0" in s[0] else os.path.realpath(os.path.join(at, s[0])) == os.path.realpath(guarded[0])
             direct = not interp(s[0]) and (s[0].endswith((".sh", ".bash")) or s[0].startswith(("./", "/", "~/")) or "/" in s[0] and not launcher and any(script_text(s[0], b) for b in ([at] if at is not None else bases | gone))) and not (of_system(s[0], raw) and of_system(s[0], CALL[0]))   # a script run by its path, as words_refusal reads it
             script = 0 if prog in (".", "source") and args else script   # . and source run the file's commands in this shell: it is read below, not written

@@ -53,9 +53,12 @@ In a project the command is the wrapper <Lab folder>/tools/work.py, which finds 
 """
 import argparse
 import json
+import fcntl
 import os
+import stat
 import sys
 import time
+from contextlib import contextmanager
 
 import cast
 import experiment
@@ -66,11 +69,42 @@ PATH = os.path.join(STATE, "work.json")
 STATUS = {"start": "running", "done": "done", "fail": "failed", "wait": "waiting"}
 
 
+def read_items():
+    try:
+        fd = os.open(PATH, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return []
+    with os.fdopen(fd, "rb") as f:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+            raise ValueError("The work list is not an ordinary file.")
+        items = json.load(f)
+        if not isinstance(items, list):
+            raise ValueError("Invalid work list.")
+        return items
+
+
 def load():
     try:
-        return json.load(open(PATH, encoding="utf-8"))
+        return read_items()
     except (OSError, ValueError):
         return []
+
+
+@contextmanager
+def updating():
+    """Merge a single work entry at publication time. Never hold this lock over a call to the server or uv."""
+    state = os.path.dirname(PATH)
+    try:
+        os.mkdir(state, mode=0o700)
+    except FileExistsError:
+        pass
+    folder = os.open(state, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(folder, fcntl.LOCK_EX)
+        yield read_items()
+    finally:
+        os.close(folder)
 
 
 def save(items):
@@ -151,11 +185,12 @@ def main(argv=None, keep=None):
         live = [w for w in live if w.get("page") == a.page]
     else:
         live = [w for w in live if not w.get("rule_run")] or live
-    cur = live[-1] if live else None
-    if a.verb == "start" or cur is None:
+    original = live[-1] if live and a.verb != "start" else None
+    if original is not None:
+        cur = dict(original)
+    else:
         cur = dict(name=a.name, kind="agent", where=a.where or "local", started=now, ended=None, run=cast.new_run())
         cur.update({k: v for k, v in cast.origin(a.who).items() if v is not None})   # started from the Lab's chat: marked by itself
-        items.append(cur)
     cur["status"] = STATUS[a.verb]
     if a.verb in ("done", "fail"):
         cur["ended"] = now
@@ -204,10 +239,6 @@ def main(argv=None, keep=None):
                     lost_ruling = a.ruling is not None
                     unlogged = True
                 break
-            fresh = load()   # others may have written the list while the Lab answered
-            at = next((i for i, w in enumerate(fresh) if w.get("run") == cur["run"]), len(fresh))
-            fresh[at:at + 1] = [cur]
-            items = fresh
         else:
             try:
                 keep(dict(new, **{k: cur.get(k) for k in ("ended", "blocked", "bars_hash", "setup_hash", "turn", "rule_run", "job", "usage_scope", "session")}))
@@ -219,7 +250,15 @@ def main(argv=None, keep=None):
         if a.ruling is not None:   # even a link from the start of this entry would wake the Herald on completion
             cur.pop("say", None)
             cur.pop("link", None)
-    save(items)
+    with updating() as fresh:
+        # A concurrent installer (or another work update) may have closed or replaced the entry.
+        if original is None:
+            fresh.append(cur)
+        elif fresh.count(original) == 1:
+            fresh[fresh.index(original)] = cur
+        else:
+            sys.exit("The work entry changed. Check its current status before trying again.")
+        save(fresh)
     if lost_ruling:
         sys.exit("The Lab did not receive the ruling. Send it again once the Lab is running.")
     if keep is None:
