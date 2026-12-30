@@ -101,7 +101,7 @@ The top bar shows “Research Lab” and the project name, and a character with 
 
 Select a passage on a page and right-click to open a new advisor or Writer thread with the passage quoted. The agent starts when you send your question.
 
-Right-click a thread in an Archmage, advisor or Writer chat to rename, archive or restore it, copy its link or open it in a new tab. Shift+F10 opens the same menu from the keyboard.
+Right-click a thread in an Archmage, advisor or Writer chat to rename, archive or restore it, copy its link or open it in a new tab. Shift+F10 opens the same menu from the keyboard. In a chat drawer, right-click an entire Archmage or advisor message and choose **Quote to the owl** to add it to your draft without sending it.
 
 Right-click a machine job to refresh the machines or use its Stop action. Stopping still requires confirmation.
 
@@ -125,6 +125,10 @@ The filter icon beside the entry count opens the options for that section. The b
 The tab that opens is the one of the page you read (on an experiment page, Investigations or Experiments, whichever you used last); `?tab=<name>` chooses one and `?find=<text>` opens the search with that text.
 
 Under **Steps and reviews**, choose **Fine** or **For next time** and press **Settled** to close an open review point. The page records when you settled it. A later flag can reopen it. For the Librarian, Arithmancer and Duelist, **Discuss** opens or restores a chat quoting that point. The point stays open, and the advisor only starts work when you send a message. Answer the Painter’s findings on the linked check.
+
+When a reviewer uses Claude, **Discuss** also opens a read-only thread for a specific finding. Look for it beside a Judge’s pre-launch blocker, an open Tracker audit point, a Builder finding on the current commit proposal, or a finding on a closed Painter or Scribe check. Opening the thread costs no model turn. **Send** asks the reviewer about the quoted finding. The conversation cannot change files, issue a ruling or grant approval.
+
+If the finding changes, reopen it from its page. Your draft stays in the original thread. The Lab verifies Judge blockers and Builder findings during the current server session, so after a restart these two reviewers need to review again before you can discuss their findings.
 
 Each experiment has a mark of one shape per state: a filled diamond for waiting for your approval, an open diamond for declared ready, a half-filled circle for running, a ring with a dot for ran and not scored, a dot for scored, a circle with a check when the Tracker audited it and no reviewer left a point open, a triangle when any reviewer's flag or return is still open (its note not set to fine or for next time, or a Painter finding you have not answered; the row's title names who and how many), a cross for a failed start command, a dashed ring for not started. A small dot after the title means the page changed since you last opened it in this browser (a review ruled, a correction was added, it was scored); a red dot means a reviewer ruled `flag` or `return` since. A folded group shows the strongest mark of what it holds. In the Experiments tab, the day of the page you read is open; the others stay as you folded them. Folds and what you have opened are kept in the browser's local storage.
 
