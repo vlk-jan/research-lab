@@ -101,7 +101,7 @@ class PathsRead(unittest.TestCase):
 
     def test_a_placed_rewording_is_written_where_it_was_checked(self):
         self.link("paths-dir", self.out)   # a folder put in as a link after the check
-        p = dict(page="paths-dir/secret.md", old="secret", new="open")
+        p = dict(page="paths-dir/secret.md", old="secret", new="open", ok=True, inside=True)
         with mock.patch.object(server, "adv_state", return_value={}), mock.patch.object(server, "adv_thread", return_value=dict(chat=[dict(role="writer", text="t")])), \
                 mock.patch.object(server, "rewrites", return_value=[p]), mock.patch.object(server, "adv_change", lambda *a: None), mock.patch.object(server, "rw_record", lambda *a: None), \
                 mock.patch.object(server, "rw_refusal", return_value=(None, SECRET, "secret", SECRET.index("secret"))):

@@ -40,7 +40,7 @@ import server  # noqa: E402
 LAUNCH = server.lab_launch   # the real one: the tests below patch it in setUp
 
 OWNER_ONLY = ("/api/chat-file", "/api/settings/read", "/api/settings/save", "/api/refresh", "/api/logout", "/api/ask", "/api/chat-markdown", "/api/experiment/e1/approve", "/api/commit", "/api/commit/all", "/api/commit/messages", "/api/commit/push", "/api/cast/citations/instruction", "/api/cast/citations/settings",
-              "/api/advisor/proof/adopt", "/api/advisor/writer/place", "/api/advisor/writer/undo", "/api/advisor/citations/discuss",
+              "/api/advisor/proof/adopt", "/api/advisor/writer/place", "/api/advisor/writer/undo", "/api/advisor/writer/dismiss", "/api/advisor/citations/discuss",
               "/api/advisor/citations/new", "/api/advisor/citations/send", "/api/advisor/citations/stop", "/api/advisor/citations/rename",
               "/api/advisor/citations/archive", "/api/advisor/citations/paper", "/api/archmage", "/api/archmage/new", "/api/archmage/stop",
               "/api/archmage/unwait", "/api/archmage/pick", "/api/needs/dismiss", "/api/needs/finish", "/api/open-items", "/api/jobs/j0123abc/stop", "/api/rules/012345abcdef/stop",
@@ -69,7 +69,7 @@ class OwnerSession(unittest.TestCase):
         import owner
         owner.CODES.clear(); owner.SESSIONS.clear()
         path = mock.patch.dict(os.environ, {"PATH": "/usr/bin:/bin"}); path.start(); self.addCleanup(path.stop)   # no real claude
-        if self._testMethodName == "test_refusal_leaves_cast_json":   # nothing mocked: the real handler behind the refusal
+        if self._testMethodName in ("test_refusal_leaves_cast_json", "test_writer_buttons_bind_the_click_to_the_shown_rewording"):   # nothing mocked: the real handler behind the refusal
             return
         self.acts = {}
         for obj, name in ((server.experiment, "approve"), (server.commitlib, "do_commit"), (server.commitlib, "do_push"), (server, "cast_post"), (server, "adv_post"), (server, "lab_launch")):
@@ -224,6 +224,64 @@ class OwnerSession(unittest.TestCase):
         """A one-time token as a page served to a browser carries it."""
         with mock.patch.object(server.REQ, "browser", True, create=True):
             return server.approve_token(name)
+
+    def test_writer_buttons_bind_the_click_to_the_shown_rewording(self):
+        from pathlib import Path
+        home = self.enterContext(tempfile.TemporaryDirectory(dir=server.PAGES))
+        self.enterContext(mock.patch.multiple(server, PAGES=home, ADV_DIR=home, rw_record=mock.DEFAULT))
+        self.enterContext(mock.patch.dict(server.APPROVE_TOKENS, clear=True))
+        import project
+        self.enterContext(mock.patch.object(project, "PAGES", home))
+        page = Path(home, "words.md")
+        page.write_text("Old words.\n")
+        text = "```rewrite\npage: words.md\n--- old\nOld words.\n--- new\nNew words.\n```"
+        tid = server.adv_new("writer", "Words")["id"]
+        server.adv_change("writer", lambda d: server.adv_thread(d, tid)["chat"].append(dict(role="advisor", text=text)))
+        s = self.session()
+        path = "/api/advisor/writer/"
+
+        def buttons(who=s, site="same-origin"):
+            html = json.loads(self.open(path + "thread/" + tid, owner=who, site=site)[2])["chat"][0]["html"]
+            return dict(re.findall(r'data-rw="(\w+)"[^>]*data-once="([^"]+)"', html))
+
+        def click(action, once, **more):
+            q = dict(thread=tid, msg=0, k=0, once=once)
+            q.update(more)
+            return json.loads(self.open(path + action, q, owner=s)[2])
+
+        self.assertFalse(buttons(None))
+        self.assertFalse(buttons(site="cross-site"))
+        shown = buttons()
+        self.assertEqual(set(shown), {"place", "dismiss"})
+        self.assertEqual(shown, buttons())
+        self.assertEqual(self.open(path + "place", dict(thread=tid, msg=0, k=0, once=shown["place"]), owner=s, site="cross-site")[0], 403)
+        for key in ("msg", "k"):
+            for bad in (-1, False, 0.1, "0"):
+                self.assertIn("error", click("place", shown["place"], **{key: bad}))
+        self.assertIn("error", click("place", None))
+        self.assertIn("error", click("dismiss", shown["place"]))
+        self.assertIn("error", click("place", shown["place"]))
+        place = buttons()["place"]
+        page.write_text("Old words.\nOwner edit.\n")
+        self.assertIn("error", click("place", place))
+        self.assertEqual(page.read_text(), "Old words.\nOwner edit.\n")
+        self.assertNotIn("rewrites", server.adv_thread(server.adv_state("writer"), tid)["chat"][0])
+        self.assertTrue(click("place", buttons()["place"])["ok"])
+        self.assertEqual(page.read_text(), "New words.\nOwner edit.\n")
+        self.assertIn("error", click("undo", None))
+        self.assertTrue(click("undo", buttons()["undo"])["ok"])
+        self.assertEqual(page.read_text(), "Old words.\nOwner edit.\n")
+        self.assertIn("error", click("dismiss", shown["dismiss"]))
+        dismiss = buttons()["dismiss"]
+        server.adv_change("writer", lambda d: server.adv_thread(d, tid)["chat"][0].update(text=text.replace("New", "Other")))
+        self.assertIn("error", click("dismiss", dismiss))
+        self.assertTrue(click("dismiss", buttons()["dismiss"])["ok"])
+        self.assertFalse(buttons())
+        server.adv_change("writer", lambda d: server.adv_thread(d, tid)["chat"].append(dict(role="advisor", text=text.replace("words.md", "../outside.md"))))
+        html = json.loads(self.open(path + "thread/" + tid, owner=s, site="same-origin")[2])["chat"][1]["html"]
+        self.assertNotIn('data-rw="place"', html)
+        once = re.search(r'data-rw="dismiss"[^>]*data-once="([^"]+)"', html)[1]
+        self.assertTrue(click("dismiss", once, msg=1)["ok"])
 
     def test_commit_and_push_need_a_token_of_a_page_load(self):
         """The commit and the push need a one-time token that only a page load in a browser gets: none, a wrong one,

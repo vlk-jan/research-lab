@@ -1,6 +1,6 @@
 // Bar status (machine dots, background work), the side drawer, the chats, search key. Runs on every page.
 // The owner's session (app/owner.py): the address `lab serve` printed leads to /#owner=<secret>. The page's first script
-// (server.shell) keeps it in this browser and takes it out of the address bar; every POST carries it, so the owner's buttons work, and so does the question what a run did (/api/run/).
+// (server.shell) keeps it in this browser and takes it out of the address bar; every POST carries it, so the owner's buttons work, as do requests for run details and the Writer’s proposal buttons.
 // Page content an agent wrote (the server puts it in a box marked data-agent, a <div class="prose" data-agent>) may carry the class of one
 // of the owner's controls (app/scrub.py keeps no button, form or label of it and renames an id the Lab uses); whatever it holds, a press or a key that went into it sends no POST. Decided anew by every event that can start an action, from
 // its own target, so a press of one of the Lab's controls (also a click without a press, as a screen reader sends it) is never refused for an
@@ -15,7 +15,7 @@ const pressed = (() => {
     if (a && t === "click" && !led) { led = true; setTimeout(() => { led = false; }); } }, true));
   window.fetch = (u, o) => { if ((o && o.agent !== undefined ? o.agent : agent) && o && /^post$/i.test(o.method || "")) return Promise.resolve(new Response(JSON.stringify({error: "Not sent: the click came from text an agent wrote on this page, not from one of the Lab's own buttons."}), {status: 403, headers: {"Content-Type": "application/json"}}));
     let k = typeof window.LAB_OWNER === "string" ? window.LAB_OWNER : null; if (!k) try { k = localStorage.getItem("lab-owner"); } catch (e) {}
-    return f(u, k && (o && /^post$/i.test(o.method || "") || /^\/api\/run\//.test(u)) ? Object.assign({}, o, {headers: Object.assign({}, o && o.headers, {"X-Lab-Owner": k})}) : o); };
+    return f(u, k && (o && /^post$/i.test(o.method || "") || /^\/api\/run\//.test(u) || /^\/api\/advisor\/writer\/thread\/[a-z0-9]+$/.test(u)) ? Object.assign({}, o, {headers: Object.assign({}, o && o.headers, {"X-Lab-Owner": k})}) : o); };
   return () => agent;   // the verdict of the event being handled now
 })();
 // The Lab's own controls, never an element of agent-written content that repeats their id or class.
@@ -961,8 +961,10 @@ function advLog(id, sent) {
     $("adv-scope").textContent = ["Shares the brief, earlier chat" + (g.page ? " and " + g.page : "") + ". Requests a read-only reply without consultations or searches.", g.why, g.failure].filter(Boolean).join(" ");
   }
   const sig = T.chat.length + "|" + JSON.stringify(T.chat[T.chat.length - 1] || 0) + "|" + T.busy + "|" + T.activity + "|" + (T.partial || "").length + "|" + JSON.stringify(T.trace || []) + "|" + l.querySelectorAll(".prop .pill.good").length + "|" + T.title + "|" + T.chat.map(m => (m.html || "").length).join(",") + "|" + T.run_model + "|" + JSON.stringify(T.model) + "|" + T.discuss + "|" + JSON.stringify(T.pick) + "|" + T.turn;
-  if (l.dataset.n === sig) { const w = $("arch-since"); if (w && T.busy) w.textContent = mins(T.since); return; }
-  const follow = sent || logEnd(l); l.dataset.n = sig;
+  // Earlier Writer cards can change wording or renew a one-time button without changing length.
+  const writerHtml = id === "writer" && T.chat.map(m => m.html);
+  if (l.dataset.n === sig && (!writerHtml || writerHtml.every((html, i) => html === l._writerHtml?.[i]))) { const w = $("arch-since"); if (w && T.busy) w.textContent = mins(T.since); return; }
+  const follow = sent || logEnd(l); l.dataset.n = sig; l._writerHtml = writerHtml;
   if (T.model) c.now = T.model; if (a.pickShow) a.pickShow(true);
   const face = pic(c.img, 30), tk = (m, i) => T.id + ":" + (m.turn || i);
   const live = () => { const rows = T.trace || [], now = `<li><span class="k">now</span><span class="ico"><i class="ring on"></i></span><span class="t">${esc(T.activity || "Thinking")} · <span id="arch-since">${mins(T.since)}</span></span></li>`;
@@ -1058,9 +1060,10 @@ function advBuild(id) {
 document.addEventListener("click", async e => {
   const panel = e.target.closest("[data-adv-panel]"); if (!panel || !mine(e.target)) return; const id = panel.dataset.advPanel;   // every match below is the target or around it
   const th = e.target.closest("[data-thread]"), di = e.target.closest("[data-discuss]"), ad = e.target.closest("button.adopt"), rw = e.target.closest("button.rw-b");
-  if (rw) { rw.disabled = true; const d = await advPost(id, rw.dataset.rw, {thread: advSt(id).tid, msg: +rw.dataset.msg, k: +rw.dataset.k}), m = rw.parentNode.querySelector(".form-msg");
+  if (rw) { rw.disabled = true; const d = await advPost(id, rw.dataset.rw, {thread: advSt(id).tid, msg: +rw.dataset.msg, k: +rw.dataset.k, once: rw.dataset.once}), m = rw.parentNode.querySelector(".form-msg");
     if (d.error && m) { m.textContent = d.error; m.classList.add("bad"); }
-    rw.disabled = false; const l = $("adv-log"); if (l && !d.error) l.dataset.n = ""; if (!d.error || d.why) advLoad(id); return; }
+    if (d.recovery && d.error) alert(d.error);   // a refresh replaces the card holding the recovery path
+    rw.disabled = false; const l = $("adv-log"); if (l) l.dataset.n = ""; if (!d.error || d.why) advLoad(id); return; }
   if (th) return advOpen(id, th.dataset.thread);
   if (di) { const d = await advPost(id, "new", {discuss: di.dataset.discuss}); if (d.thread) advOpen(id, d.thread); else if (d.error) alert(d.error); return; }
   if (ad) { ad.disabled = true; const d = await advPost(id, "adopt", {thread: advSt(id).tid, msg: +ad.dataset.msg, k: +ad.dataset.k}), m = ad.parentNode.querySelector(".form-msg");

@@ -3968,7 +3968,7 @@ def adv_view(cid):
                 discuss=[dict(i, when=f_when(i.get("added")), by_words=who_words(i.get("by")) if i.get("by") else "") for i in discuss.open_items(cid)][::-1])
 
 
-def adv_thread_view(cid, tid):
+def adv_thread_view(cid, tid, *, clicks=False):
     import engines
     import chat_pick
     import discuss
@@ -3979,8 +3979,8 @@ def adv_thread_view(cid, tid):
         return dict(error="There is no such thread.")
     c = castlib.registry()[cid]
     busy = bool(run.get("busy"))
-    chat = [dict({k: v for k, v in m.items() if k != "rewrites"}, html=md_chat(m["text"]) if m["role"] == "you" or m.get("opened") or m.get("family") == "gemini" else writer_html(m["text"], i, m.get("rewrites")) if cid == WRITER else adv_html(m["text"], i))
-            for i, m in enumerate(t["chat"])][-80:]
+    chat = [dict({k: v for k, v in m.items() if k != "rewrites"}, html=md_chat(m["text"]) if m["role"] == "you" or m.get("opened") or m.get("family") == "gemini" else writer_html(m["text"], i, m.get("rewrites"), tid if clicks else None) if cid == WRITER else adv_html(m["text"], i))
+            for i, m in enumerate(t["chat"][-80:], max(0, len(t["chat"]) - 80))]
     return dict(id=tid, advisor=cid, name=c["name"], title=t["title"],
                 gemini=dict(page=t.get("page"), why=engines.advisor_problem(cid) if t["kind"] == "owner" else "No consultations.",
                             failure=run.get("failure")), kind=t["kind"], by=who_words(t.get("by")) if t["kind"] == "consult" else None, archived=bool(t.get("archived")), chat=chat,
@@ -4132,11 +4132,12 @@ def adv_post(cid, act, q, session=False):
     if act in ("place", "undo", "dismiss"):   # the owner's buttons on a rewording the Writer proposed
         if cid != WRITER:
             return dict(error="Only a rewording proposed by the Writer can be placed.")
-        try:
-            i, k = int(q.get("msg")), int(q.get("k"))
-        except (TypeError, ValueError):
+        if not session:
+            return dict(error="Only the owner can decide a rewording.")
+        i, k = q.get("msg"), q.get("k")
+        if type(i) is not int or type(k) is not int or min(i, k) < 0:
             return dict(error="There is no such proposal in this thread.")
-        return rw_act(tid, i, k, act)
+        return rw_act(tid, i, k, act, once=q.get("once") or "")
     return dict(error="No such action.")
 
 
@@ -4170,7 +4171,7 @@ def rw_rel(page):
     """A page named in a proposal, as a path under pages/ ("lab/pages/x.md", "pages/x.md", "/x.md" and "x.md" all mean x.md), or None."""
     p = str(page or "").strip().strip("`\"'").replace("\\", "/")
     if os.path.isabs(p) and os.path.exists(p):   # a full path: only one inside the pages counts
-        return os.path.relpath(os.path.realpath(p), os.path.realpath(PAGES)).replace(os.sep, "/") if inside(p, PAGES) else None
+        return os.path.relpath(p, PAGES).replace(os.sep, "/") if os.path.realpath(p) == p and inside(p, PAGES) else None
     for pre in (LABREL + "/pages/", "pages/", "/"):
         if p.startswith(pre):
             p = p[len(pre):]
@@ -4269,58 +4270,86 @@ def rw_record(rel, tid, what):
     work_tool(*cmd)
 
 
-def rw_act(tid, i, k, act):
+def rw_key(tid, i, k, act, p, st, text=None):
+    import hashlib
+    shown = json.dumps([tid, i, k, act, p, st, text], sort_keys=True).encode()
+    return "rewrite:" + hashlib.sha256(shown).hexdigest()
+
+
+def rw_click(once, tid, i, k, act, p, st, text=None):
+    got = token_take(once)
+    return bool(got and got[0] == rw_key(tid, i, k, act, p, st, text) and time.time() - got[1] <= 86400)
+
+
+def rw_act(tid, i, k, act, *, once=None):
     """The owner's buttons on a proposal: place it, undo the placing, or set it aside. Nothing of the passage comes from the request."""
+    import writer_page
+    with RW_LOCK:
+        try:
+            return rw_locked(tid, i, k, act, once)
+        except writer_page.RecoveryRequired as e:
+            return dict(error=str(e), recovery=True)
+        except (OSError, ValueError) as e:
+            return dict(error=str(e))
+
+
+def rw_locked(tid, i, k, act, once):
+    import writer_page
     t = adv_thread(adv_state(WRITER), tid)
     try:
         m = t["chat"][i]
         p = rewrites(m["text"])[k] if m.get("role") != "you" and not m.get("opened") else None
     except (IndexError, TypeError, KeyError):
         p = None
-    if not p:
+    if not p or not p.get("ok") or (act != "dismiss" and not p.get("inside")) or i < 0 or k < 0:
         return dict(error="There is no such proposal in this thread.")
     st = ((m.get("rewrites") or {}).get(str(k)) or {})
-    put = lambda v: adv_change(WRITER, lambda d: adv_thread(d, tid)["chat"][i].setdefault("rewrites", {}).update({str(k): v}))  # noqa: E731
+    if once is not None and act != "place" and not rw_click(once, tid, i, k, act, p, st):
+        return dict(error="This rewording or its button has changed. Reload the thread and check it again.")
+    def put(v):
+        def update(d):
+            thread = adv_thread(d, tid)
+            if not thread or i >= len(thread["chat"]) or thread["chat"][i] != m:
+                raise ValueError("The Writer chat changed. Check the page and reload the chat.")
+            thread["chat"][i].setdefault("rewrites", {})[str(k)] = v
+        adv_change(WRITER, update)
+
     if act == "dismiss":
         if st.get("status") == "placed":
             return dict(error="It is on the page; undo it first.")
         put(dict(status="dismissed", t=time.time()))
         return dict(ok=True)
-    with RW_LOCK:
-        if act == "place":
-            if st.get("status") == "placed":
-                return dict(error="It is already on the page.")
-            why, text, found, at = rw_refusal(p["page"], p["old"], p["new"])
-            if why:
-                put(dict(status="refused", why=why, t=time.time()))
-                return dict(error="Nothing was placed: " + why + ".", why=why)
-            pre, post = text[max(0, at - 50):at], text[at + len(found):at + len(found) + 50]
-            full = os.path.realpath(os.path.join(PAGES, rw_rel(p["page"])))   # the file rw_refusal checked, not a link put in since
-            if not inside(full, PAGES):
-                return dict(error="Nothing was placed: only pages under lab/pages/ can be changed here.")
-            castlib.write_atomic(full, text[:at] + p["new"] + text[at + len(found):])
-            rel = rw_rel(p["page"])
-            warn = [w for w in short_warnings(rel) if " words, more than " in w] if rel.endswith("/" + SHORT_FILE) else []
-            put(dict(status="placed", t=time.time(), page=rel, before=found, after=p["new"], before_ctx=pre + found + post, after_ctx=pre + p["new"] + post, warn=warn))
-            rw_record(rel, tid, "place")
-            return dict(ok=True, warn=warn)
-        if act == "undo":
-            if st.get("status") != "placed":
-                return dict(error="It is not on the page.")
-            full = os.path.join(PAGES, st["page"])
-            if not inside(full, PAGES):
-                return dict(error="The page is not under lab/pages/, so nothing was undone.")
-            text = read_text(full)
-            if checklib.occurrences(text, st["after_ctx"]) == 1:
-                text = text.replace(st["after_ctx"], st["before_ctx"], 1)
-            elif checklib.occurrences(text, st["after"]) == 1:
-                text = text.replace(st["after"], st["before"], 1)
-            else:
-                return dict(error="The new passage is no longer on the page as it was placed, so nothing was undone.")
-            castlib.write_atomic(full, text)
-            put(dict(st, status="undone", undone=time.time()))
-            rw_record(st["page"], tid, "undo")
-            return dict(ok=True)
+    identity = [tid, i, k, m["text"], m.get("role")]
+    if act == "place":
+        if st.get("status") == "placed":
+            return dict(error="It is already on the page.")
+        why, text, found, at = rw_refusal(p["page"], p["old"], p["new"])
+        if once is not None and not rw_click(once, tid, i, k, act, p, st, text):
+            return dict(error="The page, rewording or button has changed. Reload the thread and check it again.")
+        if why:
+            put(dict(status="refused", why=why, t=time.time()))
+            return dict(error="Nothing was placed: " + why + ".", why=why)
+        pre, post = text[max(0, at - 50):at], text[at + len(found):at + len(found) + 50]
+        rel = p["page"]
+        record = dict(status="placed", t=time.time(), undone=0, page=rel, at=at, before=found, after=p["new"],
+                      before_ctx=pre + found + post, after_ctx=pre + p["new"] + post)
+        warn = []
+
+        def save():
+            if rel.endswith("/" + SHORT_FILE):
+                warn.extend(w for w in short_warnings(rel) if " words, more than " in w)
+            put(dict(record, warn=warn))
+
+        writer_page.change(identity, record, save, text)
+        rw_record(rel, tid, "place")
+        return dict(ok=True, warn=warn)
+    if act == "undo":
+        if st.get("status") != "placed" or st.get("page") != p["page"]:
+            return dict(error="It is not on the page.")
+        writer_page.change(identity, {key: value for key, value in st.items() if key != "warn"},
+                           lambda: put(dict(st, status="undone", undone=time.time())))
+        rw_record(st["page"], tid, "undo")
+        return dict(ok=True)
     return dict(error="No such action.")
 
 
@@ -4342,24 +4371,29 @@ def rw_diff(old, new):
     return "".join(o), "".join(n)
 
 
-def rewrite_html(p, i, k, st):
+def rewrite_html(p, i, k, st, tid=None):
     """A proposed rewording as a card: the page, the old and the new passage, and the owner's buttons or what became of it."""
     if not p["ok"]:
         return '<div class="prop rw bad"><p class="why">A proposed rewording that cannot be read: it needs a line <code>page:</code>, then <code>--- old</code> and <code>--- new</code>.</p></div>'
+    def button(act, label, text=None):
+        once = token_add(rw_key(tid, i, k, act, p, st, text), reuse=True) if tid else ""
+        cls = "rw-b" if act == "place" else "rw-b quiet"
+        return f'<button type="button" class="{cls}" data-rw="{act}" data-msg="{i}" data-k="{k}" data-once="{once}">{label}</button>'
+
     old, new = rw_diff(p["old"], p["new"])
     s = st.get("status")
     if s == "placed":
         foot = (f'<span class="pill good">placed at {E(time.strftime("%H:%M", time.localtime(st["t"])))}</span>'
-                f'<button type="button" class="rw-b quiet" data-rw="undo" data-msg="{i}" data-k="{k}">Undo</button><span class="form-msg small"></span>'
+                + button("undo", "Undo") + '<span class="form-msg small"></span>'
                 + "".join(f'<p class="why rw-warn">Note: the page now has {E(w.split(") ", 1)[-1])}.</p>' for w in st.get("warn") or []))
     elif s == "dismissed":
         foot = '<span class="muted small">Set aside.</span>'
     else:
-        now = rw_refusal(p["page"], p["old"], p["new"])[0]
+        now, text, _, _ = rw_refusal(p["page"], p["old"], p["new"])
         was = f'<span class="pill">undone at {E(time.strftime("%H:%M", time.localtime(st["undone"])))}</span>' if s == "undone" else ""
         foot = was + (f'<p class="why rw-no">{E(now[0].upper() + now[1:])}.</p>' if now else "") + \
-            (f'<button type="button" class="rw-b" data-rw="place" data-msg="{i}" data-k="{k}">Place on the page</button>' if not now else "") + \
-            f'<button type="button" class="rw-b quiet" data-rw="dismiss" data-msg="{i}" data-k="{k}">Not this</button><span class="form-msg small"></span>'
+            (button("place", "Place on the page", text) if not now else "") + \
+            button("dismiss", "Not this") + '<span class="form-msg small"></span>'
     pu = on_site("/" + urllib.parse.quote(p["page"])) if p.get("inside") else None
     where = f'<a href="{E(pu)}">{E(p["page"])}</a>' if pu else f"<code>{E(p['page'])}</code>"
     return (f'<div class="prop rw"><div class="prop-h"><span class="why">Rewording for</span> {where}</div>'
@@ -4367,7 +4401,7 @@ def rewrite_html(p, i, k, st):
             f'<div class="prop-f">{foot}</div></div>')
 
 
-def writer_html(text, i, sts):
+def writer_html(text, i, sts, tid=None):
     """A reply of the Writer as HTML; each proposed rewording becomes a card."""
     props = rewrites(text)
     if not props:
@@ -4376,7 +4410,7 @@ def writer_html(text, i, sts):
     t = "zzrw" + secrets.token_hex(8) + "n"
     n = iter(range(len(props)))
     body = md_chat(REWRITE.sub(lambda m: f"\n\n{t}{next(n)}zz\n\n", text))
-    return re.sub(rf"<p>{t}(\d+)zz</p>", lambda m: rewrite_html(props[int(m.group(1))], i, int(m.group(1)), (sts or {}).get(m.group(1)) or {}) if int(m.group(1)) < len(props) else m.group(0), body)
+    return re.sub(rf"<p>{t}(\d+)zz</p>", lambda m: rewrite_html(props[int(m.group(1))], i, int(m.group(1)), (sts or {}).get(m.group(1)) or {}, tid) if int(m.group(1)) < len(props) else m.group(0), body)
 
 
 def writer_page_of(cur):
@@ -11540,12 +11574,14 @@ def approve_token(name):
     return token_add(name)
 
 
-def token_add(key):
+def token_add(key, *, reuse=False):
     """A new one-time token for the owner's button keyed `key`. A new token pushes out only older tokens of the same
     key, so that many loads of one page never take the token of another page away."""
     now = time.time()
     with TOKENS_LOCK:
         mine = [t for t, (k, _) in APPROVE_TOKENS.items() if k == key]
+        if reuse and mine and now - APPROVE_TOKENS[mine[-1]][1] < 86400:   # polling a chat must not invalidate its visible buttons
+            return mine[-1]
         for t in [t for t, (_, g) in APPROVE_TOKENS.items() if now - g > 86400] + mine[:max(0, len(mine) - TOKENS_PER_KEY + 1)]:
             APPROVE_TOKENS.pop(t, None)
         tok = secrets.token_urlsafe(18)
@@ -12113,7 +12149,9 @@ class H(BaseHTTPRequestHandler):
             if v:
                 if v.group(1) not in talkers():
                     return self.send(json.dumps(dict(error="There is no such advisor.")), "application/json", code=404)
-                return self.send(json.dumps(adv_thread_view(v.group(1), v.group(2)) if v.group(2) else adv_view(v.group(1))), "application/json")
+                import owner
+                clicks = v.group(1) == WRITER and not owner.refusal(self, "")
+                return self.send(json.dumps(adv_thread_view(v.group(1), v.group(2), clicks=clicks) if v.group(2) else adv_view(v.group(1))), "application/json")
             if path.startswith("/notation"):   # a change set of the notation page (/notation/change/<id>) and their log (/notation/log)
                 got = notation_web.get(path, qs)
                 if got:
