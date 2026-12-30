@@ -40,15 +40,12 @@ class FailedRecording(unittest.TestCase):
         self.addCleanup(lambda: commit.builder_change(lambda d: [d.pop(k, None) for k in ("rb1", "rb2")]))
 
     def test_other_runs_findings_kept(self):
-        real = engine_run.run
-
         def run(argv, env=None):
-            if not argv[0].endswith("work.py"):
-                return real(argv, env)
-            # the second recording adds its finding while the first is still going, then the first fails
-            second = dict(env, LAB_RULE_RUN="rb2")
-            self.assertIsNone(real([os.path.join(engine_run.TOOLS, "commit.py"), "finding", " Second's finding", "--where=b.py:2",
-                                    "--size=hour", "--results=no", "--what=w"], second))
+            if argv[0].endswith("commit.py"):
+                commit.store_finding(env["LAB_RULE_RUN"], dict(FS[0]))
+                return None
+            # The second recording adds its finding while the first is still going, then the first fails.
+            commit.store_finding("rb2", dict(FS[0], title="Second's finding"))
             return "work.py refused"
         with mock.patch.object(engine_run, "run", run):
             self.assertIn("Nothing was recorded.", engine_run.record("maintainability", dict(id="rb1", who="maintainability"), ANSWER))
@@ -80,8 +77,7 @@ class BadEntries(unittest.TestCase):
         import server
         html = server.builder_html(dict(builder_files=["a.py"], builder_run="bad1"))
         self.assertIn("First&#x27;s finding", html)
-        with mock.patch.dict(os.environ, {"LAB_SENT_BY": "rule", "LAB_RULE_RUN": "bad2"}):   # a new finding is added to a run whose list was not one
-            self.assertEqual(commit.add_finding(dict(FS[0])), ("bad2", 1))
+        self.assertEqual(commit.store_finding("bad2", dict(FS[0]))["n"], 1)
 
 
 if __name__ == "__main__":

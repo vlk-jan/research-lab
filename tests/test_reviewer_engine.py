@@ -155,6 +155,7 @@ class RecordAnswer(unittest.TestCase):
         self.assertEqual((w["sent_by"], w.get("turn")), ("rule", None))
 
     def test_work_refusal_returned(self):
+        self.run_as("maintainability")
         fs = [dict(title="t", where="a.py:1", size="hour", results="no", what="w", fix="", copies=False)]
         # with 40 runs in the history the finding pushes the oldest out: the refusal puts the history back byte for byte
         commit.builder_change(lambda d: d.update({"old%d" % i: dict(t=i + 1, findings=[]) for i in range(40)}))

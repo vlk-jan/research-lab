@@ -4,7 +4,7 @@
     drop(rid)                      the run is over: its secret counts no more
     caller(key)                    the run a request comes from ({id, kind, who, ...}), or None
     plays(me, who)                 does the character `who` work in that run now
-    post(q, key)                   one request of work.py, library.py or ownernote.py (tools/runlog.py sends it)
+    post(q, key)                   one request of work.py, library.py, commit.py or ownernote.py (tools/runlog.py sends it)
 
 Who asks is told by the secret, never by what the request says of itself. The owner's folder (guard_home) keeps its
 hash, so that a rule run or a job that outlives the server is still known to the next one, and reading it gives nobody the
@@ -31,6 +31,42 @@ RULES = ("ruling", "reason", "blocking", "to_fix", "owner_note", "saving_min")  
 
 # Only a ruling seen here can supply text to a new Hand. Log files can be edited after the review.
 JUDGE_POINTS = {}
+BUILDER_POINTS = {}
+
+
+def builder_mark(rid, finding):
+    return hashlib.sha256(json.dumps([rid, finding], sort_keys=True).encode()).hexdigest()
+
+
+def builder_verified(rid, finding):
+    """Only original findings of a proposal review seen by this server can supply a discussion."""
+    n = finding.get("n") if isinstance(finding, dict) else None
+    if not isinstance(rid, str) or type(n) is not int:
+        return False
+    mark = BUILDER_POINTS.get(rid, {}).get(n)
+    return bool(mark and mark == builder_mark(rid, finding))
+
+
+def builder_finding(key, rid, f):
+    import server
+    import standing
+    fields = {"title": 200, "where": 300, "what": 2000, "fix": 2000}
+    if (not isinstance(f, dict) or set(f) != {*fields, "results", "copies", "size"}
+            or not isinstance(f["size"], str) or f["size"] not in server.commitlib.SIZES
+            or not all(type(f[k]) is bool for k in ("results", "copies"))
+            or any(not isinstance(f[k], str) or not f[k].strip() or len(f[k]) > n or standing.hidden(f[k]) or re.search(r"[\r\f\ud800-\udfff]", f[k])
+                   for k, n in fields.items() if k != "fix" or f[k] is not None)):
+        return dict(error="Invalid Builder finding.")
+    with REVIEW_LOCK:
+        me = caller(key)
+        if not me or me["kind"] != "rule" or me["who"] != "maintainability" or me["id"] != rid or me.get("rule_run") != rid:
+            return dict(error="Only the running Builder can record a finding for this review.")
+        row = server.commitlib.store_finding(rid, f)
+        if me.get("because") == server.commitlib.RULE_COMMIT:
+            BUILDER_POINTS.setdefault(rid, {})[row["n"]] = builder_mark(rid, row)
+            if len(BUILDER_POINTS) > 40:   # same retention as builder.json
+                BUILDER_POINTS.pop(next(iter(BUILDER_POINTS)))
+        return dict(ok=True, n=row["n"])
 
 
 def judge_mark(row):
@@ -49,6 +85,7 @@ def give(rid, kind, who, **known):
     import server
     f, s = path(rid), secrets.token_urlsafe(24)
     drop(rid)
+    BUILDER_POINTS.pop(rid, None)
     with os.fdopen(os.open(f, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600), "w", encoding="utf-8") as fh:
         json.dump(dict(known, kind=kind, who=who, t=time.time(), mark=hashlib.sha256(s.encode()).hexdigest()), fh)
     port = server.SERVER["port"]   # from here, not from state/server.json, which an agent can write: the secret goes to this Lab only
@@ -151,6 +188,8 @@ def post(q, key):
     state = q.get("state")
     if not isinstance(state, str) or "\0" in state or os.path.realpath(state) != os.path.realpath(server.STATE):   # a stale port of one project may now be another project's Lab
         return dict(error="the Lab that answered is the Lab of another project.")
+    if "builder_finding" in q:
+        return builder_finding(key, q.get("rule_run"), q["builder_finding"])
     me = caller(key)
     if "register_job" in q:
         import jobwake

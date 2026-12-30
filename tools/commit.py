@@ -588,17 +588,26 @@ def findings_of(run_id):
     return (builder_load().get(run_id) or {}).get("findings") or []
 
 
-def add_finding(f):
-    """Record one finding under the rule run this is called from (LAB_RULE_RUN), or under a run of today by hand."""
-    rid = os.environ.get("LAB_RULE_RUN") if os.environ.get("LAB_SENT_BY") == "rule" else None
-    rid = rid or "hand-" + time.strftime("%Y-%m-%d")
-
+def store_finding(rid, f):
     def put(d):
-        r = d.setdefault(rid, dict(t=time.time(), findings=[]))
+        r = d.setdefault(rid, dict(findings=[]))
         r["t"] = time.time()
-        r["findings"].append(dict(f, n=len(r["findings"]) + 1, t=time.time()))
-        return rid, len(r["findings"])
+        row = dict(f, n=len(r["findings"]) + 1, t=r["t"])
+        r["findings"].append(row)
+        return row
     return builder_change(put)
+
+
+def add_finding(f):
+    """Manual notes stay local. Only the running Lab can attribute a finding to a rule."""
+    if os.environ.get("LAB_SENT_BY") == "rule":
+        import runlog
+        rid = os.environ.get("LAB_RULE_RUN")
+        if not rid or not os.environ.get("LAB_CALLER"):
+            sys.exit("A Builder finding needs a running Lab review.")
+        return rid, runlog.send(builder_finding=f, rule_run=rid)["n"]
+    rid = "hand-" + time.strftime("%Y-%m-%d")
+    return rid, store_finding(rid, f)["n"]
 
 
 # ------------------------------------------------------------------ the two buttons, run by the server

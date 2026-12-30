@@ -1,6 +1,7 @@
 """What a tool has to say to the log of the runs, sent to the running Lab, which alone writes <Lab folder>/state/log/.
 
     send(machine=..., job=...) the last machine check for a running agent (machine.py)
+    send(builder_finding=..., rule_run=...) a Builder finding (commit.py)
     send(row=...)              the row of a run (work.py, library.py found)
     send(run=..., level=...)   another level for the note of a run (ownernote.py level)
 
