@@ -421,10 +421,14 @@ function contextActions(target, selection) {
     if (a.matches("#side a.r, #side a.foot-set, #side a.strip-gear")) {
       link = contextURL(href);
       const page = link && href.match(/^\/experiments\/([A-Za-z0-9][A-Za-z0-9_-]*)\/index\.md$/);
-      if (page && a.matches("#nav-exps a.r") && a.dataset.withdraw === "1" && (!selection || selection.isCollapsed))
-        actions.push({label: "Review withdrawal…", url: link + "#exp-withdraw"});
-      if (page && a.matches("#nav-exps a.r[data-move-from]") && /^[a-z0-9-]+$/.test(a.dataset.moveFrom || "") && (!selection || selection.isCollapsed))
-        actions.push({label: "Move to investigation…", url: contextURL("/line/" + a.dataset.moveFrom + "?move=" + page[1])});
+      if (page && (!selection || selection.isCollapsed)) {
+        // Now repeats the experiment. Read its available actions from the full list.
+        const exp = a.matches("#nav-exps a.r") ? a : a.matches("#nav-now a.r") && own(`#nav-exps a.r[href="${href}"]`);
+        if (exp && exp.dataset.withdraw === "1")
+          actions.push({label: "Review withdrawal…", url: link + "#exp-withdraw"});
+        if (exp && /^[a-z0-9-]+$/.test(exp.dataset.moveFrom || ""))
+          actions.push({label: "Move to investigation…", url: contextURL("/line/" + exp.dataset.moveFrom + "?move=" + page[1])});
+      }
       if (link && a.matches("#nav-lines > a.r.iv") && /^\/line\/[a-z0-9-]+$/.test(href) && (!selection || selection.isCollapsed)) {
         const proposed = a.classList.contains("proposed"), closed = a.classList.contains("closed");
         if (!proposed) actions.push({label: "Rename investigation…", url: link + "#inv-edit"});

@@ -115,6 +115,28 @@ class ContextMenu(unittest.TestCase):
         assert.ok(!offered());
         """)
 
+    def test_now_reuses_only_the_matching_experiment_controls(self):
+        self.run_js("""
+        const row = item("/experiments/run-1/index.md");
+        row.matches = s => s.startsWith("#side a.r") || s === "#nav-now a.r";
+        row.dataset.moveFrom = "wrong";
+        const labels = () => contextActions(row).map(a => a.label);
+        const links = ["Copy link", "Open in new tab"];
+        assert.deepEqual(labels(), links);
+        const exp = controls['#nav-exps a.r[href="/experiments/run-1/index.md"]'] = item(row.href);
+        exp.dataset.moveFrom = "q";
+        exp.dataset.withdraw = "1";
+        assert.deepEqual(labels(), ["Review withdrawal…", "Move to investigation…", ...links]);
+        assert(key(row,"F10",{shiftKey:true}));
+        click(choose("Move to investigation…"));
+        assert.equal(tabs[0][0], "https://lab.test/line/q?move=run-1");
+        row.href = "/experiments/run-2/index.md";
+        assert.deepEqual(labels(), links);
+        row.href = exp.href;
+        row.agent = true;
+        assert.deepEqual(labels(), []);
+        """)
+
     def test_move_opens_the_existing_form_without_submitting(self):
         prepare = JS[JS.index("  const move = new URLSearchParams"):JS.index("  const post = async", JS.index("  const move = new URLSearchParams"))]
         self.run_js("""
