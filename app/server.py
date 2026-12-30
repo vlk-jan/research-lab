@@ -41,6 +41,7 @@ import cards  # noqa: E402  the cards of families of scripts and their flags (to
 import experiment  # noqa: E402  the state of an experiment and what a launch needs (tools/experiment.py)
 import rules  # noqa: E402  the queue of rule runs (tools/rules.py)
 import send as joblib  # noqa: E402  the jobs the Archmage hands to the Lab (tools/send.py)
+import library  # noqa: E402  the sections and reading depth of Library notes (tools/library.py)
 import line as lines  # noqa: E402  lines of inquiry: lines.json and the Line: rows of experiment pages (tools/line.py)
 import commit as commitlib  # noqa: E402  the changes of the project's repository, the proposal, the two buttons (tools/commit.py)
 import chatelaine as chat  # noqa: E402  the open items, her daily looks, the briefing and the daily log (tools/chatelaine.py)
@@ -994,20 +995,8 @@ def library_topics():
 
 
 def library_data(note, topics, investigations):
-    how = lib_section(note["text"], "How it was read").lower().strip(' *_"“')
-    how = re.sub(r"^[-*+]\s+", "", how).strip("*_")
-    how = re.sub(r"^(?:\d{1,2}\.\d{1,2}\.\d{4}|\d{4}-\d\d-\d\d)\s*[:,-]?\s*", "", how)
-    how = re.sub(r"^(?:read\s+)?(?:(?:the|a)\s+)?", "", how)
-    depth = "Unknown"
-    # Accept an explicit reading level, never infer it from a mention later in the note.
-    levels = {"abstract only": "Abstract only", "full text": "Full text", "full pdf": "Full text",
-              "fetch summary": "Fetch summary", "summary of fetch": "Fetch summary"}
-    how = re.sub(r"summary of (?:a |the )fetch", "summary of fetch", how)
-    matches = re.findall(r"\b(?:" + "|".join(levels) + r")\b", how)
-    if matches and how.startswith(matches[0]) and len({levels[m] for m in matches}) == 1 and not re.search(
-            r"\b(?:not|unavailable|unread|without|only a summary|full (?:text|pdf) summary|inaccessible)\b", how):
-        depth = levels[matches[0]]
-    cites = lib_section(note["text"], "Which of our pages cite it")
+    depth = library.reading_depth(note["text"])
+    cites = library.section(note["text"], "Which of our pages cite it")
     refs = set()
     for path in re.findall(
             rf"(?:^|[\s(\x60])(?:/|(?:\.\./)+)?(?:{re.escape(LABREL)}/)?(?:pages/)?((?:papers?|investigations|line|experiments|findings?)/[^\s)\x60#?]+)", cites, re.M):
@@ -8196,11 +8185,6 @@ def line_threads(pages):
 LIBRARIAN = "citations"   # the Librarian's id in cast.json
 
 
-def lib_section(text, name):
-    m = re.search(rf"^## +{re.escape(name)}[ \t]*\n(.*?)(?=^## |\Z)", text, re.M | re.S)
-    return m.group(1).strip() if m else ""
-
-
 def lib_names(authors):
     """'A, B and C' as written in a citation: the list of names; [] when it does not look like names."""
     parts = [p.strip() for p in re.split(r",\s*(?:and\s+)?|\s+and\s+", authors) if p.strip()]
@@ -8213,7 +8197,7 @@ def lib_note(rel, brief=False):
     fallback = os.path.basename(os.path.dirname(rel)) if rel.endswith("/index.md") else os.path.basename(rel)[:-3]
     head = next((ln[2:].strip() for ln in text.splitlines() if ln.startswith("# ")), fallback)
     hm = re.match(r"(.+?)\s+((?:19|20)\d\d):\s*(.+)", head)
-    cit = " ".join(lib_section(text, "Citation").split())
+    cit = " ".join(library.section(text, "Citation").split())
     cm = re.match(r"(.+?),\s*[\"“](.+?)[\"”][.,]?\s*(.*)", cit)
     n = dict(rel=rel, url="/" + rel, key=os.path.basename(rel)[:-3], head=head, title=hm.group(3) if hm else head, year=hm.group(2) if hm else None,
              names=[], venue=None, link=None, parsed=bool(hm and cm))
@@ -8238,7 +8222,7 @@ def lib_note(rel, brief=False):
     d = re.search(r"\bDOI\s+(10\.\d{4,9}/[^\s,;()]+)", cit)
     n["link"] = r.group(1).rstrip(".,;)") if r else ("https://doi.org/" + d.group(1).rstrip(".")) if d else None
     n["link"] = n["link"] and __import__("scrub")._url(n["link"], "href")   # any host may be the Lab's own: the rule of a page's links
-    does = lib_section(text, "What it does")
+    does = library.section(text, "What it does")
     b = re.search(r"^[-*]\s+(.*?)(?=^[-*]\s|\Z)", does, re.M | re.S)
     first = b.group(1) if b else re.split(r"\n\s*\n", does)[0]   # the first bullet, or the first paragraph where the note has no list
     what = clip(re.sub(r"[*`]", "", first), 160)
@@ -12667,7 +12651,6 @@ def check():
     except Exception as e:  # noqa: BLE001
         print(f"FAIL the page of open items or the briefing: {e!r}"); bad += 1
     try:   # noticed, not counted: a note of the Library that is not in the fixed form
-        import library
         for line in library.problems():
             print("NOTE " + line)
     except Exception as e:  # noqa: BLE001

@@ -31,6 +31,29 @@ def notes():
     return sorted(f for f in os.listdir(DIR) if f.endswith(".md") and f != "index.md") if os.path.isdir(DIR) else []
 
 
+def section(text, name):
+    m = re.search(rf"^## +{re.escape(name)}[ \t]*\n(.*?)(?=^## |\Z)", text, re.M | re.S)
+    return m.group(1).strip() if m else ""
+
+
+def reading_depth(text):
+    how = section(text, "How it was read").lower().strip(' *_"“')
+    how = re.sub(r"^[-*+]\s+", "", how).strip("*_")
+    how = re.sub(r"^(?:\d{1,2}\.\d{1,2}\.\d{4}|\d{4}-\d\d-\d\d)\s*[:,-]?\s*", "", how)
+    how = re.sub(r"^(?:read\s+)?(?:(?:the|a)\s+)?", "", how)
+    how = re.sub(r"^\((abstract only|full text|full pdf|fetch summary)\)", r"\1", how)
+    how = re.sub(r"\bweb[ -]?fetch\b", "fetch", how)
+    # Accept an explicit reading level, never infer it from a mention later in the note.
+    levels = {"abstract only": "Abstract only", "full text": "Full text", "full pdf": "Full text",
+              "fetch summary": "Fetch summary", "summary of fetch": "Fetch summary"}
+    how = re.sub(r"summary of (?:a |the )fetch", "summary of fetch", how)
+    matches = re.findall(r"\b(?:" + "|".join(levels) + r")\b", how)
+    if matches and how.startswith(matches[0]) and len({levels[m] for m in matches}) == 1 and not re.search(
+            r"\b(?:not|unavailable|unread|without|only a summary|full (?:text|pdf) summary|inaccessible)\b", how):
+        return levels[matches[0]]
+    return "Unknown"
+
+
 def problems():
     """Sentences about notes that are not in the fixed form."""
     out = []
@@ -48,8 +71,8 @@ def problems():
             out.append(f"library/{f}: no section " + ", ".join(f'"{m}"' for m in missing))
         elif [h for h in heads if h in SECTIONS] != list(SECTIONS):
             out.append(f"library/{f}: the sections are not in the fixed order")
-        if not re.search(r"\b(full text|abstract only)\b", (re.search(r"^## +How it was read\s*\n(.*?)(?=^## |\Z)", text, re.M | re.S) or [None, ""])[1]):
-            out.append(f"library/{f}: \"How it was read\" does not say \"the full text\" or \"the abstract only\"")
+        if reading_depth(text) == "Unknown":
+            out.append(f'library/{f}: start "How it was read" with "Full text", "Fetch summary" or "Abstract only"')
         if f"({f})" not in index:
             out.append(f"library/{f}: the index does not list it")
     return out

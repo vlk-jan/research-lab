@@ -17,6 +17,7 @@ APP = Path(__file__).resolve().parents[1]
 def fixture():
     sys.path[:0] = [str(APP / "app"), str(APP / "tools")]
     import server as sv
+    import library
 
     pages = Path(sv.PAGES)
     for folder in ("library/a", "library/b", "findings", "log"):
@@ -28,6 +29,14 @@ def fixture():
                                          "## Which of our pages cite it\n[Paper](../papers/a.md) [Line](/line/q)")
     (pages / "library/two.md").write_text("# Two\n## How it was read\nNot the full text\n## Which of our pages cite it\n/line/missing")
     (pages / "library/three.md").write_text("# Three\n## How it was read\nThe full text summary")
+    readings = [("**Read (abstract only)**", "Abstract only"), ("Full PDF", "Full text"),
+                ("Summary of a web fetch", "Fetch summary"), ("Fetch summary", "Fetch summary"),
+                ("The full text was not read", "Unknown"), ("Full PDF or abstract only", "Unknown")]
+    for i, (description, _) in enumerate(readings):
+        text = "\n".join(f"## {title}\n{description if title == 'How it was read' else 'Text'}" for title in library.SECTIONS)
+        (pages / f"library/tale2024-note{i}.md").write_text(text)
+    warnings = [w for w in library.problems() if "How it was read" in w and "tale2024" in w]
+    assert [w.split(":")[0] for w in warnings] == [f"library/tale2024-note{i}.md" for i, (_, level) in enumerate(readings) if level == "Unknown"]
     (pages / "library/a/index.md").write_text("## How it was read\nAbstract only or full text\n## Which of our pages cite it\n- None yet.")
     (pages / "library/b/index.md").write_text("## How it was read\nThe abstract only\n## Which of our pages cite it\nNone of our pages cite it yet.")
     (pages / "findings/result.md").write_text("# Result\n```finding\nshort: Result\nlevel: tentative\n```\n")
@@ -58,6 +67,8 @@ def fixture():
     assert one["year"] == "2023" and one["depth"] == "Full text"
     two = data("/library/two.md")
     assert two["depth"] == "Unknown" and two["use"] == ["Unknown"] and not two["topic"]
+    for i, (_, level) in enumerate(readings):
+        assert data(f"/library/tale2024-note{i}.md")["depth"] == level, i
     assert data("/library/three.md")["depth"] == "Unknown"
     assert data("/finding/result") == dict(state="Unconfirmed", line=["q"])
     assert data("/finding/new") == dict(state="Unconfirmed", line=["q", "p"])
@@ -161,7 +172,8 @@ set("state","failed");
 assert(panel("experiments",ex).rows[1].out);
 LAB.projectId="two"; assert(!panel("experiments",ex).rows[1].out);
 const notes = panel("library",[{topic:["A","B"],use:["Paper"],depth:"Full text",year:2001},
-  {topic:[],use:["Unknown"],depth:"Unknown",year:2026}]);
+  {topic:[],use:["Unknown"],depth:"Fetch summary",year:2026}]);
+set("depth","Fetch summary"); assert(notes.rows[0].out && !notes.rows[1].out); set("depth","");
 set("topic","=B"); set("use","Paper"); set("sort","year");
 assert(!notes.rows[0].out && notes.rows[1].out); assert.equal(notes.section.items[0],notes.rows[1]);
 const findings = panel("findings",[{line:[],state:"Confirmed",unread:true},{line:[],state:"Confirmed"}]);

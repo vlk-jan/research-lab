@@ -34,7 +34,8 @@ Every claim you make about a work carries one of two marks.
   quotation, a page number or a result from memory.
 
 Never invent a reference. If you cannot find a work, say that you could not find it. A work you could only read in
-part (the abstract, a preview) is marked **read (abstract only)**, and you claim nothing beyond that part.
+part (the abstract, a preview) is marked **read (abstract only)**. Mark a summary returned by a fetch as
+**fetch summary**. Claim nothing beyond what you read.
 
 ## The Library
 
@@ -50,7 +51,7 @@ author, year and a short word, in lower case, with no decimal point: `runnalls20
     Authors, title, venue, year, and the address where it was read.
 
     ## How it was read
-    "The full text" or "the abstract only", the date (written 28.11.2026), and who read it (you or a Searcher).
+    "Full text", "Fetch summary" or "Abstract only", the date (written 28.11.2026), and who read it (you or a Searcher).
     The Citation keeps the work's own dates as the work gives them.
 
     ## What it does
