@@ -287,7 +287,7 @@ function say(w, rest = []) {   // rest: the keys of what waits beside it, never 
 const asSay = d => ({key: d.key, who: "herald", source: d.source, headline: d.headline, say: d.text, link: d.link, ended: d.t, importance: d.importance, needs_you: d.needs_you, raw: d.raw, group: d.group, gkey: d.gkey});
 function newMessages() {
   if (SAYING || !S) return;
-  const s = new Set(seen()), [d, ...rest] = (S.digest || []).filter(x => x.importance === "now" && x.needs_you && !s.has(x.key));   // the newest comes first
+  const s = new Set(seen().concat(store("nb-read"))), [d, ...rest] = (S.digest || []).filter(x => x.importance === "now" && x.needs_you && !s.has(x.key));   // the newest comes first
   const w = d ? asSay(d) : (S.agents || []).find(a => a.who === "main" && a.say && a.ended && !s.has(sayKey(a)) && OPEN !== "archmage");
   if (w) say(w, rest.map(x => x.key));
 }

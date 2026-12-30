@@ -36,14 +36,18 @@ const quiet = SAYING;
 S.digest = Array.from({length:250}, (_,i) => item(249-i));
 newMessages();
 const first = SAYING, more = box.innerHTML.includes("248 more in the inbox");
-box.close();
-const closed = SAYING;
+// This one arrives while the previous box is still open. Reading it must prevent a later pop-up.
+S.digest.unshift(item(250));
+newMessages();
 document.markAll({target:{id:"news-all"}});
+box.close();
+newMessages();
+const closed = SAYING;
 const unread = () => inbox().filter(m => !store("nb-read").includes(m.key)).length;
 const left = unread();
-S.digest.unshift(item(250));
+S.digest.unshift(item(251));
 newMessages();
 console.log(JSON.stringify({quiet, first, more, closed, left, next:SAYING, unread:unread()}));
 """
         got = json.loads(subprocess.check_output(["node", "-e", code], text=True))
-        self.assertEqual(got, dict(quiet=None, first="k249", more=True, closed=None, left=0, next="k250", unread=1))
+        self.assertEqual(got, dict(quiet=None, first="k249", more=True, closed=None, left=0, next="k251", unread=1))
