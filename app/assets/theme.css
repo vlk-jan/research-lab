@@ -63,7 +63,7 @@ html[data-cast-style="monogram"] .bar .pp.busy::before { outline: 2px solid var(
 .bar .quest .mark, .bar .pp.adv.wants .count, .prop button.adopt { color: #18181b; }
 .bar :is(.pp, .quest) :is(.count, .badge, .shield, .mark) { left: calc(var(--face-size) - 7px); }
 .main {
-  margin: 10px -10px; padding: calc(2.2rem - 10px) 10px 5rem;
+  margin: 1rem -10px; padding: 1.5rem clamp(1rem, 2.2vw, 2rem) 2.5rem;
   border-radius: 10px; background: var(--bg);
   box-shadow: 0 0 0 1px var(--rule);
 }

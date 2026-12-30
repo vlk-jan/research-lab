@@ -1802,6 +1802,7 @@ def dashboard():
     stand = agent_box(scrub.scrub(markdown.markdown(sec("Where things stand"), extensions=["tables"])))
     attn = agent_box(scrub.scrub(markdown.markdown(sec("Needs your attention"), extensions=["tables"])))
     exps = "".join(f'<li><div><a href="{E(on_site(u) or "#")}">{html.escape(t)}</a><p>{o}</p></div><span>{eu_date(d)}</span></li>' for d, u, t, o in experiment_rows(outcome_html)[:8])
+    recent_h = f'<section><h2>What changed recently</h2><ul class="list recent">{exps}</ul></section>' if exps else ""
     problems = "".join(f"<li>{html.escape(p)}</li>" for p in project.config()["problems"])
     pl, pp, pc = lines.pending()   # a quiet item: what the Archmage proposed about lines of inquiry
     links = lambda xs: ", ".join(f'<a href="/line/{E(x["id"])}">{E(x["title"])}</a>' for x in xs)  # noqa: E731
@@ -1825,7 +1826,7 @@ def dashboard():
     body = f"""<h1>{html.escape(project.config()["project"] or "Research Lab")}</h1>{f'<div class="admonition warning"><p class="admonition-title">lab.json</p><ul>{problems}</ul></div>' if problems else ""}
 <section><h2>Where things stand</h2><div class="prose lead">{stand}</div></section>
 {brief_h}<section><h2>Needs your attention</h2><div class="prose" id="attention">{attn}</div>{quiet_h}<div id="attention-live"></div></section>
-{flight_h}<section><h2>What changed recently</h2><ul class="list recent">{exps}</ul></section>"""
+{flight_h}{recent_h}"""
     return shell("Home", "/", body)
 
 

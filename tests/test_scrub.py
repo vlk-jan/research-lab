@@ -696,6 +696,7 @@ class OnThePage(unittest.TestCase):
         old = open(idx, encoding="utf-8").read() if os.path.exists(idx) else None
         self.addCleanup(lambda: open(idx, "w", encoding="utf-8").write(old) if old is not None else os.remove(idx))
         with open(idx, "w", encoding="utf-8") as f:
+            self.assertNotIn("What changed recently", self.sv.dashboard())
             f.write('| 2026-12-01 | [T](x" onmouseover="y) | done |\n')
         self.assertIn('href="/experiments/x&quot; onmouseover=&quot;y"', self.sv.dashboard())
 

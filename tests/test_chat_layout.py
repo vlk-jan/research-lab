@@ -59,6 +59,16 @@ for (const mode of ["dw-narrow", "dw-half", "dw-full", "dw-full chat-page"]) {
     }
   }
 }
+body.innerHTML = '<div class="adv-cols"><div id="adv-list">Threads</div><div class="owl"><button id="adv-back">Threads</button><textarea>Draft</textarea></div></div>';
+const list = body.querySelector("#adv-list"), back = body.querySelector("#adv-back");
+for (const width of [800, 560, 800]) {
+  body.style.width = width + "px";
+  if (!!list.offsetWidth !== (width === 800) || !!back.offsetWidth !== (width === 560) ||
+      body.querySelector("textarea").value !== "Draft") throw Error(document.title = "Thread layout " + width);
+}
+body.style.width = "560px";
+back.parentElement.className = "adv-none";
+if (list.offsetWidth !== 560 || back.offsetWidth) throw Error(document.title = "Thread picker");
 document.title = "Fits";
 </script>""")
             result = subprocess.run([os.environ["LAB_CHROMIUM"], "--headless", "--disable-gpu",
