@@ -52,7 +52,7 @@ DRIVE = """<script>(async () => {
   window.fetch = (u, o) => { if (!u.startsWith("/api/run/")) return Promise.resolve({ok: true, json: async () => ({})});
     asked.push(u + " " + (o && o.headers || {})["X-Lab-Owner"]); const a = ANSWERS.shift(); return a ? Promise.resolve({ok: true, json: async () => a}) : Promise.reject(new Error("down")); };
   const box = document.querySelector("[data-run] > [data-agent]"), fold = t => [...box.querySelectorAll("details")].find(d => d.querySelector("summary").textContent.includes(t));
-  const snap = () => got.push({text: box.textContent, open: [...box.querySelectorAll("details[open] > summary")].map(s => s.textContent), same: fold("pears.txt") === first, atEnd: end.scrollHeight - end.scrollTop - end.clientHeight < 2, top: end.scrollTop, inner: fold("fruit/plums.txt").querySelector("pre").scrollTop,
+  const snap = () => got.push({active: box.querySelector(".rv-group").open, text: box.textContent, open: [...box.querySelectorAll("details.rv[open] > summary")].map(s => s.textContent), same: fold("pears.txt") === first, atEnd: end.scrollHeight - end.scrollTop - end.clientHeight < 2, top: end.scrollTop, inner: fold("fruit/plums.txt").querySelector("pre").scrollTop,
     head: document.querySelector("[data-run-head]").textContent, report: document.querySelector("[data-run]").lastElementChild.textContent});
   await sleep(500);   // app.js has run
   const said = {title: document.title, name: document.querySelector("[data-run] > h1").innerHTML, task: document.querySelector("[data-run-task]").textContent, top: end.scrollTop};
@@ -61,6 +61,8 @@ DRIVE = """<script>(async () => {
   fold("pears.txt").open = true; fold("Weigh").open = true; end.scrollTop = end.scrollHeight;
   await sleep(2300); snap();
   fold("fruit/plums.txt").open = true; fold("fruit/plums.txt").querySelector("pre").scrollTop = 5; end.scrollTop = 100;
+  const group = box.querySelector(".rv-group > summary"), helper = fold("fruit/plums.txt").parentElement.querySelector("summary");
+  group.click(); helper.click(); await sleep(50); group.click(); helper.click();
   await sleep(2000); snap();
   await sleep(2000); snap();
   await sleep(6000);
@@ -81,6 +83,39 @@ class Timeline(unittest.TestCase):
         self.assertEqual([r["text"] for r in silent["rows"]], ["started", "Reading figs.txt"])   # no event of its own steps: its state is what there is
         self.assertTrue(failed["error"])
         self.assertEqual((end["tokens_in"], end["tokens_out"], end["cost"], end["text"]), (2000, 300, 0.25, ""))   # its text is the message above it
+
+    def test_groups_and_errors(self):
+        rows = runview.timeline(STREAM.splitlines())
+        page = runview.draw(rows)
+        self.assertEqual(page.count('class="rv-group"'), 2)
+        line = page.split("<summary>", 1)[1].split("</summary>", 1)[0]
+        self.assertIn("Ran 1 command", line)
+        self.assertIn("2 helpers", line)
+        self.assertIn("failed", line)
+        self.assertIn("none.txt", line)
+        self.assertNotIn("<script>", page)
+        self.assertNotIn("data-active", page)
+
+    def test_current_group_timing_and_refusal(self):
+        lines = [json.dumps({"type": "assistant", "timestamp": "2026-01-02T03:04:05Z",
+                             "message": {"content": [{"type": "tool_use", "name": "Write", "id": "i", "input": {"file_path": "<b>.md"}}]}}),
+                 json.dumps({"type": "user", "timestamp": "2026-01-02T03:04:09Z",
+                             "message": {"content": [{"type": "tool_result", "tool_use_id": "i", "content": "Refused by the Lab", "is_error": True}]}})]
+        page = runview.draw(runview.timeline(lines), live=True)
+        self.assertIn("data-active open", page)
+        line = page.split("<summary>", 1)[1].split("</summary>", 1)[0]
+        self.assertIn("4 s", line)
+        self.assertIn("refused", line)
+        self.assertIn("&lt;b&gt;.md", line)
+        self.assertNotIn("Changed", line)
+        self.assertNotIn("data-active", runview.draw(runview.timeline(lines + [STREAM.splitlines()[1]]), live=True))
+
+    def test_two_thousand_steps(self):
+        lines = [self.call(n) for n in range(2000)]
+        start = time.monotonic()
+        page = runview.draw(runview.timeline(lines))
+        self.assertLess(time.monotonic() - start, 1)
+        self.assertIn("2000 helpers", page)
 
     def test_only_the_newest_of_several_results_has_the_totals(self):
         more = [json.dumps({"type": "result", "result": t, "total_cost_usd": c, "usage": {"input_tokens": n, "output_tokens": 1}}) for t, c, n in (("One fig too.", 0.5, 3000), ("Two figs.", 0.75, 4000))]
@@ -434,6 +469,7 @@ class Page(unittest.TestCase):
         answers = self.grow("j0123abf", 9, 11, 16)
         res = self.browse(self.get("/run/j0123abf")[1], DRIVE.replace("<script>", "<script>const ANSWERS = " + json.dumps(answers).replace("<", "\\u003c") + ";", 1))
         one, two, three = res["got"]
+        self.assertEqual([x["active"] for x in res["got"]], [True, True, True])
         said = res["said"]
         self.assertTrue(said["title"].startswith("Count ·"), said)
         self.assertEqual((said["name"], said["task"], said["top"]), ("Count", "Look <b>here</b>.", 0))

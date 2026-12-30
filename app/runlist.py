@@ -55,7 +55,7 @@ def fill(out):
             c = reg.get(r.get("who")) or {}
             t = S.adv_thread(S.adv_state(r["who"]), tid) or {}
             out.append(row("advisor", r.get("turn"), r["who"], t.get("title"), r.get("since"), state="stopping" if r.get("stopped") else "running",
-                           step=r.get("activity") or None, model=r.get("model") or (((c.get("settings") or {}).get("model") or "opus") if r["who"] == S.WRITER else model(S, c)), children=helpers(r.get("trace"))))
+                           step=r.get("activity") or None, model=r.get("model") or (None if r["who"] == S.WRITER else model(S, c)), children=helpers(r.get("trace"))))
     for i in S.rules.load():
         if isinstance(i, dict) and i.get("status") in ("waiting", "running"):
             job = i.get("kind") == "job"

@@ -48,7 +48,12 @@ function pic(name, px, attrs) {
 }
 
 // Keys: "/" and "f" the search of the left panel, "[" the left panel, "]" the chat, "\\" both (reading), Alt+W the size of the drawer (narrow, half, full), Escape: from full back to the size before, else the drawer closes.
+const marks = $("mk-key");
+if (marks) marks.addEventListener("toggle", e => {
+  if (e.newState === "closed") own(".bar [popovertarget=mk-key]").focus({preventScroll: true});
+});
 addEventListener("keydown", e => {
+  if (e.key === "Escape" && marks?.matches(":popover-open")) return;   // leave the drawer as it is
   const typing = /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName) || document.activeElement.isContentEditable;
   if ((e.key === "/" || e.key === "f") && !typing && !e.ctrlKey && !e.altKey && !e.metaKey && $("nav-q")) { e.preventDefault(); openFind(); }
   if (e.altKey && !e.ctrlKey && (e.code === "KeyW" || e.key === "w" || e.key === "W") && OPEN) { e.preventDefault(); stepSize(); }
@@ -110,12 +115,19 @@ function workItems() {
     }
   }
   for (const a of (S.agents || [])) (/(running|working|waiting)/.test(a.status) ? live : done).push(Object.assign({}, a, {kind: "agent"}));
-  // S.running knows the current step and the helpers of an entry above, and lists a Hand or rule run that never called work.py (or an advisor's turn with helpers), which has none
+  // Join live steps and helpers to work.py entries. Advisor turns, Hands and rules can run without one.
   for (const r of (S.running || [])) if (/^(running|stopping)$/.test(r.state)) {
-    const kids = r.children || [], its = a => (!a.who || a.who === r.who) && (r.kind === "job" ? a.job === r.id : r.kind === "rule" ? a.rule_run === r.id : r.kind === "chat" && a.who === "main" && a.name === "Archmage" && !a.ended);
-    const w = live.filter(a => a.kind === "agent" && its(a) && (!a.who || a.who === r.who)).pop();   // the newest comes first: the run's own entry, not one of a helper it sent
-    if (w) Object.assign(w, {step: r.step, children: kids, chat_turn: r.kind === "chat" && r.id});
-    else if ((r.kind === "job" || r.kind === "rule" || kids.length) && CAST[r.who] && !(S.agents || []).some(its)) live.push({children: kids, kind: "agent", who: r.who, name: r.name || r.because || "a Hand", status: r.state, job: r.kind === "job" && r.id, rule_run: r.kind === "rule" && r.id, chat_turn: (r.kind === "chat" || r.kind === "advisor") && r.id, since: typeof r.since === "number" ? ago(r.since) : "", started: r.since, note: r.step || "", task: r.task, sent_by: r.sent_by, because: r.because});
+    const kids = r.children || [], chat_turn = (r.kind === "chat" || r.kind === "advisor") && r.id;
+    const its = a => {
+      if (a.who && a.who !== r.who) return false;
+      if (r.kind === "job") return a.job === r.id;
+      if (r.kind === "rule") return a.rule_run === r.id;
+      if (r.kind === "advisor") return a.who === r.who && a.turn && a.turn === r.id && !a.ended;
+      return r.kind === "chat" && a.who === "main" && a.name === "Archmage" && !a.ended;
+    };
+    const w = live.filter(a => a.kind === "agent" && its(a)).pop();   // the newest comes first: the run's own entry, not one of a helper it sent
+    if (w) Object.assign(w, {step: r.step, children: kids, chat_turn});
+    else if ((r.kind === "job" || r.kind === "rule" || r.kind === "advisor" || kids.length) && CAST[r.who] && !(S.agents || []).some(its)) live.push({children: kids, kind: "agent", who: r.who, name: r.name || r.because || (r.kind === "advisor" ? CAST[r.who].name : "a Hand"), status: r.state, job: r.kind === "job" && r.id, rule_run: r.kind === "rule" && r.id, chat_turn, since: typeof r.since === "number" ? ago(r.since) : "", started: r.since, note: r.step || "", task: r.task, sent_by: r.sent_by, because: r.because});
   }
   return {live, done, idle};
 }
@@ -959,7 +971,6 @@ function navFilter(text) {
     const t = d.querySelector(":scope > summary .t"), any = d.querySelector(":scope > .lb > .r:not([data-hide]), :scope > .lb > details:not([data-hide])");
     if (t && hit(t)) d.querySelectorAll(":scope > .lb > .r:not(.dup)").forEach(r => r.removeAttribute("data-hide")); else if (!any) d.setAttribute("data-hide", "");
   });
-  full.querySelectorAll(".mk-key").forEach(x => x.setAttribute("data-hide", ""));   // the key is no content: a section holding only it goes
   full.querySelectorAll(".ng").forEach(g => { if (!g.querySelector(".r:not([data-hide]), details:not([data-hide]) > summary")) g.setAttribute("data-hide", ""); else if (!g.querySelector(":scope > .r:not([data-hide]), :scope > details:not([data-hide])")) g.setAttribute("data-hide", ""); });
   full.querySelectorAll(".nav-none").forEach(x => x.setAttribute("data-hide", ""));
 }
@@ -1386,6 +1397,12 @@ document.addEventListener("click", async e => {
   const art = own("article[data-run]"); if (!art) return;   // a character's page has rows with data-run
   const box = art.querySelector(":scope > [data-agent]"), was = [], end = document.scrollingElement;
   const math = x => { if (typeof window.renderMathInElement === "function") renderMathInElement(x, MATH_D); };
+  const chosen = new Map();
+  box.addEventListener("toggle", e => {
+    const group = e.target;
+    if (group.matches("details.rv-group") && (chosen.has(group.dataset.f) || group.open !== group.hasAttribute("data-active")))
+      chosen.set(group.dataset.f, group.open);
+  }, true);
   let at = "", head;
   const tick = async () => {
     let d = null; try { d = await (await fetch(`/api/run/${art.dataset.run}?at=${at}`)).json(); } catch (e) {}
@@ -1399,11 +1416,22 @@ document.addEventListener("click", async e => {
         const rows = [...t.content.children]; was.length = rows.length;
         while (box.children.length > rows.length) box.lastElementChild.remove();
         rows.forEach((x, i) => { const h = x.outerHTML; if (h === was[i]) return;
-          was[i] = h; [x, ...x.querySelectorAll("details")].forEach(y => { if (open.has(y.dataset.f)) y.open = true; });
+          was[i] = h; [x, ...x.querySelectorAll("details")].forEach(y => {
+            if (y.matches(".rv-group")) y.open = chosen.get(y.dataset.f) ?? y.hasAttribute("data-active");
+            else if (open.has(y.dataset.f)) y.open = true;
+          });
           const old = box.children[i], tops = new Map(old ? [...old.querySelectorAll("details > pre")].map(p => [p.parentElement.dataset.f, p.scrollTop]) : []);
+          if (old && x.matches(".rv-group")) {
+            // A live group grows by one step at a time. Reuse unchanged calls so a selection in one survives.
+            const calls = [...old.children];
+            [...x.children].forEach((call, j) => { if (call.matches(".rv") && call.isEqualNode(calls[j])) call.replaceWith(calls[j]); });
+          }
           if (old) old.replaceWith(x); else box.append(x);
           math(x); x.querySelectorAll("details > pre").forEach(p => { p.scrollTop = tops.get(p.parentElement.dataset.f) || 0; }); });
       }
+      if (!d.live) box.querySelectorAll("details[data-active]").forEach(g => {
+        g.removeAttribute("data-active"); g.open = chosen.get(g.dataset.f) ?? false;
+      });
       if (d.report) { art.insertAdjacentHTML("beforeend", d.report); math(art.lastElementChild); }
       if (follow && (d.log !== null || d.report)) end.scrollTop = end.scrollHeight;
     }

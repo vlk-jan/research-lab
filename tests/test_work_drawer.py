@@ -118,7 +118,7 @@ class WorkDrawer(unittest.TestCase):
             self.assertNotIn("all steps", h)
 
     def test_other_states_and_kinds_are_not_added(self):
-        rows = [dict(JOB, state="waiting")] + [dict(JOB, kind=k) for k in ("chat", "advisor", "experiment", "voice", "work")]
+        rows = [dict(JOB, state="waiting")] + [dict(JOB, kind=k) for k in ("chat", "experiment", "voice", "work")]
         self.assertEqual(live(rows), [])
 
     def test_an_older_server_without_the_list(self):

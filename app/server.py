@@ -883,8 +883,7 @@ def research_tabs(X, L, hue, cur, cur_name):
         groups.append(f'<details class="lg sg day{"" if names else " empty"}" data-k="day:{E(d or "none")}"{opened}><summary class="lh" title="{E(label)}: {len(names)} experiment{"s" if len(names) != 1 else ""}">'
                       f'{mark("chev", "fold")}<span class="t" data-t="{E(label.lower())} diary">{E(label)}</span><span class="x">{dl}<i class="u" hidden></i><span class="cnt">{len(names)}</span></span></summary>'
                       f'<div class="lb">{"".join(rows)}</div></details>')
-    key = '<details class="mk-key"><summary title="What the marks mean" aria-label="What the marks mean">?</summary><ul>' + "".join(f"<li>{mark(k)}{E(w)}</li>" for k, w in STATE_WORDS.items()) + "</ul></details>"
-    out.append(f'<section class="ng" id="nav-exps" data-sec="experiments"><div class="gh">{mark("flask")}<span>Experiments</span><i>{len(X)}</i></div>{key}{"".join(groups)}</section>')
+    out.append(f'<section class="ng" id="nav-exps" data-sec="experiments"><div class="gh">{mark("flask")}<span>Experiments</span><i>{len(X)}</i></div>{"".join(groups)}</section>')
     # Findings: one row each, with the question(s) whose answer it holds
     of = {}
     for x in L.values():
@@ -921,11 +920,12 @@ def research_tabs(X, L, hue, cur, cur_name):
     return out
 
 
-def nav_html(cur):
+def nav_html(cur, X=None):
     """The left panel. From the top: the one search, the row of tabs (Now when something is in flight, Questions,
     Experiments, Findings, Library) over the card of the chosen tab, and at the bottom the link to /settings, where the
     Lab's own pages are. Which groups are folded is remembered in the browser."""
-    X, d = exp_index(), lines.load()
+    if X is None: X = exp_index()
+    d = lines.load()
     L = {x["id"]: x for x in d["lines"]}
     hue = q_hue(d)
     cur_name = experiment.name_of(cur.lstrip("/"))
@@ -1289,6 +1289,7 @@ if(o){document.body.classList.add("drawer-open","dw-"+s);}}catch(e){}
 var sf=document.querySelector("#side .side-full");if(sf){window.nbTab=function(k,keep){var bs=sf.querySelectorAll(".pv-tabs [data-tab]"),ok=false,i;for(i=0;i<bs.length;i++)if(bs[i].getAttribute("data-tab")===k)ok=true;if(!ok)return false;
 for(i=0;i<bs.length;i++){var on=bs[i].getAttribute("data-tab")===k;bs[i].setAttribute("aria-selected",on?"true":"false");bs[i].tabIndex=on?0:-1;if(on)sf.setAttribute("data-tab-i",i);}
 var ss=sf.querySelectorAll(".ng[data-sec]");for(i=0;i<ss.length;i++)ss[i].classList.toggle("tab-on",ss[i].getAttribute("data-sec")===k);sf.setAttribute("data-tab",k);
+var key=document.querySelector(".bar [popovertarget=mk-key]");if(key)key.hidden=k!=="experiments"&&k!=="now";
 if(keep){try{localStorage.setItem("nb-tab",k);if(k==="questions"||k==="experiments")localStorage.setItem("nb-tab-qe",k);}catch(e){}}return true;};
 var k=sf.getAttribute("data-cur-sec"),has=function(x){return !!x&&!!sf.querySelector('.pv-tabs [data-tab="'+x+'"]');},p=null,keep=false;try{p=new URLSearchParams(location.search).get("tab");}catch(e){}
 if(has(p)){k=p;keep=true;}else if(k==="@qe"){try{k=localStorage.getItem("nb-tab-qe");}catch(e){k=null;}if(!has(k))k="questions";}else if(!has(k)){try{k=localStorage.getItem("nb-tab");}catch(e){k=null;}}
@@ -1321,6 +1322,12 @@ def shell(title, cur, body, toc=(), extra="", chat=None):
         body = (f'<div class="talk-w"><button type="button" class="talk-writer" data-writer-page="{E(wp)}" data-title="{E(title)}" title="Ask the Writer what this page says, or to reword a passage">'
                 f'{pic(reg[WRITER]["portrait"], 22, FACE18)}Talk with the Writer about this page</button></div>') + body
     tocs = (f'<nav class="toc" aria-label="On this page"><div class="toc-h">On this page</div>' + "".join(f'<a href="#{E(i)}">{html.escape(toc_name(n))}</a>' for i, n in toc) + "</nav>") if toc else ""
+    experiments = exp_index()
+    key_button = key = ""
+    if experiments:
+        key_button = '<button type="button" class="pb" popovertarget="mk-key" title="Experiment marks" aria-label="Experiment marks" hidden>?</button>'
+        key = ('<div id="mk-key" popover role="region" aria-label="Experiment marks"><strong>Experiment marks</strong><ul>'
+               + "".join(f"<li>{mark(k)}{E(w)}</li>" for k, w in STATE_WORDS.items()) + "</ul></div>")
     return f"""<!doctype html><html lang="en" data-theme="dark" data-colors="{E(project.config()["colors"])}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <script nonce="{n}">try {{ if (localStorage.getItem("nb-bar") === "auto") document.documentElement.dataset.bar = "auto"; }} catch (e) {{}}</script>
 <script nonce="{n}">(() => {{ const m = /^#owner=([A-Za-z0-9_-]+)$/.exec(location.hash); if (!m) return; window.LAB_OWNER = m[1]; try {{ localStorage.setItem("lab-owner", m[1]); }} catch (e) {{}} history.replaceState(null, "", location.pathname + location.search); }})();</script>
@@ -1332,14 +1339,14 @@ def shell(title, cur, body, toc=(), extra="", chat=None):
 {nc(READ_JS)}
 </head>
 <body{f' class="chat-page" data-chat="{E(chat)}"' if chat else ""}><header class="bar"><button type="button" class="side-tog" data-side-tog title="Hide the panel ([)" aria-label="Hide the panel" aria-expanded="true" aria-controls="side">{mark("pane-l")}</button><a class="brand" href="/">Research <span>Lab</span></a>{'<span class="proj">' + html.escape(pname) + "</span>" if pname else ""}
-<span class="grow"></span><span id="need"></span>
+<span class="grow"></span>{key_button}<span id="need"></span>
 <button class="pb" id="working" data-open="work" type="button" title="Background work"></button><i class="sep"></i>
 <button class="pp round" data-open="news" type="button" style="--c:#7cc4ee" title="News and messages">{pic(face_of("herald", "herald"), 44)}<span class="badge" id="news-n" hidden></span><span class="pp-t">Herald<small id="news-s">no news</small></span></button>
 <button class="pp" id="pp-arch" data-open="archmage" type="button" style="--c:#8fb4ff" title="Talk with the Archmage, the main agent">{pic(face_of("main", "archmage"), 44)}<span class="shield" id="arch-shield" hidden></span><span class="pp-t">Archmage<small id="arch-s">talk</small></span></button>
-<button class="bar-mt" id="bar-mt" type="button" aria-expanded="false" aria-controls="bar-more" title="The advisors and the owl" aria-label="More: the advisors and the owl" hidden><span aria-hidden="true">•••</span></button><span class="bar-more" id="bar-more">{advisors_bar}<button class="pp round" data-open="owl" type="button" title="Ask the owl to explain something">{pic(face_of("owl", "owl"), 44)}<span class="pp-t">Owl<small>ask</small></span></button></span><button type="button" id="chat-tog" class="chat-tog" title="Show the chat (])" aria-label="Show the chat" aria-expanded="false" aria-controls="drawer">{mark("pane-r")}</button></header>
+<button class="bar-mt" id="bar-mt" type="button" aria-expanded="false" aria-controls="bar-more" title="The advisors and the owl" aria-label="More: the advisors and the owl" hidden><span aria-hidden="true">•••</span></button><span class="bar-more" id="bar-more">{advisors_bar}<button class="pp round" data-open="owl" type="button" title="Ask the owl to explain something">{pic(face_of("owl", "owl"), 44)}<span class="pp-t">Owl<small>ask</small></span></button></span><button type="button" id="chat-tog" class="chat-tog" title="Show the chat (])" aria-label="Show the chat" aria-expanded="false" aria-controls="drawer">{mark("pane-r")}</button></header>{key}
 <aside id="drawer" class="drawer" hidden><header><h2 id="drawer-t"></h2><span class="dw-b"><a id="drawer-note" href="/guide/notation.md" target="_blank" rel="noopener" hidden>Notation</a><a id="drawer-tab" target="_blank" rel="opener" hidden title="Open this chat in a tab of its own, for a second window or monitor"><span class="w">Own tab </span>↗</a><span id="drawer-size" class="nc-view" role="group" aria-label="Chat size"><button type="button" data-size="full">Full</button><button type="button" data-size="half">Half</button><button type="button" data-size="narrow">Narrow</button></span></span></header><div id="drawer-b"></div></aside>
 <div id="owl-sel" class="sel-menu" hidden><button type="button" data-sel="owl">{pic(face_of("owl", "owl"), 18, 'class="round" alt=""')}Ask the owl</button>{sel_more}</div>
-<div class="frame"><aside class="side" id="side">{nav_html(cur)}</aside>{nc(PANEL_JS)}<main class="main{' wide' if not toc else ''}">{body}</main>{tocs}</div>
+<div class="frame"><aside class="side" id="side">{nav_html(cur, experiments)}</aside>{nc(PANEL_JS)}<main class="main{' wide' if not toc else ''}">{body}</main>{tocs}</div>
 <script nonce="{n}" defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
 <script nonce="{n}" defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"></script>
 <script nonce="{n}">window.NB_CAST = {json.dumps(cast_client()).replace("<", "\\u003c")}; window.NB_LAB = {json.dumps(lab).replace("<", "\\u003c")};</script>
@@ -3086,7 +3093,11 @@ def consult_ruling(answer):
     return m.group(1), " ".join(why.split())[:300] or None
 
 
-def adv_start(cid, tid, text, by="you", depth=None, consult=False, shown=None):
+def adv_places():
+    return sum(1 for r in list(ADV_RUNS.values()) if r.get("busy") and not r.get("owner_chat"))
+
+
+def adv_start(cid, tid, text, by="you", depth=None, consult=False, shown=None, owner_chat=False):
     """Start one run of an advisor in a thread, in the background. Returns a sentence when it cannot start, else None.
     depth: for this message only, one of ADV_DEPTH (a paper's thread in the Library chooses it per message).
     shown: for a message from the box, what the menu beside it said: {pick, family: that of the default}. It goes nowhere
@@ -3106,11 +3117,11 @@ def adv_start(cid, tid, text, by="you", depth=None, consult=False, shown=None):
         if shown and (chat_pick.short(shown.get("pick")) != pick or family in castlib.CODEX_FAMILIES and shown.get("family") != family):   # to Claude instead of the default shown is his fallback
             return chat_pick.CHANGED
         limit = project.config()["run_limit"]   # not for a question of ask.py (consult): whoever asks already holds a place
-        if not consult and sum(1 for r in ADV_RUNS.values() if r.get("busy")) + sum(1 for i in rules.load() if i.get("status") == "running") >= limit:
+        if not owner_chat and not consult and adv_places() + sum(1 for i in rules.load() if i.get("status") == "running") >= limit:
             return f"{limit} runs are going at once, which is the most (run_limit in lab.json). Try again when one has ended."
         if consult and sum(1 for r in ADV_RUNS.values() if r.get("busy") and r.get("consult")) >= limit:   # the route is open without the session: consultations have a limit of their own
             return f"{limit} consultations are going at once, which is the most (run_limit in lab.json). Try again when one has ended."
-        ADV_RUNS[tid] = dict(busy=True, who=cid, activity="", partial="", proc=None, since=time.time(), stopped=False, trace=[], refused=0, consult=consult, pick=pick, family=family)   # pick: a later change of the menu is for the next message; family: of the default as it was accepted here
+        ADV_RUNS[tid] = dict(busy=True, who=cid, activity="", partial="", proc=None, since=time.time(), stopped=False, trace=[], refused=0, consult=consult, owner_chat=owner_chat, pick=pick, family=family)   # pick: a later change of the menu is for the next message; family: of the default as it was accepted here
     threading.Thread(target=adv_turn, args=(cid, tid, text, by, depth if depth in ADV_DEPTH else None), daemon=True).start()
     return None
 
@@ -3462,7 +3473,7 @@ def adv_post(cid, act, q, session=False):
             t = adv_new(cid, title or (" ".join(quote.split())[:60] if quote else ""), quote=quote, page=page)
         text = str(q.get("text") or "").strip()
         if text:
-            err = adv_start(cid, t["id"], text)
+            err = adv_start(cid, t["id"], text, owner_chat=session)
             if err:
                 return dict(error=err, thread=t["id"])
         return dict(ok=True, thread=t["id"])
@@ -3474,7 +3485,7 @@ def adv_post(cid, act, q, session=False):
         if not text:
             return dict(error="The message is empty.")
         t = lib_threads().get(page) or adv_new(cid, "Paper: " + lib_note(page)["title"], page=page, paper=page)
-        err = adv_start(cid, t["id"], text[:20000], depth=q.get("depth"))
+        err = adv_start(cid, t["id"], text[:20000], depth=q.get("depth"), owner_chat=session)
         return dict(error=err, thread=t["id"]) if err else dict(ok=True, thread=t["id"])
     if act == "ask":   # tools/ask.py: a consultation, in a thread of its own
         if cid not in castlib.advisors():   # the route is open without the session: the Writer's chat is the owner's
@@ -3506,7 +3517,7 @@ def adv_post(cid, act, q, session=False):
         text = str(q.get("text") or "").strip()
         if not text:
             return dict(error="The message is empty.")
-        err = adv_start(cid, tid, text[:20000], shown=dict(pick=q.get("pick"), family=q.get("family")))
+        err = adv_start(cid, tid, text[:20000], owner_chat=session, shown=dict(pick=q.get("pick"), family=q.get("family")))
         return dict(error=err) if err else dict(ok=True, thread=tid)
     if act == "pick":   # the menu in the box: the provider, model and effort of this thread; null is the default
         import chat_pick
@@ -5100,7 +5111,7 @@ def rules_tick():
     due = [i for i in items if i.get("status") == "waiting" and rules.num(i.get("not_before")) <= now]
     lost = [i for i in running if not (isinstance(i.get("id"), str) and i["id"] in RULE_LIVE)]   # a bad id counts as lost, so that pick refuses it
     limit = project.config()["run_limit"]   # jobs and rule runs share it with the advisors
-    if not lost and not (due and len(running) + sum(1 for r in list(ADV_RUNS.values()) if r.get("busy")) < limit):
+    if not lost and not (due and len(running) + adv_places() < limit):
         return
     start, adopt = [], []
 
@@ -5108,7 +5119,7 @@ def rules_tick():
         for i in items:   # the id becomes a file name: one written by hand into rules.json is never started or adopted
             if i.get("status") in ("waiting", "running") and not (isinstance(i.get("id"), str) and rules.ID.fullmatch(i["id"])):
                 i.update(status="failed", ended=now, note="refused: its id is not one the Lab gives, so it was not started")
-        n = sum(1 for i in items if i.get("status") == "running") + sum(1 for r in ADV_RUNS.values() if r.get("busy"))
+        n = sum(1 for i in items if i.get("status") == "running") + adv_places()
         for i in items:
             if i.get("status") == "running" and i["id"] not in RULE_LIVE:
                 if i.get("pid"):

@@ -83,10 +83,25 @@ class RunLimit(unittest.TestCase):
         self.assertFalse(server.ADV_RUNS["t-dies"]["busy"])
         self.assertTrue(change.called)   # the reason goes into the thread
 
-    def test_running_entries_that_fill_the_limit_refuse_an_owner_chat(self):
+    def test_a_request_without_a_session_still_counts(self):
         self.assertEqual(self.running(), 2)
         self.assertIn("run_limit", self.advise("owner") or "")
         self.assertNotIn("t-owner", server.ADV_RUNS)
+
+    def test_owner_messages_neither_take_nor_need_a_place(self):
+        cid = next(iter(server.talkers()))
+        with mock.patch.object(server, "adv_run", lambda *a: None):
+            for n in range(2):
+                result = server.adv_post(cid, "new", dict(text="question"), session=True)
+                tid = result["thread"]
+                self.addCleanup(server.adv_change, cid, lambda d, key=tid: d["threads"].remove(server.adv_thread(d, key)))
+                self.assertTrue(result.get("ok"), result)
+                self.assertEqual(self.running(), 2)
+                server.ADV_RUNS[tid]["busy"] = False
+                q = dict(thread=tid, text="next", owner=True)
+                self.assertIn("run_limit", server.adv_post(cid, "send", q)["error"])
+                self.assertTrue(server.adv_post(cid, "send", q, session=True).get("ok"))
+                self.assertIn("still working", server.adv_post(cid, "send", q, session=True)["error"])
 
     def test_a_consultation_is_not_refused_but_counts(self):
         self.assertEqual(self.running(), 2)

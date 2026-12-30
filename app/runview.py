@@ -17,6 +17,8 @@ Those of a turn of the Archmage or of an advisor are in state/runs/<turn>.jsonl 
 ended; turn_log in server.py), and are shown while a chat holds the turn.
 They hold whatever the agent read, so every string is shown as text.
 """
+from collections import Counter
+from datetime import datetime
 import json
 import os
 import re
@@ -27,7 +29,7 @@ MORE = 20000   # characters of a result the page holds at all
 WINDOW, STEP = 4 << 20, 1 << 20   # bytes of the events read at most; what is left out before them grows by whole steps, so between two of them the rows shown stay the same
 REPORT = 1 << 18   # bytes of a final report shown at most, from its end
 PLAIN = 1 << 14   # characters of a report that is still turned into Markdown, whose time grows much faster than the text
-DEEP = 16   # calls drawn inside one another; what lies deeper stands beside its call: Python and the browser follow only so many levels
+DEEP = 8   # calls drawn inside one another; what lies deeper stands beside its call: Python and the browser follow only so many levels
 
 
 def get(path, qs, h):
@@ -41,6 +43,17 @@ def get(path, qs, h):
         d = parts(m.group(2), qs.get("at", [""])[0])
         return json.dumps(d or dict(error="No such run.")), 200 if d else 404, "application/json"
     return page(m.group(2)), 200, "text/html; charset=utf-8"
+
+
+def stamp(ev):
+    value = ev.get("timestamp")
+    if isinstance(value, str):
+        try:
+            return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
+        except (ValueError, OSError, OverflowError):
+            return None
+    if isinstance(value, (int, float)) and 0 < value < 1e14:
+        return value / 1000 if value > 1e11 else value
 
 
 def timeline(lines):
@@ -65,10 +78,15 @@ def timeline(lines):
                     elif t == "assistant" and b.get("type") == "tool_use":
                         i = b.get("input") or {}
                         what = next((i[k] for k in ("command", "file_path", "notebook_path", "pattern", "query", "url", "path", "description") if i.get(k)), "")
-                        calls[b["id"]] = row = dict(k="tool", id=b["id"], step=S.joblib.step_words(b.get("name"), i), what=" ".join(str(what).split())[:300], result=None, error=False, state="", rows=[])
+                        calls[b["id"]] = row = dict(k="tool", id=b["id"], tool=str(b.get("name")), start=stamp(ev), step=S.joblib.step_words(b.get("name"), i), what=" ".join(str(what).split())[:300], result=None, error=False, state="", rows=[])
                         into.append(row); nest[b["id"]] = (row["rows"], depth + 1) if depth < DEEP else (into, depth)
                     elif t == "user" and b.get("type") == "tool_result" and b.get("tool_use_id") in calls:
-                        calls[b["tool_use_id"]].update(result=S.result_text(b), error=bool(b.get("is_error")))
+                        row = calls[b["tool_use_id"]]
+                        row.update(result=S.result_text(b), error=bool(b.get("is_error")), end=stamp(ev))
+                        if row["error"] and "Refused by the Lab" in row["result"]:
+                            row["refused"] = True
+            elif st == "permission_denied" and ev.get("tool_use_id") in calls:
+                calls[ev["tool_use_id"]]["refused"] = True
             elif st == "task_started" and ev.get("tool_use_id") in calls:
                 tasks[ev["task_id"]] = row = calls[ev["tool_use_id"]]
                 row["state"] = "started"; row["rows"].append(dict(k="state", text="started"))
@@ -77,6 +95,7 @@ def timeline(lines):
                 row["state"] = str(ev.get("description") or "working")[:300]; row["rows"].append(dict(k="state", text=row["state"]))
             elif st == "task_notification" and ev.get("task_id") in tasks:
                 u = ev.get("usage") or {}
+                tasks[ev["task_id"]].update(end=stamp(ev), error=ev.get("status") == "failed")
                 tasks[ev["task_id"]]["state"] = str(ev.get("status") or "ended") + (f", {S.f_dur(u['duration_ms'] / 1000)}" if u.get("duration_ms") else "") + (f", {S.f_tok(u['total_tokens'])} tokens" if u.get("total_tokens") else "")
             elif t == "result":
                 tin, tout = S.claude_usage(ev)
@@ -94,13 +113,39 @@ def timeline(lines):
     return [r for r in rows if r["k"]]
 
 
-def draw(rows):
+def summary(group):
+    import server as S
+    actions = Counter()
+    problems = []
+    for r in group:
+        tool = r.get("tool")
+        if r.get("refused") or r["error"]:
+            problems.append(S.pill_raw("bad", "refused" if r.get("refused") else "failed") + " " + S.E(r["step"]))
+        elif tool == "Bash":
+            actions["ran", "command"] += 1
+        elif tool in ("Read", "NotebookRead"):
+            actions["read", "file"] += 1
+        elif tool in ("Write", "Edit", "NotebookEdit", "MultiEdit"):
+            actions["changed" if r["result"] is not None else "changing", "file"] += 1
+        elif tool in ("Agent", "Task"):
+            actions["sent", "helper"] += 1
+        else:
+            actions["used", "tool"] += 1
+    text = ", ".join(f"{verb} {n} {noun}{'s' if n != 1 else ''}" for (verb, noun), n in actions.items())
+    start = group[0].get("start")
+    end = max((r.get("end") or r.get("start") or 0) for r in group)
+    if start and end > start:
+        problems.append(S.f_dur(end - start))
+    return " · ".join(filter(None, [text.capitalize(), *problems]))
+
+
+def draw(rows, live=False):
     """A fold's key (data-f) is the id of its call, so the page finds an open fold again, whatever rows stand before it."""
     import server as S
     E, out = S.E, []
     if any(r["k"] != "state" for r in rows):   # a helper's own steps say more than its reports of them
         rows = [r for r in rows if r["k"] != "state"]
-    for r in rows:
+    for i, r in enumerate(rows):
         if r["k"] == "text":
             out.append(f'<div class="rv-m">{E(r["text"])}</div>')
         elif r["k"] == "state":
@@ -110,11 +155,19 @@ def draw(rows):
                        + (f'<div class="rv-m">{E(r["text"])}</div>' if r["text"] else ""))
         else:
             res, f = r["result"], E(str(r["id"]))
+            if not i or rows[i - 1]["k"] != "tool":
+                last = i
+                while last + 1 < len(rows) and rows[last + 1]["k"] == "tool":
+                    last += 1
+                active = " data-active open" if live and last == len(rows) - 1 else ""
+                out.append(f'<details class="rv-group" data-f="group:{f}"{active}><summary>{summary(rows[i:last + 1])}</summary>')
             cut = f'<p class="muted small">and {len(res) - MORE} more, which only the file of the events holds</p>' if res and len(res) > MORE else ""
             more = f'<details data-f="{f}r"><summary>the rest, {len(res) - CUT} characters</summary><pre class="chk-t">{E(res[CUT:MORE])}</pre>{cut}</details>' if res and len(res) > CUT else ""
-            out.append(f'<details class="rv" data-f="{f}"><summary>{E(r["step"])}{" <code>" + E(r["what"]) + "</code>" if r["what"] else ""}{" " + S.pill_raw("bad", "failed") if r["error"] else ""}'
-                       f'{" <span class=muted>" + E(r["state"]) + "</span>" if r["state"] else ""}</summary>{draw(r["rows"])}'
+            out.append(f'<details class="rv" data-f="{f}"><summary>{E(r["step"])}{" <code>" + E(r["what"]) + "</code>" if r["what"] else ""}{" " + S.pill_raw("bad", "refused" if r.get("refused") else "failed") if r["error"] or r.get("refused") else ""}'
+                       f'{" <span class=muted>" + E(r["state"]) + "</span>" if r["state"] else ""}</summary>{draw(r["rows"], live and not r["state"].startswith(("completed", "failed", "stopped")))}'
                        + ('<p class="muted small">No result in the events.</p>' if res is None else f'<pre class="chk-t">{E(res[:CUT])}</pre>{more}' if res else '<p class="muted small">The result holds no text.</p>') + "</details>")
+            if i == last:
+                out.append("</details>")
     return "".join(out)
 
 
@@ -180,7 +233,7 @@ def parts(rid, at=""):
     if at != mark if st else at == "" or at == "0" and not live:   # the events of a rule run that ended well are gone: what the reader has stays
         lines = raw.decode("utf-8", "replace").split("\n")   # not splitlines, which also cuts at a U+2028 inside a string
         log = f'<p class="muted">Only the newest steps are shown: the first {skip >> 20} MB of the events stand in {E(os.path.relpath(f, S.ROOT))}.</p>' if skip else ""
-        log += draw(timeline(lines[1:] if skip else lines))
+        log += draw(timeline(lines[1:] if skip else lines), live)
         log = log or f'<p class="muted">{"No events yet." if live else "No events are kept for this run."}</p>'
     state = "stopping" if live and (it.get("stop") or S.JOB_STOP.get(rid)) else str(it.get("status"))
     model = it.get("model_used") or (None if folder == S.RUN_DIR else runlist.model(S, c, it))   # of a turn only what its events named

@@ -77,6 +77,9 @@ class Running(unittest.TestCase):
                          ("r1", "maintainability", "Protocol check", "reading", "running", "sonnet", "rule", "experiments/e1"))
         self.assertEqual((by["job"]["id"], by["job"]["name"], by["job"]["state"], by["job"]["sent_by"]), ("j1", "Fix the loader", "waiting", "archmage"))
         self.assertEqual((by["advisor"]["id"], by["advisor"]["who"], by["advisor"]["name"]), ("ta", "writer", "A thread title"))
+        self.assertIsNone(by["advisor"]["model"])
+        server.ADV_RUNS[t["id"]]["model"] = "gpt-x"
+        self.assertEqual(next(r for r in runlist.running() if r["id"] == "ta")["model"], "gpt-x")
         self.assertEqual((by["chat"]["id"], by["chat"]["who"], by["chat"]["since"]), ("t1", "main", now - 10))
         json.dumps(rows)   # plain data
 
