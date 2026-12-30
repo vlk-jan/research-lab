@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import subprocess
 import tempfile
 import unittest
 from unittest import mock
@@ -18,6 +19,23 @@ def agy_answer(obj, status="SUCCESS"):
     events.append(dict(event="result", status=status, response=obj if isinstance(obj, str) else json.dumps(obj),
                        usage=dict(input_tokens=28000, cache_read_tokens=539, output_tokens=2213, thinking_tokens=101)))
     sm.write("\n".join(map(json.dumps, events)))
+
+
+class SchemaReplay(unittest.TestCase):
+    def test_only_a_single_valid_schema_result_passes_without_exposing_its_contents(self):
+        script = Path(__file__).resolve().parents[1] / "tools/agy_stream.py"
+        def replay(data, success=False):
+            r = subprocess.run([sys.executable, "-I", script], input=data, capture_output=True, env={"PATH": ""})
+            self.assertEqual(r.returncode, 0 if success else 1, r.stderr)
+            self.assertNotIn(b"UNPUBLISHED", r.stdout + r.stderr)
+        def result(**fields):
+            return json.dumps(dict(dict(event="result", status="SUCCESS", response='{"answer":"4"}'), **fields)).encode() + b"\n"
+        start = b'{"event":"init","cwd":"UNPUBLISHED"}\n'
+        replay(start + result(), True)
+        for bad in (b"", b"\xff", b"UNPUBLISHED\n" + result(), result() * 2, result(status="FAILED"),
+                    result(response='{"answer":4}'), result(response='{"answer":"UNPUBLISHED","answer":"4"}'),
+                    result(response='{"answer":"5"}'), result(usage={"input_tokens": -1}), b" " * agy.MAX_OUTPUT + result()):
+            replay(start + bad)
 
 
 class Base(sm.Base):

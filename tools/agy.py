@@ -13,10 +13,10 @@ import tempfile
 import time
 
 import cast
+from agy_stream import MAX_OUTPUT, results, unique_keys, valid_usage
 from project import ROOT
 
 MAX_BUNDLE = 4 * 1024 * 1024
-MAX_OUTPUT = 4 * 1024 * 1024
 
 
 def allowed(path):
@@ -122,13 +122,6 @@ def version():
     return "unknown"
 
 
-def unique_keys(pairs):
-    out = dict(pairs)
-    if len(out) != len(pairs):
-        raise ValueError("ambiguous JSON")
-    return out
-
-
 def agy_json(prompt, schema=None, model=None, files=(), timeout=900, *, effort=None, strict=False, advisor_run=None):
     """Return the same fields as cast.claude_json. P0-8 still needs to confirm live schema and sandbox behavior."""
     out = dict(answer=None, error=None, model="gemini", tokens_in=None, tokens_out=None)
@@ -158,10 +151,10 @@ def agy_json(prompt, schema=None, model=None, files=(), timeout=900, *, effort=N
             if advisor_run is not None and advisor_run["stopped"]:
                 return dict(out, error="Stopped.")
             r = _run(args, folder, timeout, advisor_run)
-        result = next((e for line in reversed(r.stdout.splitlines()) if line.strip() and (e := json.loads(line, object_pairs_hook=unique_keys)).get("event") == "result"), {})
+        result = next(results(r.stdout), {})
         usage = result.get("usage") or {}
         if usage:
-            if any(type(usage.get(k, 0)) is not int or usage.get(k, 0) < 0 for k in ("input_tokens", "cache_read_tokens", "output_tokens")):
+            if not valid_usage(usage):
                 return dict(out, error="agy returned invalid token counts.")
             out.update(tokens_in=usage.get("input_tokens", 0) + usage.get("cache_read_tokens", 0), tokens_out=usage.get("output_tokens"))
         if r.returncode or result.get("status") != "SUCCESS":
