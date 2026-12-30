@@ -42,7 +42,7 @@ LAUNCH = server.lab_launch   # the real one: the tests below patch it in setUp
 OWNER_ONLY = ("/api/chat-file", "/api/settings/read", "/api/settings/save", "/api/refresh", "/api/logout", "/api/ask", "/api/chat-markdown", "/api/experiment/e1/approve", "/api/commit", "/api/commit/all", "/api/commit/messages", "/api/commit/push", "/api/cast/citations/instruction", "/api/cast/citations/settings",
               "/api/advisor/proof/adopt", "/api/advisor/writer/place", "/api/advisor/writer/undo", "/api/advisor/writer/dismiss", "/api/advisor/citations/discuss",
               "/api/advisor/citations/new", "/api/advisor/citations/send", "/api/advisor/citations/stop", "/api/advisor/citations/rename",
-              "/api/advisor/citations/archive", "/api/advisor/citations/paper", "/api/archmage", "/api/archmage/new", "/api/archmage/stop",
+              "/api/advisor/citations/archive", "/api/advisor/citations/paper", "/api/archmage", "/api/archmage/new", "/api/archmage/rename", "/api/archmage/archive", "/api/archmage/stop",
               "/api/archmage/unwait", "/api/archmage/pick", "/api/needs/dismiss", "/api/needs/finish", "/api/open-items", "/api/jobs/j0123abc/stop", "/api/rules/012345abcdef/stop",
               "/api/line/l1/plan", "/api/line/l1/close", "/api/check/text/c1/undo", "/api/notation/abcdef/accept", "/api/flag/fig-1/fix",
               "/api/finding/f1/confirm", "/api/experiment/e1/force", "/api/experiment/e1/fix")
@@ -224,6 +224,24 @@ class OwnerSession(unittest.TestCase):
         """A one-time token as a page served to a browser carries it."""
         with mock.patch.object(server.REQ, "browser", True, create=True):
             return server.approve_token(name)
+
+    def test_archmage_thread_actions(self):
+        home = self.enterContext(tempfile.TemporaryDirectory(dir=server.STATE))
+        self.enterContext(mock.patch.object(server, "ARCH_FILE", os.path.join(home, "archmage.json")))
+        s = self.session()
+        def post(act, **q):
+            return json.loads(self.open("/api/archmage/" + act, q, owner=s)[2])
+        tid = post("new", title="A topic")["thread"]
+        self.assertEqual(server.arch_view(tid)["threads"][1]["title"], "A topic")
+        for bad in (dict(title="bad"), dict(thread="other", title="bad"), dict(thread=tid, title="  "), dict(thread=tid, title=["x"])):
+            self.assertIn("error", post("rename", **bad))
+        self.assertIn("error", post("archive", thread=tid, archived="no"))
+        self.assertTrue(post("rename", thread=tid, title="Updated")["ok"])
+        for flag in (True, False):
+            self.assertTrue(post("archive", thread=tid, archived=flag)["ok"])
+            thread = server.arch_view(tid)["threads"][1]
+            self.assertEqual((thread["title"], thread["archived"]), ("Updated", flag))
+            self.assertEqual(server.arch_view()["threads"][0]["title"], "Main")
 
     def test_writer_buttons_bind_the_click_to_the_shown_rewording(self):
         from pathlib import Path

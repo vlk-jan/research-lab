@@ -380,12 +380,16 @@ body.dw-full .owl-log, body.chat-page .owl-log { font-size: .95rem; } body.dw-fu
 /* full, for a chat with threads: the threads in a column of their own */
 .arch-chat { container-type: inline-size; }
 .arch-layout > nav { display: none; }
-#arch-thread { width: 100%; }
+.arch-layout.browse > nav { display: block; }
+.arch-layout.browse > .owl { display: none; }
+.arch-layout .adv-head { flex-wrap: wrap; }
+.arch-layout .adv-head b { min-width: 6rem; }
 @container (min-width: 46rem) {
   .dw-full .arch-layout { display: grid; grid-template-columns: 17rem minmax(0, 1fr); gap: 1.6rem; }
-  .dw-full .arch-layout > nav { display: flex; flex-direction: column; gap: .3rem; overflow-y: auto; overscroll-behavior: contain; height: calc(100vh - 4.6 * var(--r) - 5.5rem); }
+  .dw-full .arch-layout > nav { display: block; border-right: 1px solid var(--rule); padding-right: 1rem; overflow-y: auto; overscroll-behavior: contain; height: calc(100vh - 4.6 * var(--r) - 5.5rem); }
   .dw-full .arch-layout .th { overflow-wrap: anywhere; flex-shrink: 0; }
-  .dw-full #arch-thread { display: none; }
+  .dw-full .arch-layout > .owl { display: flex; min-width: 0; }
+  .dw-full #arch-back, .dw-full #arch-return { display: none; }
 }
 .adv-cols { display: grid; grid-template-columns: 17rem minmax(0, 1fr); gap: 1.6rem; height: calc(100vh - 4.6 * var(--r) - 5.5rem); }
 .adv-cols > #adv-list { overflow-y: auto; border-right: 1px solid var(--rule); padding-right: 1rem; } .adv-cols > .owl { height: 100%; min-width: 0; }

@@ -195,6 +195,25 @@ class WakeReport(unittest.TestCase):
         self.turns()
         self.assertEqual(server.arch_state()["chat"][-2]["text"], "notice")
 
+    def test_archives_keep_routes_and_restore_on_a_new_turn(self):
+        tid = server.arch_new("Notes")
+        server.arch_message("first", tid=tid)
+        with self.assertRaises(ValueError):
+            server.arch_edit(tid, "archive", {"archived": True})
+        server.arch_message("question")
+        with self.assertRaises(ValueError):
+            server.arch_edit("main", "archive", {"archived": True})
+        self.turns()
+        server.arch_edit(tid, "archive", {"archived": True})
+        server.arch_edit(tid, "rename", {"title": "New    title"})
+        thread = server.arch_view(tid)["threads"][1]
+        self.assertTrue(thread["archived"])
+        self.assertEqual((thread["n"], thread["title"]), (2, "New title"))
+        server.arch_message("again", tid=tid)
+        self.turns()
+        self.assertFalse(server.arch_view(tid)["threads"][1]["archived"])
+        self.assertEqual([m["text"] for m in server.arch_view(tid)["chat"][::2]], ["first", "again"])
+
     def test_pick_and_cancellation_are_local_to_a_conversation(self):
         import chat_pick
         tid = server.arch_new()

@@ -835,33 +835,34 @@ function archSwitch(id) {
   ARCH_DRAFT = archDrafts.get(id) || draftGet(archDraftKey(id));
   archBuild();
 }
-function archChoices(select, threads) {
-  if (!select || !threads) return;
+function archChoices(list, threads) {
+  if (!list || !threads) return;
   const choices = JSON.stringify(threads);
-  if (select.dataset.n === choices) return;
-  select.dataset.n = choices;
-  const list = select.closest(".arch-chat").querySelector("nav");
-  const initial = !list.children.length;
+  if (list.dataset.n === choices) return;
+  const initial = !list.dataset.n;
+  list.dataset.n = choices;
+  const current = threads.find(t => t.id === ARCH_ID);
+  if (!current) return;
+  if (!$("arch-title-in")) $("arch-title").textContent = current.title;
+  $("arch-archive").textContent = current.archived ? "Restore" : "Archive";
+  $("arch-archive").disabled = !current.archived && !!(current.busy || current.waiting);
+  $("arch-rename").disabled = false;
   const focus = list.contains(document.activeElement) && document.activeElement.dataset.chatId;
-  const options = threads.map(t => new Option(t.title + (t.busy ? " · working" : t.waiting ? " · waiting" : ""), t.id));
-  select.replaceChildren(...options);
-  select.value = ARCH_ID;
-  list.replaceChildren(...options.map(o => {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = "th" + (o.value === ARCH_ID ? " on" : "");
-    button.dataset.chatId = o.value;
-    if (o.value === ARCH_ID) button.setAttribute("aria-current", "true");
-    button.textContent = o.text;
-    button.onclick = () => { archSwitch(o.value); $("arch-in")?.focus(); };
-    return button;
-  }));
-  if (initial) list.children[select.selectedIndex]?.scrollIntoView({block:"nearest"});
-  if (focus) [...list.children].find(b => b.dataset.chatId === focus)?.focus({preventScroll:true});
+  const row = t => {
+    const status = t.busy ? '<i class="ring on"></i> working · ' : t.waiting ? t.waiting + " waiting · " : "";
+    const selected = t.id === ARCH_ID;
+    return `<li><button type="button" class="th${selected ? " on" : ""}" data-chat-id="${esc(t.id)}"${selected ? ' aria-current="true"' : ""}><b>${esc(t.title)}</b><span class="muted small">${status}${t.updated ? dayOf(t.updated) + " · " : ""}${plural(t.n, "message")}</span></button></li>`;
+  };
+  const open = list.querySelector("details")?.open ?? current.archived;
+  const live = threads.filter(t => !t.archived), old = threads.filter(t => t.archived);
+  list.innerHTML = `<h3>Threads</h3><ul class="adv-threads">${live.map(row).join("")}</ul>
+    ${old.length ? `<details${open ? " open" : ""}><summary>${plural(old.length, "archived thread")}</summary><ul class="adv-threads">${old.map(row).join("")}</ul></details>` : ""}`;
+  if (initial) list.querySelector(".on")?.scrollIntoView({block:"nearest"});
+  if (focus) list.querySelector(`[data-chat-id="${focus}"]`)?.focus({preventScroll:true});
 }
 function archLog(sent) {
   const l = $("arch-log"); if (!l || !ARCH) return;
-  archChoices($("arch-thread"), ARCH.threads);
+  archChoices($("arch-list"), ARCH.threads);
   const jb = $("arch-jobs"); if (jb) { const js = JSON.stringify((ARCH.jobs || []).map(j => [j.id, j.status, j.model, j.step, j.step_t, j.stopping, j.task, JOB_SURE.has(j.id)])); if (jb.dataset.n !== js) { jb.dataset.n = js; jb.innerHTML = jobsHtml(); jb.hidden = !(ARCH.jobs || []).length; } }
   const follow = sent || logEnd(l), n = l.dataset.n, sig = JSON.stringify([ARCH.fresh, ARCH.review_jobs]) + "|" + ARCH.chat.length + "|" + JSON.stringify(ARCH.chat[ARCH.chat.length - 1] || 0) + "|" + ARCH.busy + "|" + ARCH.activity + "|" + ARCH.activity_t + "|" + (ARCH.partial || "").length + "|" + JSON.stringify(ARCH.trace || []) + "|" + JSON.stringify(ARCH.waiting || []) + "|" + ARCH.run_model + "|" + JSON.stringify(ARCH.model) + "|" + JSON.stringify(ARCH.pick) + "|" + ARCH.turn;
   sinceTick(jb);
@@ -870,7 +871,7 @@ function archLog(sent) {
   if (CAST.main && ARCH.model) CAST.main.now = ARCH.model; if (ARCH_SHOW) ARCH_SHOW(true);
   const last = ARCH.chat.length - 1, tk = (m, i) => m.turn || "m" + i;
   if (TRACE_ASK && !ARCH.busy && last >= 0 && !l.dataset.asked) { l.dataset.asked = 1; TRACE_OPEN.add(tk(ARCH.chat[last], last)); }
-  l.innerHTML = (ARCH.chat.length ? "" : `<p class="muted small">The Archmage is the main agent. He can read and change the project, run commands, use the machines and start the reviewers. Nobody approves his steps here; he works in the permission mode set on <a href="/cast/main#settings">his page</a>. New conversation keeps this chat in the list. He does not know what was said in the terminal.</p>`)
+  l.innerHTML = (ARCH.chat.length ? "" : `<p class="muted small">The Archmage is the main agent. He can read and change the project, run commands, use the machines and start the reviewers. Nobody approves his steps here; he works in the permission mode set on <a href="/cast/main#settings">his page</a>. New thread keeps this chat in the list. He does not know what was said in the terminal.</p>`)
     + ARCH.chat.map((m, i) => m.role === "you" ? (m.rule ? `<div class="owl-q by-rule"><div class="why"><span class="corner rule">§</span> Started by a rule, not written by you: <b>${esc(m.rule)}</b></div>${m.headline ? `${esc(m.headline)}<details class="rule-text"><summary>What the Lab told him</summary>${esc(m.text)}</details>` : esc(m.text)}</div>` : m.via === "finish" ? finishQ(m) : `<div class="owl-q">${ownerText(m.text, m.html)}</div>`) : `<div class="owl-a${m.error ? " err" : ""}">${pic(CAST.main ? CAST.main.img : "archmage", 30)}<div><div class="prose">${m.html || esc(m.text)}</div>${modelLine(m.model, m.seconds)}${traceHtml(m.trace, tk(m, i), TRACE_OPEN.has(tk(m, i)), null, m.turn)}</div></div>`).join("")
     + (ARCH.fresh ? '<p class="muted small">History is preserved here. The next turn starts a fresh provider session. Include any earlier context you need.</p>' : "")
     + (ARCH.review_jobs || []).map(id => '<p class="small">Delivery could not be verified. <a href="' + runPage(id) + '">Review job ' + esc(id) + '</a> and send any needed details to the right conversation.</p>').join("")
@@ -903,10 +904,52 @@ function archBuild() {
   if (PAGE_CHAT && location.protocol !== "file:" && location.pathname !== chatUrl("archmage")) history.replaceState(null, "", chatUrl("archmage"));
   else applySize();
   $("drawer-t").textContent = "The Archmage";
-  $("drawer-b").innerHTML = `<div class="arch-chat"><div class="arch-layout"><nav class="adv" aria-label="Archmage conversations"></nav><div class="owl"><select id="arch-thread" aria-label="Archmage conversation"></select><div id="arch-log" class="owl-log"></div>
+  $("drawer-b").innerHTML = `<div class="arch-chat"><div class="arch-layout"><nav class="adv" aria-label="Archmage threads">
+    <button type="button" class="quiet" id="arch-return">‹ Back to chat</button>
+    <form class="adv-new" id="arch-create"><input type="text" aria-label="Topic of a new thread" id="arch-topic" placeholder="Topic of a new thread" maxlength="100" autocomplete="off"><button type="submit" id="arch-new">New thread</button></form>
+    <div id="arch-list"></div></nav><div class="owl adv">
+    <div class="adv-head"><button type="button" id="arch-back">‹ Threads</button><b id="arch-title"></b><span><button type="button" id="arch-rename" class="quiet" disabled>Rename</button><button type="button" id="arch-archive" class="quiet" disabled>Archive</button></span></div><div id="arch-log" class="owl-log"></div>
     <div id="arch-jobs" class="arch-jobs" hidden></div>
-    <form id="arch-form"><textarea id="arch-in" rows="3" placeholder="Tell the Archmage what to do, or ask him…"></textarea><div class="owl-f"><button type="button" id="arch-new">New conversation</button><details class="pick"></details><span><button type="button" id="arch-stop" hidden>Stop</button> <button type="submit" id="arch-send">Send</button></span></div></form></div></div></div>`;
-  $("arch-thread").addEventListener("change", e => archSwitch(e.target.value));
+    <form id="arch-form"><textarea id="arch-in" rows="3" placeholder="Tell the Archmage what to do, or ask him…"></textarea><div class="owl-f"><details class="pick"></details><span><button type="button" id="arch-stop" hidden>Stop</button> <button type="submit" id="arch-send">Send</button></span></div></form></div></div></div>`;
+  const layout = $("arch-list").closest(".arch-layout");
+  $("arch-back").onclick = () => { layout.classList.add("browse"); $("arch-topic").focus(); };
+  $("arch-return").onclick = () => { layout.classList.remove("browse"); $("arch-in").focus(); };
+  $("arch-list").onclick = e => {
+    const b = e.target.closest("button[data-chat-id]");
+    if (!b) return;
+    layout.classList.remove("browse");
+    archSwitch(b.dataset.chatId);
+    $("arch-in")?.focus();
+  };
+  $("arch-archive").onclick = async e => {
+    const current = ARCH?.threads?.find(t => t.id === ARCH_ID);
+    if (!current) return;
+    const b = e.currentTarget;
+    b.disabled = true;
+    const d = await archPost("/api/archmage/archive", {thread: current.id, archived: !current.archived}, "ok");
+    if (b.isConnected) {
+      b.disabled = false;
+      if (d && !current.archived) layout.classList.add("browse");
+    }
+  };
+  $("arch-rename").onclick = () => {
+    const h = $("arch-title"), id = ARCH_ID;
+    if ($("arch-title-in")) return;
+    const input = document.createElement("input"), was = h.textContent;
+    input.id = "arch-title-in"; input.maxLength = 100; input.value = was;
+    input.setAttribute("aria-label", "Thread title");
+    h.replaceChildren(input); input.focus(); input.select();
+    input.onkeydown = e => {
+      if (e.key === "Escape") { e.stopPropagation(); input.value = was; }
+      else if (e.key !== "Enter" || e.isComposing) return;
+      e.preventDefault(); input.blur(); $("arch-rename")?.focus();
+    };
+    input.onblur = () => {
+      const title = input.value.trim();
+      h.textContent = ARCH?.threads?.find(t => t.id === id)?.title || was;
+      if (title && title !== was) archPost("/api/archmage/rename", {thread: id, title}, "ok");
+    };
+  };
   $("arch-form").addEventListener("submit", e => { e.preventDefault(); archSend(); });
   $("arch-in").value = ARCH_DRAFT || (ARCH_DRAFT = draftGet(archDraftKey(ARCH_ID))); $("arch-in").addEventListener("input", e => { ARCH_DRAFT = draftInput(archDraftKey(ARCH_ID), e); });
   chatKeys($("arch-in"), archSend);
@@ -922,10 +965,12 @@ function archBuild() {
   $("arch-jobs").addEventListener("click", e => { const b = e.target.closest("[data-stop]"); if (!b || !mine(b)) return; const id = b.dataset.stop;
     if (!JOB_SURE.has(id)) { JOB_SURE.add(id); archLog(); setTimeout(() => { JOB_SURE.delete(id); archLog(); }, 4000); return; }
     JOB_SURE.delete(id); b.disabled = true; archPost(`/api/jobs/${id}/stop`); });
-  $("arch-new").addEventListener("click", async e => {
-    const button = e.currentTarget;
+  $("arch-create").addEventListener("submit", async e => {
+    e.preventDefault();
+    const button = $("arch-new"), title = $("arch-topic").value.trim();
+    if (button.disabled) return;
     button.disabled = true;
-    const d = await archPost("/api/archmage/new");
+    const d = await archPost("/api/archmage/new", title ? {title} : {});
     button.disabled = false;
     if (d && button.isConnected) { ARCH_SHOW(); if (d.thread) archSwitch(d.thread); }
   });
@@ -1878,6 +1923,7 @@ if ($("cm-form") || $("cm-push")) {
     const {revision, time} = b.closest("[data-revision]").dataset;
     const action = b.dataset.change === "split" ? "suggest a split into smaller commits for" : "suggest a new commit message for";
     if (OPEN !== "archmage") openDrawer("archmage");
+    own(".arch-layout")?.classList.remove("browse");
     appendDraft(contextBox($("arch-form"), $("arch-in")),
       "Please " + action + " saved proposal " + revision + " (timestamp " + time + "). If the proposal has changed, ask me first. Leave the queue and files unchanged.");
   }));

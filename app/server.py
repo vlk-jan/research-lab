@@ -2225,14 +2225,36 @@ def arch_key(tid):
     return "main" if tid == "main" else "main/" + tid
 
 
-def arch_new():
+def arch_new(title=""):
     import uuid
     root = arch_state()
     arch_archive()
     tid = uuid.uuid4().hex[:16]
-    root.setdefault("threads", []).append(dict(id=tid, session=None, started=False, chat=[], waiting=[]))
+    root.setdefault("threads", []).append(dict(id=tid, title=title, session=None, started=False, chat=[], waiting=[]))
     arch_save(root)
     return tid
+
+
+def arch_title(title):
+    if not isinstance(title, str) or not title.strip() or len(title) > 100:
+        raise ValueError("Give the thread a title of 1–100 characters.")
+    return " ".join(title.split())
+
+
+def arch_edit(tid, act, q):
+    with ARCH_LOCK:
+        root = arch_state()
+        thread = arch_thread(root, tid)
+        if act == "rename":
+            thread["title"] = arch_title(q.get("title"))
+        else:
+            archived = q.get("archived")
+            if not isinstance(archived, bool):
+                raise ValueError("Choose Archive or Restore.")
+            if archived and (ARCH_RUN["busy"] and ARCH_RUN.get("thread", "main") == tid or arch_pending({tid: thread}).get(tid)):
+                raise ValueError("This thread is working or has messages waiting. Archive it when it is idle.")
+            thread["archived"] = archived
+        arch_save(root)
 
 
 def arch_state():
@@ -2369,6 +2391,7 @@ def arch_message(text, mark=None, shown=None, tid="main"):
         root = arch_state()
         d = arch_thread(root, tid)
         chat_pick.put("waiting/" + w["id"], owner=[tid, w], choice=pick or {})
+        d.pop("archived", None)
         d.setdefault("waiting", []).append(w)
         try:
             arch_save(root)
@@ -3207,6 +3230,7 @@ def arch_run(text, summon=None, rule=None, shown=None, headline=None, pick=None,
         else:
             d["chat"].append(dict(role="you", text=text, t=now, **(dict(rule=rule) if rule else {}), **(dict(headline=headline) if headline else {})))
         turn = castlib.new_run()
+        d.pop("archived", None)   # a new turn, including an automatic report, brings its thread back
         d["chat"][-1]["origin_turn"] = turn
         arch_save(root)
         # No grant is consumed until the thread has started and the message has moved
@@ -3356,8 +3380,14 @@ def arch_view(tid="main"):
     busy = active == tid
     trace = run.get("trace") or [] if busy else []
     pending = arch_pending(threads)
-    choices = [dict(id=k, title="Main" if k == "main" else next((m["text"][:60] for m in t["chat"] if m["role"] == "you" and not m.get("rule")), f"Conversation {n}"),
-                    busy=k == active, waiting=len(pending.get(k, []))) for n, (k, t) in enumerate(threads.items(), 1)]
+    choices = []
+    for n, (k, t) in enumerate(threads.items(), 1):
+        title = t.get("title")
+        if not isinstance(title, str) or not title.strip():
+            title = "Main" if k == "main" else next((m["text"][:60] for m in t["chat"] if m["role"] == "you" and not m.get("rule")), f"Conversation {n}")
+        updated = rules.num(t["chat"][-1].get("t")) if t["chat"] else 0
+        choices.append(dict(id=k, title=title[:100], n=len(t["chat"]), updated=updated if 0 < updated < 1e11 else 0,
+                            archived=t.get("archived") is True, busy=k == active, waiting=len(pending.get(k, []))))
     activity, act_t = run["activity"], run.get("activity_t") or run["since"]
     held = [r for r in trace if r.get("k") == "sent" and r.get("status") == "running"]
     if busy and held:   # his turn waits for a helper he started inside it: say so, and for how long
@@ -11941,7 +11971,7 @@ class H(BaseHTTPRequestHandler):
             return self.send(json.dumps(r), "application/json", code=403 if str(r.get("error") or "").startswith("Refused") else 200)
         js = re.fullmatch(r"/api/jobs/(j[0-9a-f]{7})/stop", path)
         rs = re.fullmatch(r"/api/rules/([0-9a-f]{12})/stop", path)
-        if path not in ("/api/ask", "/api/chat-markdown", "/api/archmage", "/api/archmage/new", "/api/archmage/stop", "/api/archmage/unwait", "/api/archmage/pick", "/api/commit", "/api/commit/messages", "/api/commit/all", "/api/commit/push", "/api/needs/dismiss", "/api/needs/finish", "/api/open-items") and not m and not x and not v and not lp and not js and not rs:
+        if path not in ("/api/ask", "/api/chat-markdown", "/api/archmage", "/api/archmage/new", "/api/archmage/rename", "/api/archmage/archive", "/api/archmage/stop", "/api/archmage/unwait", "/api/archmage/pick", "/api/commit", "/api/commit/messages", "/api/commit/all", "/api/commit/push", "/api/needs/dismiss", "/api/needs/finish", "/api/open-items") and not m and not x and not v and not lp and not js and not rs:
             return self.send("not found", code=404)
         try:
             q = json.loads(raw)
@@ -12074,6 +12104,12 @@ class H(BaseHTTPRequestHandler):
                 with ARCH_LOCK:
                     result = stop_turn(ARCH_RUN, q)
                 return self.send(json.dumps(result), "application/json")
+            if path in ("/api/archmage/rename", "/api/archmage/archive"):
+                try:
+                    arch_edit(q.get("thread") if isinstance(q, dict) else None, path.rsplit("/", 1)[1], q)
+                except (ValueError, OSError) as e:
+                    return self.send(json.dumps(dict(error=str(e))), "application/json")
+                return self.send(json.dumps(dict(ok=True)), "application/json")
             if path == "/api/archmage/new":
                 if ARCH_RUN["busy"]:
                     return self.send(json.dumps(dict(error="Stop him first.")), "application/json")
@@ -12081,7 +12117,8 @@ class H(BaseHTTPRequestHandler):
                     if ARCH_RUN["busy"]:   # a report may have started his turn since the check above
                         return self.send(json.dumps(dict(error="Stop him first.")), "application/json")
                     try:
-                        tid = arch_new()
+                        title = q.get("title") if isinstance(q, dict) else None
+                        tid = arch_new(arch_title(title) if title is not None else "")
                     except (ValueError, OSError) as e:
                         return self.send(json.dumps(dict(error=f"Could not create a conversation ({e}).")), "application/json")
                 return self.send(json.dumps(arch_view(tid)), "application/json")
