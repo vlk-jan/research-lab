@@ -106,6 +106,12 @@ class GitCheck(J.Base):
         self.assertIn("1 other changed file ", n)
         self.assertNotIn("other.txt", n)
 
+    def test_fragments_of_command_words_are_only_counted(self):
+        for name in ("py", "run", "un.py", "run.py", "nested/run.py"):
+            self.write(name)
+        r = C.launch_check("python scripts/run.py", False)
+        self.assertEqual((sorted(r["files"]), r["others"]), (["nested/run.py", "run.py"], 3))
+
     def test_a_long_list_is_cut_and_the_rest_counted(self):
         for i in range(23):
             self.write(f"d{i}/run.py")

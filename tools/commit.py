@@ -897,7 +897,7 @@ def launch_check(text, remote):
             return 1
         if any(commit_queue.under(x, i, fold) for i in (p or {}).get("include") or []):
             return 2
-        return 3 if y in text or os.path.basename(y) in bases else 4
+        return 3 if os.path.basename(y) in bases or (y in text and re.search(r"(?<![\w.-])" + end, text)) else 4
     named = sorted((x for x in paths if rank(x) < 4), key=rank)
     r.update(files=named[:20], others=len(paths) - len(named[:20]))
     if remote:
