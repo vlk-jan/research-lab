@@ -109,7 +109,7 @@ class GuardCopy(unittest.TestCase):
 
         def run(cmd, **kw):   # the owl, the Writer and the Herald on Claude (cast.claude_json with read): never started here
             seen.append(json.load(open(cmd[cmd.index("--settings") + 1]))); raise FileNotFoundError
-        with mock.patch.object(server.castlib.subprocess, "run", run), mock.patch.object(server.castlib, "claude_problem", return_value="no claude here"):
+        with mock.patch.object(server.castlib, "provider_text", run), mock.patch.object(server.castlib, "claude_problem", return_value="no claude here"):
             self.assertEqual(server.castlib.claude_json("x", read=True)["error"], "no claude here")
         cmd = seen[0]["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
         path = shlex.split(cmd.replace(" || exit 2", ""))[1]

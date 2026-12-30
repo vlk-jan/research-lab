@@ -45,6 +45,12 @@ Example `lab.json`:
 }
 ```
 
+Open **Settings** from the gear after signing in with the owner address. Search for a setting, reset individual rows to the values you opened, then save the project changes together. The links to the cast, rules and reviews are in **Manual**. Only the owner session can load the form or save it. The form leaves other fields alone, including private words, skill approvals, MCP definitions and agent permissions. Edit machines with extra settings by hand to rename or remove them.
+
+Settings checks both files against the versions you opened. If either changed, reload and reapply your edits. Close other editors before saving. Settings shows the private temporary folder holding previous files after a save. Check it before temporary files are cleared if an editor wrote through an old file descriptor. Settings uses the same file permissions and filesystem requirements as repair below. It stages the files, swaps each changed file under the lock and rolls back a failed save. Other programs reading files directly can see the interval between swaps.
+
+If a repair conflict, crash or failed rollback leaves `state/settings.pending`, agent starts stop. Before the system clears temporary files, inspect the private recovery folder named in the marker. It holds the original for each completed swap and the proposed version for each pending swap. A repair folder holds only lab.json. Compare each file with the active version, restore the intended pair, then remove the marker and restart the Lab. Run `lab check` to verify the result.
+
 If broken JSON stops the Lab, run `lab repair <Lab folder>`. It opens a private copy of `lab.json` in `$EDITOR`. Use an editor that waits for you to finish (for example, `EDITOR="code --wait"`). The command checks the saved copy with the settings checks from `lab check`. It discards the copy if the editor fails, validation fails or it detects a change before replacement.
 
 Repair requires a regular, singly linked file that your account owns and can read and write. It preserves the owner, group and mode. Special mode bits, ACLs and unsupported extended attributes prevent replacement. macOS manages its own provenance attribute. The filesystem must support atomic file exchange on macOS or Linux. Set `TMPDIR` to a directory outside the project on that same filesystem if needed.

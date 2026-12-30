@@ -1059,7 +1059,7 @@ def nav_html(cur, X=None):
         rows += (f'<a class="r ivfree{" on" if cur_name in free else ""}" href="/line/#not-in-one" title="Experiments that belong to no investigation yet: their list" data-t="not in an investigation yet">'
                  f'{mark("doc")}<span class="t">Not in an investigation yet</span><span class="x"><span class="cnt">{len(free)}</span></span></a>')
     o.append(f'<section class="ng" id="nav-lines" data-sec="questions"><div class="gh">{mark("inv")}<span><a href="/line/">Investigations</a></span><i>{len(d["lines"])}</i></div>{rows}</section>')
-    # the tabs Experiments, Findings and Library; the Lab's own pages are behind the link to /settings at the bottom
+    # the tabs Experiments, Findings and Library; the Lab's own pages are behind the link to /manual at the bottom
     o.extend(research_tabs(X, L, hue, cur, cur_name))
     # (key, icon, tooltip, badge, section): the badge is the number of suggested questions
     tabs = ([("now", "now", "Now", len(live), "nav-now")] if live else []) + [
@@ -1068,7 +1068,7 @@ def nav_html(cur, X=None):
         [("papers", "doc", "Papers", 0, "nav-papers")] if any('id="nav-papers"' in h for h in o) else [])
     # the folded panel (a wide drawer, a narrow screen): the search, the tabs and the settings as icons
     strip = "".join(f'<button type="button" data-strip="{sid}" title="{tt}" aria-label="{tt}">{mark(icon)}</button>' for k, icon, tt, n, sid in [("q", "srch", "Search pages", 0, "nav-q")] + tabs)
-    strip += f'<a class="strip-gear" href="/settings" title="Lab settings and manual" aria-label="Lab settings and manual">{mark("gear")}</a>'
+    strip += f'<a class="strip-gear" href="/settings" title="Project settings" aria-label="Project settings">{mark("gear")}</a>'
     if cur_name in X:
         cur_sec = "@qe"   # Questions or Experiments, whichever the reader used last
     elif cur.startswith(("/findings/", "/finding/")):
@@ -1091,7 +1091,9 @@ def nav_html(cur, X=None):
     o.append(f'<a class="pv-all" id="nav-all" href="/search">{mark("srch")}<span class="t">Type to filter the titles; Enter searches inside all pages</span><kbd>Enter</kbd></a>')
     # the bottom bar, in view at the foot of the panel: the Lab's settings and manual
     gear_on = ' aria-current="page"' if cur == "/settings" else ""
-    o.append(f'<div class="side-foot"><a class="foot-set" href="/settings" title="Lab settings and manual"{gear_on}>{mark("gear")}<span>Settings</span></a></div>')
+    manual_on = ' aria-current="page"' if cur == "/manual" else ""
+    o.append(f'<div class="side-foot"><a class="foot-set" href="/settings" title="Project settings"{gear_on}>{mark("gear")}<span>Settings</span></a>'
+             f'<a class="foot-set" href="/manual"{manual_on}>{mark("doc")}<span>Manual</span></a></div>')
     return f'<nav class="strip-i" aria-label="Sections">{strip}</nav><div class="side-full" data-cur-sec="{cur_sec or ""}"{" data-has-q" if opens else ""}>{"".join(o)}</div>'
 
 
@@ -1596,13 +1598,15 @@ def ask_owl(page, selection, question, history, about=None, pick=None, ran=None)
     t0, r, status = time.time(), None, "failed"
     OWL_RUN.append(t0)
     try:
-        r = subprocess.run(["codex", "exec", "-s", "read-only", "--ephemeral", "--color", "never", "--json", "-C", ROOT, *castlib.codex_args("owl", s=s, family=family, prompt=parts), "-o", out, "\n\n".join(parts)],
-                           capture_output=True, text=True, timeout=240, stdin=subprocess.DEVNULL, env=castlib.codex_env(family))
+        r = castlib.provider_text(["codex", "exec", "-s", "read-only", "--ephemeral", "--color", "never", "--json", "-C", ROOT, *castlib.codex_args("owl", s=s, family=family, prompt=parts), "-o", out, "\n\n".join(parts)],
+                           family=family, timeout=240, env=castlib.codex_env(family))
         text = open(out, encoding="utf-8").read().strip() if os.path.exists(out) else ""
         if not text:
             return None, castlib.codex_error(r.stdout, r.stderr)
         status = "done"
         return text, None
+    except castlib.ProviderBlocked as e:
+        return None, str(e)
     except FileNotFoundError:
         return None, "Codex is not installed on this computer."
     except subprocess.TimeoutExpired:
@@ -1718,8 +1722,8 @@ def herald_once():
             got = {d["key"]: d for d in (a["answer"] or {}).get("items", [])}
         else:
             json.dump(HERALD_SCHEMA, open(sch, "w"))
-            r = subprocess.run(["codex", "exec", "-s", "read-only", "--ephemeral", "--color", "never", "--json", "-C", ROOT, *castlib.codex_args("herald", s=s, family=family, prompt=prompt), "--output-schema", sch, "-o", out, prompt],
-                               capture_output=True, text=True, timeout=300, stdin=subprocess.DEVNULL, env=castlib.codex_env(family))
+            r = castlib.provider_text(["codex", "exec", "-s", "read-only", "--ephemeral", "--color", "never", "--json", "-C", ROOT, *castlib.codex_args("herald", s=s, family=family, prompt=prompt), "--output-schema", sch, "-o", out, prompt],
+                               family=family, timeout=300, env=castlib.codex_env(family))
             got = {d["key"]: d for d in json.load(open(out, encoding="utf-8")).get("items", [])}
     except Exception:  # noqa: BLE001
         got = {}
@@ -2424,7 +2428,7 @@ def claude_follow(cmd, env, run, trace, notes, unarmed):
     try:
         if not shutil.which("claude"):
             raise FileNotFoundError("claude")
-        proc = subprocess.Popen(cmd, cwd=ROOT, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+        proc = castlib.provider_start("claude", cmd, cwd=ROOT, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
         run.update(proc=proc, turn=trace.turn)
         dump = turn_log(trace.turn)
         if run.get("stopped"):   # Stop came before there was a process to signal
@@ -2499,6 +2503,8 @@ def claude_follow(cmd, env, run, trace, notes, unarmed):
         if not answer and not err:
             err = (proc.stderr.read() or "no answer").strip().splitlines()[-1][:300] if proc.returncode else (run["partial"] and None)
             answer = answer or run["partial"]
+    except castlib.ProviderBlocked as e:
+        err = str(e)
     except FileNotFoundError:
         err = "Claude Code is not installed on this computer, so there is no answer. Install it and sign in (run `claude` once in a terminal), then send the message again."
     except Exception as e:  # noqa: BLE001
@@ -3285,7 +3291,7 @@ def writer_codex(system, prompt, family, s, run, turn):
         return got
     fd, out = tempfile.mkstemp(prefix="lab-writer-", suffix=".md"); os.close(fd)
     try:
-        proc = subprocess.Popen(["codex", "exec", "-s", "read-only", "--ephemeral", "--color", "never", "--json", "-c", "mcp_servers={}", "-c", "project_doc_max_bytes=0", "-C", ROOT,
+        proc = castlib.provider_start(family, ["codex", "exec", "-s", "read-only", "--ephemeral", "--color", "never", "--json", "-c", "mcp_servers={}", "-c", "project_doc_max_bytes=0", "-C", ROOT,
                                  *castlib.codex_args(WRITER, s=s, family=family, prompt=[system, prompt]), "-o", out, "-"], cwd=ROOT, env=castlib.codex_env(family), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 encoding="utf-8", errors="replace", start_new_session=True)
         run.update(proc=proc, turn=turn, model=model)
@@ -3296,6 +3302,8 @@ def writer_codex(system, prompt, family, s, run, turn):
             answer = f.read().strip()
         tin, tout = castlib.codex_usage(said)
         got.update(answer=answer, err=None if answer else castlib.codex_error(said, side), model=model, tin=tin, tout=tout)
+    except castlib.ProviderBlocked as e:
+        got["err"] = str(e)
     except OSError as e:
         got["err"] = castlib.codex_problem(fresh=True) or f"Codex could not be started ({type(e).__name__})."
     finally:
@@ -5185,7 +5193,9 @@ def rule_follow(item, adopt=False):
                     env.update((k, v) for k, v in castlib.codex_env("metacentrum").items() if k == "METACENTRUM_API_KEY")
                 cmd = rule_cmd(item, c)
                 with open(stream_open(out), "w") as fo, open(stream_open(out + ".err"), "w") as fe:
-                    proc = subprocess.Popen(cmd, cwd=ROOT, env=env, stdin=subprocess.DEVNULL, stdout=fo, stderr=fe, start_new_session=True)
+                    # The reviewer wrapper receives the chosen family as its first argument.
+                    family = cmd[2] if engines.off_claude(item, c) and not os.environ.get("LAB_RULE_STUB") else "claude"
+                    proc = castlib.provider_start(family, cmd, cwd=ROOT, env=env, stdin=subprocess.DEVNULL, stdout=fo, stderr=fe, start_new_session=True)
                 pid = proc.pid
                 if not job:
                     REVIEW_PROCS[rid] = proc
@@ -10728,8 +10738,7 @@ def checks_html(who):
 
 
 def settings_page():
-    """/settings, the link at the bottom of the left panel: the Lab's own pages, which the panel does not list (the
-    cast, the rules and the guide, reviews and cards, open items)."""
+    """The Manual at /manual, with the original links to the Lab's own pages."""
     ex = lambda rel: os.path.exists(os.path.join(PAGES, rel))  # noqa: E731
 
     def items(pairs):
@@ -10742,10 +10751,8 @@ def settings_page():
     cast = [("/cast", "The cast", "every character, its portrait and lessons")] + ([("/guide/cast.md", "Who does what", "the guide's page on the cast")] if ex("guide/cast.md") else [])
     cast += sorted(((f"/cast/{cid}", c["name"], "") for cid, c in reg.items()), key=lambda x: x[1].lower())
     guide = ([("/guide/index.md", title_of(os.path.join(PAGES, "guide/index.md")), "the front page of the guide")] if ex("guide/index.md") else []) + md_in("guide")
-    o = ['<h1>Lab settings and manual</h1><p class="lead muted">The pages of the Lab itself: who works here, the rules they follow, what the reviewers wrote. The panel on the left keeps to the research.</p>']
-    pick = lambda v, t: f'<label><input type="radio" name="bar-mode" value="{v}"> {t}</label>'  # noqa: E731
-    o.append('<div class="set-grid"><section><h2 id="appearance">Appearance</h2><p class="muted small">The top bar, kept in this browser.</p>' + pick("pics", "Pictures only (name and status on hover)") + "<br>" + pick("auto", "Auto (text when it fits)") + "</section>")
-    o.append('<section><h2>Owner session</h2><button type="button" id="sign-out">Sign out in this browser</button></section>')
+    o = ['<h1>Manual</h1><p class="lead muted">Meet the cast, read the rules and browse past reviews. '
+         'To change how this project works, open <a href="/settings">Settings</a>.</p><div class="set-grid">']
     o.append('<section><h2 id="cast">The cast</h2>' + items(cast) + "</section>")
     o.append('<section><h2 id="guide">Rules and guide</h2>' + items(guide) + "".join(f"<h3>{head}</h3>" + items(md_in(sub)) for sub, head in (("guide/briefs", "Briefs"), ("guide/lessons", "Lessons")) if md_in(sub)) + "</section>")
     rv = ([("/reviews/index.md", "Reviews", "the front page")] if ex("reviews/index.md") else []) + [(u, t, "") for u, t in section_pages("reviews")]
@@ -10757,7 +10764,7 @@ def settings_page():
     other = [("/experiments/index.md", "All experiments", ""), ("/findings/index.md", "Findings, front page", ""), ("/log/index.md", "The diary, front page", ""),
              ("/line/", "All investigations", ""), ("/notation/log", "Notation changes", "the log of the notation page"), ("/commit", "Commit", "proposed commits"), ("/machines", "Machines", "")]
     o.append('<section><h2 id="other">Other pages of the Lab</h2>' + items([x for x in other if not x[0].endswith(".md") or ex(x[0].lstrip("/"))]) + "</section></div>")
-    return shell("Lab settings and manual", "/settings", '<div class="set-page">' + "".join(o) + "</div>")
+    return shell("Manual", "/manual", '<div class="set-page">' + "".join(o) + "</div>")
 
 
 def proposals_page():
@@ -11014,6 +11021,14 @@ class H(BaseHTTPRequestHandler):
         if len(n) > 12 or int(n) > (4096 if hd else POST_MAX):   # the count of digits first: a very long one is too large without being converted
             return self.send(json.dumps(dict(error="The request is too large.")), "application/json", code=413)
         raw = self.rfile.read(int(n)) or b"{}"
+        if path in ("/api/settings/read", "/api/settings/save"):
+            import settings_store
+            save = path.endswith("/save")
+            result = settings_store.request(raw, save)
+            if not save and "error" not in result:
+                import settings_ui
+                result["editor"] = settings_ui.editor()
+            return self.send(json.dumps(result), "application/json")
         if path == "/api/refresh":
             poll_once()
             return self.send(json.dumps(dict(ok=True)), "application/json")
@@ -11382,6 +11397,9 @@ class H(BaseHTTPRequestHandler):
             if path.rstrip("/") == "/proposals":
                 return self.send(proposals_page())
             if path.rstrip("/") == "/settings":
+                import settings_ui
+                return self.send(settings_ui.page())   # empty until the owner's authenticated read
+            if path.rstrip("/") == "/manual":
                 return self.send(settings_page())
             im = re.fullmatch(r"/investigations/([a-z0-9-]+)(?:\.md)?/?", path)
             if im and inv_rel(im.group(1)) and any(x["id"] == im.group(1) for x in lines.load()["lines"]):

@@ -110,7 +110,12 @@ def origin(who):
 
 def registry():
     try:
-        items = json.load(open(REGISTRY, encoding="utf-8"))["cast"]
+        with project.SETTINGS_LOCK:
+            fd = os.open(REGISTRY, os.O_RDONLY | os.O_NONBLOCK)
+            with os.fdopen(fd, encoding="utf-8") as f:
+                if not stat.S_ISREG(os.fstat(fd).st_mode):
+                    return {}
+                items = json.load(f)["cast"]
     except (OSError, ValueError, KeyError):
         return {}
     return {c["id"]: c for c in items if re.fullmatch(r"[a-z]+", str(c.get("id", "")))}
@@ -383,6 +388,40 @@ def forbidden(family):
     return None
 
 
+class ProviderBlocked(ValueError):
+    """Privacy changed while the caller prepared its command."""
+
+
+def provider_start(family, cmd, **kwargs):
+    """Serialize only the last privacy check and process creation with Settings and lab repair."""
+    folder = os.open(project.LAB, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        # The same order as Settings. A Writer or reviewer running in another interpreter
+        # shares the directory lock, while the cache and thread lock belong to one process.
+        fcntl.flock(folder, fcntl.LOCK_SH)
+        with project.SETTINGS_LOCK:
+            if not os.path.samestat(os.fstat(folder), os.stat(project.LAB)):
+                raise ProviderBlocked("The Lab folder changed before launch.")
+            project._CACHE["mtime"] = None
+            if why := forbidden(family):
+                raise ProviderBlocked(why)
+            return subprocess.Popen(cmd, **kwargs)
+    finally:
+        os.close(folder)
+
+
+def provider_text(cmd, *, family, env, cwd=None, prompt=None, timeout=None):
+    """One synchronous provider request. Never hold the launch locks while sending or waiting."""
+    with provider_start(family, cmd, cwd=cwd, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                        stdin=subprocess.DEVNULL if prompt is None else subprocess.PIPE) as proc:
+        try:
+            out, err = proc.communicate(prompt, timeout=timeout)
+        except BaseException:
+            proc.kill()
+            raise
+        return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
+
+
 def voice_families(c):
     if c.get("kind") == "reviewer":
         import engines
@@ -500,8 +539,10 @@ def claude_json(prompt, schema=None, model=None, effort=None, read=False, timeou
             with os.fdopen(os.open(settings, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600), "w", encoding="utf-8") as f:
                 json.dump(dict(disableSkillShellExecution=True, hooks=dict(PreToolUse=[dict(matcher="*", hooks=[dict(hook, onFailure="block")])], SessionStart=[dict(hooks=[hook])]), **(dict(permissions=dict(deny=list(deny))) if deny else {})), f)
             cmd += ["--settings", settings, "--strict-mcp-config"]
-        r = subprocess.run(cmd, input=prompt, capture_output=True, text=True, timeout=timeout, cwd=ROOT if read else empty, env=env)
+        r = provider_text(cmd, family="claude", prompt=prompt, timeout=timeout, cwd=ROOT if read else empty, env=env)
         armed = not read or os.path.exists(notes) and '{"armed": true' in open(notes, encoding="utf-8").read()
+    except ProviderBlocked as e:
+        return dict(out, error=str(e))
     except FileNotFoundError:
         return dict(out, error=claude_problem() or "the claude command line could not be started")
     except subprocess.TimeoutExpired:

@@ -225,8 +225,8 @@ def main(argv):
         try:
             with open(sch, "w") as f:
                 json.dump(REVIEW_SCHEMA, f)
-            r = subprocess.run(["codex", "exec", "-s", "read-only", "-c", "mcp_servers={}", "-c", "project_doc_max_bytes=0", "--ephemeral", "--color", "never", "--json", "-C", ROOT, *cast.codex_args(cid, s=s, family=family, prompt=prompt), "--output-schema", sch, "-o", out,
-                                prompt], capture_output=True, text=True, stdin=subprocess.DEVNULL,
+            r = cast.provider_text(["codex", "exec", "-s", "read-only", "-c", "mcp_servers={}", "-c", "project_doc_max_bytes=0", "--ephemeral", "--color", "never", "--json", "-C", ROOT, *cast.codex_args(cid, s=s, family=family, prompt=prompt), "--output-schema", sch, "-o", out,
+                                prompt], family=family,
                                env={k: v for k, v in os.environ.items() if k not in ("LAB_CALLER", "LAB_PORT")})   # the secret by which the Lab knows this run is for its tools below
             os.environ.pop("METACENTRUM_API_KEY", None)   # for Codex only, not for the Lab's tools below
             tin, tout = cast.codex_usage(r.stdout)
@@ -236,6 +236,8 @@ def main(argv):
                 why = cast.codex_error(r.stdout, r.stderr)
             else:
                 why = record(cid, item, got)
+        except cast.ProviderBlocked as e:
+            why = str(e)
         finally:
             shutil.rmtree(d, ignore_errors=True)
     print(json.dumps(dict(type="result", is_error=bool(why), result=why or "recorded", usage=dict(input_tokens=tin or 0, output_tokens=tout or 0) if tin is not None else None)), flush=True)

@@ -874,7 +874,7 @@ class Derivation(DerivationCase):
         self.five()
         server.checklib.change(self.c["id"], lambda d: d.update(state="second"))
         entered, gate = threading.Semaphore(0), threading.Event()
-        with mock.patch.object(server.subprocess, "run", held(entered, gate)):
+        with mock.patch.object(subprocess.Popen, "communicate", held(entered, gate)):
             t = threading.Thread(target=server.second_derivation, args=(self.c["id"],)); t.start()
             self.assertTrue(entered.acquire(timeout=5) and entered.acquire(timeout=5))
             second(dict(family="claude", model="claude-other"))
@@ -919,13 +919,13 @@ class Derivation(DerivationCase):
 
 
 def held(entered, gate):
-    """subprocess.run that holds each `codex exec` until the gate opens, and says when one has entered."""
-    real = subprocess.run
+    """Hold each started Codex request after its final privacy check."""
+    real = subprocess.Popen.communicate
 
-    def run(cmd, *a, **k):
-        if cmd[:2] == ["codex", "exec"]:
+    def run(proc, *a, **k):
+        if proc.args[:2] == ["codex", "exec"]:
             entered.release(); gate.wait(10)
-        return real(cmd, *a, **k)
+        return real(proc, *a, **k)
     return run
 
 
@@ -949,7 +949,7 @@ class Engines(Base):
         second(None)
         write(json.dumps(dict(derived="b = 2", agrees=True, reason="r")))
         entered, gate = threading.Semaphore(0), threading.Event()
-        with mock.patch.object(subprocess, "run", held(entered, gate)):
+        with mock.patch.object(subprocess.Popen, "communicate", held(entered, gate)):
             threads, out, raised = self.batch(4)
             self.assertTrue(entered.acquire(timeout=5) and entered.acquire(timeout=5))
             self.assertFalse(entered.acquire(timeout=0.3))   # the other two wait for a slot
@@ -1217,7 +1217,7 @@ class Voices(Base):
         self.assertIn("over its usage limit", server.ask_owl("", "", "Q?", [])[1])
         for ev in (dict(is_error=True, result=""), dict(is_error=False, result="")):   # an empty answer: the reason is on standard error
             done = subprocess.CompletedProcess([], 1, json.dumps(dict(type="result", **ev)), "noise\nUsage limit reached\n")
-            with mock.patch.object(cast.subprocess, "run", return_value=done):
+            with mock.patch.object(cast, "provider_text", return_value=done):
                 self.assertIn("Usage limit reached", server.ask_owl("", "", "Q?", [])[1])
 
     def test_the_writer_calls_claude_safely(self):

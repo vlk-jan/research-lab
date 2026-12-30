@@ -190,12 +190,12 @@ class Settings(unittest.TestCase):
             self.user(main)
             if other:
                 open(local, "w").write(other)
-            with self.subTest(main=main, local=other), mock.patch.object(cast.subprocess, "run") as run:
+            with self.subTest(main=main, local=other), mock.patch.object(cast, "provider_text") as run:
                 for read in (True, False):   # the owl, the Herald and the Writer on Claude start through it
                     self.assertIn(local if other else self.file, cast.claude_json("p", read=read)["error"] or "")
                 run.assert_not_called()
         self.user(USER); os.remove(local)
-        with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": os.path.join(TMP, "other-config")}), mock.patch.object(cast.subprocess, "run", side_effect=OSError("stop")) as run:
+        with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": os.path.join(TMP, "other-config")}), mock.patch.object(cast, "provider_text", side_effect=OSError("stop")) as run:
             cast.claude_json("p")
         self.assertNotIn("CLAUDE_CONFIG_DIR", run.call_args.kwargs["env"])   # the child reads the files read above, not another folder's
         made, real = [], cast.tempfile.mkdtemp

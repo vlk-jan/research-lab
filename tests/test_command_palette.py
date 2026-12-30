@@ -38,6 +38,13 @@ class Palette(unittest.TestCase):
         got = subprocess.run(["node", "-e", HARNESS + actions], text=True, capture_output=True)
         self.assertEqual(got.returncode, 0, got.stderr)
 
+    def test_settings_and_manual_are_separate_destinations(self):
+        self.run_js("""
+        for (const page of ["settings", "manual"]) {
+          key("f"); type(">" + page); key("Enter"); assert.equal(location.href, "/" + page);
+        }
+        """)
+
     def test_existing_shortcuts_and_editing(self):
         self.run_js("""
         for (const tag of ["TEXTAREA", "INPUT", "SELECT", "DIV"]) {

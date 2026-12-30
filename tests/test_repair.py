@@ -105,6 +105,18 @@ assert 'METACENTRUM_API_KEY' not in os.environ
         self.assertEqual(self.source.read_text(), self.broken)
         self.assertFalse(list(self.scratch.glob("lab-*")))
 
+    def test_marker_failure_does_not_block_recovery(self):
+        state = os.open(self.lab, os.O_RDONLY | os.O_DIRECTORY)
+        self.addCleanup(os.close, state)
+        with mock.patch.object(os, "fsync", side_effect=OSError("disk full")), self.assertRaises(OSError):
+            repair.mark_pending(state, "failed")
+        self.assertFalse((self.lab / project.PENDING).exists())
+        repair.mark_pending(state, "first")
+        with self.assertRaises(FileExistsError):
+            repair.mark_pending(state, "second")
+        self.assertEqual((self.lab / project.PENDING).read_text().strip(), "first")
+        self.assertFalse(list(self.lab.glob(".settings-*")))
+
     def test_partial_settings_publication_blocks_repair_even_after_the_editor_opens(self):
         state = self.lab / "state"
         state.mkdir()
@@ -144,7 +156,7 @@ assert 'METACENTRUM_API_KEY' not in os.environ
 
         def raced(*args):
             other = self.lab / "editor"
-            other.write_text("newer")
+            other.write_text('{"private":true}')
             other.replace(self.source)
             exchange(*args)
 
@@ -154,7 +166,10 @@ assert 'METACENTRUM_API_KEY' not in os.environ
             repair.run()
         self.assertEqual(self.source.read_text(), "{}")
         recovery, = self.scratch.glob("lab-recovery-*/lab.json")
-        self.assertEqual(recovery.read_text(), "newer")
+        self.assertEqual(recovery.read_text(), '{"private":true}')
+        with mock.patch.object(project, "STATE", str(self.lab / "state")), mock.patch.object(project, "CONFIG", str(self.source)):
+            self.assertTrue(project.config()["private_images"])
+            self.assertEqual((self.lab / "state/settings.pending").read_text().strip(), str(recovery.parent))
 
     def test_interruption_after_exchange_never_deletes_the_displaced_original(self):
         exchange = repair.exchange

@@ -874,17 +874,264 @@ function render() {
 let LOAD_T = null;
 async function load(force, agent = pressed()) { try { if (force) { const r = await fetch("/api/refresh", {method: "POST", agent, body: "{}"}); if (!r.ok) alert((await r.json()).error); } const r = await fetch("/api/status"); S = await r.json(); render(); } catch (e) {} }
 all(".bar [data-open]").forEach(b => b.addEventListener("click", () => openDrawer(b.dataset.open)));
-$("sign-out")?.addEventListener("click", async () => {
+async function signOut(onSuccess) {
   try {
     const r = await (await fetch("/api/logout", {method: "POST", headers: {"Content-Type": "application/json"}, body: "{}"})).json();
     if (!r.ok) return alert(r.error || "Could not sign out.");
+    onSuccess();
     delete window.LAB_OWNER;
     try { localStorage.removeItem("lab-owner"); } catch (e) {}
     location.reload();
   } catch (e) { alert("The Lab did not confirm sign-out. Please try again."); }
-});
+}
+// ---- Project settings. Only an authenticated read supplies the editor.
+function prefsMachine(m, added = false) {
+  const field = (key, label, value, attrs = "") => `<label>${label}<input data-machine="${key}" value="${esc(value)}" ${attrs}></label>`;
+  const csv = a => (a || []).join(", ");
+  return `<fieldset class="prefs-machine"><legend>${esc(added ? "New machine" : m.name)}</legend>
+    ${field("name", "Name", m.name, added ? "required" : "readonly")}
+    ${field("label", "Display label", m.label, 'maxlength="24"')}
+    <label>Kind<select data-machine="kind"><option value="box">Workstation</option><option value="slurm"${m.kind === "slurm" ? " selected" : ""}>Slurm cluster</option></select></label>
+    ${field("ssh", "SSH aliases", csv(m.ssh))}
+    ${field("partitions", "Slurm partitions", csv(m.partitions))}
+    ${field("gpu_cap", "GPU cap", m.gpu_cap ?? "", 'type="number" min="1"')}
+    ${field("ignore_gpus", "GPU numbers to ignore", csv(m.ignore_gpus))}
+    <label>Pool labels, one name=label per line<textarea data-machine="pools" rows="2">${esc(Object.entries(m.pools || {}).map(([k, v]) => k + "=" + v).join("\n"))}</textarea></label>
+    <button class="quiet" type="button" data-remove aria-label="Remove ${esc(m.name || "new machine")}">Remove machine</button></fieldset>`;
+}
+function prefsMachineValue(f) {
+  const values = Object.fromEntries([...f.querySelectorAll("[data-machine]")].map(x => [x.dataset.machine, ["label", "pools"].includes(x.dataset.machine) ? x.value : x.value.trim()]));
+  const list = v => v.split(/[\s,]+/).filter(Boolean);
+  const pools = values.pools.split("\n").filter(x => x.trim()).map(x => {
+    const pair = x.split("=");
+    pair[0] = pair[0].trim();
+    if (pair.length !== 2 || !pair[0] || !pair[1]) throw new Error("Write each pool on a separate line as name=label.");
+    return pair;
+  });
+  const result = Object.fromEntries(pools);
+  if (Object.keys(result).length !== pools.length) throw new Error("Each pool name must occur only once.");
+  const ignore = list(values.ignore_gpus);
+  if (ignore.some(x => !/^\d+$/.test(x))) throw new Error("GPU numbers must be whole numbers from 0 to 63.");
+  return {...values, ssh: list(values.ssh), partitions: list(values.partitions), gpu_cap: values.gpu_cap ? Number(values.gpu_cap) : null,
+    ignore_gpus: ignore.map(Number), pools: result};
+}
+function prefsFields(d) {
+  const rows = [], add = (group, key, label, help, type = "text", attrs = "", id = "") =>
+    rows.push({group, key, label, help, type, attrs, id, value: id ? d.cast[id][key] : d.lab[key]});
+  add("General", "project", "Project name", "The name shown in the Lab and in page titles.");
+  add("General", "papers_dir", "Papers folder", "Source of the Papers tab, relative to the project root.", "text", "required");
+  add("General", "report_dir", "Report folder", "Leave blank to find docs/report, report or paper automatically.");
+  for (const [id, c] of Object.entries(d.cast)) {
+    if (c.families.length) add("Agents", "family", c.name + " · Provider", "Changing provider clears the saved model for this agent.", c.families, "", id);
+    if (c.efforts.length) add("Agents", "effort", c.name + " · Effort", "Choose how much reasoning this agent should use.", c.efforts, "", id);
+  }
+  add("Machines", "machines", "Project machines", "Separate SSH aliases, partitions and GPU numbers with commas. A blank cap means no cap. Remove and add to rename. Machines with extra settings must be renamed or removed in lab.json.", "machines");
+  add("Schedule", "chatelaine_morning", "Morning review", "When the Chatelaine checks open items, in server time.", "time", "required");
+  add("Schedule", "builder_evening", "Evening code review", "When the Builder reviews code on days without a proposal.", "time", "required");
+  add("Schedule", "chatelaine_evening", "Daily log", "When the Chatelaine writes the daily log, in server time.", "time", "required");
+  add("Privacy", "private", "Private project", "Limit this project to Claude. Clearing this allows other providers. Private words stay out of searches and commits. The private images restriction still applies.", "checkbox");
+  add("Appearance", "colors", "Color scheme", "Colors for pages, panels and the top bar.", ["current", "slate", "oak", "desk"]);
+  add("Appearance", "screen_width", "Screenshot width", "Width in pixels for the Painter’s page captures.", "number", 'required min="600" max="4000"');
+  add("Advanced", "port", "Server port", "Used the next time the server starts.", "number", 'required min="1024" max="65535"');
+  add("Advanced", "commit_large_file_mb", "Large file threshold", "Mark larger files on the commit page, in MB.", "number", 'required min="0" step="any"');
+  add("Advanced", "run_limit", "Concurrent runs", "How many background runs can start before more have to wait.", "number", 'required min="1" max="16"');
+  return rows;
+}
+function prefsRow(r, i) {
+  const names = {chatgpt: "ChatGPT (Codex)", claude: "Claude", gemini: "Gemini", metacentrum: "MetaCentrum", "": "Provider default",
+    current: "Current neutral", slate: "Night slate", oak: "Lamp and oak", desk: "Lit desk"};
+  const v = r.value ?? "", id = "prefs-input-" + i, attr = `id="${id}" aria-describedby="${id}-help"`;
+  const value = r.type === "time" ? String(v).padStart(5, "0") : v;
+  const control = r.type === "machines" ? `<div id="${id}">${v.map(m => prefsMachine(m)).join("")}<button type="button" data-add>Add machine</button></div>`
+    : Array.isArray(r.type) ? `<select ${attr}>${[...new Set([...r.type, v])].map(x => `<option value="${esc(x)}"${x === v ? " selected" : ""}>${esc(names[x] || x)}</option>`).join("")}</select>`
+    : `<input ${attr} type="${r.type}" ${r.attrs} ${r.type === "checkbox" ? (v ? "checked" : "") : `value="${esc(value)}"`}>`;
+  const title = r.type === "machines" ? `<strong>${r.label}</strong>` : `<label for="${id}">${esc(r.label)}</label>`;
+  return `<div class="prefs-row${r.type === "machines" ? " prefs-hosts" : ""}" data-index="${i}"><div>${title}
+    <div class="muted small" id="${id}-help">${esc(r.help)}${r.id ? ` <a href="/cast/${encodeURIComponent(r.id)}#settings">Agent details</a>` : ""}</div></div>
+    ${control}<button type="button" data-reset class="quiet" aria-label="Reset ${esc(r.label)}" disabled>Reset</button></div>`;
+}
+function prefsValue(r, el) {
+  if (r.type === "machines") return [...el.querySelectorAll(".prefs-machine")].map(prefsMachineValue);
+  if (r.type === "checkbox") return el.checked;
+  if (r.type === "number") return el.value === "" ? null : Number(el.value);
+  return r.key === "report_dir" && !el.value ? null : el.value;
+}
+function prefsPatch(rows, marks, read) {
+  const lab = {}, cast = Object.create(null), changed = [];
+  for (const [i, r] of rows.entries()) {
+    const value = read(r, i);
+    if (JSON.stringify(value) === r.saved) continue;
+    changed.push(i);
+    const target = r.id ? (cast[r.id] ||= {}) : lab;
+    target[r.key] = value;
+  }
+  return {changed, body: {marks, lab, cast}};
+}
+(function projectSettings() {
+  const root = $("prefs-page");
+  if (!root || !/^\/settings\/?$/.test(location.pathname)) return;
+  if (/^#(cast|guide|reviews|open|other)$/.test(location.hash)) { location.replace("/manual" + location.hash); return; }
+  const editor = $("prefs-editor"), status = $("prefs-status"), error = $("prefs-error"), retry = $("prefs-retry");
+  let version = 0, rows = [], marks, busy = false, dirty = false, editorHtml = "";
+  const row = i => editor.querySelector('[data-index="' + i + '"]');
+  const read = (r, i) => prefsValue(r, $("prefs-input-" + i));
+  function warn(text) {
+    error.hidden = !text;
+    error.textContent = text;
+    if (text) error.scrollIntoView({block: "nearest"});
+  }
+  function filter() {
+    const words = $("prefs-query").value.toLowerCase().trim().split(/\s+/);
+    let count = 0;
+    for (const section of editor.querySelectorAll("section")) {
+      const h = section.querySelector("h2");
+      let any = false;
+      for (const item of section.querySelectorAll(".prefs-row")) {
+        const r = rows[item.dataset.index];
+        const text = [h.textContent, item.textContent, r?.key, r?.id].join(" ").toLowerCase();
+        item.hidden = !words.every(w => text.includes(w));
+        if (!item.hidden) { any = true; count++; }
+      }
+      section.hidden = !any;
+      editor.querySelector('a[href="#' + h.id + '"]').hidden = !any;
+    }
+    $("prefs-count").textContent = count + (count === 1 ? " setting" : " settings");
+    $("prefs-none").hidden = !!count;
+  }
+  function changed() {
+    if (!marks) return;
+    let problem;
+    const patch = prefsPatch(rows, marks, (r, i) => {
+      try { return read(r, i); } catch (e) { problem = e.message; return undefined; }
+    });
+    const n = patch.changed.length;
+    dirty = !!n;
+    $("prefs-save").disabled = busy || !dirty;
+    $("prefs-changes").textContent = n ? n + (n === 1 ? " change" : " changes") + " to save" : "No unsaved changes";
+    rows.forEach((r, i) => { row(i).querySelector("[data-reset]").disabled = !patch.changed.includes(i); });
+    return {body: patch.body, problem};
+  }
+  function lock() {
+    version++;
+    marks = null; editorHtml = ""; rows = []; editor.replaceChildren();
+    busy = dirty = false;
+    status.textContent = "";
+    retry.hidden = false;
+  }
+  $("sign-out").addEventListener("click", () => {
+    if (!busy && (!dirty || confirm("Discard unsaved changes and sign out?"))) signOut(lock);
+  });
+  function mount(d) {
+    const query = $("prefs-query")?.value || "";
+    const next = prefsFields(d);
+    const markup = next.map(prefsRow);
+    editorHtml = d.editor || editorHtml;
+    editor.innerHTML = editorHtml;
+    rows = next; marks = d.marks;
+    rows.forEach((r, i) => {
+      editor.querySelector('[data-group="' + r.group + '"]').insertAdjacentHTML("beforeend", markup[i]);
+      r.saved = JSON.stringify(read(r, i));
+    });
+    for (const radio of editor.querySelectorAll("[name=bar-mode]")) radio.checked = radio.value === (document.documentElement.dataset.bar || "pics");
+    $("prefs-query").value = query;
+    filter();
+  }
+  async function request(body) {
+    if (busy) return;
+    busy = true;
+    const id = ++version, saving = !!body, abort = new AbortController();
+    const timeout = setTimeout(() => abort.abort(), 30000);
+    warn(""); retry.hidden = true;
+    status.textContent = saving ? "Saving changes…" : "Loading settings…";
+    if (marks) {
+      $("prefs-fields").disabled = $("prefs-reload").disabled = $("prefs-save").disabled = true;
+      $("prefs-changes").textContent = status.textContent;
+    }
+    try {
+      const response = await fetch("/api/settings/" + (saving ? "save" : "read"), {method: "POST", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify(body || {}), cache: "no-store", signal: abort.signal});
+      const data = await response.json().catch(() => null);
+      if (id !== version) return;
+      if (response.status === 401 || response.status === 403) {
+        lock();
+        warn(data?.error || "Open the owner address printed by lab serve and try again.");
+        return;
+      }
+      if (!response.ok || data?.error || !data?.marks?.lab || !data.marks.cast || !data.lab || !data.cast || !(data.editor || editorHtml)) {
+        warn(data?.error || "The Lab returned an incomplete response. Reload saved settings to check the files.");
+        return;
+      }
+      mount(data);
+      document.documentElement.dataset.colors = data.lab.colors;
+      status.textContent = saving ? "Changes saved. Reopen other pages to see them there." : "";
+      if (saving && data.recovery) status.textContent += " Previous files kept temporarily in " + data.recovery;
+      if (!saving && location.hash) {
+        const target = location.hash === "#appearance" ? "prefs-appearance" : location.hash.slice(1);
+        if (target.startsWith("prefs-")) $(target)?.scrollIntoView();
+      }
+    } catch (e) {
+      if (id === version) warn(saving ? "The Lab did not confirm the save. Reload saved settings to check before trying again." : "Could not load settings. Check the connection and try again.");
+    } finally {
+      clearTimeout(timeout);
+      if (id === version) {
+        busy = false;
+        if (!error.hidden) status.textContent = "";
+        retry.hidden = !!marks;
+        if (marks) {
+          $("prefs-fields").disabled = $("prefs-reload").disabled = false;
+          changed();
+          if (saving && error.hidden) $("prefs-changes").textContent = "Changes saved";
+        }
+      }
+    }
+  }
+  editor.addEventListener("input", e => {
+    if (!mine(e.target) || busy) return;
+    if (e.target.id === "prefs-query") filter();
+    else if (e.target.name !== "bar-mode") changed();
+  });
+  editor.addEventListener("click", e => {
+    const b = e.target.closest("button");
+    if (!b || !mine(b) || busy) return;
+    if (b.id === "prefs-reload") {
+      if (!dirty || confirm("Discard unsaved changes and read the settings from disk?")) request();
+    } else if (b.hasAttribute("data-clear")) {
+      $("prefs-query").value = ""; filter(); $("prefs-query").focus();
+    } else if (b.hasAttribute("data-bar-reset")) {
+      editor.querySelector('[name=bar-mode][value=pics]').click();
+    } else if (b.hasAttribute("data-reset")) {
+      const i = Number(b.closest(".prefs-row").dataset.index);
+      row(i).outerHTML = prefsRow(rows[i], i);
+      changed(); filter(); row(i).querySelector("input,select,[data-add]")?.focus();
+    } else if (b.hasAttribute("data-add")) {
+      b.insertAdjacentHTML("beforebegin", prefsMachine({name:"", label:""}, true));
+      b.previousElementSibling.querySelector("input").focus(); changed();
+    } else if (b.hasAttribute("data-remove")) {
+      b.closest(".prefs-machine").remove();
+      editor.querySelector("[data-add]").focus(); changed();
+    }
+  });
+  editor.addEventListener("submit", e => {
+    e.preventDefault();
+    if (!mine(e.target) || busy || !marks) return;
+    const {body, problem} = changed();
+    if (!dirty) return;
+    if (problem || !e.target.checkValidity()) {
+      $("prefs-query").value = ""; filter();
+      if (problem) warn(problem); else e.target.reportValidity();
+      return;
+    }
+    request(body);
+  });
+  retry.addEventListener("click", () => request());
+  addEventListener("beforeunload", e => { if (dirty) { e.preventDefault(); e.returnValue = true; } });
+  addEventListener("pagehide", lock);
+  addEventListener("pageshow", e => { if (e.persisted) request(); });
+  addEventListener("storage", e => { if (e.key === "lab-owner" || e.key === null) { lock(); warn("The owner session changed. Load settings again to continue."); } });
+  request();
+})();
+
 // /settings, Appearance: the top bar's look, kept in this browser (nb-bar); read before the first paint by the head's script
-all("[name=bar-mode]").forEach(r => { r.checked = r.value === (document.documentElement.dataset.bar || "pics"); });
 document.addEventListener("change", e => { const r = e.target; if (r.name !== "bar-mode" || !mine(r)) return;
   try { localStorage.setItem("nb-bar", r.value); } catch (x) {}
   if (r.value === "auto") document.documentElement.dataset.bar = "auto"; else delete document.documentElement.dataset.bar;
@@ -1107,7 +1354,8 @@ function commandChoices(filter) {
     add(title, () => { if (OPEN !== key) openDrawer(key); $("chat-tog").focus(); });
   }
   add("Home", () => { location.href = "/"; });
-  add("Settings and manual", () => { location.href = "/settings"; });
+  add("Settings", () => { location.href = "/settings"; });
+  add("Manual", () => { location.href = "/manual"; });
   for (const b of SIDE.querySelectorAll(".pv-tabs [data-tab]")) {
     if (mine(b)) add("Tab · " + b.title, () => { peekSide(true); b.click(); b.focus(); });
   }

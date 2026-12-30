@@ -585,11 +585,13 @@ def write_briefing(plain=False, *, direct=False):
                     a = cast.claude_json(prompt, None, s.get("model"), s.get("effort"), read=True, timeout=600)
                 text, why = a["answer"], ("she gave no answer: " + a["error"]) if a["error"] else None
             else:
-                r = subprocess.run(["codex", "exec", "-s", "read-only", "--ephemeral", "--color", "never", "--json", "-C", ROOT, *cast.codex_args("herald", s=s, family=her["family"], prompt=prompt), "-o", out, prompt],
-                                   capture_output=True, text=True, timeout=600, stdin=subprocess.DEVNULL, env=cast.codex_env(her["family"]))
+                r = cast.provider_text(["codex", "exec", "-s", "read-only", "--ephemeral", "--color", "never", "--json", "-C", ROOT, *cast.codex_args("herald", s=s, family=her["family"], prompt=prompt), "-o", out, prompt],
+                                   family=her["family"], timeout=600, env=cast.codex_env(her["family"]))
                 text = open(out, encoding="utf-8").read().strip() or None
                 if not text:
                     why = "she gave no answer: " + cast.codex_error(r.stdout, r.stderr)
+        except cast.ProviderBlocked as e:
+            why = str(e)
         except subprocess.TimeoutExpired:
             why = "she did not answer within ten minutes"
         finally:

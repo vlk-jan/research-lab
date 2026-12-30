@@ -1,0 +1,122 @@
+"""The settings editor uses only synthetic project data and an offline DOM."""
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from test_owner import server
+
+import settings_ui
+
+JS = (Path(__file__).parents[1] / "app" / "assets" / "app.js").read_text()
+CODE = JS[JS.index("function prefsMachine("):JS.index("// /settings, Appearance:")]
+ESC = JS[JS.index("esc = s => String(s)"):JS.index("// Stored prose")]
+DATA = dict(marks=dict(lab="a", cast="b"), lab=dict(project="Demo", papers_dir="papers", report_dir=None, port=8000, commit_large_file_mb=1,
+            builder_evening="18:00", chatelaine_morning="7:00", chatelaine_evening="19:00", private=False, run_limit=4, colors="current", screen_width=1500,
+            machines=[dict(name="box", label="Box", kind="box", ssh=["box"], partitions=[], ignore_gpus=[2], gpu_cap=None, pools={"a": "A"})]),
+            cast=dict(main=dict(name="Archmage", family="claude", effort="", families=["claude", "chatgpt"], efforts=["", "low", "high"])))
+
+
+class SettingsUI(unittest.TestCase):
+    def test_editor_is_absent_from_the_shell_and_manual_keeps_its_links(self):
+        with mock.patch.object(server, "shell", side_effect=lambda title, path, body: body):
+            shell = settings_ui.page()
+            self.assertIn('href="/manual"', shell)
+            self.assertIn('id="sign-out"', shell)
+            self.assertNotIn('id="sign-out"', settings_ui.editor())
+            self.assertNotIn("<form", shell)
+            self.assertNotIn("prefs-save", shell)
+            manual = server.settings_page()
+            for section in ("guide", "cast", "reviews", "open", "other"):
+                self.assertIn('id="' + section + '"', manual)
+            for path in ("/settings", "/cast", "/machines", "/proposals", "/commit"):
+                self.assertIn('href="' + path + '"', manual)
+        editor = settings_ui.editor()
+        for name in ("General", "Agents", "Machines", "Schedule", "Privacy", "Appearance", "Advanced"):
+            self.assertIn(f'href="#prefs-{name.lower()}"', editor)
+            self.assertIn(f'data-group="{name}"', editor)
+
+    @unittest.skipUnless(shutil.which("node"), "needs Node")
+    def test_only_changed_values_are_sent_and_untrusted_values_stay_text(self):
+        script = "const " + ESC + CODE.split("(function projectSettings()")[0] + "\nconst data = " + json.dumps(DATA) + ";\n" + r"""
+const assert = require("node:assert/strict");
+const rows = prefsFields(data);
+for (const r of rows) r.saved = JSON.stringify(r.value);
+const result = prefsPatch(rows, data.marks, r => r.key === "family" ? "chatgpt" : r.key === "private" ? true : r.value);
+assert.deepEqual(JSON.parse(JSON.stringify(result.body)), {marks:data.marks, lab:{private:true}, cast:{main:{family:"chatgpt"}}});
+assert.deepEqual(prefsPatch(rows, data.marks, r => r.value).changed, []);
+const bad = '"><script>alert(1)</script>';
+data.lab.project = data.cast.main.name = data.lab.machines[0].label = bad;
+data.lab.machines[0].pools.a = "</textarea>" + bad;
+const html = prefsFields(data).map(prefsRow).join("");
+assert.ok(!html.includes("<script>"));
+assert.ok(html.includes("&lt;script&gt;"));
+const machine = attrs => ({querySelectorAll:() => Object.entries({ssh:"a, b", ignore_gpus:"2, 4", partitions:"p", gpu_cap:"3", pools:"g=GPU", ...attrs}).map(([machine,value])=>({dataset:{machine},value}))});
+assert.deepEqual(prefsMachineValue(machine()), {ssh:["a","b"],ignore_gpus:[2,4],partitions:["p"],gpu_cap:3,pools:{g:"GPU"}});
+assert.deepEqual(prefsMachineValue(machine({pools:"a=  GPU  \nb=  "})).pools, {a:"  GPU  ",b:"  "});
+assert.throws(() => prefsMachineValue(machine({pools:"a=b\na=c"})));
+assert.throws(() => prefsMachineValue(machine({ignore_gpus:"bad"})));
+"""
+        subprocess.run(["node", "-e", script], check=True)
+
+    def test_search_reset_conflict_and_revoked_session_in_the_browser(self):
+        exe = os.environ.get("LAB_CHROMIUM")
+        if not exe or not os.path.isfile(exe):
+            self.skipTest("set LAB_CHROMIUM to a chromium or chrome-headless-shell")
+        with mock.patch.object(server, "shell", side_effect=lambda title, path, body: body):
+            page = settings_ui.page()
+        mock_data = json.dumps(dict(DATA, editor=settings_ui.editor()))
+        setup = """
+const $ = id => document.getElementById(id), mine = () => true, signOut = () => {}, confirm = () => true;
+const tick = () => new Promise(resolve => setTimeout(resolve, 10)), calls = [];
+let release, reply = async () => ({ok:true, json:async () => data});
+const fetch = (path, opts) => { calls.push([path, JSON.parse(opts.body)]); return reply(); };
+"""
+        drive = """
+await tick();
+const assert = (ok, what) => { if (!ok) throw Error(what); };
+const input = (el, v) => { el.value = v; el.dispatchEvent(new Event("input", {bubbles:true})); };
+const q = $("prefs-query");
+input(q, "gpu");
+assert($("prefs-general").parentElement.hidden && !$("prefs-machines").parentElement.hidden, "search");
+input(q, "");
+input($("prefs-input-0"), "new");
+assert(!$("prefs-save").disabled, "changed");
+document.querySelector("[data-reset]").click();
+assert($("prefs-input-0").value === "Demo" && $("prefs-save").disabled, "reset");
+document.querySelector("[data-add]").click();
+assert(document.querySelectorAll(".prefs-machine").length === 2, "add");
+document.querySelector(".prefs-hosts [data-reset]").click();
+assert(document.querySelectorAll(".prefs-machine").length === 1, "reset machines");
+input($("prefs-input-0"), "edit");
+reply = async () => ({ok:false, status:409, json:async () => ({error:"lab.json changed"})});
+$("prefs-save").click(); await tick();
+assert(calls[1][0] === "/api/settings/save" && JSON.stringify(calls[1][1]) === JSON.stringify({marks:data.marks, lab:{project:"edit"}, cast:{}}), "payload");
+assert($("prefs-input-0").value === "edit" && $("prefs-error").textContent === "lab.json changed", "conflict");
+reply = async () => ({ok:true, json:async () => ({...data, editor:undefined, marks:{lab:"c",cast:"d"}, lab:{...data.lab,project:"edit"}})});
+$("prefs-save").click(); await tick();
+assert($("prefs-input-0").value === "edit" && $("prefs-save").disabled, "save");
+reply = () => new Promise(resolve => release = () => resolve({ok:true,json:async () => data}));
+$("prefs-reload").click();
+dispatchEvent(new StorageEvent("storage", {key:"lab-owner"}));
+release(); await tick();
+assert(!$("prefs-form") && !$("prefs-retry").hidden, "outdated response");
+reply = async () => ({ok:false,status:403,json:async () => ({error:"Open the owner address."})});
+$("prefs-retry").click(); await tick();
+assert(!$("prefs-form") && $("prefs-error").textContent.includes("owner"), "refusal");
+document.body.textContent = "passed";
+"""
+        script = "(async function(location){const data=" + mock_data + ";\nconst " + ESC + setup + CODE + drive + """
+})({pathname:"/settings", hash:""}).catch(e => document.body.textContent = "failed " + e.stack);
+"""
+        with tempfile.TemporaryDirectory(prefix="lab-settings-ui-") as tmp:
+            file = Path(tmp, "page.html")
+            file.write_text('<!doctype html><meta charset="utf-8"><body>' + page + "<script>" + script + "</script></body>")
+            p = subprocess.run([exe, "--headless", "--disable-background-networking", "--no-first-run", "--disable-gpu",
+                                "--user-data-dir=" + tmp + "/profile", "--virtual-time-budget=3000", "--dump-dom", file.as_uri()],
+                               capture_output=True, text=True, timeout=30)
+            self.assertIn("<body>passed</body>", p.stdout, (p.stdout[:350], p.stderr[-500:]))

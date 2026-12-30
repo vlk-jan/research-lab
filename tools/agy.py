@@ -75,7 +75,7 @@ def _run(args, folder, timeout):
     env["AGY_CLI_DISABLE_AUTO_UPDATE"] = "1"
     cmd = ["agy", *args]
     deadline = time.monotonic() + timeout
-    with subprocess.Popen(cmd, cwd=folder, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+    with cast.provider_start("gemini", cmd, cwd=folder, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                           stderr=subprocess.DEVNULL) as proc, selectors.DefaultSelector() as selector:
         try:
             selector.register(proc.stdout, selectors.EVENT_READ)
@@ -156,6 +156,8 @@ def agy_json(prompt, schema=None, model=None, files=(), timeout=900, *, effort=N
         if answer is None or answer == "":
             return dict(out, error="agy returned no usable answer.")
         return dict(out, answer=answer)
+    except cast.ProviderBlocked as e:
+        return dict(out, error=str(e))
     except subprocess.TimeoutExpired:
         return dict(out, error="agy timed out.")
     except Exception as e:  # noqa: BLE001  a broken stream or file must not stop the Lab

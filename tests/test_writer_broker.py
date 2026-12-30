@@ -467,7 +467,7 @@ class Broker(unittest.TestCase):
         def run(cmd, **kw):
             f = cmd[cmd.index("--settings") + 1]   # a file of the owner's own: every account sees a command line
             seen.append((stat.S_IMODE(os.stat(os.path.dirname(f)).st_mode), stat.S_IMODE(os.stat(f).st_mode), json.load(open(f)))); raise OSError("stop")
-        with mock.patch.object(cast.subprocess, "run", run):
+        with mock.patch.object(cast, "provider_text", run):
             cast.claude_json("p", read=True, deny=["Read(//example/**)"])
         self.assertEqual((seen[0][0] & 0o077, seen[0][1] & 0o077), (0, 0))   # the folder and the file
         self.assertEqual(seen[0][2]["permissions"], dict(deny=["Read(//example/**)"]))

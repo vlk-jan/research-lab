@@ -258,7 +258,7 @@ class ModelNowIsWhatRuns(unittest.TestCase):
             reg = dict(cast.registry()); reg["owl"] = dict(reg["owl"], family=family, settings=s)
             want = server.model_now(reg["owl"])
             with mock.patch.object(cast, "registry", return_value=reg), mock.patch.object(cast, "family_problem", return_value=None), mock.patch.object(cast, "log_put"), \
-                    mock.patch.object(cast, "claude_json", side_effect=Stop) as cl, mock.patch.object(server.subprocess, "run", side_effect=Stop) as run:
+                    mock.patch.object(cast, "claude_json", side_effect=Stop) as cl, mock.patch.object(cast, "provider_text", side_effect=Stop) as run:
                 with self.assertRaises(Stop):
                     server.ask_owl("", "", "why?", [])
             if family == "claude":

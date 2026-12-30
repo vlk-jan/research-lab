@@ -8,6 +8,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import uuid
 
 import project
 
@@ -138,6 +139,23 @@ def _check_pending(folder):
     raise ValueError("Check both files against state/settings.pending before editing.")
 
 
+def mark_pending(state, path):
+    # Publish only a complete pointer. A failed write must never block all future starts.
+    name = ".settings-" + uuid.uuid4().hex
+    fd = os.open(name, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600, dir_fd=state)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            print(path, file=f)
+            f.flush()
+            os.fsync(f.fileno())
+        os.link(name, project.PENDING, src_dir_fd=state, dst_dir_fd=state)
+    finally:
+        try:
+            os.unlink(name, dir_fd=state)
+        except OSError:
+            pass  # The published marker must still be handled by its caller.
+
+
 def run():
     if not project.writable(project.CONFIG):
         raise ValueError("Unsafe lab.json path.")
@@ -151,7 +169,8 @@ def run():
         if problems:
             raise ValueError("\n".join(problems))
         path, recovery = recovery_folder(folder)
-        staged = None
+        staged = state = None
+        marked = False
         try:
             fd = os.open("lab.json", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=recovery)
             with os.fdopen(fd, "wb") as f:
@@ -165,6 +184,13 @@ def run():
             _check_pending(folder)
             if not os.path.samestat(os.stat(project.LAB), os.fstat(folder)) or snapshot("lab.json", folder) != before:
                 raise ValueError("The original changed during editing. Run lab repair again.")
+            try:
+                os.mkdir("state", 0o700, dir_fd=folder)
+            except FileExistsError:
+                pass
+            state = os.open("state", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=folder)
+            mark_pending(state, path)
+            marked = True
             exchange(folder, "lab.json", recovery, "lab.json")
             print("Replaced lab.json. Previous file retained at", os.path.join(path, "lab.json"), flush=True)
             try:
@@ -172,7 +198,8 @@ def run():
             except (OSError, ValueError):
                 unchanged = False
             if not unchanged:
-                raise SystemExit("Another save raced the replacement. Check the retained file before continuing.")
+                raise SystemExit("Another save raced the replacement. Check the retained file before removing state/settings.pending.")
+            os.unlink(project.PENDING, dir_fd=state)
         except BaseException as exc:
             # A signal can arrive between the kernel swap and Python resuming. Never
             # delete the displaced file on the strength of a flag set after exchange.
@@ -180,13 +207,20 @@ def run():
                 current = os.stat("lab.json", dir_fd=recovery, follow_symlinks=False)
             except OSError:
                 current = None
+            # A signal can also arrive after linking the marker, before mark_pending returns.
+            if state is not None and not marked:
+                _check_pending(folder)
             if staged and current and os.path.samestat(staged, current):
+                if marked:
+                    os.unlink(project.PENDING, dir_fd=state)
                 os.unlink("lab.json", dir_fd=recovery)
                 os.rmdir(path)
             elif not isinstance(exc, SystemExit):
                 raise SystemExit(f"Check lab.json and the recovery folder {path}. The exchange may have completed.") from exc
             raise
         finally:
+            if state is not None:
+                os.close(state)
             os.close(recovery)
     finally:
         os.close(folder)

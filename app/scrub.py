@@ -95,16 +95,16 @@ SERVER_IDS = {
     "taken-back", "taken-by", "text", "threads", "to-confirm", "upd", "where", "who", "working", "ah", "ahv", "full-record", "why",
     "going-on", "how-it-went", "still-open", "what-next", "mains", "advisors", "workers", "reviewers", "voices", "claim", "limit",
     "background", "where-it-was-stated", "why-it-was-taken-back", "term-pop", "objection"}
-SERVER_PREFIXES = ("owner=", "finding-", "flag-", "lane-", "obj-", "opt-", "optd-", "round-", "run-", "sr-f-", "tab-", "inv-p", "oi-")
+SERVER_PREFIXES = ("prefs-", "owner=", "finding-", "flag-", "lane-", "obj-", "opt-", "optd-", "round-", "run-", "sr-f-", "tab-", "inv-p", "oi-")
 # Of these, the Lab's controls: the ids of elements the owner presses, fills, opens or focuses (button, input, form,
 # details, a), those the script finds by id (taken from app.js below) and the names it reads from the address (a drawer,
 # an option, the owner's key). No link of an agent names one, on any page; the others are plain anchors, which a link to
 # a page the Lab makes itself keeps (tests/test_scrub.py checks the server's markup and app.js against this).
 CONTROL_IDS = {"all-experiments", "earlier", "taken-back", "full-record", "claude-models", "meta-models", "lesson-form", "summon-form", "settings-form",
                "work", "owl", "archmage", "news", "needs"}
-CONTROL_PREFIXES = ("owner=", "adv:", "opt-", "tab-")
+CONTROL_PREFIXES = ("prefs-", "owner=", "adv:", "opt-", "tab-")
 # the first part of a path the Lab answers with a page of its own (server.py, do_GET), not one of the pages folder
-GENERATED = {"", "briefing", "open-items", "open-items.md", "notation", "flag", "machines", "text", "proof", "look", "proposals", "settings",
+GENERATED = {"", "briefing", "open-items", "open-items.md", "notation", "flag", "machines", "text", "proof", "look", "proposals", "settings", "manual",
              "line", "finding", "findings", "chat", "commit", "launch", "cast", "search"}
 # An element with an id is also a property of window, found where window itself has none: in Chromium only names window
 # lacks, by the standard also those of EventTarget and Object. (A name="..." would add properties of document: it is

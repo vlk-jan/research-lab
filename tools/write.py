@@ -264,8 +264,8 @@ if __name__ == "__main__":
             args = cast.codex_args("writer", a.effort, me["settings"], family if own else "chatgpt", prompt)
             if not own and "-m" in args:   # a Claude model named for the Writer is not one Codex knows
                 i = args.index("-m"); del args[i:i + 2]
-            r = subprocess.run(["codex", "exec", "-s", "read-only", "--ephemeral", "--color", "never", "--json", "-C", ROOT, *args, "-o", tmp, prompt],
-                               capture_output=True, text=True, timeout=900, stdin=subprocess.DEVNULL, env=cast.codex_env(family if own else "chatgpt"))
+            r = cast.provider_text(["codex", "exec", "-s", "read-only", "--ephemeral", "--color", "never", "--json", "-C", ROOT, *args, "-o", tmp, prompt],
+                               family=family if own else "chatgpt", timeout=900, env=cast.codex_env(family if own else "chatgpt"))
             text = open(tmp, encoding="utf-8").read().strip()
             model, (tin, tout) = (cast.codex_model("writer", me["settings"]) if own else None) or label, cast.codex_usage(r.stdout)   # Codex does not say which model it chose
             ok = bool(text)
@@ -285,6 +285,8 @@ if __name__ == "__main__":
             keep_sources(a.out, a.task, a.src)
         else:
             print(text)
+    except cast.ProviderBlocked as e:
+        refuse(str(e))
     except subprocess.TimeoutExpired:
         sys.exit("The Writer did not answer within fifteen minutes. Nothing was written.")
     finally:

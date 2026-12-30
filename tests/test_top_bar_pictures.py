@@ -32,8 +32,9 @@ def text(*p):
 class TopBarPictures(unittest.TestCase):
     def test_settings_has_the_appearance_choice(self):
         with mock.patch.dict(os.environ, {"PATH": "/usr/bin:/bin"}):   # no real claude
-            page = server.settings_page()
-        self.assertIn('id="appearance">Appearance<', page)
+            import settings_ui
+            page = settings_ui.editor()
+        self.assertIn('id="prefs-appearance">Appearance<', page)
         self.assertIn('name="bar-mode" value="pics"', page)
         self.assertIn('name="bar-mode" value="auto"', page)
 

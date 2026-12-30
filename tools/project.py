@@ -34,6 +34,7 @@ import re
 import stat
 import subprocess
 import sys
+import threading
 
 APP = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.@-]*")   # a machine name, an ssh alias, a partition: never starts with a dash
@@ -105,6 +106,9 @@ STATE = os.path.join(LAB, "state")
 CONFIG = os.path.join(LAB, "lab.json")
 OWN = (ROOT, LAB, APP)   # where the Lab reads its own text: the project, its Lab folder where that is elsewhere, the app (templates, assets, the tools copy)
 _CACHE = dict(mtime=None, value=None)
+PENDING = "settings.pending"
+RECOVER = "A Settings save was interrupted. Check lab.json and cast.json against the recovery folder named in state/settings.pending before removing the marker."
+SETTINGS_LOCK = threading.RLock()   # no server thread sees the intermediate step of a two-file save
 
 
 def check_config(raw):
@@ -244,6 +248,14 @@ def image_refusal():
 
 
 def config():
+    with SETTINGS_LOCK:
+        if os.path.lexists(os.path.join(STATE, PENDING)):
+            cfg, _ = check_config({})
+            return dict(cfg, private=True, private_images=True, config_error=RECOVER, problems=[RECOVER])
+        return _config()
+
+
+def _config():
     """lab.json, read again when the file has changed. A missing, unreadable or broken file gives an empty project, taken as private."""
     try:
         st = os.stat(CONFIG); mt = (st.st_mtime_ns, st.st_ctime_ns, st.st_size)   # with the size: a rewrite within one tick of the clock is seen too
