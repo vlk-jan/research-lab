@@ -134,7 +134,8 @@ class WakeReport(unittest.TestCase):
         d = server.arch_state(); d["waiting"] = [dict(id="w1", text="a message of the owner", t=time.time())]; server.arch_save(d)
         server.arch_inbox()
         self.started.pop(0)()   # the owner's turn; at its end it starts the delivery
-        self.assertEqual(self.texts, ["a message of the owner"])
+        self.assertEqual(len(self.texts), 1)
+        self.assertTrue(self.texts[0].endswith("a message of the owner"))
         self.assertEqual(self.wake("j0000a03"), "telling")
         self.assertEqual(self.turns(), 1)
         self.assertIn("j0000a03", self.texts[-1])

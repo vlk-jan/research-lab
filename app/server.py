@@ -2898,6 +2898,8 @@ def arch_run(text, summon=None, rule=None, shown=None, headline=None, pick=None)
         st = dict(st, model=pick["model"])
     mode = st.get("permission_mode") if st.get("permission_mode") in ARCH_MODES else "auto"
     cmd = ["claude", "-p", prompt_arg(text), "--output-format", "stream-json", "--verbose", "--permission-mode", mode, "--append-system-prompt", with_lessons("main", brief("main"))]
+    if not started:
+        cmd[2] = prompt_arg(chat.first_turn(text))
     if MODEL_NAME.fullmatch(str(st.get("model") or "")):
         cmd += model_args(st["model"])
     effort = pick.get("effort") or st.get("effort")

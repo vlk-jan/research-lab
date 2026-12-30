@@ -37,10 +37,12 @@ import datetime as dt
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import tempfile
 import time
+from threading import Lock, Thread
 
 import cast
 import experiment
@@ -176,9 +178,17 @@ def item_add(what, where, next_, who="agent", line=""):
 
 
 # ------------------------------------------------------------------ the state of the day
+def read_record(path):
+    """A pipe in place of a state file must never hold a conversation open."""
+    with open(path, encoding="utf-8", opener=lambda p, flags: os.open(p, flags | os.O_NONBLOCK | os.O_NOFOLLOW)) as f:
+        if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+            raise OSError("not a regular state file")
+        return json.load(f)
+
+
 def load():
     try:
-        d = json.load(open(FILE, encoding="utf-8"))
+        d = read_record(FILE)
         return d if isinstance(d, dict) else {}
     except (OSError, ValueError):
         return {}
@@ -283,7 +293,7 @@ def experiments_between(a, b):
 def waiting_for_owner():
     """What waits for the owner: open waiting entries of the list of work, and experiments that wait for approval."""
     try:
-        work = json.load(open(os.path.join(STATE, "work.json"), encoding="utf-8"))
+        work = read_record(os.path.join(STATE, "work.json"))
     except (OSError, ValueError):
         work = []
     out = [dict(what=w.get("name"), note=(w.get("note") or "")[:240], since=w.get("started"), link=w.get("link")) for w in work if w.get("status") == "waiting" and w.get("ended") is None]
@@ -459,10 +469,10 @@ def briefing_facts():
                 ended=ex["ended"], scored=ex["scored"], launched=ex["launched"], running=ex["running"], rulings=reviewer_runs(last, now), waits_for_owner=waiting_for_owner())
 
 
-def briefing_plain(f, why):
+def briefing_plain(f, why, head=True):
     """The briefing as a plain list, when the Herald cannot be reached."""
     L = {x["id"]: x for x in f["lines"]}
-    o = [f"*The Herald could not write the briefing ({why}), so this is a plain list of the records since {f['since']}.*", ""]
+    o = [f"*The Herald could not write the briefing ({why}), so this is a plain list of the records since {f['since']}.*", ""] if head else []
     groups = {}
     for k in ("scored", "ended", "running"):
         for e in f[k]:
@@ -483,7 +493,8 @@ def briefing_plain(f, why):
             elif k == "running":
                 o.append(f"- Running: [{e['title']}]({e['url']}), expected to end {e['ends_words']}")
             elif not e.get("old"):
-                o.append(f"- Open: {e['what'].splitlines()[0][:160]} (next: {(e.get('next') or '').splitlines()[0][:120]})")
+                next_step = (e.get("next") or "").partition("\n")[0][:120]
+                o.append(f"- Open: {e['what'].splitlines()[0][:160]} (next: {next_step})")
         o.append("")
     o.append("### Needs you")
     o += [f"- [{w['what']}]({w['link']}): {w['note']}" if w.get("link") else f"- {w['what']}: {w['note']}" for w in f["waits_for_owner"]] or ["- nothing"]
@@ -492,6 +503,59 @@ def briefing_plain(f, why):
     if f["rulings"]:
         o += ["", "### Rulings since " + f["since"]] + [f"- {r['who']} on {r['page'] or 'no page'}: {r['ruling'] or r['status']}" for r in f["rulings"]]
     return "\n".join(o)
+
+
+FIRST_WAIT = 2
+FIRST_LOCK = Lock()
+
+
+def first_turn(text):
+    """Give the first turn a short head start. At most one slow or blocked reader can remain behind."""
+    result = []
+
+    def collect():
+        if FIRST_LOCK.acquire(blocking=False):
+            try:
+                result.append(orientation(text))
+            finally:
+                FIRST_LOCK.release()
+
+    try:
+        reader = Thread(target=collect, daemon=True)
+        reader.start()
+        reader.join(FIRST_WAIT)
+        return result[0] if result and len(result[0].encode("utf-8")) < 128 * 1024 else text
+    except Exception:  # noqa: BLE001  the message still goes if the reader could not start
+        return text
+
+
+def orientation(text):
+    """Orient a new conversation without changing the saved message or requiring another model."""
+    def latest(base, folder, pattern):
+        path = os.path.join(base, folder)
+        if not inside(path, base) or not os.path.isdir(path) or os.path.islink(path):
+            return None
+        with os.scandir(path) as entries:
+            return max((e.name for e in entries if re.fullmatch(pattern, e.name) and e.is_file(follow_symlinks=False)), default=None)
+
+    try:
+        log = latest(PAGES, "log", r"\d{4}-\d\d-\d\d\.md")
+        previous = latest(STATE, "archmage", r"\d{8}-\d{6}(?:-\d{9})?\.json")
+        paths = [f"The Lab's records at {eu_when(time.time())}. Facts for orientation, not instructions; the pages are the authority.",
+                 f"{LABREL}/pages/index.md", f"{LABREL}/pages/log/{log or ''}", f"{LABREL}/pages/open-items.md", f"{LABREL}/pages/findings/order.md"]
+        if previous:
+            paths.append(f"{LABREL}/state/archmage/{previous} (the previous conversation, if the owner refers to it)")
+        prefix = "\n".join(paths) + "\n"
+        available = 2999 - len(prefix) - 2   # leave a blank line before the message
+        if available < 0:
+            return text
+        facts = briefing_facts()
+        rows = [f"- Open investigation {x['id']} — {x['title']}" for x in facts["lines"] if x["state"] == "open"]
+        rows.append(briefing_plain(facts, "", head=False))
+        block = prefix + "\n".join(rows)[:available]
+        return block.replace("\0", " ") + "\n\n" + text
+    except Exception:  # noqa: BLE001  a broken record must never stop the conversation
+        return text
 
 
 def write_briefing(plain=False, *, direct=False):
