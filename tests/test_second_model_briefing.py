@@ -44,6 +44,24 @@ class Briefing(Base):
         self.assertEqual(by, "herald")
         return calls()[0]["prompt"]
 
+    def test_partial_scores_stay_marked_in_plain_and_generated_briefings(self):
+        records = {"demo": dict(scored=10, partial="one task failed"), "whole": dict(scored=12)}
+        with mock.patch.object(chatelaine.experiment, "load", return_value=records):
+            scores = chatelaine.experiments_between(1, 15)["scored"]
+        self.assertEqual([x["title"] for x in scores], ["Partial result — demo", "whole"])
+        facts = dict(scored=scores, lines=[], ended=[], running=[], open_items=[], waits_for_owner=[], rulings=[], since="today")
+        self.assertIn("Partial result — demo", chatelaine.briefing_plain(facts, "offline"))
+        herald("claude")
+        answer(result="## Today")
+        with mock.patch.object(chatelaine, "briefing_facts", return_value=facts), mock.patch.object(chatelaine, "change"):
+            path, by = chatelaine.write_briefing(direct=True)
+        self.assertEqual(by, "herald")
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+        self.assertIn("**Partial results** · [demo](/experiments/demo/index.md)", text)
+        self.assertNotIn("whole", text)
+        self.assertNotIn("one task failed", calls()[0]["prompt"])
+
     def test_a_lesson_is_in_the_prompt_once_on_claude(self):
         self.assertEqual(self.brief("claude", True).count(MARK), 1)
 

@@ -854,6 +854,19 @@ def open_words(opened, audited):
     return ": " + ", ".join(f"{sr_the(n)}: {c} point{'s' if c != 1 else ''}" for n, c in opened) + ("" if audited else "; not yet audited")
 
 
+def outcome_text(outcome, partial):
+    if not partial or outcome.startswith("Partial result · ") or outcome == "Partial result":
+        return outcome
+    return "Partial result · " + outcome if outcome else "Partial result"
+
+
+def outcome_html(outcome, partial):
+    if not partial:
+        return E(outcome)
+    rest = outcome_text(outcome, partial).partition(" · ")[2]
+    return pill_raw("warn", "Partial result") + (" " + E(rest) if rest else "")
+
+
 def exp_index():
     """Every experiment page as the panel and the line pages need it, by folder name: title, state, line, the times
     of its last change and of a ruling "flag" or "return", what it asked and how it ended. Computed again only when
@@ -918,7 +931,8 @@ def exp_index():
                 sline = experiment.state_line(experiment.status(name)) if state in ("running", "ran", "failed") else "being prepared" if state == "notstarted" else "scored"
             except Exception:  # noqa: BLE001
                 sline = STATE_WORDS.get(state, state)
-        if rec.get("partial"):
+        partial = rec.get("partial")
+        if partial:
             sline = "partial result"
         if not experiment.NAME.fullmatch(name):
             sline = experiment.BADNAME
@@ -929,7 +943,8 @@ def exp_index():
                          audit=None if older or not scored else ("ok" if audit and audit["ruling"] == "fine" else "bad" if audit else "none"),
                          line=pl["line"], also=pl["also"], open=[(reg.get(w, {}).get("name") or w, n) for w, n in opened.items()], line_row=pl["line_row"], also_row=pl["also_row"], pline=prop.get("line"), palso=prop.get("also"),
                          repeats=experiment.repeats_of(text), launched=ln.get("t") or 0, flags=[e.get("id") for e in rd.get("flags") or []],
-                         asked=first_sentence(asked or title), outcome=outcomes.get("/" + page) or first_sentence(re.sub(r"^\*\*[^*]*\*\*\s*", "", lead.strip()), 240))
+                         asked=first_sentence(asked or title), partial=partial,
+                         outcome=outcomes.get("/" + page) or outcome_text(first_sentence(re.sub(r"^\*\*[^*]*\*\*\s*", "", lead.strip()), 240), partial))
     _EXPX.update(key=key, value=out)
     return out
 
@@ -970,6 +985,9 @@ def placed(e):
 def nav_row(e, cur, cls="", tag="", sub=None, tip="", facets=""):
     on = " on" if e["url"] == cur else ""
     st = "older" if e["older"] else e["state"]
+    if e.get("partial"):
+        tip = f' · Partial result: {e["partial"]}' + tip
+        sub = pill_raw("warn", "Partial result") + (sub or "").removeprefix("partial result")
     d = f'<span class="d">{sub}</span>' if sub else ""
     day = f' data-date="{eu_date(e["date"], year=False)}"' if e.get("date") else ""
     return (f'<a class="r{on}{" " + cls if cls else ""}{" two" if sub else ""}" href="{E(path_url(e["url"]))}" title="{E(e["title"])} ({E(STATE_WORDS[st])}{E(open_words(e.get("open"), e.get("audit") != "none"))}){E(tip)}" data-t="{E(e["title"].lower())}" '
@@ -1725,7 +1743,7 @@ def search(q):
     return sorted(res, reverse=True)
 
 
-def experiment_rows():
+def experiment_rows(render=outcome_text):
     """(date, url, title, outcome) from the table of experiments/index.md. The date cell may be written 28.11.2026 or
     2026-11-28; it is given back as 2026-11-28."""
     out = []
@@ -1738,7 +1756,7 @@ def experiment_rows():
                 dd, mm, yy = d.split(".")
                 d = f"{yy}-{int(mm):02d}-{int(dd):02d}"
             partial = (recs.get(m.group(3).split("/")[0]) or {}).get("partial")
-            out.append((d, "/experiments/" + m.group(3), m.group(2), ("Partial result · " if partial else "") + m.group(4)))
+            out.append((d, "/experiments/" + m.group(3), m.group(2), render(m.group(4), partial)))
     return out
 
 
@@ -1748,7 +1766,7 @@ def dashboard():
     import scrub
     stand = agent_box(scrub.scrub(markdown.markdown(sec("Where things stand"), extensions=["tables"])))
     attn = agent_box(scrub.scrub(markdown.markdown(sec("Needs your attention"), extensions=["tables"])))
-    exps = "".join(f'<li><div><a href="{E(on_site(u) or "#")}">{html.escape(t)}</a><p>{html.escape(o)}</p></div><span>{eu_date(d)}</span></li>' for d, u, t, o in experiment_rows()[:8])
+    exps = "".join(f'<li><div><a href="{E(on_site(u) or "#")}">{html.escape(t)}</a><p>{o}</p></div><span>{eu_date(d)}</span></li>' for d, u, t, o in experiment_rows(outcome_html)[:8])
     problems = "".join(f"<li>{html.escape(p)}</li>" for p in project.config()["problems"])
     pl, pp, pc = lines.pending()   # a quiet item: what the Archmage proposed about lines of inquiry
     links = lambda xs: ", ".join(f'<a href="/line/{E(x["id"])}">{E(x["title"])}</a>' for x in xs)  # noqa: E731
@@ -8550,7 +8568,8 @@ def inv_answer(name, X):
         body = re.sub(r"<figure.*?</figure>", "", m.group(1), flags=re.S)
         s = sentences(re.sub(r"<[^>]+>", "", body))
         if s:
-            return " ".join(s[:2]) if len(s[0].split()) <= 3 and len(s) > 1 else s[0]
+            answer = " ".join(s[:2]) if len(s[0].split()) <= 3 and len(s) > 1 else s[0]
+            return outcome_text(answer, (e or {}).get("partial"))
     if e and e["state"] in ("approval", "ready", "running", "ran", "notstarted", "failed"):
         return STATE_WORDS[e["state"]].capitalize() + "."
     return first_sentence((e or {}).get("outcome") or "", 260)
@@ -8597,7 +8616,7 @@ def inv_map_html(m, X):
                         continue
                     st = "older" if e["older"] else e["state"]
                     rows.append(f'<li>{mark(st)}<div><a href="{E(path_url(e["url"]))}">{E(e["title"])}</a> <span class="muted small">{E(eu_date(e["date"], year=False))}</span>'
-                                f'<p>{E(inv_answer(name, X))}</p></div></li>')
+                                f'<p>{outcome_html(inv_answer(name, X), e.get("partial"))}</p></div></li>')
                 ps.append(f'<div class="inv-pan" id="{pid}" hidden><p class="inv-pan-h"><b>{E(c["label"])}</b> <span class="muted">· {INV_MARK_TXT[c["st"]]}</span></p><ul>{"".join(rows)}</ul></div>')
             else:
                 bs.append(f'<span class="chip {c["st"]}">{sr}{inner}</span>')
@@ -9357,7 +9376,7 @@ def line_page(lid):
             rep_h = f'<div class="muted small">repeats {E(e["repeats"])}</div>' if depth else ""
             # one line each; the question and the whole outcome are on the linked page
             rows.append(f'<tr class="{"rep" if depth else ""}"><td><a href="{E(path_url(e["url"]))}" title="{E(e["asked"])}">{E(clip(e["title"], 120))}</a>{role_h}{rep_h}{act}</td>'
-                        f'<td class="small">{E(one_line(e["outcome"], 160))}</td><td class="nowrap">{mark(st)} {E(STATE_SHORT[st])}</td><td class="nowrap">{aud}</td></tr>')
+                        f'<td class="small">{outcome_html(one_line(e["outcome"], 160), e.get("partial"))}</td><td class="nowrap">{mark(st)} {E(STATE_SHORT[st])}</td><td class="nowrap">{aud}</td></tr>')
         o.append('<table class="line-t"><tr><th>Experiment</th><th>How it ended</th><th>State</th><th>Audit</th></tr>' + "".join(rows) + "</table>"
                  '<p class="muted small">The question and the whole outcome of each are on its page.</p>')
     else:

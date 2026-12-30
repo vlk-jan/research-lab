@@ -48,6 +48,48 @@ class Partial(J.Base):
         self.assertIn("partial result: One &lt;case&gt; failed (42: 1 failed (42_7))", page)
         self.assertIn("partial result: One <case> failed (42: 1 failed (42_7))", X.say(X.status(NAME)))
 
+    def test_partial_outcome_stays_visible_after_audit(self):
+        scored = time.time() - 10
+        review = dict(page=J.PAGE, who="audit", ended=scored + 1, ruling="fine")
+        index = f"| 2026-12-17 | [Sweep]({NAME}/index.md) | Nine <runs> completed. |"
+        warning = server.pill_raw("warn", "Partial result")
+        line = dict(id="l1", title="Test", state="open", question="Why?")
+        lines = dict(lines=[line], proposed={})
+        for partial, indexed in ((True, False), (True, True), (False, False), (False, True)):
+            X.change(lambda d: d[NAME].update(scored=scored, partial="One <case> failed" if partial else None))
+            files = {os.path.join(server.PAGES, J.PAGE): "# Sweep\n\nNine <runs> completed.\n",
+                     os.path.join(server.PAGES, "experiments", "index.md"): index if indexed else ""}
+            with self.subTest(partial=partial, indexed=indexed), mock.patch.dict(server._EXPX, key=None), \
+                    mock.patch.object(server, "read_text", side_effect=lambda path: files.get(path, "")), \
+                    mock.patch.object(server.castlib, "registry", return_value={"audit": dict(kind="reviewer")}), \
+                    mock.patch.object(server.castlib, "review_log", return_value=[review]), \
+                    mock.patch.object(server.lines, "load", return_value=lines), \
+                    mock.patch.object(server.lines, "experiments", return_value=[NAME]):
+                e = server.exp_index()[NAME]
+                self.assertEqual((e["state"], e["audit"]), ("audited", "ok"))
+                self.assertEqual(e["outcome"], ("Partial result · " if partial else "") + "Nine <runs> completed.")
+                if indexed:
+                    html = server.experiment_rows(server.outcome_html)[0][3]
+                    self.assertEqual(html.count(warning), int(partial))
+                    self.assertIn("Nine &lt;runs&gt; completed.", html)
+                row = server.nav_row(e, "")
+                self.assertEqual(warning in row, partial)
+                self.assertEqual("One &lt;case&gt; failed" in row, partial)
+                self.assertIn('<span class="t">Sweep</span>', row)
+                with mock.patch.object(server, "exp_index", return_value={NAME: dict(e, line="l1")}), \
+                        mock.patch.object(server, "inv_read", return_value=None), \
+                        mock.patch.object(server, "shell", side_effect=lambda title, url, body, *a, **kw: body):
+                    page = server.line_page("l1")
+                self.assertEqual(page.count(warning), int(partial))
+                self.assertIn("Nine &lt;runs&gt; completed.", page)
+                self.assertIn("audited", page)
+
+    def test_map_short_answer_keeps_partial_warning(self):
+        e = dict(state="audited", partial="One case failed")
+        with mock.patch.object(server.os.path, "isfile", return_value=True), \
+                mock.patch.object(server, "read_text", return_value="## The answer\nYes. Nine runs completed."):
+            self.assertEqual(server.inv_answer(NAME, {NAME: e}), "Partial result · Yes. Nine runs completed.")
+
     def test_cli_requires_the_running_labs_authorization(self):
         import logbook
         import runlog

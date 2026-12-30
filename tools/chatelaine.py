@@ -280,7 +280,10 @@ def experiments_between(a, b):
             ln = rec.get("launch") or {}
             out["ended"].append(dict(base, t=rec["ended"], exit=ln.get("exit"), minutes=round((rec["ended"] - (ln.get("t") or rec["ended"])) / 60), expected=ln.get("minutes")))
         if rec.get("scored") and a <= rec["scored"] < b:
-            out["scored"].append(dict(base, t=rec["scored"], bars=scored_lines(name)))
+            score = dict(base, t=rec["scored"], bars=scored_lines(name))
+            if rec.get("partial"):
+                score.update(partial=True, title="Partial result — " + title)
+            out["scored"].append(score)
         if rec.get("launch") and not rec.get("ended"):
             ln, est = rec["launch"], rec.get("estimate") or {}
             ends = est.get("ends") if est.get("t", 0) >= ln.get("t", 0) else (ln["t"] + ln["minutes"] * 60 if ln.get("minutes") else None)
@@ -405,6 +408,13 @@ LAB_HEAD = "## Added by the Lab"
 LAB_MARK = "<!-- written by the Lab from the facts in state/chatelaine/facts-{day}.md -->"
 
 
+def partial_notice(scores):
+    """Keep the warning even when the generated summary omits it."""
+    links = [f"[{e['name']}](/experiments/{e['name']}/index.md)" for e in scores
+             if e.get("partial") and experiment.NAME.fullmatch(e["name"])]
+    return "\n\n**Partial results** · " + ", ".join(links) if links else ""
+
+
 def write_log(day, writer_cmd=None):
     """The log page of a day, by the Writer from the facts. A page of that day written by hand is kept: the text is put
     under the heading "Added by the Lab" at its end (replacing an earlier such part). Returns (path, words) or raises."""
@@ -427,6 +437,7 @@ def write_log(day, writer_cmd=None):
     if r.returncode != 0 or not os.path.exists(out):
         raise RuntimeError("the Writer wrote nothing: " + ((r.stderr or r.stdout).strip().splitlines() or ["no message"])[-1][:200])
     text = open(out, encoding="utf-8").read().strip()
+    text += partial_notice(f.get("experiments_scored", []))
     mark = LAB_MARK.format(day=day)
     if part:
         keep = old.split("\n" + LAB_HEAD + "\n", 1)[0].rstrip()
@@ -611,6 +622,8 @@ def write_briefing(plain=False, *, direct=False):
         by = "herald" if text else "plain"
     if not text:
         text = briefing_plain(f, why)
+    else:
+        text += partial_notice(f.get("scored", []))
     path = os.path.join(BRIEF_DIR, f"{day}.md")
     cast.write_atomic(path, text + "\n")
     change(lambda d: d.update(briefing=dict(day=day, t=time.time(), by=by, why=why if by == "plain" else None)))

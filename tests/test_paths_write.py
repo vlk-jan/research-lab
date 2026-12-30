@@ -150,8 +150,10 @@ class PathsWrite(unittest.TestCase):
         day, out = "2026-12-02", os.path.join(project.STATE, "drafts", "log-2026-12-02.md")
         page = os.path.join(project.PAGES, "log", f"{day}.md")
         self.addCleanup(lambda: [os.path.exists(p) and os.remove(p) for p in (out, page)])
-        with mock.patch.object(chatelaine, "write_facts", return_value=(dict(something_happened=True), "f.json", os.path.join(project.STATE, "f.md"))):
+        with mock.patch.object(chatelaine, "write_facts", return_value=(dict(something_happened=True, experiments_scored=[dict(name="demo", partial=True)]), "f.json", os.path.join(project.STATE, "f.md"))):
             self.assertEqual(chatelaine.write_log(day, [sys.executable, "-c", f"open({out!r}, 'w').write('# 2.12.2026')"])[0], page)
+        with open(page, encoding="utf-8") as f:
+            self.assertIn("**Partial results** · [demo](/experiments/demo/index.md)", f.read())
         live = notation.read(notation.NOTATION)
         self.addCleanup(lambda: cast.write_atomic(notation.NOTATION, live) if live is not None else os.remove(notation.NOTATION))
         server.notation_adopt(dict(latex="y_{w}", meaning="honest"), "a test")
