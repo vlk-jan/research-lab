@@ -406,7 +406,16 @@ details.lg { margin: 0; } details.lg > summary { list-style: none; } details.lg 
 .lb { display: flex; flex-direction: column; gap: 1px; padding: 1px 0 calc(.35 * var(--r)) calc(.55 * var(--r)); margin-left: calc(.7 * var(--r)); border-left: 1px solid var(--rule); }
 details.sg > summary { color: var(--fg2); font-weight: 400; }
 .nav-none { margin: calc(.2 * var(--r)) calc(.5 * var(--r)); font-size: calc(.78 * var(--r)); color: var(--fg3); }
-.side.filtering details.lg > .lb { display: flex !important; } .side [data-hide] { display: none !important; }
+.side.filtering details.lg > .lb { display: flex !important; } .side [data-hide], .side [data-out], .side.filtering .ng:not([data-filtered]) .nav-options { display: none !important; }
+.nav-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .3em; padding: .35em .6em; font-size: .85em; }
+.nav-options select { min-width: 0; font: inherit; color: var(--fg); background: var(--card); border: 1px solid var(--rule); border-radius: .3em; padding: .25em; }
+.nav-options span { align-self: center; color: var(--fg3); }
+#nav-exps > .r.sub { padding-left: calc(.4 * var(--r)); }
+.side details.day[data-flat] summary :is(.cnt, .fold, .u) { display: none; }
+.side details.day[data-flat] > summary { cursor: default; }
+.side .pv-tabs [data-filtered] .m { color: var(--warn); }
+.side .ng[data-filtered] .nav-options button { color: var(--link); }
+.side .nav-options button { padding: .18em .35em; font-size: inherit; }
 @media (prefers-reduced-motion: reduce) { .m.fold { transition: none; } }
 /* the strip: a panel hidden by its toggle (and on a narrow screen) folds to its section marks */
 .strip-i button { border: 0; background: none; padding: calc(.45 * var(--r)); border-radius: 7px; color: var(--fg3); } .strip-i button:hover { background: var(--panel); color: var(--fg); } .strip-i .m { width: 15px; height: 15px; }
@@ -550,8 +559,8 @@ details.exp-run > *:not(summary) { margin-left: .8rem !important; margin-right: 
 .side .r[data-date] { grid-template-columns: 10px minmax(0, 1fr) auto calc(2.9 * var(--r)); }
 .side .r[data-date]::after { content: attr(data-date); grid-column: 4; grid-row: 1; justify-self: end; font-size: calc(.68 * var(--r)); font-weight: 400; color: var(--fg3); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .side .r.two .d { grid-column: 2 / 5; }
-.side #nav-exps .r[data-date] { grid-template-columns: 10px minmax(0, 1fr) auto; }
-.side #nav-exps .r[data-date]::after { content: none; }
+.side #nav-exps .day .r[data-date] { grid-template-columns: 10px minmax(0, 1fr) auto; }
+.side #nav-exps .day .r[data-date]::after { content: none; }
 /* group rows: a chevron that turns, the title in --fg, the count in a pill */
 .side details.lg > summary { color: var(--fg); font-weight: 600; font-size: calc(.8 * var(--r)); }
 .side details.sg > summary { color: var(--fg); font-weight: 500; font-size: calc(.78 * var(--r)); }

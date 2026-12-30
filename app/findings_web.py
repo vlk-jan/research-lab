@@ -279,10 +279,10 @@ def stamp(d):
     return hashlib.sha256((" ".join(d["statement"].split()) + "\n" + d["level"]).encode()).hexdigest()[:16]
 
 
-def confirmed(d):
+def confirmed(d, conf=None):
     """("yes", record) when the owner confirmed this statement at this level; ("changed", record) when it was confirmed
     and the statement or the level changed since; (None, None) when never confirmed."""
-    r = (conf_load().get("confirmed") or {}).get(d["slug"])
+    r = ((conf if conf is not None else conf_load()).get("confirmed") or {}).get(d["slug"])
     if not r:
         return None, None
     return ("yes" if r.get("hash") == stamp(d) else "changed"), r
@@ -352,17 +352,17 @@ SHAPES = {
 CLS = {"established": "est", "supported": "sup", "tentative": "ten", "gone": "wd"}
 
 
-def level_word(d):
+def level_word(d, conf=None):
     """The level as the reader sees it: "Established" is shown as settled only once the owner confirmed it."""
     if d["gone"]:
         return GONE[d["status"]]
     w = LEVELS.get(d["level"], d["level"].capitalize() or "No level")
-    return w + (" (suggested)" if d["level"] == "established" and confirmed(d)[0] != "yes" else "")
+    return w + (" (suggested)" if d["level"] == "established" and confirmed(d, conf)[0] != "yes" else "")
 
 
-def mark(d, word=True, cls=""):
+def mark(d, word=True, cls="", conf=None):
     k = "gone" if d["gone"] else d["level"] if d["level"] in LEVELS else "tentative"
-    w = level_word(d)
+    w = level_word(d, conf)
     svg = f'<svg viewBox="0 0 14 14" aria-hidden="true">{SHAPES[k]}</svg>'
     label = (f'<span class="fd-lw">{E(w.replace(" (suggested)", ""))}' + ('<small> (suggested)</small>' if w.endswith("(suggested)") else "") + "</span>") if word else f'<span class="vh">{E(w)}</span>'
     return f'<span class="fd-lv fd-{CLS[k]}{" " + cls if cls else ""}" title="{E(w)}">{svg}{label}</span>'
@@ -652,12 +652,12 @@ def list_page():
     return sv.shell("Findings", "/findings/index.md", "".join(out), toc)
 
 
-def nav_rows(cur):
+def nav_rows(cur, of, F):
     """The rows of the Findings tab of the left panel: the list, each finding by number and short name, and the earlier pages."""
-    F = all_findings()
     if not F:
         return None
     o = order()
+    conf = conf_load()
     sv = S()
     rows = [f'<a class="r fdr{" on" if cur == "/findings/index.md" else ""}" href="/findings/index.md" title="All findings, by their use in the paper" data-t="all findings list">{sv.mark("belief")}<span class="t">All findings</span><span class="x"></span></a>']
     for s in o["seq"]:
@@ -665,8 +665,11 @@ def nav_rows(cur):
         if d["gone"]:
             continue
         t = f'{o["num"][s]}. {d["f"].get("short") or s}'
-        rows.append(f'<a class="r fdr{" on" if cur == "/finding/" + s else ""}" href="/finding/{E(s)}" title="{E(d["statement"])} ({E(level_word(d))})" data-t="{E(t.lower())}">'
-                    f'{mark(d, word=False, cls="fd-navm")}<span class="t">{E(t)}</span><span class="x"></span></a>')
+        state = "Confirmed" if confirmed(d, conf)[0] == "yes" else "Unconfirmed"
+        facets = sv.nav_data(state=state, line=of.get("/" + d["rel"], []))
+        changed = sv._mt(full_of(s))
+        rows.append(f'<a class="r fdr{" on" if cur == "/finding/" + s else ""}" href="/finding/{E(s)}" title="{E(d["statement"])} ({E(level_word(d, conf))})" {facets} data-ch="{changed:.0f}" data-t="{E(t.lower())}">'
+                    f'{mark(d, word=False, cls="fd-navm", conf=conf)}<span class="t">{E(t)}</span><span class="x"><i class="u" hidden></i></span></a>')
     return rows
 
 

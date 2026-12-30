@@ -22,7 +22,7 @@ const q = element("INPUT"), list = element("DIV"), status = element("DIV"), togg
 const $ = id => ({"nav-q": q, "nav-commands": list, "nav-command-status": status, "chat-tog": toggle})[id];
 const tab = {...element("BUTTON"), title: "Library", click() { this.clicked = true; }};
 const links = [], mine = el => !el.agent, full = {querySelectorAll: () => []};
-const SIDE = {classList: {toggle() {}}, querySelectorAll: sel => sel.includes("data-tab") ? [tab] : links,
+const SIDE = {classList: {toggle() {}}, querySelectorAll: sel => sel.includes("data-tab") ? [tab] : sel.includes(":not([data-out])") ? links.filter(a => !a.filtered) : links,
               querySelector: () => full};
 function peekSide(on) { peek = on; }
 function openDrawer(k) { OPEN = k; }
@@ -134,6 +134,13 @@ class Palette(unittest.TestCase):
         key("f"); type("> tab lib"); list.children[0].onclick(); assert(tab.clicked && peek);
         assert.equal(document.activeElement, tab);
         PAGE_CHAT = "archmage"; key("f"); type("> news"); key("Enter"); assert.equal(OPEN, "work");
+        """)
+
+    def test_commands_can_reach_pages_hidden_by_saved_filters(self):
+        self.run_js("""
+        links.push({filtered:true, getAttribute: () => "/line/b", querySelector: () => ({textContent:"Hidden project"})});
+        key("f"); type("> hidden project"); key("Enter");
+        assert.equal(location.href, "/line/b");
         """)
 
     def test_only_local_page_rows_and_no_html(self):

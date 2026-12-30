@@ -1554,9 +1554,120 @@ function navMarks() {
   });
   SIDE.querySelectorAll("details.lg").forEach(d => {   // a folded group shows the strongest mark of what it holds
     const u = d.querySelector(":scope > summary .u"); if (!u) return;
-    const inner = [...d.querySelectorAll(":scope > .lb .u")].filter(x => !x.hidden), p = inner.some(x => x.classList.contains("p"));
+    const inner = [...d.querySelectorAll(":scope > .lb .u")].filter(x => !x.hidden && !x.closest("[data-out]")), p = inner.some(x => x.classList.contains("p"));
     u.hidden = d.open || !inner.length; u.classList.toggle("p", p); u.title = inner.length ? `${inner.length} page${inner.length > 1 ? "s" : ""} changed since you last opened ${inner.length > 1 ? "them" : "it"}` + (p ? ", a reviewer ruled flag or return" : "") : "";
   });
+}
+function navOptions(section, lines) {
+  const tab = section.dataset.sec, key = LAB.projectId && "nb-filter:" + LAB.projectId + ":" + tab, saved = key ? objGet(key) : {};
+  const rows = [...section.querySelectorAll("a[data-facets]")].map(a =>
+    ({a, parent: a.parentElement, ...JSON.parse(a.dataset.facets)}));
+  if (!rows.length) return;
+  const bar = document.createElement("div"), status = document.createElement("span");
+  bar.className = "nav-options"; status.setAttribute("role", "status");
+  const controls = [];
+  function select(name, label, first, choices) {
+    const field = document.createElement("select");
+    field.name = name; field.setAttribute("aria-label", label);
+    field.add(new Option(first, ""));
+    for (const item of choices) {
+      const [value, text] = Array.isArray(item) ? item : [item, item];
+      field.add(new Option(text, value));
+    }
+    if (typeof saved[name] === "string") field.value = saved[name];
+    if (field.selectedIndex < 0) field.selectedIndex = 0;
+    controls.push(field); bar.append(field);
+  }
+  if (tab === "library") {
+    const topics = [...new Set(rows.flatMap(r => r.topic))].sort();
+    select("topic", "Topic", "All topics", topics.map(t => ["=" + t, t]).concat([["?", "Unknown topic"]]));
+    select("use", "Cited by", "All uses", ["Paper", "Investigation", "Not cited", "Unknown"]);
+    select("depth", "How it was read", "All readings", ["Full text", "Fetch summary", "Abstract only", "Unknown"]);
+    const sort = [["year", "Year · newest first"]];
+    if (rows.some(r => r.created)) sort.push(["created", "Recently added locally"]);
+    select("sort", "Sort Library", "Author", sort);
+  } else if (tab === "questions") {
+    for (const r of rows) lines.push([r.id, r.a.querySelector(".t").textContent]);
+    select("state", "Investigation state", "All states", ["Open", "Suggested", "Partly concluded", "Concluded", "Closed"]);
+  } else {
+    select("line", "Investigation", "All investigations", [...lines, ["?", tab === "findings" ? "No recorded link" : "None"]]);
+    if (tab === "experiments") {
+      select("state", "Experiment state", "All states", [["flight", "In flight"], ["approval", "Needs approval"], ["ready", "Ready"], ["running", "Running"],
+        ["problems", "Has a point open"], ["audited", "Audited"], ["failed", "Failed"], ["notstarted", "Not started"],
+        ["ran", "Ran"], ["scored", "Scored"], ["older", "Older record"]]);
+      select("sort", "Sort experiments", "Newest by day", [["changed", "Recently changed"]]);
+    } else {
+      select("state", "Finding state", "All states", ["Confirmed", "Unconfirmed", "Unknown"]);
+      select("unread", "Finding updates", "All updates", ["Unread"]);
+    }
+  }
+  const days = [...section.querySelectorAll("details.day")].map(d => {
+    const summary = d.querySelector("summary"), date = summary.querySelector(".t").textContent;
+    const entries = [...d.querySelectorAll(".r")];
+    for (const a of entries) a.dataset.t += " " + date + " " + d.dataset.k.slice(4);
+    return {d, summary, title: summary.title, date, entries, diary: !!summary.querySelector(".dy"), badge: summary.querySelector(".cnt")};
+  });
+  const reset = document.createElement("button");
+  reset.type = "button"; reset.className = "quiet"; reset.textContent = "Reset";
+  reset.setAttribute("aria-label", "Reset " + (tab === "questions" ? "investigation" : tab) + " filters and sort");
+  reset.disabled = true;
+  bar.append(status, reset); section.querySelector(".gh").after(bar);
+  const marker = $("tab-" + tab), label = marker?.title;
+  let sorted = "", folds;
+  function apply(save) {
+    const f = Object.fromEntries(controls.map(c => [c.name, c.value]));
+    const active = controls.filter(c => c.value).length;
+    if (save && key) objPut(key, active ? f : {});
+    reset.disabled = !active;
+    section.toggleAttribute("data-filtered", !!active);
+    if (marker) {
+      marker.toggleAttribute("data-filtered", !!active);
+      marker.title = label + (active ? " · Filters or sorting active" : "");
+      marker.setAttribute("aria-label", marker.title);
+    }
+    if (!active && !save) { status.textContent = rows.length + " of " + rows.length; return; }
+    let count = 0;
+    for (const r of rows) {
+      const show = (!f.state || (f.state === "flight" ? ["approval", "ready", "running", "ran"].includes(r.state) : r.state === f.state))
+        && (!f.line || (f.line === "?" ? !r.line.length : r.line.includes(f.line)))
+        && (!f.topic || (f.topic === "?" ? !r.topic.length : r.topic.includes(f.topic.slice(1))))
+        && (!f.use || r.use.includes(f.use)) && (!f.depth || r.depth === f.depth)
+        && (!f.unread || !r.a.querySelector(".u").hidden);
+      r.a.toggleAttribute("data-out", !show);
+      if (show) count++;
+    }
+    if (f.sort && sorted !== f.sort) {
+      const value = r => +(f.sort === "changed" ? r.changed || r.a.dataset.ch : r[f.sort]) || 0;
+      for (const r of [...rows].sort((a, b) => value(b) - value(a))) section.append(r.a);
+      for (const {d} of days) section.append(d);   // diary links stay below the sorted experiments
+    } else if (!f.sort && sorted) {
+      for (const r of rows) r.parent.append(r.a);
+    }
+    sorted = f.sort || "";
+    const expand = !sorted && !!(f.state || f.line);
+    if (expand && !folds) folds = new Map(days.map(({d}) => [d, FILTER_WAS?.get(d) ?? d.open]));
+    for (const {d, summary, title, date, entries, diary, badge} of days) {
+      const visible = entries.filter(a => !a.hasAttribute("data-out")).length;
+      d.toggleAttribute("data-out", !diary && (!!sorted || !visible));
+      d.toggleAttribute("data-flat", !!sorted);
+      badge.textContent = visible;
+      summary.title = sorted ? date + " · Diary" : active ? date + " · " + visible + " of " + entries.length + " experiments" : title;
+      if (folds) {
+        const open = expand ? !!visible : folds.get(d);
+        if (FILTER_WAS) FILTER_WAS.set(d, open);
+        else if (d.open !== open) { d.dataset.prog = 1; d.open = open; }
+      }
+    }
+    if (!expand) folds = null;
+    status.textContent = count ? count + " of " + rows.length : "No matches";
+    if (save) {
+      if (FILTER_WAS) navFilter($("nav-q").value);
+      navMarks();
+    }
+  }
+  reset.addEventListener("click", () => { controls.forEach(c => { c.value = ""; }); apply(true); });
+  bar.addEventListener("change", () => apply(true));
+  apply(false);
 }
 if (SIDE) {
   // opening a page marks it seen, with the time of its last change as the server gave it
@@ -1564,6 +1675,10 @@ if (SIDE) {
   const mine = [...SIDE.querySelectorAll("a[data-ch]")].find(a => decodeURIComponent(a.pathname) === current);
   if (mine) { seenBase(); const sn = objGet("nb-seen"); sn[current] = Math.max(+mine.dataset.ch, +(mine.dataset.pb || 0), sn[current] || 0); objPut("nb-seen", sn); }
   navMarks();
+  const lines = [], investigations = $("nav-lines");
+  if (investigations) navOptions(investigations, lines);
+  SIDE.querySelectorAll(".ng:not(#nav-lines)").forEach(section => navOptions(section, lines));
+  if (SIDE.querySelector("#nav-exps[data-filtered]")) navMarks();
   SIDE.addEventListener("toggle", e => { const d = e.target; if (!d.matches || !d.matches("details[data-k]")) return; if (d.dataset.prog) { delete d.dataset.prog; return; } const f = objGet("nb-fold"); f[d.dataset.k] = d.open; objPut("nb-fold", f); navMarks(); }, true);
   showCur();
   const q = $("nav-q"); if (q) q.addEventListener("input", () => navFilter(q.value));
@@ -1623,7 +1738,7 @@ function commandChoices(filter) {
   for (const b of SIDE.querySelectorAll(".pv-tabs [data-tab]")) {
     if (mine(b)) add("Tab · " + b.title, () => { peekSide(true); b.click(); b.focus(); });
   }
-  for (const a of SIDE.querySelectorAll(".ng a.r[href]")) {
+  for (const a of SIDE.querySelectorAll(".ng:not(#nav-now) a.r[href]")) {
     const path = a.getAttribute("href"), title = a.querySelector(".t")?.textContent.trim();
     if (!title || !mine(a) || seen.has(path) || !onSite(path)) continue;
     seen.add(path); add("Page · " + title, () => { location.href = path; });
@@ -1679,19 +1794,22 @@ function navFilter(text) {
   if (showCommands(text)) text = "";
   else { PREVIOUS_QUERY = ""; text = searchText(text); }
   findAll(text);
-  const q = text.trim().toLowerCase(), full = SIDE.querySelector(".side-full"), dets = [...full.querySelectorAll("details")];
+  const q = text.trim().toLowerCase(), full = SIDE.querySelector(".side-full"), dets = [...full.querySelectorAll("details.lg")];
   if (q && !FILTER_WAS) FILTER_WAS = new Map(dets.map(d => [d, d.open]));
   SIDE.classList.toggle("filtering", !!q);
   full.querySelectorAll("[data-hide]").forEach(x => x.removeAttribute("data-hide"));
   if (!q) { if (FILTER_WAS) { FILTER_WAS.forEach((o, d) => { if (d.open !== o) { d.dataset.prog = 1; d.open = o; } }); FILTER_WAS = null; } return; }
   dets.forEach(d => { if (!d.open) { d.dataset.prog = 1; d.open = true; } });
   const hit = el => (el.dataset.t || el.textContent).toLowerCase().includes(q);
-  full.querySelectorAll(".r").forEach(r => { if (!hit(r) || r.classList.contains("dup")) r.setAttribute("data-hide", ""); });   // dup: an experiment of the tab Experiments, found under its question
-  [...full.querySelectorAll("details.lg")].reverse().forEach(d => {   // inner groups first
-    const t = d.querySelector(":scope > summary .t"), any = d.querySelector(":scope > .lb > .r:not([data-hide]), :scope > .lb > details:not([data-hide])");
-    if (t && hit(t)) d.querySelectorAll(":scope > .lb > .r:not(.dup)").forEach(r => r.removeAttribute("data-hide")); else if (!any) d.setAttribute("data-hide", "");
+  full.querySelectorAll(".r").forEach(r => { if (!hit(r) || r.hasAttribute("data-out") || r.closest("#nav-now")) r.setAttribute("data-hide", ""); });
+  dets.forEach(d => {
+    const t = d.querySelector("summary .t");
+    if (t && hit(t)) d.querySelectorAll(".r:not([data-out])").forEach(r => r.removeAttribute("data-hide"));
+    else if (!d.querySelector(".r:not([data-hide])")) d.setAttribute("data-hide", "");
   });
-  full.querySelectorAll(".ng").forEach(g => { if (!g.querySelector(".r:not([data-hide]), details:not([data-hide]) > summary")) g.setAttribute("data-hide", ""); else if (!g.querySelector(":scope > .r:not([data-hide]), :scope > details:not([data-hide])")) g.setAttribute("data-hide", ""); });
+  full.querySelectorAll(".ng").forEach(g => {
+    if (!g.hasAttribute("data-filtered") && !g.querySelector(".r:not([data-hide]):not([data-out]), details:not([data-hide]):not([data-out]) > summary")) g.setAttribute("data-hide", "");
+  });
   full.querySelectorAll(".nav-none").forEach(x => x.setAttribute("data-hide", ""));
 }
 // ---- the page of a line of inquiry: what the owner decides

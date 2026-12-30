@@ -595,17 +595,22 @@ def title_of(path):
     return os.path.basename(os.path.dirname(path)) if path.endswith("index.md") else os.path.basename(path)[:-3]
 
 
-def section_pages(sec):
-    """(url, title) of the pages of a section: files and folders with an index.md; newest first where names start with a date."""
-    d = os.path.join(PAGES, sec); out = []
+def section_paths(sec):
+    """Page paths relative to PAGES, including folders with an index.md."""
+    d = os.path.join(PAGES, sec)
     for n in sorted(os.listdir(d), reverse=True) if os.path.isdir(d) else []:
         p = os.path.join(d, n)
         if n == "index.md" or n.startswith("."):
             continue
         if os.path.isdir(p) and os.path.exists(os.path.join(p, "index.md")):
-            out.append((f"/{sec}/{n}/index.md", title_of(os.path.join(p, "index.md"))))
+            yield f"{sec}/{n}/index.md"
         elif n.endswith(".md"):
-            out.append((f"/{sec}/{n}", title_of(p)))
+            yield f"{sec}/{n}"
+
+
+def section_pages(sec, skip=()):
+    """(url, title) of the pages of a section, newest first where names start with a date."""
+    out = [("/" + rel, title_of(os.path.join(PAGES, rel))) for rel in section_paths(sec) if rel not in skip]
     if not re.match(r"\d{4}-", out[0][0].split("/")[2]) if out else False:
         out.sort(key=lambda t: t[1])
     return out
@@ -842,7 +847,8 @@ def exp_index():
             state = "ran"
         else:
             state = "notstarted"
-        corr = _mt(os.path.join(PAGES, page)) if re.search(r"^## +Corrections?\b", text, re.M) else 0
+        edited = _mt(os.path.join(PAGES, page)) if text else 0
+        corr = edited if re.search(r"^## +Corrections?\b", text, re.M) else 0
         changed = max([scored or 0, ln.get("t") or 0, rec.get("ended") or 0, ln.get("exit_t") or 0, corr] + [r["ended"] for r in ruled])
         problem_t = max([r["ended"] for r in ruled if r["ruling"] in ("flag", "return")] or [0])
         pl = lines.page_lines(d, name, text)
@@ -862,7 +868,7 @@ def exp_index():
             sline = experiment.BADNAME
         paper = papers_web.row_text(text) if "Paper" in text[:20000] else None
         out[name] = dict(name=name, url="/" + page, page=page, paper=paper[1] if paper and paper[0] == "Paper" else None, title=title, state=state, older=older, sline=sline, date=name[:10] if re.match(r"\d{4}-\d\d-\d\d", name) else "",
-                         changed=changed, problem_t=problem_t, scored=scored, scored_today=bool(scored and time.strftime("%Y-%m-%d", time.localtime(scored)) == today),
+                         changed=changed, edited=edited, problem_t=problem_t, scored=scored, scored_today=bool(scored and time.strftime("%Y-%m-%d", time.localtime(scored)) == today),
                          audit=None if older or not scored else ("ok" if audit and audit["ruling"] == "fine" else "bad" if audit else "none"),
                          line=pl["line"], also=pl["also"], open=[(reg.get(w, {}).get("name") or w, n) for w, n in opened.items()], line_row=pl["line_row"], also_row=pl["also_row"], pline=prop.get("line"), palso=prop.get("also"),
                          repeats=experiment.repeats_of(text), launched=ln.get("t") or 0, flags=[e.get("id") for e in rd.get("flags") or []],
@@ -904,13 +910,13 @@ def placed(e):
     return (e["line"] or e["pline"]), (e["also"] or e["palso"]), not e["line"] and bool(e["pline"])
 
 
-def nav_row(e, cur, cls="", tag="", sub=None, tip=""):
+def nav_row(e, cur, cls="", tag="", sub=None, tip="", facets=""):
     on = " on" if e["url"] == cur else ""
     st = "older" if e["older"] else e["state"]
     d = f'<span class="d">{sub}</span>' if sub else ""
     day = f' data-date="{eu_date(e["date"], year=False)}"' if e.get("date") else ""
     return (f'<a class="r{on}{" " + cls if cls else ""}{" two" if sub else ""}" href="{E(path_url(e["url"]))}" title="{E(e["title"])} ({E(STATE_WORDS[st])}{E(open_words(e.get("open"), e.get("audit") != "none"))}){E(tip)}" data-t="{E(e["title"].lower())}" '
-            f'data-ch="{e["changed"]:.0f}" data-pb="{e["problem_t"]:.0f}"{day}>{mark(st)}<span class="t">{E(e["title"])}</span><span class="x">{tag}<i class="u" hidden></i></span>{d}</a>')
+            f'data-ch="{e["changed"]:.0f}" data-pb="{e["problem_t"]:.0f}"{day} {facets}>{mark(st)}<span class="t">{E(e["title"])}</span><span class="x">{tag}<i class="u" hidden></i></span>{d}</a>')
 
 
 def q_hue(d):
@@ -929,9 +935,70 @@ def lib_key(title, url):
     return (m.group(1).lower(), m.group(2)) if m else (os.path.basename(url).lower(), "")
 
 
+def nav_data(**fields):
+    return 'data-facets="' + E(json.dumps(fields, ensure_ascii=False)) + '"'
+
+
+def library_topics():
+    topics = {}
+    topic = None
+    path = os.path.join(PAGES, "library", "index.md")
+    for line in (read_text(path) if inside(path, PAGES) else "").splitlines():
+        if re.match(r"^#{1,3} +", line):
+            topic = line[4:].strip() if line.startswith("### ") else None
+        elif topic:
+            for link in re.finditer(r"""\]\(\s*(?:<([^>\n]+)>|([^\s)]+))(?:\s+["'][^)]*["'])?\s*\)""", line):
+                target = urllib.parse.unquote(re.split("[?#]", link[1] or link[2], 1)[0])
+                name = re.sub(r"^(?:(?:\.\./|/)?library/|\./)", "", target)
+                if name.endswith("/"):
+                    name += "index.md"
+                if re.fullmatch(r"(?:[^/]+/index|[^/]+)\.md", name) and topic not in topics.get(name, []):
+                    topics.setdefault(name, []).append(topic)
+    return topics
+
+
+def library_data(note, topics, investigations):
+    how = lib_section(note["text"], "How it was read").lower().strip(' *_"“')
+    how = re.sub(r"^[-*+]\s+", "", how).strip("*_")
+    how = re.sub(r"^(?:\d{1,2}\.\d{1,2}\.\d{4}|\d{4}-\d\d-\d\d)\s*[:,-]?\s*", "", how)
+    how = re.sub(r"^(?:read\s+)?(?:(?:the|a)\s+)?", "", how)
+    depth = "Unknown"
+    # Accept an explicit reading level, never infer it from a mention later in the note.
+    levels = {"abstract only": "Abstract only", "full text": "Full text", "full pdf": "Full text",
+              "fetch summary": "Fetch summary", "summary of fetch": "Fetch summary"}
+    how = re.sub(r"summary of (?:a |the )fetch", "summary of fetch", how)
+    matches = re.findall(r"\b(?:" + "|".join(levels) + r")\b", how)
+    if matches and how.startswith(matches[0]) and len({levels[m] for m in matches}) == 1 and not re.search(
+            r"\b(?:not|unavailable|unread|without|only a summary|full (?:text|pdf) summary|inaccessible)\b", how):
+        depth = levels[matches[0]]
+    cites = lib_section(note["text"], "Which of our pages cite it")
+    refs = set()
+    for path in re.findall(
+            rf"(?:^|[\s(\x60])(?:/|(?:\.\./)+)?(?:{re.escape(LABREL)}/)?(?:pages/)?((?:papers?|investigations|line|experiments|findings?)/[^\s)\x60#?]+)", cites, re.M):
+        path = urllib.parse.unquote(path.rstrip(".,;:")).rstrip("/")
+        if re.fullmatch(r"experiments/[^/]+", path):
+            path += "/index.md"
+        elif re.fullmatch(r"finding/[^/]+", path):
+            path = "findings/" + path.split("/", 1)[1] + ".md"
+        refs.add(path)
+    uses = []
+    if any(p.startswith(("papers/", "paper/")) for p in refs):
+        uses.append("Paper")
+    if refs & investigations:
+        uses.append("Investigation")
+    if not uses and re.fullmatch(r"(?:[-*+] +)?(?:none(?: of our pages cite it)?|not cited|no pages)(?: yet)?[.!]?", cites.lower()):
+        uses.append("Not cited")
+    # Reading dates are not accession dates. Offer local creation time only where available.
+    try:
+        created = getattr(os.stat(os.path.join(PAGES, note["rel"])), "st_birthtime", None) if note["text"] else None
+    except OSError:
+        created = None
+    return nav_data(topic=topics.get(note["rel"].removeprefix("library/"), []), use=uses or ["Unknown"], depth=depth,
+                    year=note["year"], created=created)
+
+
 def research_tabs(X, L, hue, cur, cur_name):
-    """The sections of the tabs Experiments, Findings and Library.
-    An experiment row here repeats one of the Questions tab (class dup): the filter shows it there, not here."""
+    """The sections of the tabs Experiments, Findings and Library."""
     def qsq(qid):
         x = L.get(qid)
         return f'<i class="qsq" style="--qh: var(--q{hue[qid]})" title="Investigation: {E(x["title"])}"></i>' if x else ""
@@ -951,7 +1018,8 @@ def research_tabs(X, L, hue, cur, cur_name):
         for n, depth in with_repeats(names, X):
             e = X[n]
             q = placed(e)[0]
-            rows.append(nav_row(e, cur, "dup" + (" sub" if depth else ""), qsq(q), tip=f' · investigation: {L[q]["title"]}' if q in L else " · not in an investigation yet"))
+            facets = nav_data(state=e["state"], changed=max(e["changed"], e.get("edited", 0)), line=[lid for lid in placed(e)[:2] if lid in L])
+            rows.append(nav_row(e, cur, "sub" if depth else "", qsq(q), facets=facets, tip=f' · investigation: {L[q]["title"]}' if q in L else " · not in an investigation yet"))
         label = day_words(d) if d else "Undated"
         di = diaries.get(d)
         dl = (f'<a class="dy{" on" if di == cur else ""}" href="{E(path_url(di))}" title="The diary of {E(label)}" aria-label="The diary of {E(label)}">diary</a>') if di else ""
@@ -966,21 +1034,39 @@ def research_tabs(X, L, hue, cur, cur_name):
     for x in L.values():
         if x.get("findings"):
             of.setdefault("/" + x["findings"], []).append(x["id"])
-    rows = findings_web.nav_rows(cur) or []
-    fd_on = bool(rows)
-    for u, t in section_pages("findings") if not fd_on else [(u, t) for u, t in section_pages("findings") if not findings_web.read(u.rsplit("/", 1)[-1][:-3]) and not u.endswith("/order.md")]:
+    findings = findings_web.all_findings()
+    for finding in findings.values():
+        if finding["gone"]:
+            continue
+        for support in finding["rests"]:
+            if support["name"] in X:
+                for q in placed(X[support["name"]])[:2]:
+                    if q in L and q not in of.get("/" + finding["rel"], []):
+                        of.setdefault("/" + finding["rel"], []).append(q)
+    rows = findings_web.nav_rows(cur, of, findings) or []
+    skip = {f["rel"] for f in findings.values()} | {"findings/order.md"} if findings else set()
+    for u, t in section_pages("findings", skip):
         qs = of.get(u, [])
         tip = (" · investigation: " + "; ".join(L[q]["title"] for q in qs)) if qs else ""
         sub = (E(L[qs[0]]["title"]) + (f" +{len(qs) - 1}" if len(qs) > 1 else "")) if qs else ""
-        rows.append(f'<a class="r fdr{" on" if u == cur else ""}{" two" if qs else ""}" href="{E(path_url(u))}" title="{E(t)}{E(tip)}" data-t="{E(t.lower())} {E(sub.lower())}" data-ch="{_mt(os.path.join(PAGES, u.lstrip("/"))):.0f}">'
+        rows.append(f'<a class="r fdr{" on" if u == cur else ""}{" two" if qs else ""}" href="{E(path_url(u))}" title="{E(t)}{E(tip)}" {nav_data(line=qs, state="Unknown")} data-t="{E(t.lower())} {E(sub.lower())}" data-ch="{_mt(os.path.join(PAGES, u.lstrip("/"))):.0f}">'
                     f'{mark("belief")}<span class="t">{E(t)}</span><span class="x">{"".join(qsq(q) for q in qs)}<i class="u" hidden></i></span>'
                     + (f'<span class="d">{sub}</span>' if qs else "") + "</a>")
     out.append(f'<section class="ng" id="nav-finds" data-sec="findings"><div class="gh">{mark("bulb")}<span><a href="/findings/index.md">Findings</a></span><i>{len(rows)}</i></div>'
                + ("".join(rows) or '<p class="nav-none">No findings page yet.</p>') + "</section>")
     # Library: the Librarian's notes, by first author then year
-    notes = sorted(section_pages("library"), key=lambda p: lib_key(p[1], p[0]))
+    topics = library_topics()
+    investigations = {p.lstrip("/") for p in of}
+    for lid in L:
+        investigations.update((f"line/{lid}", f"investigations/{lid}", f"investigations/{lid}.md"))
+    investigations.update(e["url"].lstrip("/") for e in X.values() if any(q in L for q in placed(e)[:2]))
+    notes = []
+    for rel in section_paths("library"):
+        note = lib_note(rel, brief=True)
+        notes.append((note["url"], note["head"], library_data(note, topics, investigations)))
+    notes.sort(key=lambda p: lib_key(p[1], p[0]))
     rows = [f'<a class="r lf{" on" if cur == "/library/index.md" else ""}" href="/library/index.md" title="The front page of the Library" data-t="library front page">{mark("book")}<span class="t">Library front page</span><span class="x"></span></a>']
-    rows += [f'<a class="r{" on" if u == cur else ""}" href="{E(path_url(u))}" title="{E(t)}" data-t="{E(t.lower())}">{mark("doc")}<span class="t">{E(t)}</span><span class="x"></span></a>' for u, t in notes]
+    rows += [f'<a class="r{" on" if u == cur else ""}" href="{E(path_url(u))}" title="{E(t)}" data-t="{E(t.lower())}" {facets}>{mark("doc")}<span class="t">{E(t)}</span><span class="x"></span></a>' for u, t, facets in notes]
     out.append(f'<section class="ng" id="nav-lib" data-sec="library"><div class="gh">{mark("book")}<span>Library</span><i>{len(notes)}</i></div>{"".join(rows)}</section>')
     # Papers: the paper folders of the project, with a mark when the PDF is older than its sources, and their notes; a page that names no paper is not listed
     import papers_web
@@ -1048,7 +1134,7 @@ def nav_html(cur, X=None):
         cls = " proposed" if x["state"] == "proposed" else " closed" if x["state"] == "closed" else ""
         tip = ("Closed " + eu_text(x["closed"]) + ". " if x["state"] == "closed" and x.get("closed") else "") + x["title"] + ": " + main_question(x)
         cur_attr = ' aria-current="page"' if cur == f'/line/{x["id"]}' else ""
-        return wait, (f'<a class="r iv{" on" if here else ""}{cls}" href="/line/{E(x["id"])}" data-q="{hue[x["id"]]}" style="--qh: var(--q{hue[x["id"]]})" title="{E(tip)}" '
+        return wait, (f'<a class="r iv{" on" if here else ""}{cls}" href="/line/{E(x["id"])}" {nav_data(state=st, id=x["id"])} data-q="{hue[x["id"]]}" style="--qh: var(--q{hue[x["id"]]})" title="{E(tip)}" '
                       f'data-t="{E(x["title"].lower())}"{cur_attr}><span class="sq" aria-hidden="true"></span><span class="t">{E(x["title"])}</span>'
                       f'<span class="d">{" · ".join(bits)}{wait_h}</span></a>')
     opens = [x for x in d["lines"] if x["state"] == "open"]
@@ -1388,7 +1474,9 @@ def shell(title, cur, body, toc=(), extra="", chat=None):
     if cur != "/" and cfg.get("config_error"):
         body = f'<div role="alert" class="admonition warning"><p>{E(cfg["config_error"])}</p></div>' + body
     import scrub   # the Lab's own ids, its controls among them and the pages it makes itself, for app.js's check of a report link: the one rule, scrub's
-    lab = dict(project=pname, opened=time.time(), machines=machines_client(), poll=POLL_S, portraits=portraits()[0], ids=sorted(scrub.RESERVED), id_pre=list(scrub.PREFIXES),
+    import hashlib
+    project_id = hashlib.sha256(os.fsencode(os.path.realpath(project.LAB))).hexdigest()[:16]
+    lab = dict(project=pname, projectId=project_id, opened=time.time(), machines=machines_client(), poll=POLL_S, portraits=portraits()[0], ids=sorted(scrub.RESERVED), id_pre=list(scrub.PREFIXES),
                ctl=sorted(scrub.CONTROLS), ctl_pre=list(scrub.CONTROL_PREFIXES), own=sorted(scrub.GENERATED))
     reg = castlib.registry(); face_of = lambda cid, default: (reg.get(cid) or {}).get("portrait") or default  # noqa: E731
     adv = castlib.advisors()
@@ -7534,15 +7622,21 @@ def lib_names(authors):
     return parts if parts and all(len(p.split()) <= 5 and not re.search(r"\d", p) for p in parts) else []
 
 
-def lib_note(rel):
+def lib_note(rel, brief=False):
     """What a card shows of one note, read from the note itself. A field that cannot be read is None, never guessed."""
     text = read_text(os.path.join(PAGES, rel)) if inside(os.path.join(PAGES, rel), PAGES) else ""
-    head = next((ln[2:].strip() for ln in text.splitlines() if ln.startswith("# ")), os.path.basename(rel)[:-3])
+    fallback = os.path.basename(os.path.dirname(rel)) if rel.endswith("/index.md") else os.path.basename(rel)[:-3]
+    head = next((ln[2:].strip() for ln in text.splitlines() if ln.startswith("# ")), fallback)
     hm = re.match(r"(.+?)\s+((?:19|20)\d\d):\s*(.+)", head)
     cit = " ".join(lib_section(text, "Citation").split())
     cm = re.match(r"(.+?),\s*[\"“](.+?)[\"”][.,]?\s*(.*)", cit)
     n = dict(rel=rel, url="/" + rel, key=os.path.basename(rel)[:-3], head=head, title=hm.group(3) if hm else head, year=hm.group(2) if hm else None,
              names=[], venue=None, link=None, parsed=bool(hm and cm))
+    if cm and not n["year"]:
+        y = re.search(r"\b(?:19|20)\d\d\b", cm.group(3))
+        n["year"] = y.group(0) if y else None
+    if brief:
+        return dict(n, text=text)
     if cm:
         n["names"] = lib_names(cm.group(1))
         rest = re.sub(r"^(?:Presented at|Published in|In)\s+", "", cm.group(3).replace("*", ""))
@@ -7554,9 +7648,6 @@ def lib_note(rel):
             v = re.sub(r"\s+\d+(?:\(\d+\))?(?::\d+[-–]\d+)?$", "", v)
             v = re.sub(r"\s+(?:19|20)\d\d$", "", v).strip(" .")
             n["venue"] = v or None
-        if not n["year"]:
-            y = re.search(r"\b(?:19|20)\d\d\b", cm.group(3))
-            n["year"] = y.group(0) if y else None
         n["parsed"] = bool(n["names"] and n["year"])
     r = re.search(r"[Rr]ead at\s+(https?://\S+)", cit)
     d = re.search(r"\bDOI\s+(10\.\d{4,9}/[^\s,;()]+)", cit)
@@ -7576,7 +7667,7 @@ def lib_note(rel):
 
 def lib_notes():
     """Every note of the Library, newest year first, then first author."""
-    ns = [lib_note(u.lstrip("/")) for u, _ in section_pages("library") if u.endswith(".md") and not u.lower().endswith("/index.md") and inside(os.path.join(PAGES, u.lstrip("/")), PAGES)]
+    ns = [lib_note(rel) for rel in section_paths("library") if not rel.lower().endswith("/index.md") and inside(os.path.join(PAGES, rel), PAGES)]
     return sorted(ns, key=lambda n: (-int(n["year"] or 0), (n["names"][0].split()[-1] if n["names"] else n["head"]).lower()))
 
 
