@@ -1317,6 +1317,18 @@ a.xt-badge.need { text-decoration: none; cursor: pointer; } a.xt-badge.need:hove
 .bar [popovertarget=mk-key] { width: 32px; height: 32px; justify-content: center; border: 1px solid var(--rule); border-radius: 50%; }
 .bar.fit-tiny:has([popovertarget=mk-key]:not([hidden])) .brand { font-size: 0; } .bar.fit-tiny .brand span { font-size: .85rem; }
 
+/* Read-only actions on navigation, chat messages and selections. */
+body > .lab-context { position: fixed; z-index: 45; box-sizing: border-box; padding: .3rem; min-width: min(12rem, 90vw);
+  max-width: calc(100vw - 8px); max-height: calc(100vh - 8px); overflow: auto; background: var(--pop-bg);
+  border: 1px solid var(--pop-rule); border-radius: .65rem; box-shadow: 0 .45rem 1.4rem var(--shadow); }
+body > .lab-context [role=menuitem] { display: block; width: 100%; padding: .5rem .75rem; background: transparent;
+  color: var(--pop-fg); text-align: left; font-size: .86rem; border: 0; border-radius: .4rem; }
+body > .lab-context [role=menuitem]:is(:focus, :hover) { background: var(--pop-hover); outline-offset: -2px; }
+dialog.context-copy { max-width: min(32rem, 90vw); padding: 1rem; border: 1px solid var(--pop-rule);
+  border-radius: .65rem; background: var(--pop-bg); color: var(--pop-fg); }
+dialog.context-copy textarea { display: block; box-sizing: border-box; width: 100%; margin: .8rem 0;
+  background: var(--panel); color: var(--fg); border: 1px solid var(--rule); padding: .5rem; resize: vertical; }
+
 .chat-file-preview { font-size: .85rem; padding: .55rem; background: var(--midbg); border: 1px solid var(--rule); border-radius: 8px; overflow-wrap: anywhere; }
 .chat-file-preview pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 24vh; overflow: auto; margin: .4rem 0; padding: .45rem; background: var(--panel); }
 .chat-file-preview button { white-space: normal; max-width: 100%; margin: .2rem .4rem .1rem 0; }

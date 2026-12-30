@@ -321,7 +321,138 @@ function workDetail() {
 const answered = (r, d, has) => r.ok && !!d && !d.error && (!has || !!d[has]);
 // A chat log follows new text only at its end or after the reader's own send; else the box keeps its place by itself and a button offers the end. A scroll event does not bubble, hence the capture.
 const logEnd = l => l.scrollHeight - l.scrollTop - l.clientHeight < 60;
-const logAfter = (l, follow) => { if (follow) l.scrollTop = l.scrollHeight; else if (!logEnd(l)) l.insertAdjacentHTML("beforeend", '<button type="button" class="quiet new-act">New activity ↓</button>'); };
+// Read-only context menu. A marker is only a way to find the row. Its text comes
+// from the chat response bound to that exact element, never a data attribute.
+const contextRows = new WeakMap();
+function contextMessages(log, messages, path) {
+  const rows = [...log.children].filter(row => row.matches(".owl-q, .owl-a, .pd-m"));
+  messages.forEach((m, i) => {
+    const row = rows[i];
+    if (!row || typeof m?.text !== "string" || !mine(row)) return;
+    contextRows.set(row, {text: m.text, path});
+    row.dataset.ctx = "message";
+    row.tabIndex = 0;
+    row.setAttribute("aria-haspopup", "menu");
+    row.setAttribute("aria-keyshortcuts", "Shift+F10");
+  });
+}
+function contextURL(path) {
+  if (!onSite(path) || !/^https?:/.test(location.origin)) return "";
+  const url = new URL(path, location.origin);
+  return url.origin === location.origin && /^https?:$/.test(url.protocol) ? url.href : "";
+}
+function contextChat(path) {
+  const m = /^\/chat\/([a-z]+)(?:\/([a-z0-9]+))?\/?$/.exec(path || "");
+  return m && (isTalker(m[1]) || (!m[2] && ["owl", "archmage"].includes(m[1]))) ? contextURL(path) : "";
+}
+function contextActions(target, selection) {
+  if (target.isContentEditable || target.closest("input,textarea,select,option,[role=textbox]")) return [];
+  const actions = [], trusted = mine(target), row = target.closest("[data-ctx]");
+  const message = trusted && contextRows.get(row);
+  let link = message && contextChat(message.path);
+  const a = target.closest("a[href]");
+  // Markdown links in a chat are not marked data-agent. Only Lab controls supply destinations.
+  if (trusted && !message && a) {
+    const href = a.getAttribute("href");
+    if (a.matches("#side a.r, #side a.foot-set, #side a.strip-gear")) link = contextURL(href);
+    else if (a.matches("#drawer > header #drawer-tab, .line-page[data-line] > ul.list.threads > li > div > a")) link = contextChat(href);
+  }
+  if (trusted && !message && !link) {
+    const thread = target.closest("#adv-list button.th[data-thread], .cast-page a[data-adv][data-thread]");
+    if (thread) {
+      const cid = thread.dataset.adv || thread.closest("#adv-list")?.dataset.advPanel;
+      link = contextChat("/chat/" + cid + "/" + thread.dataset.thread);
+    }
+  }
+  // The selection may include an agent's prose. Copy its plain text, never an address it supplies.
+  if (selection?.rangeCount === 1 && !selection.isCollapsed && selection.getRangeAt(0).intersectsNode(target)) {
+    const range = selection.getRangeAt(0), source = message ? contextChat(message.path) : contextURL(location.pathname);
+    const scope = message ? row : target.closest(".main");
+    if (source && scope?.contains(range.commonAncestorContainer)) {
+      const quote = selection.toString().trim();
+      if (quote) actions.push({label: "Copy quote with link", text: quote.replace(/^/gm, "> ") + "\n\n[Source](<" + source + ">)"});
+    }
+  }
+  if (message && a) return actions;   // leave embedded links to the browser, even links to another chat
+  if (message) actions.push({label: "Copy Markdown", text: message.text});
+  if (link) actions.push({label: "Copy link", text: link}, {label: "Open in new tab", url: link});
+  return actions;
+}
+function contextCopyFallback(text) {
+  const dialog = document.createElement("dialog"), field = document.createElement("textarea"), close = document.createElement("button");
+  dialog.className = "context-copy";
+  dialog.setAttribute("aria-label", "Copy manually");
+  dialog.textContent = "Clipboard unavailable. Copy the selected text manually.";
+  field.readOnly = true; field.rows = 8; field.value = text;
+  field.setAttribute("aria-label", "Text to copy");
+  close.type = "button"; close.textContent = "Close";
+  close.onclick = () => dialog.close();
+  dialog.onkeydown = e => e.stopPropagation();   // Escape closes this dialog only
+  dialog.onclose = () => dialog.remove();
+  dialog.append(field, close); document.body.append(dialog);
+  dialog.showModal(); field.focus(); field.select();
+}
+(function contextMenu() {
+  let menu, prior;
+  function dismiss(restore = false) {
+    if (!menu) return;
+    menu.remove(); menu = null;
+    if (restore && prior?.isConnected) prior.focus({preventScroll: true});
+    prior = null;
+  }
+  function show(e, keyboard) {
+    dismiss();
+    if (!e.isTrusted || e.defaultPrevented || !keyboard && e.shiftKey) return;
+    const selection = getSelection();
+    const target = keyboard && e.target === document.body && !selection?.isCollapsed
+      ? selection?.anchorNode?.parentElement : e.target;
+    if (!target?.closest) return;
+    const actions = contextActions(target, selection);
+    if (!actions.length) return;
+    e.preventDefault();
+    prior = keyboard ? e.target : document.activeElement;
+    menu = document.createElement("div");
+    menu.className = "lab-context"; menu.setAttribute("role", "menu"); menu.setAttribute("aria-label", "Copy and open");
+    for (const action of actions) {
+      const button = document.createElement("button");
+      button.type = "button"; button.tabIndex = -1; button.textContent = action.label;
+      button.setAttribute("role", "menuitem");
+      button.onclick = async event => {
+        if (!event.isTrusted || !menu?.contains(button)) return;
+        event.stopPropagation(); dismiss(true);
+        if (action.url) { window.open(action.url, "_blank", "noopener,noreferrer"); return; }
+        try { await navigator.clipboard.writeText(action.text); }
+        catch { contextCopyFallback(action.text); }
+      };
+      menu.append(button);
+    }
+    document.body.append(menu);
+    const bounds = target.getBoundingClientRect(), atKey = keyboard || !(e.clientX || e.clientY);
+    menu.style.left = Math.max(4, Math.min(atKey ? bounds.left : e.clientX, innerWidth - menu.offsetWidth - 4)) + "px";
+    menu.style.top = Math.max(4, Math.min(atKey ? bounds.bottom : e.clientY, innerHeight - menu.offsetHeight - 4)) + "px";
+    menu.firstElementChild.focus({preventScroll: true});
+  }
+  document.addEventListener("contextmenu", e => show(e, false));
+  document.addEventListener("keydown", e => {
+    if (e.isComposing || e.keyCode === 229 || e.defaultPrevented) return;
+    if (menu) {
+      e.stopPropagation();
+      if (e.key === "Escape" || e.key === "Tab") {
+        if (e.key === "Escape") e.preventDefault();
+        dismiss(true); return;
+      }
+      const buttons = [...menu.children], i = buttons.indexOf(document.activeElement), n = buttons.length;
+      const next = {ArrowDown: (i + 1) % n, ArrowUp: (i + n - 1) % n, Home: 0, End: n - 1}[e.key];
+      if (Number.isInteger(next)) { e.preventDefault(); buttons[next].focus(); }
+      return;
+    }
+    if (!e.altKey && !e.ctrlKey && !e.metaKey && (e.key === "ContextMenu" || e.key === "F10" && e.shiftKey)) show(e, true);
+  });
+  const away = e => { if (menu && !menu.contains(e.target)) dismiss(); };
+  for (const type of ["pointerdown", "focusin", "scroll"]) document.addEventListener(type, away, true);
+  for (const type of ["blur", "resize", "pagehide"]) addEventListener(type, () => dismiss());
+})();
+const logAfter = (l, follow, messages, path) => { contextMessages(l, messages, path); if (follow) l.scrollTop = l.scrollHeight; else if (!logEnd(l)) l.insertAdjacentHTML("beforeend", '<button type="button" class="quiet new-act">New activity ↓</button>'); };
 document.addEventListener("scroll", e => { const l = e.target, b = l.classList && l.classList.contains("owl-log") && l.querySelector("button.new-act"); if (b && mine(b) && logEnd(l)) b.remove(); }, true);
 document.addEventListener("click", e => { const b = e.target.closest("button.new-act"); if (b && mine(b)) { const l = b.parentNode; b.remove(); l.scrollTop = l.scrollHeight; } });
 // The menu of provider, model and effort in the box of a chat (a <details class="pick">): what is picked holds for that conversation. get and set keep the pick,
@@ -397,7 +528,7 @@ function owlLog(sent) {
   l.innerHTML = (OWL.length ? "" : `<p class="muted small">Ask about the page you are reading, or select a passage on it and press "Ask the owl". She reads the files of the project and cannot change anything. This conversation is not saved: it is gone when you close the tab or press Forget.</p>`)
     + OWL.map(m => m.role === "you" ? `<div class="owl-q">${m.quote ? `<blockquote>${esc(m.quote)}</blockquote>` : ""}${ownerText(m.text, owlQuestions.get(m))}</div>` : `<div class="owl-a${m.error ? " err" : ""}">${pic(CAST.owl ? CAST.owl.img : "owl", 30)}<div><div class="prose">${m.html || esc(m.text)}</div>${modelLine([FAMILY[m.family], m.model].filter(Boolean).join(" · "))}</div></div>`).join("")
     + (OWL_BUSY ? `<div class="owl-a">${pic(CAST.owl ? CAST.owl.img : "owl", 30)}<div class="muted">Reading…</div></div>` : "");
-  logAfter(l, follow);
+  logAfter(l, follow, OWL, "/chat/owl");
   if (typeof window.renderMathInElement === "function") renderMathInElement(l, MATH_D);
 }
 function owlQuote() { const q = $("owl-quote"); if (q) { q.hidden = !OWL_QUOTE; q.innerHTML = OWL_QUOTE ? `<span>${esc(OWL_QUOTE.slice(0, 160))}${OWL_QUOTE.length > 160 ? "…" : ""}</span><button type="button" id="owl-unq" aria-label="Drop the selected passage">×</button>` : ""; if ($("owl-unq")) $("owl-unq").addEventListener("click", () => { OWL_QUOTE = ""; owlQuote(); }); } }
@@ -552,7 +683,7 @@ function archLog(sent) {
     + ARCH.chat.map((m, i) => m.role === "you" ? (m.rule ? `<div class="owl-q by-rule"><div class="why"><span class="corner rule">§</span> Started by a rule, not written by you: <b>${esc(m.rule)}</b></div>${m.headline ? `${esc(m.headline)}<details class="rule-text"><summary>What the Lab told him</summary>${esc(m.text)}</details>` : esc(m.text)}</div>` : m.via === "finish" ? finishQ(m) : `<div class="owl-q">${ownerText(m.text, m.html)}</div>`) : `<div class="owl-a${m.error ? " err" : ""}">${pic(CAST.main ? CAST.main.img : "archmage", 30)}<div><div class="prose">${m.html || esc(m.text)}</div>${modelLine(m.model, m.seconds)}${traceHtml(m.trace, tk(m, i), TRACE_OPEN.has(tk(m, i)), null, m.turn)}</div></div>`).join("")
     + (ARCH.busy ? `<div class="owl-a">${pic(CAST.main ? CAST.main.img : "archmage", 30)}<div>${ARCH.partial ? `<div class="prose muted">${ARCH.partial}</div>` : ""}${modelLine(ARCH.run_model)}${traceLive()}</div></div>` : "")
     + (ARCH.waiting || []).map(w => `<div class="owl-q waiting"><div class="why"><span class="pill warn">waiting</span> delivered when he ends ${ARCH.busy ? "this turn" : "what he is doing"} <button type="button" class="quiet" data-unwait="${esc(w.id || "")}" title="Take this message back; it has not been delivered">Remove</button></div>${w.via === "finish" ? `${esc(w.headline || "")}<details class="rule-text"><summary>The message</summary>${esc(w.text)}</details>` : ownerText(w.text, w.html)}</div>`).join("");
-  logAfter(l, follow);
+  logAfter(l, follow, ARCH.chat.concat(ARCH.busy ? [null] : [], ARCH.waiting || []), "/chat/archmage");
   if (typeof window.renderMathInElement === "function") renderMathInElement(l, MATH_D);
   turnStop(ARCH.busy && ARCH.turn || "");   // the input is never locked: a message written during a turn waits and is delivered after it
   if ($("arch-in")) $("arch-in").placeholder = ARCH.busy ? "He is working; what you write now waits and is delivered when he is done…" : "Tell the Archmage what to do, or ask him…";
@@ -643,7 +774,7 @@ function advLog(id, sent) {
     + T.chat.map((m, i) => m.role === "you" ? `<div class="owl-q">${m.quote ? `<blockquote>${esc(m.quote)}</blockquote>` : ""}${m.page ? `<span class="why">on ${esc(m.page)}</span>` : ""}${ownerText(m.text, m.html)}</div>`
       : `<div class="owl-a${m.error ? " err" : ""}">${face}<div><div class="prose">${m.html || esc(m.text)}</div>${modelLine([FAMILY[m.family], m.model !== m.family && m.model].filter(Boolean).join(" · "), m.seconds, m.handoff)}${traceHtml(m.trace, tk(m, i), TRACE_ASK || TRACE_OPEN.has(tk(m, i)), id, m.turn)}</div></div>`).join("")
     + (T.busy ? `<div class="owl-a">${face}<div>${T.partial ? `<div class="prose muted">${T.partial}</div>` : ""}${modelLine(FAMILY[T.run_model] || T.run_model)}${live()}</div></div>` : "");
-  logAfter(l, follow);
+  logAfter(l, follow, T.chat, "/chat/" + id + "/" + T.id);
   if (typeof window.renderMathInElement === "function") renderMathInElement(l, MATH_D);
   const q = $("adv-quote"); if (q) { q.hidden = !T.pending; q.innerHTML = T.pending ? `<span>${T.pending.quote ? esc(T.pending.quote.slice(0, 220)) + (T.pending.quote.length > 220 ? "…" : "") : ""}${T.pending.page ? `<i class="why">on ${esc(T.pending.page)}</i>` : ""}</span>` : ""; }
   turnStop(T.busy && T.turn || "", id, T.id);
@@ -1917,6 +2048,7 @@ document.addEventListener("click", async e => {
       ? `<div class="pd-m you"><div class="pd-h"><b>You</b>${m.depth === "search" ? " · looked up again" : ""}<span>${when(m.t)}</span></div><div class="pd-b prose">${m.html || esc(m.text)}</div></div>`
       : `<div class="pd-m adv${m.error ? " err" : ""}">${face}<div><div class="pd-h"><b>${esc(c.name)}</b><span>${m.t ? when(m.t) : ""}${m.model ? " · " + esc(m.model) : ""}</span></div><div class="pd-b prose">${m.html || esc(m.text)}</div></div></div>`).join("")
       + (d.busy ? `<div class="pd-m adv busy">${face}<div class="pd-h"><i class="ring on"></i><b>${esc(c.name)} is reading…</b></div></div>` : "");
+    contextMessages(log, d.chat, "/chat/citations/" + d.id);
     if (typeof window.renderMathInElement === "function") renderMathInElement(log, MATH_D);
     send.disabled = !!d.busy; box.dataset.busy = d.busy ? 1 : 0;
   };
