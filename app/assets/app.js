@@ -2315,7 +2315,7 @@ function navOptions(section, lines) {
     if (!active && !save) { status.textContent = rows.length + " of " + rows.length; return; }
     let count = 0;
     for (const r of rows) {
-      const show = (!f.state || (f.state === "flight" ? ["approval", "ready", "running", "ran"].includes(r.state) : r.state === f.state))
+      const show = (!f.state || (f.state === "flight" ? ["approval", "ready", "running", "ran"].includes(r.state) : r.state === f.state || r.filed === f.state))
         && (!f.line || (f.line === "?" ? !r.line.length : r.line.includes(f.line)))
         && (!f.topic || (f.topic === "?" ? !r.topic.length : r.topic.includes(f.topic.slice(1))))
         && (!f.use || r.use.includes(f.use)) && (!f.depth || r.depth === f.depth)

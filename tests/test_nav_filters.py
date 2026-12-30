@@ -67,6 +67,7 @@ def fixture():
     for i in range(4):
         assert data(f"/library/ref{i}.md")["use"] == ["Investigation"], i
     assert data(e["url"]) == dict(state="failed", line=["q", "p"], changed=42)
+    assert data("/line/q")["filed"] == "Closed" and data("/line/p")["filed"] == "Suggested"
     assert data("/line/q")["state"] == "Concluded" and data("/line/p")["state"] == "Suggested"
     with patch.object(sv.findings_web, "confirmed", return_value=("yes", {})):
         panel = sv.nav_html("/", {})
@@ -164,8 +165,11 @@ set("topic","=B"); set("use","Paper"); set("sort","year");
 assert(!notes.rows[0].out && notes.rows[1].out); assert.equal(notes.section.items[0],notes.rows[1]);
 const findings = panel("findings",[{line:[],state:"Confirmed",unread:true},{line:[],state:"Confirmed"}]);
 set("unread","Unread"); assert(!findings.rows[0].out && findings.rows[1].out);
-const questions = panel("questions",[{state:"Suggested"},{state:"Concluded"}]);
-set("state","Suggested"); assert(!questions.rows[0].out && questions.rows[1].out);
+const questions = panel("questions",[{state:"Suggested"},{state:"Concluded",filed:"Closed"},{state:"Concluded"},{state:"Suggested",filed:"Suggested"}]);
+set("state","Suggested"); assert.deepEqual(questions.rows.map(r=>r.out),[false,true,true,false]);
+set("state","Closed"); assert.deepEqual(questions.rows.map(r=>r.out),[true,false,true,true]);
+set("state","Concluded"); assert.deepEqual(questions.rows.map(r=>r.out),[true,false,false,true]);
+set("state","Open"); assert(questions.rows.every(r=>r.out));
 """], check=True)
 
 

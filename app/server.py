@@ -1147,7 +1147,10 @@ def nav_html(cur, X=None, marks=None):
     # each entry carries its status; the order is those with something waiting first, then open, suggested, closed.
     def entry(x):
         names = main_of.get(x["id"], []) + [n for n in also_of.get(x["id"], []) if n not in main_of.get(x["id"], [])]
+        filed = {"closed": "Closed", "proposed": "Suggested"}.get(x["state"])
         st = inv_status_word(x)
+        if filed and st == "Open":
+            st = filed
         wait = inv_wait_n(x, names, X)
         n = len(names)
         bits = [f'<em class="iv-st {INV_STATUS_CLS.get(st, "open")}">{E(st)}</em>', f'{n} experiment{"s" if n != 1 else ""}']
@@ -1156,7 +1159,7 @@ def nav_html(cur, X=None, marks=None):
         cls = " proposed" if x["state"] == "proposed" else " closed" if x["state"] == "closed" else ""
         tip = ("Closed " + eu_text(x["closed"]) + ". " if x["state"] == "closed" and x.get("closed") else "") + x["title"] + ": " + main_question(x)
         cur_attr = ' aria-current="page"' if cur == f'/line/{x["id"]}' else ""
-        return wait, (f'<a class="r iv{" on" if here else ""}{cls}" href="/line/{E(x["id"])}" {nav_data(state=st, id=x["id"])} data-q="{hue[x["id"]]}" style="--qh: var(--q{hue[x["id"]]})" title="{E(tip)}" '
+        return wait, (f'<a class="r iv{" on" if here else ""}{cls}" href="/line/{E(x["id"])}" {nav_data(state=st, filed=filed, id=x["id"])} data-q="{hue[x["id"]]}" style="--qh: var(--q{hue[x["id"]]})" title="{E(tip)}" '
                       f'data-t="{E(x["title"].lower())}"{cur_attr}><span class="sq" aria-hidden="true"></span><span class="t">{E(x["title"])}</span>'
                       f'<span class="d">{" · ".join(bits)}{wait_h}</span></a>')
     opens = [x for x in d["lines"] if x["state"] == "open"]
