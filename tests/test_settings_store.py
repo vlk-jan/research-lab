@@ -178,6 +178,24 @@ class Settings(unittest.TestCase):
         self.assertIn("error", store.request(b'{"marks":{},"marks":{}}', True))
         self.assertIn("error", store.request(b'{"lab":{"project":NaN}}', True))
 
+    def test_malformed_provider_is_not_the_default(self):
+        for family in (False, 0, [], {}):
+            with self.subTest(family=family):
+                self.reg["cast"][0]["family"] = family
+                with self.assertRaises(store.Refusal):
+                    store.agents(self.reg)
+
+    def test_ignored_archmage_provider_does_not_block_settings_or_change_on_save(self):
+        self.reg["cast"][0]["family"] = "chatgpt"
+        self.cast.write_text(json.dumps(self.reg))
+        main = self.form()["cast"]["main"]
+        self.assertEqual((main["family"], main["families"]), ("claude", ("claude",)))
+        q = self.change()
+        self.assertIn("error", self.save(dict(q, cast=dict(main=dict(family="chatgpt")))))
+        self.assertNotIn("error", self.save(q))
+        self.assertEqual(cast.registry()["main"]["family"], "chatgpt")
+        self.assertEqual(cast.registry()["main"]["settings"]["effort"], "high")
+
     def test_provider_change_checks_availability_and_clears_old_model_and_fallback(self):
         old = self.pair()
         q = self.change()

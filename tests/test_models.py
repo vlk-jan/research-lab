@@ -99,6 +99,18 @@ class ModelNow(unittest.TestCase):
             save.assert_not_called()
             write.assert_not_called()
 
+    def test_character_effort_can_follow_the_provider_default(self):
+        for family in ("claude", "gemini", "chatgpt", "metacentrum"):
+            owl = dict(self.reg["owl"], family=family, settings={})
+            with self.subTest(family=family), mock.patch.object(cast, "registry", return_value={"owl": owl}), \
+                    mock.patch("chat_pick.choices", return_value={"families": []}), mock.patch.object(server, "codex_models", return_value=[]), \
+                    mock.patch.object(cast, "set_settings", return_value=True) as save:
+                self.assertIn('<select name="effort"><option value="" selected>Provider default</option>', server.settings_html(owl))
+                self.assertTrue(server.cast_post("owl", "settings", dict(effort=""))["ok"])
+                self.assertEqual(save.call_args.args[1], dict(effort=""))
+                self.assertIn("error", server.cast_post("owl", "settings", dict(effort="max")))
+                save.assert_called_once()
+
     def test_archmage_effort_and_logged_model_choices(self):
         c = dict(self.reg["main"], settings=dict(effort="xhigh", model="opus"))
         recs = [dict(model=m, ended=5) for m in ("opus", "claude-x", "<unsafe>", "claude-x")]

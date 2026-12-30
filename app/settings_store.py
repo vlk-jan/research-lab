@@ -61,12 +61,15 @@ def agents(reg):
         seen.add(cid)
         settings = c.get("settings", {})
         require(isinstance(settings, dict))
-        family = c.get("family") or ("chatgpt" if cid in engines.ANY_FAMILY else "claude")
+        family = c.get("family")
+        if family in (None, ""):
+            family = "chatgpt" if cid in engines.ANY_FAMILY else "claude"
         require(family in cast.FAMILIES)
         if cid in engines.ANY_FAMILY:
             families, efforts = engines.families(c), cast.EFFORTS
         elif c.get("kind") == "main":
-            families, efforts = ("claude",), cast.CLAUDE_EFFORTS
+            family = "claude"  # the Archmage ignores a different provider in cast.json
+            families, efforts = engines.families(c), cast.CLAUDE_EFFORTS
         else:
             continue  # these agents use their own files or the character page
         require(family in families and settings.get("effort", "") in ("", *efforts))

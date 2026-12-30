@@ -4850,6 +4850,9 @@ def settings_html(c, recs=()):
     s, o = c.get("settings") or {}, []
     sel = lambda name, cur, opts: f'<select name="{name}">' + "".join(f'<option value="{E(v)}"{" selected" if v == cur else ""}>{E(t)}</option>' for v, t in opts) + "</select>"  # noqa: E731
 
+    def effort(choices=castlib.EFFORTS):
+        return "<label>Thinking effort" + sel("effort", s.get("effort") or "", [("", "Provider default")] + [(e, e) for e in choices]) + "</label>"
+
     def claude_models():
         # Older logs have no provider. Only a Claude name is evidence for an unlabelled entry.
         seen = (r["model"] for r in reversed(recs) if isinstance(r, dict) and isinstance(r.get("model"), str)
@@ -4876,23 +4879,23 @@ def settings_html(c, recs=()):
             ms = codex_models()
             o.append("<label>Model" + sel("model", cur, [("", "default of Codex")] + [(m, m) for m in ms] + ([(cur, cur + " (not in the list of Codex)")] if cur and cur not in ms else [])) + "</label>")
             note = "Used from the next call. The models are those that Codex lists on this machine."
-        o.append("<label>Thinking effort" + sel("effort", s.get("effort") or "medium", [(e, e) for e in castlib.EFFORTS]) + "</label>")
+        o.append(effort())
         if castlib.forbidden(c["family"]):
             note = project.image_refusal() if project.config()["private_images"] else "The privacy settings in lab.json allow only Claude, so this character " + ("is not called while it is on this provider." if c.get("kind") == "reviewer" else "runs on Claude with its default model, and the model and effort above are not used.")
         if castlib.tier(c) == "advisor":   # the Duelist: only her rule runs leave Claude
             note += " This holds for the runs that a rule starts; the chat, the consultations and the jobs sent to this character run on Claude, with the model line of the agent file."
     elif c.get("family") == "gemini" and "gemini" in engines.families(c):
         o.append(f'<label>Model<input name="model" type="text" value="{E(str(s.get("model") or ""))}" placeholder="default of Gemini" autocomplete="off"></label>')
-        o.append("<label>Thinking effort" + sel("effort", s.get("effort") or "medium", [(e, e) for e in castlib.EFFORTS]) + "</label>")
+        o.append(effort())
         note = ("Gemini is experimental. It receives the Herald’s instructions, messages and briefing facts in an empty folder."
                 if c["id"] == "herald" else "Gemini receives the page and the conversation.")
     elif claude_cli(c):
         o.append(f'<label>Model<input name="model" type="text" value="{E(str(s.get("model") or ""))}" placeholder="{claude_default(c)[0]}" list="claude-models" autocomplete="off">{claude_models()}</label>')
-        o.append("<label>Thinking effort" + sel("effort", s.get("effort") or "medium", [(e, e) for e in castlib.EFFORTS]) + "</label>")
+        o.append(effort())
         note = "Used from the next call. Leave the model empty for " + ("the alias opus, the newest Opus." if claude_default(c)[0] == "opus" else claude_default(c)[1] + ".")
     elif c.get("kind") == "main":
         o.append(f'<label>Model<input name="model" type="text" value="{E(str(s.get("model") or ""))}" placeholder="default" list="claude-models" autocomplete="off">{claude_models()}</label>')
-        o.append("<label>Thinking effort" + sel("effort", s.get("effort") or "", [("", "default")] + [(e, e) for e in castlib.CLAUDE_EFFORTS]) + "</label>")
+        o.append(effort(castlib.CLAUDE_EFFORTS))
         o.append("<label>Permission mode" + sel("permission_mode", s.get("permission_mode") or "auto", [("auto", "auto: an automatic check approves his steps"), ("acceptEdits", "acceptEdits: file edits pass, other steps that need approval are refused"), ("plan", "plan: he reads and plans, and changes nothing")]) + "</label>")
         o.append(f'<label class="check"><input type="checkbox" name="may_work"{" checked" if s.get("may_work") else ""}> May do the work himself</label>')
         note = ("Used from his next message in the chat. Leave the model empty for the default of Claude Code. When \u201cMay do the work himself\u201d is off, he can read files, start Hands and reviewers, "
@@ -5167,8 +5170,8 @@ def cast_post(cid, act, q):
                     return dict(error="That is not a valid MetaCentrum model name." if c["family"] == "metacentrum" else "Codex does not list that model.")
                 new["model"] = q["model"] or ""
             if "effort" in q:
-                if q["effort"] not in castlib.EFFORTS:
-                    return dict(error="The effort is low, medium or high.")
+                if q["effort"] not in ("", *castlib.EFFORTS):
+                    return dict(error="The effort is default, low, medium or high.")
                 new["effort"] = q["effort"]
         elif claude_cli(c) or (c.get("family") == "gemini" and "gemini" in engines.families(c)):
             if "model" in q:
@@ -5176,8 +5179,8 @@ def cast_post(cid, act, q):
                     return dict(error="That is not the name of a model.")
                 new["model"] = q["model"] or ""
             if "effort" in q:
-                if q["effort"] not in castlib.EFFORTS:
-                    return dict(error="The effort is low, medium or high.")
+                if q["effort"] not in ("", *castlib.EFFORTS):
+                    return dict(error="The effort is default, low, medium or high.")
                 new["effort"] = q["effort"]
         elif c.get("kind") == "main":
             if "model" in q:
