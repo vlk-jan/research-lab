@@ -111,6 +111,13 @@ class MarkKeyFilter(unittest.TestCase):
                     if act != "confirm":
                         self.assertRegex(page, f'data-act="{act}" data-token=')
 
+    def test_check_key_explains_each_reviewers_own_states(self):
+        for kind, specific in (("look", {"hand", "pictures"}), ("text", {"writer"})):
+            key = server.marks_popup({kind})[1]
+            for state in server.CHECK_STATE:
+                expected = state in specific or state in {"open", "again", "closed", "stopped", "failed"}
+                self.assertEqual(server.check_pill(state, by="other model") in key, expected, (kind, state))
+
     def test_check_key_shows_only_the_current_review_and_its_answers(self):
         def key(page):
             return page.split('id="mk-key" popover', 1)[1].split("</div>", 1)[0]

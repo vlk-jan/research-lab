@@ -1594,10 +1594,17 @@ def marks_popup(marks):
                 f'<li>{builder_result(False)}The Builder expects results to stay the same.</li>'
                 f'<li>{pill_raw("mid", "copies")}The same code appears in several places.</li>')
     if "look" in marks or "text" in marks:
-        section("page", "Check status",
-                f'<li>{check_pill("again")}The reviewer is checking the revision.</li>'
-                f'<li>{check_pill("closed")}The check ended. Findings may still need a decision.</li>'
-                f'<li>{check_pill("failed")}The check could not finish.</li>')
+        states = [("open", "The first review is in progress.")]
+        if "look" in marks:
+            states.extend([("pictures", "The Painter needs images for the next review."),
+                           ("hand", "A Hand is working on the figure before the second look.")])
+        if "text" in marks:
+            states.append(("writer", "The Scribe will review the rewritten passages."))
+        states.extend([("again", "The reviewer is checking the revision."),
+                       ("closed", "The check ended. Findings may still need a decision."),
+                       ("stopped", "The owner interrupted the review."),
+                       ("failed", "The check could not finish.")])
+        section("page", "Check status", "".join(f'<li>{check_pill(state)}{meaning}</li>' for state, meaning in states))
     if "look" in marks:
         kinds = "".join(f'<li><span class="lk-tag {kind}">{E(label)}</span>{E(meaning)}</li>'
                         for kind, (label, meaning) in LOOK_KINDS.items())
