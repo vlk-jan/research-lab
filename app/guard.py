@@ -1458,6 +1458,35 @@ def dot_git(word, cwd):
     return False
 
 
+def builtin_values(prog, args):
+    """Names set by shell builtins. None means the value cannot be read as a literal path."""
+    if prog == "printf" and args and args[0].startswith("-v"):
+        if args[0] == "-v" and len(args) < 2:
+            return
+        name, words = (args[1], args[2:]) if args[0] == "-v" else (args[0][2:], args[1:])
+        if words[:1] == ["--"]:
+            words = words[1:]
+        fmt = words[0] if words else ""
+        value = "".join(words[1:]) if fmt == "%s" else fmt if "%" not in fmt and "\\" not in fmt else None
+        yield name, value if value and not re.search(r"[$`*?\[\]{}]", value) else None
+    elif prog in ("read", "mapfile", "readarray", "getopts"):
+        # Include the implicit outputs too. Option arguments can be names, as in read -a NAME.
+        if prog == "getopts":
+            names = (args[2:3] if args[:1] == ["--"] else args[1:2]) + ["OPTARG", "OPTIND"]
+        else:
+            names = args + ["REPLY" if prog == "read" else "MAPFILE"]
+        for name in names:
+            if prog == "read" and re.fullmatch(r"-[ers]*a.+", name):
+                name = name.split("a", 1)[1]
+            if not name.startswith("-"):
+                yield name, None
+    elif prog in ("declare", "typeset", "local", "readonly", "export"):
+        for arg in args:
+            if ASSIGN.fullmatch(arg):
+                name, value = arg.split("=", 1)
+                yield name.rstrip("+"), value if re.fullmatch(r"[a-zA-Z0-9_./-]+", value) and not name.endswith("+") else None
+
+
 def expansions(raw):
     """The line with the variables it sets plainly put in, as far as a text can follow them (p=.gi; ${p}t, ${p:-.gi}t,
     ${p%x}t, a=(.gi), ${!r}, for p in a b). A value set at run time (p=$(...), read p) is not seen; one that holds another
@@ -3460,10 +3489,12 @@ def line_writes(raw, cwd, guarded, names, tools, root, depth=0, filled=False, pa
                                or prog == "find" and re.fullmatch(r"-i?(?:path|name|wholename)", words_[k - 1]))  # noqa: E731
         return any(whole_venv(w, at) and not spares(k) for k, w in enumerate(words_) if not re.match(r"--[\w-]*(?:exclude|ignore|skip|omit)[\w-]*=", w))
 
-    def uses(w, at, here, path=False, sets=False):
+    unknown = set()   # a builtin filled these names from input or a format the guard cannot read
+
+    def uses(w, at, here, path=False, sets=False, printed=False):
         """Does this word name a guarded path? A bare word is read as a path only where a file of that name exists, so
         that `git status` is not a file named status. sets: a NAME=value the shell sets, which may lead into the .venv (LD_LIBRARY_PATH)."""
-        if named.search(fold(w)):
+        if named.search(fold(w)) or unknown and not printed and "$" in w and ("*" in unknown or unknown.intersection(re.findall(r"\$\{?!?([A-Za-z_]\w*)", w))):
             return True
         tails = [w[i:] for i in range(2, len(w)) if w[1:i].isalpha()] if w[:1] == "-" and w[1:2] != "-" else []
         for p in {w, w.split("=", 1)[-1], *tails}:
@@ -3693,8 +3724,6 @@ def line_writes(raw, cwd, guarded, names, tools, root, depth=0, filled=False, pa
             why = line_writes(v, at, guarded, names, tools, root, depth + 1)
             if why:
                 return why
-        if s and s[0] in ("export", "declare", "typeset", "readonly", "local"):   # NAME=value through a builtin
-            vals.update(w.split("=", 1) for w in s[1:] if ASSIGN.fullmatch(w))
         named_, s = s[:1], applet(s)
         whole, line_ = s, None   # line_: a line in one word that a wrapper runs, read below as such
         while s and os.path.basename(s[0].lstrip("\\")).lower() in WRAPPERS | {"eval"}:   # a wrapper and its words, then the line of the program it runs
@@ -3868,7 +3897,8 @@ def line_writes(raw, cwd, guarded, names, tools, root, depth=0, filled=False, pa
                     whole_ = pre
                 if not shown and venv_target(prog, s, args, whole_, uv_, module, at):
                     return f"{prog} is given the project's .venv itself, in whose place it may put another folder: make it with python3 -m venv or uv venv, remove it with rm -rf, and leave it out of a program's work with --exclude=.venv"
-            if any(uses(w, at, here, sets=bool(k < sets and ASSIGN.fullmatch(w) or not re.search(r"\s", w) and folder(k))) for k, w in enumerate(given)) or prog in ("cd", "pushd") and any(in_venv(a, at) for a in args if a[:1] != "-") or any(made(w) for w in into) or (spots is not None and any(above(w) for w in pre + spots)) or (led and prog != "find" and not text_ and not reads_only(prog, args, at) and any(above(w) for w in pre + args)) or (interp(s[0]) and prog not in SHELLS and any(code_names(w, at, here) for k, w in enumerate(args) if k != script and not said(k, w))):
+            printed = prog in ("echo", "printf") and t == ";" and "$(" not in raw and "`" not in raw
+            if any(uses(w, at, here, printed=printed and k >= len(pre), sets=bool(k < sets and ASSIGN.fullmatch(w) or not re.search(r"\s", w) and folder(k))) for k, w in enumerate(given)) or prog in ("cd", "pushd") and any(in_venv(a, at) for a in args if a[:1] != "-") or any(made(w) for w in into) or (spots is not None and any(above(w) for w in pre + spots)) or (led and prog != "find" and not text_ and not reads_only(prog, args, at) and any(above(w) for w in pre + args)) or (interp(s[0]) and prog not in SHELLS and any(code_names(w, at, here) for k, w in enumerate(args) if k != script and not said(k, w))):
                 if prog in ("cd", "pushd"):   # after it a new file written by a bare name cannot be told from reading: the refusal names the reading forms
                     d_ = next((a for a in args if a[:1] != "-"), names[1])
                     d_ = os.path.relpath(os.path.realpath(os.path.join(at, os.path.expanduser(d_))), os.path.realpath(cwd)) if at is not None and cwd else d_.rstrip("/")
@@ -3921,6 +3951,19 @@ def line_writes(raw, cwd, guarded, names, tools, root, depth=0, filled=False, pa
                             or code_file and not lands(b, run) and any(script_names(text, own, hit(own), prog.startswith("python"), from_cwd(text) if prog.startswith("python") and at is not None and not shadowed(run, owns) else ()) for own in owns):
                         return f"the script {run} writes the Lab's own code, its check, a standing instruction, or the files that name which copy of it runs" \
                             + (FIG_HINT if not sh and prog.startswith("python") and re.search(r"\btools\b", text) else "")
+            # The command reads the previous values of its arguments (export PATH=...:$PATH).
+            # Only subsequent commands see what this builtin sets, including behind a wrapper.
+            for name, value in builtin_values(prog, s[1:]):
+                name = name.split("[", 1)[0]
+                if re.fullmatch(r"[A-Za-z_]\w*", name):
+                    if value is None:
+                        unknown.add(name)
+                        vals.pop(name, None)
+                    else:
+                        vals[name] = value
+                elif "$" in name or "`" in name:
+                    unknown.add("*")   # the builtin may set any name
+                    vals.clear()
             if prog in ("cd", "pushd", "popd"):   # later relative paths are read from where it goes
                 to = next((a for a in args if a == "-" or a[:1] != "-"), "~") if prog != "popd" else "-"
                 if to != "-" and not set(to) & (GLOB | set("$`")):
@@ -4052,7 +4095,8 @@ def main():
         v, f = venv_dir(root), os.environ.get("CLAUDE_ENV_FILE")
         # Claude Code applies this file to the shell commands it runs, and to nothing it starts by name; "novenv": the
         # person's sandbox excludes a command by a bare name, which the venv's bin would then answer outside the sandbox
-        if profile == "open" and v and f and sys.argv[6:7] != ["novenv"]:
+        shell = sys.argv[6:7]
+        if v and f and shell != ["novenv"] and (profile == "open" or (profile != "archmage" and shell == ["reader-venv"])):
             try:
                 with open(f, "a", encoding="utf-8") as out:
                     out.write(f"export VIRTUAL_ENV={shlex.quote(v)}\nexport PATH={shlex.quote(os.path.join(v, 'bin'))}:\"$PATH\"\n")

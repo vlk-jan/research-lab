@@ -2611,13 +2611,15 @@ def arch_guard(sid, profile="archmage", role=None, text=""):
             bare = True; continue
         if isinstance(d.get("sandbox"), dict):
             ex.append(d["sandbox"].get("excludedCommands"))
-    bare = bare or any(ex)
+    bare = bare or any(ex) or bool((own.get("sandbox") or {}).get("excludedCommands"))
+    # The protected Mac reader has its own shell. A guarded Archmage shares his with inline Hands.
+    venv_args = ["novenv"] if bare else ["reader-venv"] if held and role == "reader" else []
     import own_skills
     # an advisor, the steward and the reader load the project's skills at most (guard.skill_refusal), so they get none of these
     top = own_skills.give(notes, text) if profile in ("archmage", "open") else None
     if top:   # --add-dir opens the folder to the commands of a sandbox, also of one that only the project's settings turn on
         own = settings_merge(own, dict(sandbox=dict(filesystem=dict(denyWrite=list(dict.fromkeys((top, os.path.realpath(top))))))))
-    hook = dict(type="command", command=" ".join(shlex.quote(x) for x in (stable_python(), GUARD_HOOK["path"], ROOT, LABREL, notes, profile, APP, *(["novenv"] if bare else []))) + " || exit 2", timeout=30)
+    hook = dict(type="command", command=" ".join(shlex.quote(x) for x in (stable_python(), GUARD_HOOK["path"], ROOT, LABREL, notes, profile, APP, *venv_args)) + " || exit 2", timeout=30)
     # the person's own settings (hooks, plugins, env, allow rules) are not loaded; what keeps them safe is carried over.
     # In a file of the owner's own, not on the command line: every account sees a command (ps), and one argument holds 128 KB
     path = notes.removesuffix(".jsonl") + ".settings.json"   # named after the notes: drop_notes removes both when the run ends
@@ -4505,11 +4507,38 @@ def project_venv():
     return guard_module().venv_dir(ROOT)
 
 
+def path_outside(env):
+    """Take out of env's PATH every folder in the project, where an agent may put a program, and VIRTUAL_ENV with it; returns
+    the folders left out. One that only a link leads to or through the project counts, and so does a relative or an empty
+    entry, which means whatever folder a program starts in."""
+    def held(d):
+        if not os.path.isabs(d):
+            return True
+        d = d.rstrip(os.sep) or os.sep
+        if guard_module().may_be(d, ROOT):
+            return True
+        # A link in the project can point back outside it before the end of the path.
+        while d != os.path.dirname(d):
+            d = os.path.dirname(d)
+            if os.path.islink(d) and guard_module().may_be(d, ROOT):
+                return True
+        return False
+
+    dirs = env.get("PATH", os.defpath).split(os.pathsep)
+    out = [d for d in dirs if held(d)]
+    if out:
+        env["PATH"] = os.pathsep.join(d for d in dirs if d not in out) or os.defpath   # an empty PATH would be the folder a program starts in
+    if "VIRTUAL_ENV" in env and held(env["VIRTUAL_ENV"]):
+        env.pop("VIRTUAL_ENV", None); env.pop("VIRTUAL_ENV_PROMPT", None)
+    return out
+
+
 def child_env(venv=False):
     """The environment for a program the Lab starts (Claude Code for a turn or a rule run, the start command of an
     experiment): the server's own without the variables of Claude Code, and without the server's own Python. The
     server runs in a short-lived environment that `uv` puts first in PATH and removes when the server stops; a
     reviewer or an experiment must find the Python it would find in a terminal, and keep it over a restart.
+    No folder in the project stays on PATH (path_outside), whatever environment was active when the Lab was started.
     `venv`: the project's healthy `.venv` goes first, for the start command of an experiment only. No agent call site
     passes it: a program found by name in `.venv/bin` (`claude`, `git`, `node`) would run outside the sandbox, and a
     Hand may write there. An agent's own shell gets the venv from the guard's SessionStart instead."""
@@ -4518,6 +4547,7 @@ def child_env(venv=False):
     env["PATH"] = os.pathsep.join(d for d in env.get("PATH", "").split(os.pathsep) if os.path.realpath(os.path.dirname(d.rstrip(os.sep))) not in mine)
     if os.path.realpath(env.get("VIRTUAL_ENV") or os.sep) in mine:
         env.pop("VIRTUAL_ENV", None); env.pop("VIRTUAL_ENV_PROMPT", None)
+    path_outside(env)
     if venv and (v := project_venv()):
         env["PATH"] = os.pathsep.join([os.path.join(v, "bin"), env["PATH"]]); env["VIRTUAL_ENV"] = v
     return env
@@ -11260,6 +11290,9 @@ def serve(port=None):
     port = port or project.config()["port"]
     for p in project.config()["problems"]:
         print(f"lab.json: {p}")
+    if out := path_outside(os.environ):   # the server's own too: it finds git, ssh and codex by name
+        print(f"Left out of PATH, because agents can write in the project: {', '.join(map(repr, dict.fromkeys(out)))}. A start command still finds a healthy .venv of the project; "
+              "one that needs another environment names its Python by path, such as envs/dev/bin/python.")
     if w := sandbox_unavailable():
         print(w)
     httpd = ThreadingHTTPServer(("127.0.0.1", port), H)   # this computer only

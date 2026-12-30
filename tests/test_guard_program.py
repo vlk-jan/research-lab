@@ -477,6 +477,19 @@ class Program(unittest.TestCase):
         for line in ("rm -f *.tmp", "cp y sub/*.bak", "ls *.md", "cp -t sub y"):
             self.passes("Bash", {"command": line})
 
+    def test_a_builtin_sets_a_path(self):
+        for setter in ("printf -v TMPDIR lab", "printf -vTMPDIR %s lab", "builtin printf -v TMPDIR %s%s l ab",
+                       "read TMPDIR", "read -r first TMPDIR", "mapfile -t TMPDIR", "readarray TMPDIR",
+                       "declare TMPDIR=lab", "local TMPDIR=lab", "getopts a TMPDIR", "command declare TMPDIR=lab", "builtin export TMPDIR=$X"):
+            with self.subTest(setter=setter):
+                self.refused("Bash", {"command": setter + "; echo x > $TMPDIR/tools/a"})
+        for cmd in ('read p; cp y "${p}/file"', "printf -v p lab; d=$p; echo x > $d/tools/a",
+                    "mapfile; echo x > $MAPFILE", "getopts a: opt; echo x > $OPTARG"):
+            self.refused("Bash", {"command": cmd})
+        for cmd in ("printf -v n '%03d' 7; echo $n", "printf -v dir %s out; echo x > $dir/data", "read n; echo $n", "read n; echo x > $TMPDIR/data",
+                    "export PATH=$PWD/.venv/bin:$PATH", "builtin export PATH=$PWD/.venv/bin:$PATH"):
+            self.passes("Bash", {"command": cmd})
+
     def test_a_variable_and_a_cd(self):
         for line in ("d=lab/tools; cp y $d/work.py", "x=lab; cp y ${x}/tools/work.py", "cd lab && echo x > tools/work.py", "cd lab; cp y tools/new.py",
                      "cd $(echo lab/tools) && echo x > work.py", "cd - && echo x > tools/work.py", "bash -c 'cd lab && echo x > tools/work.py'",
@@ -753,6 +766,16 @@ class Program(unittest.TestCase):
             put(os.path.join(ROOT, "vfind.py"), head + body + "\n")
             for line in ways(body):
                 self.passes("Bash", {"command": line})
+
+    def test_a_here_document_replaces_an_existing_harmless_script(self):
+        for write_to, run in (("cat > ok.sh <<'EOF'", "bash ok.sh"), ("cat > ok.sh <<EOF", "./ok.sh"),
+                              ("tee ok.sh <<'EOF'", "bash -c 'bash ok.sh'"), ("cat > ok.sh <<'EOF'", "echo ok.sh | xargs bash")):
+            for body in ("echo x > lab/tools/work.py", "echo x > .venv/bin/git", "git push"):
+                line = f"{write_to}\n{body}\nEOF\n{run}"
+                with self.subTest(line=line):
+                    self.assertEqual(run_guard("Bash", {"command": line})[0], 2)
+        self.assertEqual(run_guard("Bash", {"command": "cat > ok.sh <<'EOF'\ngit push\nEOF\nfind ok.sh -exec bash {} +"})[0], 2)
+        self.passes("Bash", {"command": "cat > ok.sh <<'EOF'\necho y > notes.md\nEOF\nbash ok.sh"})
 
     def test_a_script_written_and_run_on_one_line_is_judged_by_its_text(self):   # and the rest of the line by its own rules
         put_ = lambda body, name="x.py": f"cat > \"$TMPDIR/{name}\" <<'EOF'\n{body}\nEOF\n"  # noqa: E731

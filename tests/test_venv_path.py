@@ -1,9 +1,14 @@
-"""Tests of the project's .venv on PATH: an experiment start command gets it, no other program the Lab starts does.
+"""Tests of the project's .venv on PATH: an experiment start command gets it, no other program the Lab starts does, and
+no program the Lab starts finds one by name in another folder of the project.
 
     python3 -m unittest discover -s tests        (from the top of the app; nothing is started)
 """
+import contextlib
+import io
+import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -43,6 +48,42 @@ class Venv(unittest.TestCase):
         env = server.child_env(True)
         self.assertEqual(env["PATH"].split(os.pathsep)[0], os.path.join(VENV, "bin"))
         self.assertEqual(env["VIRTUAL_ENV"], VENV)
+
+    def shell_python(self, profile, role, platform="darwin", excluded=()):
+        with tempfile.TemporaryDirectory() as tmp:
+            settings, envfile = os.path.join(tmp, "settings.json"), os.path.join(tmp, "env.sh")
+            with open(settings, "w", encoding="utf-8") as f:
+                json.dump(dict(sandbox=dict(enabled=True, excludedCommands=list(excluded))), f)
+            with mock.patch.object(server.castlib, "USER_SETTINGS", settings), mock.patch.object(sys, "platform", platform), \
+                    mock.patch.object(server, "stable_python", return_value=sys.executable):
+                cmd, notes = server.arch_guard("a1b2", profile, role)
+            self.addCleanup(server.drop_notes, notes)
+            with open(cmd[cmd.index("--settings") + 1], encoding="utf-8") as f:
+                config = json.load(f)
+            if role and platform == "darwin":
+                self.assertIn(VENV, config["sandbox"]["filesystem"]["denyWrite"])
+            hook = config["hooks"]["SessionStart"][0]["hooks"][0]["command"]
+            env = dict(server.child_env(), CLAUDE_ENV_FILE=envfile)
+            self.assertNotIn(VENV, env["PATH"])
+            subprocess.run(["/bin/bash", "-c", hook], input='{"hook_event_name":"SessionStart"}', text=True, env=env, check=True)
+            return subprocess.check_output(["/bin/bash", "-c", 'if test -f "$1"; then . "$1"; fi; command -v python3', "test", envfile],
+                                           text=True, env=env).strip()
+
+    def test_protected_mac_shells(self):
+        make()
+        for profile in ("reader", "steward", "librarian", "open"):
+            with self.subTest(profile=profile):
+                self.assertEqual(self.shell_python(profile, "reader"), os.path.join(VENV, "bin", "python3"))
+        self.assertEqual(self.shell_python("open", "hand"), os.path.join(VENV, "bin", "python3"))
+
+    def test_shared_turn_exclusions_and_other_platforms(self):
+        make()
+        for profile, role, platform, excluded in (
+            ("archmage", "hand", "darwin", []), ("reader", None, "darwin", []), ("reader", "reader", "linux", []),
+            ("reader", "reader", "darwin", ["/usr/bin/env"]), ("open", "hand", "darwin", ["exampletool *"]),
+        ):
+            with self.subTest(profile=profile, role=role, platform=platform, excluded=excluded):
+                self.assertNotIn(VENV, self.shell_python(profile, role, platform, excluded))
 
     def test_every_other_environment_is_as_before(self):
         make()
@@ -91,10 +132,82 @@ class Venv(unittest.TestCase):
         self.assertEqual(server.child_env(True).get("VIRTUAL_ENV"), VENV)
 
 
+class Inside(unittest.TestCase):
+    """The Lab started with another environment of the project activated."""
+    def setUp(self):
+        self.addCleanup(Venv.clean, self)
+        Venv.clean(self)
+        self.dev = os.path.join(project.ROOT, "envs", "dev")
+        self.assertFalse(os.path.lexists(os.path.dirname(self.dev)))
+        self.addCleanup(shutil.rmtree, os.path.dirname(self.dev), True)
+        self.out = os.path.realpath(tempfile.mkdtemp(prefix="lab-test-outside-")); self.addCleanup(shutil.rmtree, self.out, True)
+        self.bin, self.other = os.path.join(self.dev, "bin"), os.path.join(self.out, "bin")
+        for d, says in ((self.bin, "inside"), (self.other, "outside")):
+            os.makedirs(d)
+            for name in ("claude", "tool"):
+                with open(os.path.join(d, name), "w", encoding="utf-8") as f:
+                    f.write(f"""#!/bin/sh\necho '{{"type": "result", "is_error": false, "result": "{says}"}}'\n""")
+                os.chmod(f.name, 0o755)
+        self.path(self.bin, self.other, "/usr/bin", "/bin")
+        os.environ["VIRTUAL_ENV"] = self.dev
+
+    def path(self, *dirs):
+        p = mock.patch.dict(os.environ, {"PATH": os.pathsep.join(dirs)}); p.start(); self.addCleanup(p.stop)
+
+    def dirs(self, venv=False):
+        return server.child_env(venv)["PATH"].split(os.pathsep)
+
+    def test_a_run_starts_the_program_outside(self):
+        got = server.claude_follow(["claude", "-p", "hi"], server.child_env(), dict(partial=""), server.Trace("t", time.time()), None, "UNARMED")
+        self.assertEqual((got["err"], got["answer"]), (None, "outside"))
+        self.assertNotIn("VIRTUAL_ENV", server.child_env())
+
+    def test_a_start_command_finds_the_venv_and_nothing_else_of_the_project(self):
+        make()
+        for first in ((), (os.path.join(VENV, "bin"),)):   # also with .venv itself activated
+            self.path(*first, self.bin, self.other, "/usr/bin", "/bin")
+            self.assertEqual(self.dirs(True), [os.path.join(VENV, "bin"), self.other, "/usr/bin", "/bin"])
+            self.assertEqual(self.dirs(), [self.other, "/usr/bin", "/bin"])
+        self.assertIn("outside", subprocess.run(["tool"], env=server.child_env(True), capture_output=True, text=True).stdout)
+
+    def test_a_link_a_relative_and_an_empty_entry_count_as_inside(self):
+        to, away = os.path.join(self.out, "to"), os.path.join(self.dev, "away")
+        os.symlink(self.dev, to); os.symlink(self.other, away)   # a link into the project, and one in it that an agent can point elsewhere
+        for d in (os.path.join(to, "bin"), away, os.path.join(to, "away", "tools"), project.ROOT, self.bin + os.sep, os.path.join(self.other, "..", "to", "bin"), os.path.join("envs", "dev", "bin"), ".", "", os.path.join(self.dev, "not-yet")):
+            with self.subTest(entry=d):
+                self.path(d, self.other, "/usr/bin")
+                self.assertEqual(self.dirs(), [self.other, "/usr/bin"])
+        self.path(self.bin)   # nothing is left: an empty PATH would mean the folder a program starts in
+        self.assertEqual(self.dirs(), os.defpath.split(os.pathsep))
+
+    def test_an_environment_outside_the_project_stays(self):
+        beside = project.ROOT + "-env"   # not a folder in the project, though its name begins the same
+        for env in (self.out, beside):
+            with mock.patch.dict(os.environ, {"PATH": os.path.join(env, "bin") + os.pathsep + "/usr/bin", "VIRTUAL_ENV": env}):
+                self.assertEqual(self.dirs(), [os.path.join(env, "bin"), "/usr/bin"])
+                self.assertEqual(server.child_env()["VIRTUAL_ENV"], env)
+
+    def start(self):
+        """What the start of the server prints, stopped before it listens."""
+        with mock.patch.object(server, "ThreadingHTTPServer", side_effect=OSError("not listening in a test")), mock.patch.object(server.castlib, "KEY", None), \
+                contextlib.redirect_stdout(io.StringIO()) as said, self.assertRaises(OSError):
+            server.serve(1)
+        return said.getvalue()
+
+    def test_the_start_of_the_server_names_what_it_left_out(self):
+        said = self.start()
+        self.assertEqual(said.count(self.bin), 1, said)
+        self.assertNotIn(self.other, said)
+        self.assertEqual(shutil.which("tool"), os.path.join(self.other, "tool"))   # what the server itself starts by name: git, ssh, codex
+        self.assertNotIn("VIRTUAL_ENV", os.environ)
+        self.assertNotIn("PATH", self.start())   # nothing of the project is left on it
+
+
 class Start(J.Base):
     def setUp(self):
         super().setUp()
         server.EXP_PROCS.pop(J.NAME, None)
+        self.addCleanup(server.EXP_PROCS.pop, J.NAME, None)
         self.addCleanup(Venv.clean, self)
         self.runs, self.argv = [], []
         real = server.subprocess.Popen
