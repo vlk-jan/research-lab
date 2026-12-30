@@ -3219,22 +3219,23 @@ def arch_run(text, summon=None, rule=None, shown=None, headline=None, pick=None,
         cmd += extra
         cmd[cmd.index("--append-system-prompt") + 1] += ("\n\nFor now the owner has switched on \u201cMay do the work himself\u201d on your page: you may edit files and run commands yourself where that is quicker than sending a Hand. "
                                                          "The Lab still refuses, for you and your helpers, every step of git that commits, pushes, stages files or throws work away: the owner commits on the commit page.")
+    import logbook
     try:
         env = child_env()
         t0 = time.time()
         ARCH_RUN["log"] = turn   # its page /run/<turn> is live until the reply is saved
         trace = Trace(turn, t0, summon)
         # every tool a helper runs in this turn sees who started it (tools/cast.py, origin)
-        import logbook
         env.update(LAB_SENT_BY="archmage", LAB_TURN=turn, LAB_SUMMON=summon or "", **logbook.give(turn, "turn", "main", sent_by="archmage", turn=turn, summon=summon, arch_thread=tid))
         arch_work("start", "thinking", asked=text, rule=rule)
         got = claude_follow(cmd, env, ARCH_RUN, trace, notes,
                             "The rule that I do not do the work myself could not be switched on (Claude Code did not load the Lab's check), so I stopped before doing anything. "
                             "This can happen after an update of Claude Code. To run without the rule, turn on \u201cMay do the work himself\u201d on my page.")
-        logbook.drop(turn)
     except BaseException:   # the settings file holds the person's rules: a turn that fails takes it with it
         drop_notes(notes)
         raise
+    finally:
+        logbook.drop(turn)
     answer, err, model, tin, tout, cost = (got[k] for k in ("answer", "err", "model", "tin", "tout", "cost"))
     if err and err.startswith("Claude Code is not installed"):
         err = "Claude Code is not installed on this computer, so the Archmage cannot answer. Install it and sign in (run `claude` once in a terminal), then send the message again."
@@ -3782,10 +3783,10 @@ def adv_run(cid, tid, text, by, depth=None):
         cmd += model_args(m) + session_args(t["session"], t.get("started"))
         extra, notes = arch_guard(t["session"], ADV_PROFILE[cid], "reader")
         cmd += extra
+    import logbook
     try:
         env = {k: v for k, v in child_env().items() if k not in ("LAB_SUMMON", "LAB_RULE_RUN", "LAB_BECAUSE")}
         env.update(LAB_SENT_BY=cid, LAB_TURN=turn, LAB_ADVISOR=cid, LAB_THREAD=tid, LAB_ASK_DEPTH="1" if t["kind"] == "consult" else "0")
-        import logbook
         env.update(logbook.give(turn, "thread", cid, sent_by=cid, turn=turn, thread=tid))
         trace = Trace(turn, t0, owner=cid)
         name = "Consultation" if t["kind"] == "consult" else "Chat"
@@ -3802,11 +3803,12 @@ def adv_run(cid, tid, text, by, depth=None):
         else:
             got = claude_follow(cmd, env, run, trace, notes,
                             f"The Lab's check of my steps could not be switched on (Claude Code did not load it), so I stopped before doing anything. This can happen after an update of Claude Code.")
-        logbook.drop(turn)
     except BaseException:   # as in arch_run
         if notes:
             drop_notes(notes)
         raise
+    finally:
+        logbook.drop(turn)
     answer, err, stopped = got["answer"], got["err"], run.get("stopped")
     refusals = guard_notes(notes)[1]
     if notes:

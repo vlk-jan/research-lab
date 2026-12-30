@@ -214,7 +214,13 @@ class Settings(unittest.TestCase):
 
         class Stop(Exception):
             pass
-        for fails in (mock.patch.object(server, "arch_work", side_effect=Stop), mock.patch.object(server.castlib, "new_run", side_effect=Stop)):
+        import logbook
+        issued = self.enterContext(mock.patch.object(logbook, "give", wraps=logbook.give))
+        with mock.patch.object(server.castlib, "new_run", side_effect=Stop), mock.patch.object(server, "arch_guard", guard):
+            with self.assertRaises(Stop):
+                server.arch_run("hello")
+        self.assertFalse(made)   # a turn id is allocated before the guard writes its settings
+        for fails in (mock.patch.object(server, "arch_work", side_effect=Stop), mock.patch.object(server, "claude_follow", side_effect=Stop)):
             with mock.patch.object(server, "arch_guard", guard), mock.patch.object(server, "arch_save"), fails:
                 with self.assertRaises(Stop):
                     server.arch_run("hello")
@@ -230,6 +236,9 @@ class Settings(unittest.TestCase):
                     server.adv_run(server.WRITER, t["id"], "Hello.", "you")
             self.assertFalse(os.path.exists(made[-1][made[-1].index("--settings") + 1]))
         self.assertEqual(len(made), 4)
+        self.assertEqual(issued.call_count, 4)
+        for call in issued.call_args_list:
+            self.assertFalse(os.path.exists(logbook.path(call.args[0])))
 
     def test_a_file_with_a_byte_order_mark_is_read(self):
         with open(self.file, "w", encoding="utf-8-sig") as f:
