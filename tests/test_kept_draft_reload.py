@@ -55,7 +55,7 @@ DRIVE = """<script>(async () => {
   openDrawer("archmage"); await sleep(300); type("arch-in", "  \\n"); got.emptied = keys();
   post(() => Promise.reject(new Error("down")));
   type("arch-in", "lost  text "); archSend(); await sleep(300); got.failed = objGet(K).arch;
-  window.fetch = (u, o) => Promise.resolve({ok: true, json: async () => ({error: "gone", threads: [], discuss: []})});   // the thread is no longer on the server
+  window.fetch = (u, o) => Promise.resolve({ok: true, json: async () => ({error: "gone", missing: true, threads: [], discuss: []})});   // the thread is no longer on the server
   openDrawer("adv:writer"); await sleep(500); got.gone = keys(); window.fetch = real;
   localStorage.removeItem(K); for (let i = 0; i < 40; i++) draftSet("adv:x:" + i, "t" + i);
   got.cap = [keys().length, keys().includes("adv:x:0"), keys().includes("adv:x:10"), keys().includes("adv:x:39")];
@@ -79,6 +79,45 @@ OTHER = """<script>(async () => {
 
 
 class KeptDraftReload(unittest.TestCase):
+    def test_only_a_readable_thread_list_can_confirm_removal(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(server, "adv_file", return_value=os.path.join(tmp, "threads")):
+            for body in (None, "{", "{}", '{"threads":[{"id":"a"}]}', '{"threads":[]}'):
+                if body is not None:
+                    with open(server.adv_file("writer"), "w") as f:
+                        f.write(body)
+                result = server.adv_thread_view("writer", "a")
+                self.assertIn("error", result)
+                self.assertEqual(bool(result.get("missing")), body == '{"threads":[]}', body)
+
+    @unittest.skipUnless(shutil.which("node"), "needs Node")
+    def test_temporary_poll_failure_keeps_the_open_draft(self):
+        with open(os.path.join(APP, "app", "assets", "app.js")) as f:
+            js = f.read()
+        script = js[js.index("async function advLoad("):js.index("const PICKING =")] + """
+const assert = require("node:assert/strict");
+const a = {tid:"a", draft:{a:"keep"}}, advSt = () => a, advHere = () => true, advOf = () => "writer";
+const advFull = () => false, advKey = () => "key", advOpen = (_, id) => a.tid = id;
+let stored = "keep", draftSet = (_, text) => stored = text, retry, reply, rendered;
+const fetch = async () => ({ok:true, json:async () => { if (!reply) throw Error("offline"); return reply; }}), setTimeout = fn => retry = fn;
+const warning = {}, $ = () => warning, settleGeminiDraft = () => {}, advLog = () => rendered = true;
+(async () => {
+  await advLoad("writer");
+  assert.match(warning.textContent, /Retrying/);
+  assert.equal(stored, "keep");
+  reply = {error:"unavailable"};
+  await advLoad("writer");
+  assert.deepEqual([stored, a.draft.a, a.tid], ["keep","keep","a"]);
+  assert.equal(warning.textContent, "unavailable");
+  reply = {chat:[]};
+  await retry();
+  assert.ok(rendered && warning.hidden);
+  reply = {error:"gone", missing:true};
+  await retry();
+  assert.deepEqual([stored, a.draft.a, a.tid], ["","",null]);
+})().catch(err => {console.error(err); process.exitCode = 1});
+"""
+        subprocess.run(["node", "-e", script], check=True)
+
     def test_drafts_survive_a_reload(self):
         exe = os.environ.get("LAB_CHROMIUM")
         if not exe or not os.path.isfile(exe):

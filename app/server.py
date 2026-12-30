@@ -3495,14 +3495,18 @@ def adv_file(cid):
     return os.path.join(ADV_DIR, cid + ".json")
 
 
-def adv_state(cid):
+def adv_state(cid, *, check_tid=None):
     import uuid
     try:
         d = json.load(open(adv_file(cid), encoding="utf-8"))
     except (OSError, ValueError):
         d = {}
     d = d if isinstance(d, dict) else {}   # the file is writable by agents: a thread is a dict with an id, a title, a kind and a list of messages
-    d["threads"] = [t for t in d.get("threads") or [] if isinstance(t, dict) and all(isinstance(t.get(k), str) for k in ("id", "title", "kind")) and isinstance(t.get("chat"), list)] if isinstance(d.get("threads"), list) else []
+    raw = d.get("threads")
+    d["threads"] = [t for t in raw if isinstance(t, dict) and all(isinstance(t.get(k), str) for k in ("id", "title", "kind")) and isinstance(t.get("chat"), list)] if isinstance(raw, list) else []
+    # Only a complete list can confirm a deletion and clear the browser's draft.
+    if check_tid is not None and (not isinstance(raw, list) or len(raw) != len(d["threads"]) and not adv_thread(d, check_tid)):
+        return None
     for t in d["threads"]:
         t["chat"] = [m for m in t["chat"] if isinstance(m, dict) and isinstance(m.get("role"), str) and isinstance(m.get("text"), str)]
         for m in t["chat"]:
@@ -4039,9 +4043,12 @@ def adv_thread_view(cid, tid, *, clicks=False):
     import discuss
     with ADV_LOCK:
         run = dict(ADV_RUNS.get(tid) or {})
-        t = adv_thread(adv_state(cid), tid)
+        state = adv_state(cid, check_tid=tid)
+        if state is None:
+            return dict(error="Thread list unavailable. Retrying…")
+        t = adv_thread(state, tid)
     if t is None:
-        return dict(error="There is no such thread.")
+        return dict(error="There is no such thread.", missing=True)
     c = castlib.registry()[cid]
     busy = bool(run.get("busy"))
     chat = [dict({k: v for k, v in m.items() if k != "rewrites"}, html=md_chat(m["text"]) if m["role"] == "you" or m.get("opened") or m.get("family") == "gemini" else writer_html(m["text"], i, m.get("rewrites"), tid if clicks else None) if cid == WRITER else adv_html(m["text"], i))

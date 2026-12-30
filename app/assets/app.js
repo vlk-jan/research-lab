@@ -1168,9 +1168,19 @@ function settleGeminiDraft(id, tid, a, thread) {
 async function advLoad(id) {
   const a = advSt(id), tid = a.tid; clearTimeout(a.t); if (advOf() !== id) return;
   try {
-    if (tid) { const d = await (await fetch(`/api/advisor/${id}/thread/${tid}`)).json(); if (!advHere(id, tid)) return; if (d.error) { a.draft[tid] = draftSet(advKey(id, tid), ""); return advOpen(id, null); } settleGeminiDraft(id, tid, a, d); a.thread = d; advLog(id); }
-    if (!tid || advFull()) { const L = await (await fetch(`/api/advisor/${id}`)).json(); if (!advHere(id, tid)) return; a.list = L; const b = $("adv-list"); if (b && !(document.activeElement && document.activeElement.id === "adv-new-in" && $("adv-new-in").value)) { b.innerHTML = advListHtml(id); const on = a.tid && b.querySelector(`[data-thread="${a.tid}"]`); if (on) on.classList.add("on"); } }
-  } catch (e) {}
+    if (tid) {
+      const r = await fetch(`/api/advisor/${id}/thread/${tid}`), d = await r.json();
+      if (!advHere(id, tid)) return;
+      if (r.ok && d.missing === true) { a.draft[tid] = draftSet(advKey(id, tid), ""); return advOpen(id, null); }
+      const warning = $("adv-load-error");
+      if (warning) { warning.textContent = d.error || ""; warning.hidden = !d.error; }
+      if (r.ok && !d.error) { settleGeminiDraft(id, tid, a, d); a.thread = d; advLog(id); }
+    }
+    if (!tid || advFull()) { const L = await (await fetch(`/api/advisor/${id}`)).json(); if (!advHere(id, tid)) return; if (L.error) throw new Error(L.error); a.list = L; const b = $("adv-list"); if (b && !(document.activeElement && document.activeElement.id === "adv-new-in" && $("adv-new-in").value)) { b.innerHTML = advListHtml(id); const on = a.tid && b.querySelector(`[data-thread="${a.tid}"]`); if (on) on.classList.add("on"); } }
+  } catch (e) {
+    const warning = tid && advHere(id, tid) && $("adv-load-error");
+    if (warning) { warning.textContent = "Could not refresh the conversation. Retrying…"; warning.hidden = false; }
+  }
   if (advHere(id, tid)) a.t = setTimeout(() => advLoad(id), a.thread && a.tid && a.thread.busy ? 1500 : 8000);
 }
 const PICKING = {};   // per thread: the picks on their way to the server, one after the other; a message waits for them, and is not sent when the last was refused
@@ -1195,7 +1205,7 @@ function advBuild(id) {
   if (!a.tid) { $("drawer-b").innerHTML = full ? `<div class="adv-cols">${list}<div class="adv-none">Choose a thread, or start one.</div></div>` : list; advLoad(id); return; }
   const conv = `<div class="owl adv" data-adv-panel="${id}"><div class="adv-head">${full ? "" : '<button type="button" id="adv-back" title="All threads">‹ Threads</button>'}<b id="adv-title"></b><span><button type="button" id="adv-done" class="quiet" hidden>Done</button><button type="button" id="adv-ren" class="quiet">Rename</button><button type="button" id="adv-arch" class="quiet">Archive</button></span></div>
     <div id="adv-log" class="owl-log"></div><div id="adv-quote" class="owl-quote" hidden></div>
-    <form id="adv-form"><div id="adv-once" hidden><button type="button" id="adv-gemini" disabled>Send once to Gemini</button>
+    <form id="adv-form"><span id="adv-load-error" class="bad" role="status" hidden></span><div id="adv-once" hidden><button type="button" id="adv-gemini" disabled>Send once to Gemini</button>
       <span class="small muted" id="adv-scope"></span></div><textarea id="adv-in" rows="3" placeholder="${id === "writer" ? "Ask what the page says, or name a passage that is unclear…" : id === "skeptic" ? "A conclusion to test, or a question about one…" : id === "proof" ? "Ask about a formula, a symbol, a derivation…" : "Ask what is known, what a work says, whether an idea is new…"}"></textarea><div class="owl-f"><details class="pick"></details><span><button type="button" id="adv-stop" hidden>Stop</button> <button type="submit" id="adv-send">Send</button></span></div><span class="form-msg"></span></form></div>`;
   $("drawer-b").innerHTML = full ? `<div class="adv-cols">${list}${conv}</div>` : conv;
   $("adv-form").dataset.advTid = tid;   // a hidden panel can be reopened on another thread of the same advisor
