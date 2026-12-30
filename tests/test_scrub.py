@@ -353,6 +353,13 @@ class Parts(unittest.TestCase):
         self.assertIsNone(scrub.parts("<div>"))
         self.assertEqual(scrub.parts(S('<svg><path d="x"/></svg>')), ['<svg><path d="x"></path></svg>'])
 
+    def test_lesson_anchor_and_model_picker_do_not_share_agent_ids(self):
+        for name in ("meta-models", "lesson-suggestion"):
+            self.assertEqual(scrub.safe_id(name), "pg-" + name)
+            self.assertEqual(scrub.safe_id("pg-" + name), "pg-" + name)
+        self.assertEqual(scrub._url("/cast/audit#lesson-suggestion", "href"), "/cast/audit#lesson-suggestion")
+        self.assertEqual(scrub._url("/cast/audit#meta-models", "href"), "/cast/audit#pg-meta-models")
+
     def test_every_id_the_server_writes_is_reserved(self):
         found = set()
         for f in glob.glob(os.path.join(APP, "*.py")):

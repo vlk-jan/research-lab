@@ -28,7 +28,7 @@ def lesson_links(text):
         if role and role in (cid, c.get("subagent"), c["name"].casefold().removeprefix("the ")):
             mark = seal.mark("lesson", cid, sentence)
             if mark:
-                url = f"/cast/{cid}?lesson={urllib.parse.quote(sentence, safe='')}&mark={mark}&chat=closed#lessons"
+                url = f"/cast/{cid}?lesson={urllib.parse.quote(sentence, safe='')}&mark={mark}&chat=closed#lesson-suggestion"
                 label = re.sub(r"([\\\[\]`*_])", r"\\\1", line)
                 return (before + "\n" if before else "") + f"[{label}]({url})"
     return text
@@ -42,5 +42,5 @@ def suggestion(cid, lesson, mark):
     if not expected or not hmac.compare_digest(mark, expected):
         return ""
     text = html.escape(lesson)
-    return (f'<p id="pg-lessons">Suggestion from a link. This lesson has not been added.</p><blockquote>{text}</blockquote>'
+    return (f'<p id="lesson-suggestion">Suggestion from a link. This lesson has not been added.</p><blockquote>{text}</blockquote>'
             f'<button type="button" class="vl" data-lesson="{text}">Copy to the lesson box</button>')

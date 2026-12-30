@@ -44,7 +44,7 @@ class LessonLink(unittest.TestCase):
         for role in ("the Judge", "Judge", "review-referee", "referee"):
             u = urlsplit(self.address("Done.\n\nLesson for " + role + ": X & <b>\n\n"))
             self.assertEqual(u.path, "/cast/referee")
-            self.assertEqual(u.fragment, "pg-lessons")
+            self.assertEqual(u.fragment, "lesson-suggestion")
             self.assertEqual(parse_qs(u.query)["chat"], ["closed"])
             self.assertEqual(parse_qs(u.query)["lesson"], ["X & <b>"])
         self.assertNotIn("?lesson=", self.reply("Lesson for nobody: X"))
@@ -65,9 +65,11 @@ class LessonLink(unittest.TestCase):
     def test_signed_link_offers_escaped_text_and_never_fills_or_adds_it(self):
         lesson = 'a </textarea><script> & "x"'
         with mock.patch.object(cast, "write_atomic") as save:
-            page, status = self.request(self.address("Lesson for audit: " + lesson))
+            link = self.address("Lesson for audit: " + lesson)
+            page, status = self.request(link)
             self.assertEqual(status, 200)
-            self.assertIn('id="pg-lessons"', page)
+            self.assertEqual(page.count(f'id="{urlsplit(link).fragment}"'), 1)
+            self.assertNotIn('id="pg-lessons"', page)
             self.assertIn('data-lesson="' + html.escape(lesson) + '"', page)
             self.assertRegex(page, r'<textarea id="lesson-in"[^>]*></textarea>')
             self.assertNotIn("</textarea><script>", page)
