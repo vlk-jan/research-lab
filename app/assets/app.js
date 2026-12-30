@@ -574,36 +574,114 @@ function owlLog(sent) {
   const follow = sent || logEnd(l);
   owlFormat();
   l.innerHTML = (OWL.length ? "" : `<p class="muted small">Ask about the page you are reading, or select a passage on it and press "Ask the owl". She reads the files of the project and cannot change anything. This conversation is not saved: it is gone when you close the tab or press Forget.</p>`)
-    + OWL.map(m => m.role === "you" ? `<div class="owl-q">${m.quote ? `<blockquote>${esc(m.quote)}</blockquote>` : ""}${ownerText(m.text, owlQuestions.get(m))}</div>` : `<div class="owl-a${m.error ? " err" : ""}">${pic(CAST.owl ? CAST.owl.img : "owl", 30)}<div><div class="prose">${m.html || esc(m.text)}</div>${modelLine([FAMILY[m.family], m.model].filter(Boolean).join(" · "))}</div></div>`).join("")
+    + OWL.map(m => m.role === "you" ? `<div class="owl-q">${m.quote ? `<blockquote>${esc(m.quote)}</blockquote>` : ""}${m.pictured ? '<span class="why">Image attached for this question only</span>' : ""}${ownerText(m.text, owlQuestions.get(m))}</div>` : `<div class="owl-a${m.error ? " err" : ""}">${pic(CAST.owl ? CAST.owl.img : "owl", 30)}<div><div class="prose">${m.html || esc(m.text)}</div>${modelLine([FAMILY[m.family], m.model].filter(Boolean).join(" · "))}</div></div>`).join("")
     + (OWL_BUSY ? `<div class="owl-a">${pic(CAST.owl ? CAST.owl.img : "owl", 30)}<div class="muted">Reading…</div></div>` : "");
   logAfter(l, follow, OWL, "/chat/owl");
   if (typeof window.renderMathInElement === "function") renderMathInElement(l, MATH_D);
 }
 function owlQuote() { const q = $("owl-quote"); if (q) { q.hidden = !OWL_QUOTE; q.innerHTML = OWL_QUOTE ? `<span>${esc(OWL_QUOTE.slice(0, 160))}${OWL_QUOTE.length > 160 ? "…" : ""}</span><button type="button" id="owl-unq" aria-label="Drop the selected passage">×</button>` : ""; if ($("owl-unq")) $("owl-unq").addEventListener("click", () => { OWL_QUOTE = ""; owlQuote(); }); } }
+// A paste stays in this tab's memory until Ask or Remove. No image bytes enter a draft, history or a later question.
+let OWL_IMAGE = null, OWL_REV = 0, OWL_MENU = null;
+function owlEdited(e) {
+  OWL_REV++;
+  if (OWL_IMAGE?.retry) {
+    OWL_IMAGE = null; OWL_QUOTE = ""; owlPreview(); owlQuote();
+  }
+  OWL_DRAFT = draftInput("owl", e);
+}
+function owlPreview() {
+  const box = $("owl-image"); if (!box) return;
+  const x = OWL_IMAGE;
+  box.hidden = !x; box.replaceChildren();
+  if (!x) return;
+  if (x.preview) box.append(x.preview);
+  const label = document.createElement("span");
+  label.textContent = x.pending ? "Preparing image…" : x.error || (OWL_PICK?.family === "chatgpt"
+    ? (x.retry ? "Ask retries this image on ChatGPT. Editing the question removes the image and quote." : "Ask sends this image once to ChatGPT. Check it for private content.")
+    : "Choose ChatGPT to attach this image, or remove it to send text alone.");
+  const drop = document.createElement("button"); drop.type = "button"; drop.textContent = "Remove";
+  drop.onclick = () => { OWL_REV++; OWL_IMAGE = null; owlPreview(); };
+  box.append(label);
+  if (x.image && OWL_PICK?.family !== "chatgpt") {
+    const choose = document.createElement("button"); choose.type = "button"; choose.textContent = "Choose ChatGPT";
+    choose.onclick = () => {
+      if (OWL_IMAGE !== x) return;
+      OWL_PICK = {family:"chatgpt"}; x.error = ""; owlKeep(); OWL_MENU?.(); owlPreview();
+    };
+    box.append(choose);
+  }
+  box.append(drop);
+}
+async function owlPaste(e) {
+  const files = Array.from(e.clipboardData?.files || []);
+  if (!files.length) return;
+  e.preventDefault();
+  OWL_REV++;
+  const x = OWL_IMAGE = {pending:true};
+  owlPreview();
+  let bitmap;
+  try {
+    const file = files[0];
+    if (files.length !== 1 || file.type !== "image/png" || file.size < 24 || file.size > 8388608) throw 0;
+    const h = new DataView(await file.slice(0, 24).arrayBuffer());
+    if (h.getUint32(0) !== 0x89504e47 || h.getUint32(4) !== 0x0d0a1a0a || h.getUint32(8) !== 13 || h.getUint32(12) !== 0x49484452) throw 0;
+    const width = h.getUint32(16), height = h.getUint32(20);
+    if (!width || !height || width > 4096 || height > 4096 || width * height > 2097152) throw 0;
+    bitmap = await createImageBitmap(file);
+    if (OWL_IMAGE !== x) return;
+    if (bitmap.width !== width || bitmap.height !== height) throw 0;
+    const c = document.createElement("canvas"); c.width = width; c.height = height;
+    const ctx = c.getContext("2d"); ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, width, height); ctx.drawImage(bitmap, 0, 0);
+    const pixels = ctx.getImageData(0, 0, width, height).data;
+    let bytes = "";
+    for (let i = 0; i < pixels.length; i += 16384) bytes += String.fromCharCode(...pixels.subarray(i, i + 16384));
+    x.image = {width, height, rgba:btoa(bytes)}; x.preview = c;
+    c.setAttribute("aria-label", "Pasted image preview");
+  } catch (error) { x.error = "Paste one PNG up to 8 MiB, 2,097,152 pixels and 4096 per side, or remove it to send text alone."; }
+  finally { bitmap?.close(); x.pending = false; if (OWL_IMAGE === x) owlPreview(); }
+}
 async function owlAsk() {
-  const t = $("owl-in"), typed = t.value, text = typed.trim(); if (OWL_BUSY || (!text && !OWL_QUOTE)) return;
+  const attachment = OWL_IMAGE, image = attachment?.image, rev = OWL_REV;
+  if (OWL_BUSY || (OWL_IMAGE && !image)) return;
+  if (image && OWL_PICK?.family !== "chatgpt") {
+    OWL_IMAGE.error = "Choose ChatGPT to send this image or remove it to send text alone."; owlPreview(); return;
+  }
+  const pick = OWL_PICK || undefined;
+  const t = $("owl-in"), typed = t.value, text = typed.trim() || (image ? "Explain this image." : ""); if (!text && !OWL_QUOTE) return;
   const history = OWL.filter(m => !m.error).map(m => ({role: m.role, text: m.text, family: m.family, model: m.model})), quote = OWL_QUOTE;
-  const gen = OWL_GEN; OWL.push({role: "you", text: text || "Explain this passage.", quote}); t.value = OWL_DRAFT = draftDrop("owl", typed); OWL_QUOTE = ""; OWL_BUSY = true; owlQuote(); owlLog(true);
+  if (image) { OWL_IMAGE = null; owlPreview(); }
+  const gen = OWL_GEN; OWL.push({role: "you", text: text || "Explain this passage.", quote, pictured: image ? true : undefined}); t.value = OWL_DRAFT = draftDrop("owl", typed); OWL_QUOTE = ""; OWL_BUSY = true; owlQuote(); owlLog(true);
   let failed = false;
   try {
-    const r = await fetch("/api/ask", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({page: decodeURIComponent(location.pathname), selection: quote, question: text, history, pick: OWL_PICK || undefined})}), d = await r.json();
+    const r = await fetch("/api/ask", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({page: decodeURIComponent(location.pathname), selection: quote, question: text, history, pick, image})}), d = await r.json();
     if (gen !== OWL_GEN) return;
     failed = !answered(r, d, "text");   // an answer carries text
     OWL.push(failed ? {role: "owl", text: "I could not answer: " + (d.error || "no answer"), error: true} : {role: "owl", text: d.text, html: d.html, model: d.model, family: d.family});
   } catch (e) { if (gen !== OWL_GEN) return; failed = true; OWL.push({role: "owl", text: "I could not reach the Lab's server.", error: true}); }
   OWL_BUSY = false; owlKeep(); owlLog();
-  if (failed && text && !OWL_DRAFT) { OWL_DRAFT = typed; if (!draftGet("owl")) draftSet("owl", typed); const n = $("owl-in"); if (n && !n.value) n.value = typed; }   // back exactly as typed; newer text wins, of this tab or kept by another; the box in the page now
+  // Restore the whole failed question together. Never join its quote or picture to a newer draft.
+  if (failed && !OWL_DRAFT && !OWL_IMAGE && !OWL_QUOTE && !$("owl-in")?.value && rev === OWL_REV) {
+    if (!draftGet("owl")) {
+      if (attachment) attachment.retry = true;
+      OWL_IMAGE = attachment; OWL_QUOTE = quote; owlPreview(); owlQuote();
+      draftSet("owl", typed);
+    }
+    OWL_DRAFT = typed;
+    const n = $("owl-in"); if (n) n.value = typed;
+  }
 }
 function owlBuild() {
   $("drawer-t").textContent = "Ask the owl";
   $("drawer-b").innerHTML = `<div class="owl"><div id="owl-log" class="owl-log"></div><div id="owl-quote" class="owl-quote" hidden></div>
-    <form id="owl-form"><textarea id="owl-in" rows="3" placeholder="Ask about this page…"></textarea><div class="owl-f"><button type="button" id="owl-forget">Forget</button><details class="pick"></details><button type="submit">Ask</button></div></form></div>`;
+    <div id="owl-image" class="owl-quote" role="status" hidden></div>
+    <form id="owl-form"><textarea id="owl-in" rows="3" placeholder="Ask about this page or paste a PNG for ChatGPT…"></textarea><div class="owl-f"><button type="button" id="owl-forget">Forget</button><details class="pick"></details><button type="submit">Ask</button></div></form></div>`;
   $("owl-form").addEventListener("submit", e => { e.preventDefault(); owlAsk(); });
-  $("owl-in").value = OWL_DRAFT || (OWL_DRAFT = draftGet("owl")); $("owl-in").addEventListener("input", e => { OWL_DRAFT = draftInput("owl", e); });
+  $("owl-in").value = OWL_DRAFT || (OWL_DRAFT = draftGet("owl")); $("owl-in").addEventListener("input", owlEdited);
+  $("owl-in").addEventListener("paste", owlPaste); owlPreview();
   chatKeys($("owl-in"), owlAsk);
   histKeys($("owl-in"), () => OWL.filter(m => m.role === "you" && m.text && !(m.quote && m.text === "Explain this passage.")).map(m => m.text));   // the owl stores that text for a quote sent alone
-  const unpick = pickMenu($("owl-form").querySelector(".pick"), "owl", () => OWL_PICK, p => { OWL_PICK = p; owlKeep(); });
-  $("owl-forget").addEventListener("click", () => { OWL = []; OWL_PICK = null; OWL_GEN++; OWL_BUSY = false; owlKeep(); owlLog(); unpick(); });
+  const unpick = OWL_MENU = pickMenu($("owl-form").querySelector(".pick"), "owl", () => OWL_PICK, p => { OWL_PICK = p; if (OWL_IMAGE?.image) { OWL_IMAGE.error = ""; owlPreview(); } owlKeep(); });
+  $("owl-forget").addEventListener("click", () => { OWL = []; OWL_PICK = null; OWL_IMAGE = null; owlPreview(); OWL_GEN++; OWL_BUSY = false; owlKeep(); owlLog(); unpick(); });
   owlQuote(); owlLog();
 }
 // Under a selected passage: ask the owl, discuss with the Arithmancer, ask the Librarian.
@@ -619,7 +697,7 @@ addEventListener("mouseup", e => {
 document.addEventListener("click", async e => {
   const c = e.target.closest("#owl-sel [data-sel]"); if (!c || !mine(c)) return;
   const b = $("owl-sel"), q = b.dataset.q || "", who = c.dataset.sel; b.hidden = true;
-  if (who === "owl") { OWL_QUOTE = q; if (OPEN !== "owl") openDrawer("owl"); owlQuote(); if ($("owl-in")) $("owl-in").focus(); return; }
+  if (who === "owl") { OWL_REV++; OWL_QUOTE = q; if (OPEN !== "owl") openDrawer("owl"); owlQuote(); if ($("owl-in")) $("owl-in").focus(); return; }
   const d = await advPost(who, "new", {quote: q, page: owlPage()});   // a new thread of that advisor, with the passage quoted and the page named
   if (d.thread) advOpen(who, d.thread); else if (d.error) alert(d.error);
 });
