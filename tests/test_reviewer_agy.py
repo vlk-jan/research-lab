@@ -99,13 +99,68 @@ class Reviewer(Base):
         rules.change(lambda items: items[0].update(status="running"))
         return commit
 
+    def preview(self):
+        return engine_run.builder_preview(sm.cast.registry()["maintainability"])
+
+    def test_builder_preview_is_local_and_tracks_eligibility(self):
+        commit = self.builder()
+        original = commit.load()["proposal"]
+        rules.change(lambda items: items[0].update(status="waiting"))
+        self.assertEqual(self.preview(), ([*self.briefs, self.watched.name], None))
+        self.assertFalse(engine_run.builder_current(self.item, original))
+        rules.change(lambda items: items[0].update(status="done"))
+        self.assertIn("waiting or running", self.preview()[1])
+        rules.change(lambda items: items[0].update(status="running"))
+        for changes, reason in ((dict(builder_run="other"), "no matching"), (dict(builder_files=[]), "no code"),
+                                (dict(builder_hashes={}), "stale"), (dict(head="other"), "stale")):
+            commit.change(lambda d: d.update(proposal=dict(original, **changes)))
+            files, why = self.preview()
+            self.assertEqual(files, [])
+            self.assertIn(reason, why)
+        commit.change(lambda d: d.update(proposal=original))
+        self.watched.write_text("UNPUBLISHED")
+        self.assertIn("stale", self.preview()[1])
+        self.watched.unlink()
+        self.assertIn("missing", self.preview()[1])
+        commit.change(lambda d: d.pop("proposal"))
+        self.assertIn("No active", self.preview()[1])
+        self.assertEqual(sm.calls(), [])
+
+    def test_builder_preview_withholds_sensitive_names_and_private_inputs(self):
+        commit = self.builder()
+        names = ["credentials.py"]
+        commit.change(lambda d: d["proposal"].update(builder_files=names))
+        rules.change(lambda items: items[0].update(request=commit.builder_request(commit.RULE_COMMIT, names)))
+        with mock.patch.object(agy, "bundle") as stage:
+            files, why = self.preview()
+            self.assertEqual(files, [])
+            self.assertIn("policy", why)
+            self.assertNotIn(names[0], why)
+            sm.private(True)
+            self.assertIn("private", self.preview()[1])
+            stage.assert_not_called()
+        self.assertEqual(sm.calls(), [])
+
+    def test_builder_preview_rechecks_privacy_before_showing_names(self):
+        self.builder()
+        with mock.patch.object(sm.cast, "forbidden", side_effect=[None, "Project became private."]):
+            self.assertEqual(self.preview(), ([], "Project became private."))
+        self.assertEqual(sm.calls(), [])
+
     def test_builder_gets_only_the_current_proposal(self):
         self.builder()
         Path(sm.project.ROOT, "unrelated.md").write_text("Changed elsewhere")
+        files, why = self.preview()
+        self.assertIsNone(why)
+        html = sm.server.settings_html(sm.cast.registry()["maintainability"])
+        self.assertIn(self.watched.name, html)
+        self.assertNotIn("Review instructions", html)
+        self.assertEqual(sm.calls(), [])
         with mock.patch.object(engine_run, "record", return_value=None) as record:
             self.invoke(0, "maintainability")
             record.assert_called_once()
         self.assertCountEqual(sm.calls()[-1]["files"], [*self.briefs, self.watched.name])
+        self.assertCountEqual(files, sm.calls()[-1]["files"])
 
     def test_builder_stops_on_stale_or_incomplete_inputs(self):
         commit = self.builder()
@@ -129,6 +184,7 @@ class Reviewer(Base):
         def swapped(path, limit):
             return b"Other content" if str(path) == self.watched.name else read(path, limit)
         with mock.patch.object(agy, "project_bytes", swapped), mock.patch.object(engine_run, "record") as record:
+            self.assertIn("stale", self.preview()[1])
             self.invoke(1, "maintainability")
             record.assert_not_called()
         self.assertFalse([c for c in sm.calls() if c["args"] != ["--version"]])

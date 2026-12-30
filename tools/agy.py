@@ -73,6 +73,10 @@ def bundle(files):
         yield folder
 
 
+def complete(folder, files):
+    return all(allowed(Path(name)) and Path(folder, name).is_file() for name in files)
+
+
 def problem():
     return None if shutil.which("agy") else "agy (Gemini) is not installed on this computer."
 
@@ -146,7 +150,7 @@ def agy_json(prompt, schema=None, model=None, files=(), timeout=900, *, effort=N
         with bundle(files) as folder:
             if why := cast.forbidden("gemini"):
                 return dict(out, error=why)
-            if (strict or advisor_run is not None) and any(not allowed(Path(name)) or not Path(folder, name).is_file() for name in files):
+            if (strict or advisor_run is not None) and not complete(folder, files):
                 return dict(out, error="A required Gemini input could not be staged. Nothing was sent.")
             if advisor_run is not None and advisor_run["stopped"]:
                 return dict(out, error="Stopped.")

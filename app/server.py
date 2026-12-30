@@ -5015,6 +5015,11 @@ def settings_html(c, recs=()):
         note += f" The active fallback is {E(chat_pick.NAMES.get(now['family'], now['family']))}. The settings above apply to the selected provider."
     if ignored is not None:
         note += f" <code>cast.json</code> names the family {E(repr(ignored))} for this character, but it runs on Claude only, so that entry has no effect."
+    if c.get("id") == "maintainability":
+        import engine_run
+        files, why = engine_run.builder_preview(c)
+        note += " Gemini reviews are disabled. This preview stays on your computer. "
+        note += E(why) if why else "The proposed review would include " + ", ".join(f"<code>{E(name)}</code>" for name in files) + "."
     return f'<form id="settings-form" class="cform" data-was="{E(was)}">{"".join(o)}<div class="cform-f"><span class="form-msg muted small" role="status">Changes save automatically.</span></div></form><p class="muted small">{note}</p>'
 
 

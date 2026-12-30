@@ -178,7 +178,7 @@ def builder_proposal(item):
     return p
 
 
-def builder_current(item, proposal, folder=None):
+def builder_current(item, proposal, folder=None, *, preview=False):
     """Check both the staged bytes and the working tree, then repeat the latter before recording."""
     hashes = {}
     ch = commit.changes(builder_hashes=hashes)
@@ -191,14 +191,19 @@ def builder_current(item, proposal, folder=None):
     if folder and any(hashlib.sha256(Path(folder, name).read_bytes()).hexdigest() != hashes[name] for name in files):
         return False
     live = next((i for i in rules.load() if i.get("id") == item["id"]), {})
-    return (live.get("status") == "running" and live.get("who") == "maintainability" and not live.get("stop")
+    statuses = ("waiting", "running") if preview else ("running",)
+    return (live.get("status") in statuses and live.get("who") == "maintainability" and not live.get("stop")
             and builder_proposal(live) == proposal)
+
+
+def reviewer_body(path):
+    return re.sub(r"\A---\n.*?\n---\n", "", Path(path).read_text(encoding="utf-8"), flags=re.S).strip()
 
 
 def bundle_files(c, item, body=None):
     """Only paths named in the reviewer instructions and by the rule. Never follow references in the request or page."""
     if body is None:
-        body = re.sub(r"\A---\n.*?\n---\n", "", Path(ROOT, c["agent"]).read_text(encoding="utf-8"), flags=re.S)
+        body = reviewer_body(Path(ROOT, c["agent"]))
     import agy
     pages = Path(PAGES).relative_to(ROOT)
     paths = [Path(p) for p in re.findall(r"`([^`\n]+\.md)`", body) if Path(p).is_relative_to(pages)]
@@ -226,6 +231,62 @@ def bundle_files(c, item, body=None):
     return list(map(str, dict.fromkeys(paths)))
 
 
+def reviewer_path(c, gemini):
+    agents = os.path.realpath(os.path.join(ROOT, ".claude", "agents"))
+    path = os.path.realpath(os.path.join(ROOT, str(c.get("agent") or "")))
+    if gemini and not agents.startswith(os.path.realpath(ROOT) + os.sep):
+        return None
+    if path.endswith(".md") and path.startswith(agents + os.sep) and os.path.isfile(path):
+        return path
+
+
+def builder_bundle(c, item, body):
+    import agy
+    proposal = builder_proposal(item)
+    if not proposal:
+        return [], None, "The Builder request no longer matches the active proposal."
+    if not all(agy.allowed(Path(name)) for name in proposal["builder_files"]):
+        return [], None, "A proposed file is excluded by the Gemini file policy."
+    files = bundle_files(c, item, body)
+    if not files:
+        return [], None, "The Builder instructions name no review briefs."
+    return files + proposal["builder_files"], partial(builder_current, item, proposal), None
+
+
+def builder_preview(c):
+    """Preview the active commit review locally, without probing or starting a provider."""
+    import agy
+    if why := cast.forbidden("gemini"):
+        return [], why
+    p = commit.commit_queue.fit(commit.load().get("proposal"))
+    if not p:
+        return [], "No active commit proposal."
+    if not p["builder_files"]:
+        return [], "The proposal contains no code for the Builder."
+    item = next((i for i in rules.load() if i.get("id") == p["builder_run"]), None)
+    if not p["builder_run"] or not item:
+        return [], "The proposal has no matching Builder run."
+    if item.get("who") != "maintainability" or item.get("kind") == "job" or item.get("stop") or item.get("status") not in ("waiting", "running"):
+        return [], "The proposal needs a waiting or running Builder review."
+    try:
+        path = reviewer_path(c, True)
+        if not path:
+            return [], "The Builder agent file is missing or outside the project."
+        files, verify, why = builder_bundle(c, item, reviewer_body(path))
+        if why:
+            return [], why
+        with agy.bundle(files) as folder:
+            if not agy.complete(folder, files):
+                return [], "A required brief or source file is missing or excluded by the file policy."
+            if not verify(folder, preview=True):
+                return [], "The proposal is stale. Check its revision, source hashes and review status."
+            if why := cast.forbidden("gemini"):
+                return [], why
+            return list(dict.fromkeys(files)), None
+    except (OSError, ValueError):
+        return [], "The review inputs could not be read within the bundle limits."
+
+
 def main(argv):
     family, cid, rid = argv
     if family != "metacentrum":
@@ -234,36 +295,28 @@ def main(argv):
     s = (c.get("settings") or {}) if c.get("family") == family else {}   # the family the server chose, read once; a model named for another family is not one it knows
     # Codex does not say which model it chose: a run with none named is called by the family it goes to, as the other runs through Codex are
     print(json.dumps(dict(type="system", subtype="init", model="gemini" if family == "gemini" else cast.codex_model(cid, s) or (family if family in cast.CODEX_FAMILIES else None))), flush=True)
-    agents = os.path.realpath(os.path.join(ROOT, ".claude", "agents"))
-    path = os.path.realpath(os.path.join(ROOT, str(c.get("agent") or "")))
     # asked here, at the start: the project may have become private since the run was queued
     gemini = (family == "gemini" and "gemini" in (c.get("family"), c.get("fallback"))
               and item is not None and item.get("who") == cid and engines.off_claude(item, c)
               and "gemini" in engines.families(c))
+    path = reviewer_path(c, gemini)
     why = cast.family_problem(family, gemini_ok=gemini)
     if not why and not gemini and family not in cast.CODEX_FAMILIES:
         why = f"the family {family!r} cannot run a reviewer here"
-    if gemini and not why and not agents.startswith(os.path.realpath(ROOT) + os.sep):
-        why = "the reviewer's agent folder is outside the project"
-    if not why and not (item and path.endswith(".md") and path.startswith(agents + os.sep) and os.path.isfile(path)):
+    if not why and not (item and path):
         why = "the reviewer's agent file is not in .claude/agents, or the rule run is not in the queue"
     tin = tout = None
     if not why:
-        body = re.sub(r"\A---\n.*?\n---\n", "", open(path, encoding="utf-8").read(), flags=re.S).strip()
+        body = reviewer_body(path)
         prompt = "\n\n".join([body, item["request"], NO_TOOLS])
     if not why and gemini:
         import agy
-        files = bundle_files(c, item, body)
-        verify = None
         if cid == "maintainability":
-            proposal = builder_proposal(item)
-            if proposal and files and all(agy.allowed(Path(name)) for name in proposal["builder_files"]):
-                files.extend(proposal["builder_files"])
-                verify = partial(builder_current, item, proposal)
-            else:
-                files = []
+            files, verify, why = builder_bundle(c, item, body)
+        else:
+            files, verify = bundle_files(c, item, body), None
         if not files:
-            why = "The review inputs are missing or outside the allowed bundle. Nothing was recorded."
+            why = (why or "The review inputs are missing or outside the allowed bundle.") + " Nothing was recorded."
         else:
             cast.private_notice(cid, "gemini", prompt)
             result = agy.agy_json(prompt, REVIEW_SCHEMA, s.get("model") or None, files=files, effort=s.get("effort"), strict=True, verify_bundle=verify)
