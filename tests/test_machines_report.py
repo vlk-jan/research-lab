@@ -201,6 +201,19 @@ class MachinesReport(unittest.TestCase):
         self.assertEqual(pools("acme-zx900-sxm9-80gb"), ["ZX900"])
         self.assertEqual(pools("acme_zx900_2g.20gb"), ["acme_zx900_2g.20gb"])
 
+    def test_short_gpu_name_cannot_absorb_an_existing_pool(self):
+        gpu = "long|n1|idle|0/16/0/16|gpu:acme_zx900_nvl:2|gpu:acme_zx900_nvl:0|4:00:00|"
+        cpu = "ZX900|n2|idle|0/8/0/8|(null)|(null)|1:00:00|"
+        other = "short|n3|idle|0/8/0/8|gpu:q7:4|gpu:q7:1|1:00:00|"
+        for node, labels in ((cpu, {}), (other, {"q7": "ZX900"})):
+            for nodes in ((gpu, node), (node, gpu)):
+                pools = server.probe_slurm(sample(nodes), labels)["pools"]
+                self.assertEqual(set(pools), {"ZX900", "acme_zx900_nvl"})
+                self.assertEqual(pools["acme_zx900_nvl"]["parts"], ["long"])
+                self.assertEqual(pools["ZX900"]["gpu"], node == other)
+        merged = server.probe_slurm(sample((gpu, other)), {"acme_zx900_nvl": "ZX900", "q7": "ZX900"})
+        self.assertEqual(merged["pools"]["ZX900"]["total"], 6)
+
     def test_gres_without_model_stays_gpu(self):
         r = server.probe_slurm(sample(("plain|np01|idle|0/16/0/16|gpu:4(S:0-1)|gpu:0|4:00:00|",)))
         self.assertTrue(r["pools"]["plain"]["gpu"])

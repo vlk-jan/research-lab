@@ -313,21 +313,28 @@ def probe_slurm(out, names=None):
             skipped += 1
     gpu_re, pools = r"gpu(?::([\w.-]+))?:(\d+)(?![\w.-])", {}   # a count, not the digits a model name starts with
     clean = {}   # a short name to the raw models that get it: two models never share one
+    reserved = set()   # an automatic short name must not absorb a named pool or a CPU partition
     for n in nodes.values():
-        for m, _ in re.findall(gpu_re, n["gres"]):
+        n["models"] = re.findall(gpu_re, n["gres"])
+        for m, _ in n["models"]:
             if m:
                 clean.setdefault(gpu_name(m), set()).add(m)
+        # ponytail: a node with two GPU models goes into the pool of the first
+        model = next((m for m, count in n["models"] if m and int(count)), "")
+        key = n["pool"] = model or min(n["parts"], key=lambda x: (len(x), x))
+        n["short"] = gpu_name(model) if model else key
+        if not model or key in (names or {}):
+            reserved.add((names or {}).get(key) or key)
     for n in nodes.values():
-        g = re.findall(gpu_re, n["gres"])
+        g = n["models"]
         tot, u = sum(int(c) for _, c in g), re.findall(gpu_re, n["used"])
         us = sum(int(c) for _, c in u)
         if tot and len(u) != len(g):   # usage the Lab cannot read: no free GPUs are claimed for the node
             skipped += 1; continue
-        # ponytail: a node with two GPU models goes into the pool of the first
-        key = next((m for m, _ in g if m), "") if tot else ""
-        short = gpu_name(key) if key and clean.get(gpu_name(key)) == {key} else key
-        key = key or min(n["parts"], key=lambda x: (len(x), x))
-        d = pools.setdefault((names or {}).get(key) or short or key, dict(gpu=False, nodes=0, out=0, parts=set(), limits={}, total=0, free=0, cores=0, cores_free=0))
+        key, short = n["pool"], n["short"]
+        if short in reserved or clean.get(short) != {key}:
+            short = key
+        d = pools.setdefault((names or {}).get(key) or short, dict(gpu=False, nodes=0, out=0, parts=set(), limits={}, total=0, free=0, cores=0, cores_free=0))
         d["gpu"] |= tot > 0; d["nodes"] += 1; d["parts"] |= n["parts"]
         for k, v in n["lim"].items():
             d["limits"][k] = d["limits"].get(k) or v
