@@ -41,7 +41,8 @@ function element() {
       if (sel === "li") return this.workItem;
       if (sel === "button") return this.button;
       if (sel === ".main") return this.article;
-      if (sel.startsWith("#adv-list button")) return this.dataset.thread ? this : null;
+      if (sel.startsWith("#arch-list button")) return this.dataset.thread || this.dataset.chatId ? this : null;
+      if (sel === "#adv-list") return this.panel;
       return null;
     },
     setAttribute(k,v) { this[k] = v; }, getAttribute(k) { return this[k]; },
@@ -111,6 +112,26 @@ class ContextMenu(unittest.TestCase):
         const thread=element(); thread.dataset={adv:"writer",thread:"t1"};
         assert.equal(contextActions(thread)[1].url,"https://lab.test/chat/writer/t1");
         thread.dataset.thread = "../other"; assert.deepEqual(contextActions(thread),[]);
+        """)
+
+    def test_thread_actions_use_the_clicked_thread_and_ignore_stale_rows(self):
+        self.run_js("""
+        const sent = [], archPost = (url, body) => sent.push([url,body]), prompt = (_, was) => was + " revised";
+        const row = element(), t = {id:"main",title:"Main"};
+        OPEN="archmage"; ARCH={threads:[t]}; row.dataset.chatId="main";
+        assert(key(row,"F10",{shiftKey:true}));
+        click(choose("Copy link")); assert.equal(copies[0],"https://lab.test/chat/archmage");
+        fire("contextmenu",row); click(choose("Rename thread"));
+        assert.deepEqual(sent.pop(),["/api/archmage/rename",{thread:"main",title:"Main revised",was:"Main"}]);
+        t.busy=true; fire("contextmenu",row); assert(!choose("Archive thread"));
+        t.busy=false; fire("contextmenu",row); row.isConnected=false; click(choose("Archive thread"));
+        assert.equal(sent.length,0);
+        const advSt=()=>({list:{threads:[{id:"t1",archived:true}]}}), advLoad=()=>{};
+        const advPost=(cid,act,body)=>{sent.push([cid,act,body]);return {};};
+        OPEN="adv:writer"; const other=element(); other.dataset.thread="t1"; other.panel={dataset:{advPanel:"writer"}};
+        fire("contextmenu",other); click(choose("Restore thread"));
+        assert.deepEqual(sent.pop(),["writer","archive",{thread:"t1",archived:false}]);
+        other.agent=true; assert(!fire("contextmenu",other));
         """)
 
     def test_drawer_rows_use_only_their_own_report_or_activity_link(self):

@@ -4151,8 +4151,13 @@ def adv_post(cid, act, q, session=False):
         title = " ".join(str(q.get("title") or "").split())[:100]
         if not title:
             return dict(error="The title is empty.")
-        adv_change(cid, lambda d: adv_thread(d, tid).update(title=title))
-        return dict(ok=True)
+        def rename(d):
+            thread = adv_thread(d, tid)
+            if not thread or thread.get("title") != q.get("was"):
+                return dict(error="This title changed. Check the current title and try again.")
+            thread["title"] = title
+            return dict(ok=True)
+        return adv_change(cid, rename)
     if act == "archive":
         adv_change(cid, lambda d: adv_thread(d, tid).update(archived=bool(q.get("archived", True))))
         return dict(ok=True)

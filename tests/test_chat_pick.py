@@ -450,6 +450,11 @@ class WriterChat(Served):
     def post(self, act, **q):
         return self.get(f"/api/advisor/writer/{act}", dict(thread=self.tid, **q), **{"Content-Type": "application/json", "Sec-Fetch-Site": "same-origin", "X-Lab-Owner": "pick-test"})
 
+    def test_rename_checks_the_title_shown_when_editing_started(self):
+        self.assertTrue(self.post("rename", was="About: a page", title="First")["ok"])
+        self.assertIn("error", self.post("rename", was="About: a page", title="Second"))
+        self.assertEqual(server.adv_thread_view("writer", self.tid)["title"], "First")
+
     def pick(self, family, **more):
         d = self.post("pick", pick=dict(family=family, **more))
         self.assertTrue(d.get("ok"), d)

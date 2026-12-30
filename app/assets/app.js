@@ -408,10 +408,31 @@ function contextActions(target, selection) {
     if (report && mine(report) && (!a || a.getAttribute("href") === report.getAttribute("href"))) link = contextURL(report.getAttribute("href"));
   }
   if (trusted && !message && !link) {
-    const thread = target.closest("#adv-list button.th[data-thread], .cast-page a[data-adv][data-thread]");
+    const thread = target.closest("#arch-list button.th[data-chat-id], #adv-list button.th[data-thread], .cast-page a[data-adv][data-thread]");
     if (thread) {
-      const cid = thread.dataset.adv || thread.closest("#adv-list")?.dataset.advPanel;
-      link = contextChat("/chat/" + cid + "/" + thread.dataset.thread);
+      const arch = thread.dataset.chatId !== undefined;
+      const cid = arch ? "archmage" : thread.dataset.adv || thread.closest("#adv-list")?.dataset.advPanel;
+      const tid = arch ? thread.dataset.chatId : thread.dataset.thread;
+      link = contextChat("/chat/" + cid + (arch && tid === "main" ? "" : "/" + tid));
+      if (link && !thread.dataset.adv && (arch ? OPEN === "archmage" : advOf() === cid)) {
+        const t = (arch ? ARCH : advSt(cid).list)?.threads?.find(t => t.id === tid);
+        if (t) {
+          const edit = async (act, body) => {
+            if (!thread.isConnected || !mine(thread)) return;
+            if (arch) return archPost("/api/archmage/" + act, {thread: tid, ...body}, "ok");
+            const d = await advPost(cid, act, {thread: tid, ...body});
+            if (d.error) alert(d.error);
+            advLoad(cid);
+          };
+          actions.push({label: "Rename thread", run() {
+            const title = prompt("Thread title", t.title)?.trim();
+            if (title && title !== t.title) edit("rename", {title, was: t.title});
+          }});
+          if (t.archived || !(t.busy || t.waiting)) actions.push({
+            label: t.archived ? "Restore thread" : "Archive thread", run: () => edit("archive", {archived: !t.archived})
+          });
+        }
+      }
     }
   }
   // The selection may include an agent's prose. Copy its plain text, never an address it supplies.
@@ -423,7 +444,7 @@ function contextActions(target, selection) {
       if (quote) actions.push({label: "Copy quote with link", text: quote.replace(/^/gm, "> ") + "\n\n[Source](<" + source + ">)"});
       if (quote && (message ? box : scope === own(".main"))) {
         selected = quote;
-        if (!PAGE_CHAT || PAGE_CHAT === "owl") actions.push({label: "Quote to the owl", draft() {
+        if (!PAGE_CHAT || PAGE_CHAT === "owl") actions.push({label: "Quote to the owl", run() {
           if (!target.isConnected || (message ? contextReply(row, message) !== box : scope !== own(".main"))) return;
           if (OPEN !== "owl") openDrawer("owl");
           if (OPEN === "owl") contextDraft(contextBox($("owl-form"), $("owl-in")), quote);
@@ -435,7 +456,7 @@ function contextActions(target, selection) {
   if (message) actions.push({label: "Copy Markdown", text: message.text});
   if (link) actions.push({label: "Copy link", text: link}, {label: "Open in new tab", url: link});
   if (box && message.text.trim() && !(selected && OPEN === "owl" && message.log === $("owl-log"))) {
-    actions.push({label: "Quote in reply", draft() {
+    actions.push({label: "Quote in reply", run() {
       if (contextReply(row, message) === box) contextDraft(box, selected || message.text);
     }});
   }
@@ -483,7 +504,7 @@ function contextCopyFallback(text) {
       button.onclick = async event => {
         if (!event.isTrusted || !menu?.contains(button)) return;
         event.stopPropagation(); dismiss(true);
-        if (action.draft) { action.draft(); return; }
+        if (action.run) { action.run(); return; }
         if (action.url) { window.open(action.url, "_blank", "noopener,noreferrer"); return; }
         try { await navigator.clipboard.writeText(action.text); }
         catch { contextCopyFallback(action.text); }
@@ -1128,8 +1149,20 @@ function advBuild(id) {
   $("adv-done").addEventListener("click", async () => { const T = a.thread; if (!T || T.id !== tid || !T.discuss) return; const d = await advPost(id, "discuss", {id: T.discuss}); if (!advHere(id, tid)) return; if (d.error) return alert(d.error); advLoad(id); });   // the item of the thread this head was drawn for: advLoad keeps no other thread under it
   $("adv-ren").addEventListener("click", () => {
     const h = $("adv-title"); if ($("adv-title-in")) return; h.innerHTML = `<input type="text" id="adv-title-in" value="${esc(a.thread ? a.thread.title : "")}">`; const i = $("adv-title-in"); i.focus(); i.select();
-    const save = async () => { const v = i.value.trim(); i.remove(); if (v && a.thread && v !== a.thread.title) { const d = await advPost(id, "rename", {thread: tid, title: v}); if (!advHere(id, tid)) return; if (d.error) alert(d.error); else a.thread.title = v; } h.textContent = a.thread ? a.thread.title : ""; };
-    i.addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); save(); } if (e.key === "Escape") { e.stopPropagation(); i.value = ""; save(); } }); i.addEventListener("blur", save);
+    const was = i.value;
+    i.addEventListener("keydown", e => {
+      if (e.key === "Escape") { e.stopPropagation(); i.value = was; }
+      else if (e.key !== "Enter" || e.isComposing) return;
+      e.preventDefault(); i.blur(); $("adv-ren")?.focus();
+    });
+    i.addEventListener("blur", async () => {
+      const title = i.value.trim();
+      h.textContent = a.thread?.title || was;
+      if (!title || title === was || !advHere(id, tid)) return;
+      const d = await advPost(id, "rename", {thread: tid, title, was});
+      if (d.error) alert(d.error);
+      advLoad(id);
+    });
   });
   advLoad(id);
 }
