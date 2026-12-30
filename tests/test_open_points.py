@@ -232,6 +232,49 @@ class OpenPoints(unittest.TestCase):
             page = server.exp_header(NAME)[0]
         return re.search(rf'data-who="referee" data-name="{NAME}" data-run="{run}" data-token="([^"]+)"', page)[1]
 
+    def test_discuss_an_open_advisor_point_without_sending_or_settling(self):
+        import owner
+        tmp = self.enterContext(tempfile.TemporaryDirectory(dir=server.STATE))
+        self.enterContext(mock.patch.object(server, "ADV_DIR", tmp))
+        self.enterContext(mock.patch.object(server.REQ, "browser", True, create=True))
+        self.enterContext(mock.patch.object(owner, "SESSIONS", ["test"]))
+        start = self.enterContext(mock.patch.object(server, "adv_start", side_effect=AssertionError))
+        self.rule("referee", "flag")
+        run = self.rule("skeptic", "flag", dict(level="result"))
+
+        def token():
+            page = server.exp_header(NAME)[0]
+            self.assertEqual(page.count("Discuss with the Duelist"), 1)
+            self.assertNotIn("Discuss with the Judge", page)
+            return re.search(r'data-point-token="([^"]+)"', page)[1]
+
+        def post(tok, who="skeptic", session="test", site="same-origin", **kw):
+            body = json.dumps(dict(dict(name=NAME, run=run, token=tok, quote="made up"), **kw)).encode()
+            h = mock.Mock(path=f"/api/advisor/{who}/point", rfile=io.BytesIO(body))
+            h.headers = {"Content-Length": str(len(body)), "X-Lab-Owner": session, "Sec-Fetch-Site": site}
+            server.H.do_POST(h)
+            return json.loads(h.send.call_args.args[0])
+
+        for kw in (dict(session=""), dict(site="cross-site"), dict(who="proof"), dict(name="another"), dict(run="missing")):
+            self.assertIn("error", post(token(), **kw))
+        self.assertFalse(server.adv_state("skeptic")["threads"])
+        tok = token()
+        first = post(tok)
+        self.assertIn("error", post(tok))
+        self.assertEqual(post(first["token"])["thread"], first["thread"])
+        thread = server.adv_thread(server.adv_state("skeptic"), first["thread"])
+        self.assertEqual((thread["kind"], thread["chat"]), ("owner", []))
+        self.assertIn(NOTE["verdict"], thread["quote"])
+        self.assertNotIn("made up", thread["quote"])
+        self.assertEqual(self.e()["state"], "problems")
+        stale = token()
+        cast.log_change("skeptic", run, lambda old: dict(old, reason="changed"))
+        self.assertIn("error", post(stale))
+        stale = token()
+        self.rule("skeptic", "fine")
+        self.assertIn("error", post(stale))
+        start.assert_not_called()
+
     def test_settlement_is_bound_to_the_owner_page_and_current_ruling(self):
         run = self.rule("referee", "flag", dict(level="result"))
         tok = self.point_token(run)

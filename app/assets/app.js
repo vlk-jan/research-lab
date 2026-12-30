@@ -2111,6 +2111,18 @@ all(".sr").forEach(sr => {
     sr.querySelectorAll(".sr-f").forEach(f => { f.hidden = f.dataset.k !== k; });
   };
   sr.addEventListener("click", e => { if (!mine(e.target)) return;   // every match below is the target or around it
+    const point = e.target.closest(".sr-settle button[data-point-token]");
+    if (point) {
+      const row = point.parentNode, {name, who, run} = row.dataset;
+      point.disabled = true;
+      advPost(who, "point", {name, run, token: point.dataset.pointToken}).then(d => {
+        if (d.error) { row.querySelector("span").textContent = d.error; return; }
+        point.dataset.pointToken = d.token;
+        point.disabled = false;
+        advOpen(who, d.thread);
+      });
+      return;
+    }
     const settle = e.target.closest(".sr-settle button");
     if (settle) {
       const row = settle.parentNode, {name, who, run, token} = row.dataset, level = row.querySelector("select").value;

@@ -767,6 +767,12 @@ def open_points(revs):
     return out
 
 
+def point_topic(name, r, note):
+    import hashlib
+    version = hashlib.sha256(json.dumps([name, r, note], sort_keys=True).encode()).hexdigest()
+    return f"point:{version}"
+
+
 def point_controls(name, revs, reg):
     rows = []
     for r in latest_points(revs):
@@ -780,9 +786,13 @@ def point_controls(name, revs, reg):
                 rows.append(f'<p class="muted">{title} · Settled by you on {E(exp_time(r["level_time"]))} · {ownernote.LEVELS[note["level"]]}</p>')
         elif tok := approve_token(f"settle:{name}:{who}:{run}"):
             what = E(note.get("verdict") or r.get("reason") or r["ruling"])
+            discuss = ""
+            if who in castlib.ADVISORS.values() and castlib.tier(reg.get(who) or {}) == "advisor":
+                discuss = (f' <button type="button" class="quiet" data-point-token="{approve_token(point_topic(name, r, note))}">'
+                           f'Discuss with {E(sr_the(reg[who]["name"]))}</button>')
             rows.append(f'<div class="sr-settle" data-who="{E(who)}" data-name="{E(name)}" data-run="{E(run)}" data-token="{tok}">'
                         f'{title} · {what} <select aria-label="Settlement for {title}"><option value="fine">Fine</option>'
-                        '<option value="next">For next time</option></select> <button type="button">Settled</button> <span role="status"></span></div>')
+                        f'<option value="next">For next time</option></select> <button type="button">Settled</button>{discuss} <span role="status"></span></div>')
     return "".join(rows)
 
 
@@ -4065,6 +4075,19 @@ def adv_post(cid, act, q, session=False):
     if "gemini" in q and act != "send":
         return dict(error="Gemini is available for one owner message only.")
     tid = str(q.get("thread") or "")
+    if act == "point":
+        name = q.get("name")
+        if not session or cid == WRITER or not isinstance(name, str) or not experiment.NAME.fullmatch(name):
+            return dict(error="Refused: choose an advisor on the experiment page.")
+        revs = experiment.reviews(f"experiments/{name}/index.md")
+        r = next((r for r in latest_points(revs) if r.get("who") == cid and r.get("run") == q.get("run")), None)
+        note = ownernote.of(r, STATE) or {}
+        got = token_take(q.get("token"))
+        if not got or time.time() - got[1] > 86400 or not r or got[0] != point_topic(name, r, note) or not open_points([r]):
+            return dict(error="Reload the experiment and choose a current open point.")
+        title = f"{name} · {'Consultation' if r.get('thread') else 'Review'} · {r['ruling']}"
+        quote = f"{r['page']} · {title}\n" + "\n".join(str(x) for x in (r.get("reason"), note.get("verdict"), note.get("effect"), note.get("todo")) if x)
+        return finding_thread(cid, title, got[0], quote[:6000])
     if act == "new":   # a new thread: from the box in the drawer, from a selected passage, or from an item of the list to discuss
         page = os.path.normpath(str(q.get("page") or "").lstrip("/"))
         page = page if page.endswith(".md") and not page.startswith("..") and os.path.exists(os.path.join(PAGES, page)) and inside(os.path.join(PAGES, page), PAGES) else None
@@ -11237,18 +11260,20 @@ def proof_discuss(cid, act, q):
     topic = proof_topics(cid, checklib.load(cid)).get((act, k)) if type(k) is int else None
     if not got or time.time() - got[1] > 86400 or not topic or got[0] != topic[0]:
         return dict(error="Refused: reload the proof check and choose a current finding.")
-    key, quote = topic
+    return finding_thread("proof", f"Proof {cid} · {act} {k}", *topic)
 
+
+def finding_thread(who, title, key, quote):
     def open_it(d):
         for t in d["threads"]:
-            if t["kind"] == "owner" and t.get("proof_topic") == key and t.get("quote") == quote and re.fullmatch(r"[a-z0-9]+", t["id"]):
+            if t["kind"] == "owner" and t.get("finding_topic", t.get("proof_topic")) == key and t.get("quote") == quote and re.fullmatch(r"[a-z0-9]+", t["id"]):
                 t["archived"] = False
                 return t["id"]
-        t = adv_make(f"Proof {cid} · {act} {k}", proof_topic=key, quote=quote)
+        t = adv_make(title, finding_topic=key, quote=quote)
         d["threads"].append(t)
         return t["id"]
 
-    return dict(ok=True, thread=adv_change("proof", open_it), token=token_add(key))
+    return dict(ok=True, thread=adv_change(who, open_it), token=token_add(key))
 
 
 def proof_page(cid):

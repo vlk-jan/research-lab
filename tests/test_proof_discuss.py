@@ -93,6 +93,27 @@ class ProofDiscussion(unittest.TestCase):
         self.assertFalse(server.adv_state("proof")["threads"])
 
     @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_discuss_click_uses_the_advisor_and_its_own_token(self):
+        src = (Path(__file__).resolve().parents[1] / "app/assets/app.js").read_text()
+        script = """
+const assert = require("node:assert/strict"), opened = [], posts = [];
+let click, trusted = false;
+const all = () => [{addEventListener: (k, f) => click = f}], mine = () => trusted;
+const advOpen = (...args) => opened.push(args);
+const advPost = async (...args) => { posts.push(args); return {thread:"t1", token:"next"}; };
+const b = {dataset:{pointToken:"first"}, parentNode:{dataset:{name:"page",who:"citations",run:"test",token:"settle"}}};
+const event = {target:{closest: s => s.includes("data-point-token") ? b : null}};
+""" + src[src.index('all(".sr").forEach'):src.index("// ---- the commit page:")] + """
+(async () => {
+  await click(event); assert.equal(posts.length, 0); trusted = true;
+  await click(event); await click(event);
+  assert.deepEqual(posts, ["first", "next"].map(token => ["citations", "point", {name:"page",run:"test",token}]));
+  assert.deepEqual(opened, [["citations", "t1"], ["citations", "t1"]]);
+})().catch(err => {console.error(err); process.exitCode = 1;});
+"""
+        subprocess.run(["node", "-e", script], check=True)
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
     def test_click_only_opens_the_drawer_and_reopens_the_same_thread(self):
         src = (Path(__file__).resolve().parents[1] / "app/assets/app.js").read_text()
         handler = src[src.index("// ---- the page of a check"):src.index("// ---- the Library:")]
