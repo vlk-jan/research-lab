@@ -20,7 +20,7 @@ import engines
 import project
 import server
 
-CHAT_FAMILIES = {cid: engines.families(dict(id=cid)) for cid in (*engines.ANY_FAMILY, "main", "viewer", "referee", "maintainability", *castlib.ADVISORS.values())}   # the providers each chat, and the Herald, can run on
+CHAT_FAMILIES = {cid: engines.families(dict(id=cid)) for cid in (*engines.ANY_FAMILY, "main", "viewer", "referee", "editor", "maintainability", *castlib.ADVISORS.values())}   # the providers each chat, and the Herald, can run on
 NOT_HERE = {"writer": "not for the Writer"}   # why the others are greyed; for the rest it is the check of app/guard.py, which only Claude Code runs
 NAMES = {"claude": "Claude", "chatgpt": "ChatGPT through Codex", "metacentrum": "MetaCentrum through Codex", "gemini": "Gemini"}
 # a sentence of family_problem: the few words beside the greyed provider

@@ -4348,7 +4348,7 @@ def adv_post(cid, act, q, session=False):
 # shows it as a card, and only the owner's click on "Place on the page" changes the file. The Lab, not the model,
 # replaces the passage, after the guards of rw_refusal().
 WRITER = "writer"
-FINDING_CHATS = {"viewer": "the Painter", "referee": "the Judge", "maintainability": "the Builder"}
+FINDING_CHATS = {"viewer": "the Painter", "referee": "the Judge", "maintainability": "the Builder", "editor": "the Scribe"}
 WRITER_BRIEF = os.path.join(PAGES, "guide", "briefs", "writer_chat.md")
 WRITER_FRAME = """You are run by the Research Lab, a local web app, as the Writer, in a chat with the owner of the project. Today is {date}.
 Your reply is read as Markdown in a narrow side panel. Formulas are written as \\( ... \\). You can read and search the
@@ -11449,7 +11449,7 @@ def text_page(cid):
         o = ['<div class="check-page"><h1>Proposed instructions</h1>', f'<p>{E(str(c.get("reason") or ""))}</p>']
     else:
         o = ['<div class="check-page">', check_head(c, "Edit review" + (": proposed change" if not c.get("apply") else ""))]
-        o.extend(text_findings(c))
+        o.extend(text_findings(c, scribe_topics(cid, c) if getattr(REQ, "browser", False) else {}))
     if not c.get("apply"):
         o.append(f'<h2>The proposed change to {E(str(c.get("target")))}</h2>')
         if c.get("owner_applied"):
@@ -11474,7 +11474,59 @@ SCRIBE_MARKS = {
 }
 
 
-def text_findings(c):
+def scribe_topics(cid, c):
+    import hashlib
+    import standing
+    if (not c or c.get("id") != cid or c.get("kind") != "text" or c.get("who") != "editor" or c.get("standing")
+            or c.get("state") != "closed" or "editor" not in talkers()):
+        return {}
+    findings, passages = c.get("findings") or [], c.get("passages") or []
+    for rows, field in ((findings, "k"), (passages, "k"), (passages, "finding")):
+        ids = [row.get(field) if isinstance(row, dict) else None for row in rows]
+        if any(type(i) is not int or not 1 <= i <= 9007199254740991 for i in ids) or len(set(ids)) != len(ids):
+            return {}
+    version = hashlib.sha256(json.dumps(c, sort_keys=True).encode()).hexdigest()
+    topics = {}
+    originals = {f["k"]: f for f in findings if type(f.get("round")) is int and f["round"] == 1 and f.get("kind") == "judgment"}
+    for p in passages:
+        f = originals.get(p["finding"])
+        if not f or any(p.get(v) != f.get(v) for v in ("where", "rule", "aim")):
+            return {}
+    first = {p["finding"]: p for p in passages}
+    second = {p["k"]: p for p in passages}
+    for f in findings:
+        k, rnd = f["k"], f.get("round")
+        if type(rnd) is not int or not isinstance(f.get("rule"), str) or not f["rule"].strip():
+            continue
+        if rnd == 1 and f.get("kind") == "mechanical" and all(isinstance(f.get(v), str) for v in ("old", "new")):
+            detail = f"Before: {f['old']}\nAfter: {f['new']}"
+        elif f.get("kind") == "judgment" and all(isinstance(f.get(v), str) and f[v].strip() for v in ("where", "aim")):
+            if rnd == 1:
+                p = first.get(k)
+                if not p:
+                    continue
+            elif rnd == 2 and type(f.get("passage")) is int:
+                p = second.get(f["passage"])
+                shown = (p.get("final") or p.get("rewrite")) if p else None
+                if not isinstance(shown, str) or checklib.occurrences(shown, f["where"]) != 1:
+                    continue
+            else:
+                continue
+            detail = f"Passage {p['k']}, round {rnd}: {f['where']}\nAim: {f['aim']}"
+        else:
+            continue
+        quote = f"Edit review /text/{cid} · finding #{k}\nRule: {f['rule']}\n{detail}"
+        if not standing.hidden(quote):
+            topics["discuss", k] = (f"text:{cid}:discuss:{k}:{version}", quote[:6000])
+    return topics
+
+
+def text_findings(c, topics):
+    def discuss(k):
+        topic = topics.get(("discuss", k)) if type(k) is int else None
+        return (f' <button type="button" class="chk-act" data-act="discuss" data-k="{k}" '
+                f'data-token="{E(approve_token(topic[0]))}">Discuss with the Scribe</button>') if topic else ""
+
     o = []
     mech = [f for f in c["findings"] if f["kind"] == "mechanical" and f["round"] == 1]
     ps = c.get("passages") or []
@@ -11497,7 +11549,7 @@ def text_findings(c):
                 act = pill_raw(*SCRIBE_MARKS["proposed"][:2])
             elif f.get("status"):
                 act = f'<span class="pill bad">{E(f["status"])}</span> <span class="small">{E(f.get("why") or "")}</span>'
-            rows.append(f'<tr><td class="small">{E(f["rule"])}</td><td><del>{E(f["old"])}</del></td><td><ins>{E(f["new"])}</ins></td><td>{act}</td></tr>')
+            rows.append(f'<tr><td class="small">{E(f["rule"])}</td><td><del>{E(f["old"])}</del></td><td><ins>{E(f["new"])}</ins></td><td>{act}{discuss(f["k"])}</td></tr>')
         o.append('<table class="chk"><tr><th>Rule</th><th>Before</th><th>After</th><th></th></tr>' + "".join(rows) + "</table>")
     else:
         o.append('<p class="muted">None.</p>')
@@ -11508,14 +11560,14 @@ def text_findings(c):
         two = {f["k"]: f for f in c["findings"] if f["round"] == 2 and f.get("passage") == p["k"]}
         state = (pill_raw(*SCRIBE_MARKS["passed"][:2]) + (" applied to the page" if p.get("status") == "applied" and c.get("apply") else " in the proposed change" if p.get("status") == "proposed" else f" {E(p.get('why') or '')}")
                  if p.get("passed") else pill_raw(*SCRIBE_MARKS["failed"][:2]) if p.get("passed") is False else f'<span class="pill bad">{E(p["error"])}</span>' if p.get("error") else pill_raw(*SCRIBE_MARKS["waiting"][:2]))
-        rest = "".join(f'<li><b>{E(f["rule"])}</b>: {E(f.get("aim") or "")} <span class="small muted">(marked in the rewrite)</span></li>' for f in two.values() if f["kind"] == "judgment")
+        rest = "".join(f'<li><b>{E(f["rule"])}</b>: {E(f.get("aim") or "")} <span class="small muted">(marked in the rewrite)</span>{discuss(f["k"])}</li>' for f in two.values() if f["kind"] == "judgment")
         marked = p.get("final") or p.get("rewrite") or ""
         for f in two.values():
             if f["kind"] == "judgment":
                 marked_html = mark_in(marked, f["where"]); break
         else:
             marked_html = E(marked)
-        o.append(f'<section class="chk-p"><h3>Passage {E(str(p["k"]))} {state}</h3><p class="small">The Scribe\'s note: <b>{E(p["rule"])}</b>. A rewrite must achieve: {E(p["aim"])}</p>'
+        o.append(f'<section class="chk-p"><h3>Passage {E(str(p["k"]))} {state}</h3><p class="small">The Scribe\'s note: <b>{E(p["rule"])}</b>. A rewrite must achieve: {E(p["aim"])}{discuss(p.get("finding"))}</p>'
                  + (f'<p class="small muted">Written from: {E(", ".join(p["sources"]))}</p>' if p.get("sources") else "")
                  + f'<div class="chk-2"><div><h4>As it was</h4><pre class="chk-t">{E(p["where"])}</pre></div><div><h4>The Writer\'s rewrite</h4><pre class="chk-t">{marked_html}</pre></div></div>'
                  + (f'<p class="small">What still fails after the second look:</p><ul>{rest}</ul>' if rest else "") + "</section>")
@@ -11604,23 +11656,27 @@ def finding_send_key(cid, t, *, check_files=True):
     elif cid == "referee":
         m = re.fullmatch(r"judge:([^:]+):([0-9]{1,16}):fix-point:[a-f0-9]{64}", key)
         topic = m and judge_topic(m[1], int(m[2]))
+    elif cid in ("editor", "viewer"):
+        kind, topics = ("text", scribe_topics) if cid == "editor" else ("look", painter_topics)
+        m = re.fullmatch(kind + r":([a-z0-9]+):discuss:([1-9][0-9]{0,15}):[a-f0-9]{64}", key)
+        topic = m and topics(m[1], checklib.load(m[1])).get(("discuss", int(m[2])))
     else:
-        m = re.fullmatch(r"look:([a-z0-9]+):discuss:([1-9][0-9]{0,15}):[a-f0-9]{64}", key)
-        topic = m and painter_topics(m[1], checklib.load(m[1])).get(("discuss", int(m[2])))
+        return None
     if topic == (key, t.get("quote")):
         return f"{cid}-send:{t['id']}:{t['session']}:{key}"
 
 
-def proof_discuss(cid, act, q):
+def check_discuss(kind, cid, act, q):
     """Open or recover the ordinary owner thread. Only Send there starts a turn."""
     got = token_take(q.get("token"))
     k = q.get("k")
-    painter = act == "discuss"
-    topics = painter_topics if painter else proof_topics
+    topics = {"proof": proof_topics, "look": painter_topics, "text": scribe_topics}[kind]
     topic = topics(cid, checklib.load(cid)).get((act, k)) if type(k) is int else None
     if not got or time.time() - got[1] > 86400 or not topic or got[0] != topic[0]:
         return dict(error="Refused: reload the check and choose a current finding.")
-    if painter:
+    if kind == "text":
+        return finding_thread("editor", f"Edit {cid} · finding #{k}", *topic)
+    if kind == "look":
         return finding_thread("viewer", f"Look {cid} · finding #{k}", *topic)
     return finding_thread("proof", f"Proof {cid} · {act} {k}", *topic)
 
@@ -11954,8 +12010,8 @@ def check_post(handler, kind, cid, act, q):
     err = owner_refusal(handler)
     if err:
         return dict(error=err)
-    if (kind == "proof" and act in ("equation", "symbol")) or (kind == "look" and act == "discuss"):
-        return proof_discuss(cid, act, q)
+    if (kind == "proof" and act in ("equation", "symbol")) or (kind in ("look", "text") and act == "discuss"):
+        return check_discuss(kind, cid, act, q)
     if kind == "text" and act in ("undo", "apply"):
         return text_actions.perform(cid, act, q.get("k"), q.get("token"))
     if kind == "look" and act == "fix":
