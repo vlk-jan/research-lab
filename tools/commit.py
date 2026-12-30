@@ -168,14 +168,15 @@ def index_of(raw):
     return d
 
 
-def changes(keep=()):
+def changes(keep=(), *, builder_hashes=None):
     """What is changed and untracked, for the page and for `status`. A dict:
     repo, branch, head, short, files [{path, status, x, y, size, kind, area, marks [words], folder, text, tick}],
     folders [{path, n, bytes, kind, area}], groups [{kind, label, area, files, folders}], staged [paths in the index],
     busy (words or None), token (a mark of all of it, so that a commit can tell the page was current),
     blobs {path: (mode, bytes) or None for a deletion} of the paths in keep, as they were read for the token,
     index {path: (mode, object, stage)}, the staged entries the token covers,
-    ids {path: object} of each file whose content the token covers, as git would store it now (filters, attributes, encoding)."""
+    ids {path: object} of each file whose content the token covers, as git would store it now (filters, attributes, encoding).
+    If supplied, builder_hashes receives the raw file digests for a proposal's review."""
     branch = out("symbolic-ref", "-q", "HEAD")
     branch = branch and branch.removeprefix("refs/heads/")   # never --short: a tag of the same name makes it heads/<name>
     head = out("rev-parse", "-q", "--verify", "HEAD")
@@ -227,6 +228,8 @@ def changes(keep=()):
                             raise OSError("the file changed while it was read")
                     else:
                         mark.update(data)
+                        if builder_hashes is not None:
+                            builder_hashes[path] = hashlib.sha256(data).hexdigest()
                         conv.append(path)
                 if path in keep:
                     blobs[path] = ("100755" if mode & 0o100 else "100644", data)
@@ -504,7 +507,9 @@ def came_up(p, old=None):
 def propose(message, group=None, by=None, include=None, after=False):
     """Store a proposal; when the owner sees it now, queue the Builder and raise the item for the owner; with after,
     behind the proposals that wait, and those two come when it comes up. Returns (proposal, changes), or (None, the refusal in words)."""
-    ch = changes()
+    # The Builder reads raw source bytes. Git object IDs may cover a filtered version instead.
+    hashes = {}
+    ch = changes(builder_hashes=hashes)
     known = {f["path"] for f in ch["files"]}
     include = [x for i in include or [] for x in ([i] if any(k == i or k.startswith(i.rstrip("/") + "/") for k in known) or os.path.lexists(os.path.join(ROOT, i)) else i.splitlines()) if x.strip()]   # a name (or folder) git knows or that exists is one path, newline or not (a deleted file too); else one quoted "$(cat list)" is many paths
     bad = next((x for x in include if not commit_queue.norm(x)), None)
@@ -517,6 +522,7 @@ def propose(message, group=None, by=None, include=None, after=False):
     files = builder_files(ch, include)
     now = time.time()
     p = commit_queue.fit(dict(t=now, message=message, group=group or None, by=by or "worker", include=include or None, head=ch["head"], builder_files=files, builder_run=None,
+             builder_hashes={name: hashes[name] for name in files if name in hashes},
              sent_by=os.environ.get("LAB_SENT_BY") or None, turn=os.environ.get("LAB_TURN") or None))   # as the page reads it: what is stored, shown and committed is one text
     if not p["message"].strip():
         return None, "the message is empty once its control characters are taken out; nothing was proposed"

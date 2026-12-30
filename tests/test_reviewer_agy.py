@@ -80,6 +80,72 @@ class Reviewer(Base):
             record.assert_not_called()
         self.assertEqual(sm.calls(), [])
 
+    def builder(self):
+        commit = engine_run.commit
+        self.roles.stop()
+        real = engines.families
+        sm.cast.registry()["maintainability"] = dict(self.c, id="maintainability")
+        for patch in (mock.patch.object(engines, "families", side_effect=lambda c: sm.cast.FAMILIES if c.get("id") == "maintainability" else real(c)),
+                      mock.patch.object(commit, "FILE", str(Path(self.out).with_name("commit.json"))),
+                      mock.patch.object(commit, "item_wait")):
+            patch.start()
+            self.addCleanup(patch.stop)
+        rules.change(lambda items: items.clear())
+        proposal, why = commit.propose("Review one file", include=[self.item["file"]])
+        self.assertIsNotNone(proposal, why)
+        self.item = rules.load()[0]
+        self.assertEqual(self.item["id"], proposal["builder_run"])
+        os.environ["LAB_RULE_RUN"] = self.item["id"]
+        rules.change(lambda items: items[0].update(status="running"))
+        return commit
+
+    def test_builder_gets_only_the_current_proposal(self):
+        self.builder()
+        Path(sm.project.ROOT, "unrelated.md").write_text("Changed elsewhere")
+        with mock.patch.object(engine_run, "record", return_value=None) as record:
+            self.invoke(0, "maintainability")
+            record.assert_called_once()
+        self.assertCountEqual(sm.calls()[-1]["files"], [*self.briefs, self.watched.name])
+
+    def test_builder_stops_on_stale_or_incomplete_inputs(self):
+        commit = self.builder()
+        original = commit.load()["proposal"]
+        with mock.patch.object(engine_run, "record") as record:
+            for changes in (dict(builder_run="other"), dict(head="other"), dict(builder_files=[]),
+                            dict(builder_files=[self.watched.name, "unrelated.md"]), dict(builder_hashes={})):
+                commit.change(lambda d: d.update(proposal=dict(original, **changes)))
+                self.invoke(1, "maintainability")
+            commit.change(lambda d: d.update(proposal=original))
+            self.watched.write_text("Changed since the proposal")
+            self.invoke(1, "maintainability")
+            self.watched.unlink()
+            self.invoke(1, "maintainability")
+            record.assert_not_called()
+        self.assertFalse([c for c in sm.calls() if c["args"] != ["--version"]])
+
+    def test_builder_compares_the_bytes_actually_staged(self):
+        self.builder()
+        read = agy.project_bytes
+        def swapped(path, limit):
+            return b"Other content" if str(path) == self.watched.name else read(path, limit)
+        with mock.patch.object(agy, "project_bytes", swapped), mock.patch.object(engine_run, "record") as record:
+            self.invoke(1, "maintainability")
+            record.assert_not_called()
+        self.assertFalse([c for c in sm.calls() if c["args"] != ["--version"]])
+
+    def test_builder_rechecks_before_recording(self):
+        commit = self.builder()
+        real = agy._run
+        def withdraw(*a, **kw):
+            result = real(*a, **kw)
+            if a[0] != ["--version"]:
+                commit.change(lambda d: d.pop("proposal"))
+            return result
+        with mock.patch.object(agy, "_run", withdraw), mock.patch.object(engine_run, "record", return_value=None) as record:
+            self.invoke(1, "maintainability")
+            record.assert_not_called()
+        self.assertTrue([c for c in sm.calls() if c["args"] != ["--version"]])
+
     def test_skeptic(self):
         def work(argv, env):
             self.assertEqual((Path(argv[0]).name, argv[1]), ("work.py", "done"))

@@ -122,7 +122,7 @@ def version():
     return "unknown"
 
 
-def agy_json(prompt, schema=None, model=None, files=(), timeout=900, *, effort=None, strict=False, advisor_run=None):
+def agy_json(prompt, schema=None, model=None, files=(), timeout=900, *, effort=None, strict=False, advisor_run=None, verify_bundle=None):
     """Return the same fields as cast.claude_json. P0-8 still needs to confirm live schema and sandbox behavior."""
     out = dict(answer=None, error=None, model="gemini", tokens_in=None, tokens_out=None)
     try:
@@ -150,6 +150,8 @@ def agy_json(prompt, schema=None, model=None, files=(), timeout=900, *, effort=N
                 return dict(out, error="A required Gemini input could not be staged. Nothing was sent.")
             if advisor_run is not None and advisor_run["stopped"]:
                 return dict(out, error="Stopped.")
+            if verify_bundle and not verify_bundle(folder):
+                return dict(out, error="The review inputs changed. Nothing was sent.")
             r = _run(args, folder, timeout, advisor_run)
         result = next(results(r.stdout), {})
         usage = result.get("usage") or {}

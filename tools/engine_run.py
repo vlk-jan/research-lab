@@ -11,7 +11,9 @@ The answer must fit the schema exactly. report_file names a new .md file directl
 of the experiment when the item's page is one. Any other answer is refused whole, and nothing is recorded. The tools
 run as in a rule run the server starts (LAB_SENT_BY=rule, LAB_RULE_RUN=<the item's id>), so the entries land in it.
 """
+from functools import partial
 import glob
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -164,6 +166,35 @@ def record(cid, item, answer):
     return f"{err}\nNothing was recorded."
 
 
+def builder_proposal(item):
+    """The current proposal only. The rule request itself cannot authorize a file."""
+    raw = commit.load().get("proposal")
+    p = commit.commit_queue.fit(raw)
+    if (not p or not p["builder_run"] or p["builder_run"] != item.get("id") or not p["builder_files"]
+            or "head" not in raw or raw["head"] != p["head"] or raw.get("builder_files") != p["builder_files"] or raw.get("include") != p["include"]
+            or item.get("because") != commit.RULE_COMMIT or item.get("file") or item.get("page")
+            or item.get("request") != commit.builder_request(commit.RULE_COMMIT, p["builder_files"])):
+        return None
+    return p
+
+
+def builder_current(item, proposal, folder=None):
+    """Check both the staged bytes and the working tree, then repeat the latter before recording."""
+    hashes = {}
+    ch = commit.changes(builder_hashes=hashes)
+    files = proposal["builder_files"]
+    if (ch["busy"] or ch["head"] != proposal["head"] or commit.builder_files(ch, proposal["include"]) != files
+            or any(f["marks"] or not f["text"] for f in ch["files"] if f["path"] in files)
+            or not all(name in hashes for name in files)
+            or proposal.get("builder_hashes") != {name: hashes[name] for name in files}):
+        return False
+    if folder and any(hashlib.sha256(Path(folder, name).read_bytes()).hexdigest() != hashes[name] for name in files):
+        return False
+    live = next((i for i in rules.load() if i.get("id") == item["id"]), {})
+    return (live.get("status") == "running" and live.get("who") == "maintainability" and not live.get("stop")
+            and builder_proposal(live) == proposal)
+
+
 def bundle_files(c, item, body=None):
     """Only paths named in the reviewer instructions and by the rule. Never follow references in the request or page."""
     if body is None:
@@ -223,13 +254,25 @@ def main(argv):
     if not why and gemini:
         import agy
         files = bundle_files(c, item, body)
+        verify = None
+        if cid == "maintainability":
+            proposal = builder_proposal(item)
+            if proposal and files and all(agy.allowed(Path(name)) for name in proposal["builder_files"]):
+                files.extend(proposal["builder_files"])
+                verify = partial(builder_current, item, proposal)
+            else:
+                files = []
         if not files:
             why = "The review inputs are missing or outside the allowed bundle. Nothing was recorded."
         else:
             cast.private_notice(cid, "gemini", prompt)
-            result = agy.agy_json(prompt, REVIEW_SCHEMA, s.get("model") or None, files=files, effort=s.get("effort"), strict=True)
+            result = agy.agy_json(prompt, REVIEW_SCHEMA, s.get("model") or None, files=files, effort=s.get("effort"), strict=True, verify_bundle=verify)
             tin, tout = result["tokens_in"], result["tokens_out"]
-            why = result["error"] or record(cid, item, result["answer"])
+            why = result["error"]
+            if not why and verify and not verify():
+                why = "The proposal changed during review. Nothing was recorded."
+            if not why:
+                why = record(cid, item, result["answer"])
     elif not why:
         d = tempfile.mkdtemp(prefix="lab-review-")
         sch, out = os.path.join(d, "schema.json"), os.path.join(d, "answer.json")
