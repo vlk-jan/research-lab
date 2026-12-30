@@ -72,6 +72,8 @@ def launch(job, where, pid=None):
 class LabJobsNews(unittest.TestCase):
     def setUp(self):
         path = mock.patch.dict(os.environ, {"PATH": "/usr/bin:/bin"}); path.start(); self.addCleanup(path.stop)   # no real claude
+        state = self.enterContext(tempfile.TemporaryDirectory(dir=server.STATE))
+        self.enterContext(mock.patch.object(server.rules, "FILE", os.path.join(state, "rules.json")))
         self.file = os.path.join(server.STATE, "herald-jobs-test.json")   # what the Herald keeps across a restart, for this test only
         self.addCleanup(lambda: os.path.exists(self.file) and os.remove(self.file))
         for p in (mock.patch.dict(server.STATUS, {"hosts": {}, "updated": 0}), mock.patch.dict(server.PREV, clear=True), mock.patch.object(server.labjobs, "ANNOUNCED", set()),
