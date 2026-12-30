@@ -1,4 +1,4 @@
-"""Read-only context actions with synthetic navigation, selections, chat messages and clipboard."""
+"""Context actions with synthetic navigation, selections, chat messages and clipboard."""
 from pathlib import Path
 import shutil
 import subprocess
@@ -8,12 +8,28 @@ import unittest
 JS = (Path(__file__).resolve().parents[1] / "app/assets/app.js").read_text()
 CODE = JS[JS.index("const onSite ="):JS.index("function say(w")] + JS[JS.index("const contextRows ="):JS.index("const logAfter =")]
 HARNESS = r"""
-const assert = require("node:assert/strict"), LAB = {}, isTalker = id => id === "writer";
+const assert = require("node:assert/strict"), LAB = {}, isTalker = id => ["writer", "citations"].includes(id);
 const location = {origin:"https://lab.test",pathname:"/papers/p.md",search:"?secret",hash:"#owner=keep-out"};
 const mine = x => !x.agent, innerWidth = 500, innerHeight = 400;
 const events = {}, addEventListener = (name,fn) => events[name] = fn, copies = [], tabs = [];
 const window = {open:(...args)=>tabs.push(args)}, navigator = {clipboard:{writeText:s=>copies.push(s)}};
-let menu, selection = null;
+let menu, selection = null, OPEN = null, PAGE_CHAT = null, ARCH = null, advisorThread = null;
+const controls = {}, $ = id => controls[id], own = $;
+const advOf = () => OPEN?.startsWith("adv:") ? OPEN.slice(4) : null;
+const advHere = (id, tid) => advOf() === id && advisorThread === tid;
+const openDrawer = id => { OPEN = id; };
+const alerts = [], alert = text => alerts.push(text);
+class HTMLTextAreaElement {}
+function conversation(id) {
+  const row = {...element(),message:true}, log = controls[id+"-log"] = {...element(),id:id+"-log",children:[row]};
+  row.parentElement = log;
+  const form = controls[id+"-form"] = element();
+  const box = controls[id+"-in"] = Object.assign(new HTMLTextAreaElement(),element(),{form,value:"typed",inputs:0,
+    setSelectionRange(start,end) { this.start=start; this.end=end; },
+    dispatchEvent(e) { assert(e.bubbles && e.type==="input"); this.inputs++; }});
+  return {row,log,form,box};
+}
+const choose = label => menu.children.find(b=>b.textContent===label);
 const getSelection = () => selection;
 function element() {
   return {children:[],dataset:{},isConnected:true,style:{},offsetWidth:100,offsetHeight:120,
@@ -130,6 +146,95 @@ class ContextMenu(unittest.TestCase):
         link.editing=true; assert(!fire("contextmenu",link));
         link.editing=false; link.isContentEditable=true;
         assert(!key(link,"F10",{shiftKey:true})); assert(!menu);
+        """)
+
+    def test_reply_uses_the_rendered_message_and_preserves_drafts(self):
+        self.run_js(r"""
+        const {row,log,box} = conversation("adv");
+        OPEN="adv:writer"; controls["adv-form"].dataset.advTid=advisorThread="t1";
+        const message={text:"**source**\r\n\n/command\n@file"};
+        contextMessages(log,[message],"/chat/writer/t1");
+        message.text="changed"; row.dataset.text="wrong";
+        assert(key(row,"ContextMenu"));
+        const quote=choose("Quote in reply");
+        click(quote,false); assert.equal(box.value,"typed");
+        box.value="updated "; click(quote);
+        assert.equal(box.value,"updated \n\n> **source**\n> \n> /command\n> @file\n\n");
+        assert.equal(box.inputs,1); assert.equal(box.end,box.value.length);
+        assert.equal(document.activeElement,box);
+        assert.deepEqual(tabs,[]); assert.deepEqual(copies,[]);
+        box._h={shown:"history",draft:"unsent"}; box.value="history";
+        assert(fire("contextmenu",row)); click(choose("Quote in reply"));
+        assert(box.value.startsWith("unsent\n\n> **source**"));
+        box.value="x".repeat(20000);
+        assert(fire("contextmenu",row)); click(choose("Quote in reply"));
+        assert.equal(box.value,"x".repeat(20000)); assert.equal(alerts.length,1);
+        """)
+
+    def test_stale_menu_does_not_follow_thread_or_composer_changes(self):
+        self.run_js(r"""
+        const {row,log,box,form}=conversation("adv");
+        OPEN="adv:writer"; form.dataset.advTid=advisorThread="t1";
+        contextMessages(log,[{text:"private"}],"/chat/writer/t1");
+        assert(fire("contextmenu",row)); advisorThread="t2"; click(choose("Quote in reply"));
+        assert.equal(box.inputs,0); assert(!contextActions(row).some(a=>a.draft));
+        advisorThread="t1"; assert(fire("contextmenu",row));
+        controls["adv-in"]={...box}; click(choose("Quote in reply")); assert.equal(box.inputs,0);
+        controls["adv-in"]=box; box.agent=true; assert(!contextActions(row).some(a=>a.draft));
+        box.agent=false; row.isConnected=false; assert(!contextActions(row).some(a=>a.draft));
+        const arch=conversation("arch"); OPEN="archmage"; ARCH={thread:"main"};
+        contextMessages(arch.log,[{text:"owner"}],"/chat/archmage");
+        assert(fire("contextmenu",arch.row)); ARCH.thread="other"; click(choose("Quote in reply"));
+        assert.equal(arch.box.inputs,0);
+        ARCH={thread:"0123456789abcdef"};
+        for (const path of ["/chat/archmage", "/chat/archmage/deadbeefdeadbeef", "/chat/archmage/abc"]) {
+          contextMessages(arch.log,[{text:"owner"}],path);
+          assert(!contextActions(arch.row).some(a=>a.draft));
+        }
+        const path="/chat/archmage/"+ARCH.thread;
+        contextMessages(arch.log,[{text:"thread"}],path);
+        assert.equal(contextActions(arch.row)[1].text,location.origin+path);
+        assert(fire("contextmenu",arch.row)); click(choose("Quote in reply"));
+        assert.equal(arch.box.value,"typed\n\n> thread\n\n");
+        arch.box.value="typed";
+        ARCH={}; contextMessages(arch.log,[{text:"owner"}],"/chat/archmage");
+        assert(fire("contextmenu",arch.row)); click(choose("Quote in reply"));
+        assert.equal(arch.box.value,"typed\n\n> owner\n\n");
+        """)
+
+    def test_paper_thread_and_owl_use_distinct_drafts(self):
+        self.run_js(r"""
+        const paper=conversation("paper"), owl=conversation("owl");
+        OPEN="owl"; controls[".paper-disc"]={dataset:{thread:"t1"}};
+        controls[".paper-disc .pd-log"]=paper.log;
+        controls[".paper-disc .pd-form"]=paper.form;
+        controls[".paper-disc .pd-form textarea"]=paper.box;
+        contextMessages(paper.log,[{text:"paper message"}],"/chat/citations/t1");
+        contextMessages(owl.log,[{text:"owl message"}],"/chat/owl");
+        assert(fire("contextmenu",owl.row)); click(choose("Quote in reply"));
+        assert.equal(owl.box.value,"typed\n\n> owl message\n\n");
+        selection={rangeCount:1,getRangeAt:()=>({commonAncestorContainer:paper.row,intersectsNode:()=>true}),toString:()=>"excerpt"};
+        assert(fire("contextmenu",paper.row)); click(choose("Quote in reply"));
+        assert.equal(paper.box.value,"typed\n\n> excerpt\n\n");
+        assert(fire("contextmenu",paper.row)); controls[".paper-disc"].dataset.thread="t2";
+        click(choose("Quote to the owl")); assert.equal(owl.box.inputs,1);
+        assert(!contextActions(paper.row,selection).some(a=>a.draft));
+        """)
+
+    def test_selected_prose_reaches_only_the_owl_draft_and_never_opens_a_tab(self):
+        self.run_js(r"""
+        const owl=conversation("owl"), text=element(), main=controls[".main"]=element();
+        text.agent=true; text.article=main; main.children.push(text);
+        text.dataset={ctx:"message",text:"invented",adv:"writer"};
+        selection={rangeCount:1,getRangeAt:()=>({commonAncestorContainer:text,intersectsNode:n=>text===n}),
+                   toString:()=>"selected\n</textarea>"};
+        assert(fire("contextmenu",text)); assert(!choose("Quote in reply"));
+        selection=null; click(choose("Quote to the owl"));
+        assert.equal(OPEN,"owl"); assert.equal(owl.box.value,"typed\n\n> selected\n> </textarea>\n\n");
+        assert.equal(owl.box.inputs,1); assert.equal(document.activeElement,owl.box);
+        selection={rangeCount:1,getRangeAt:()=>({commonAncestorContainer:text,intersectsNode:()=>true}),toString:()=>"later"};
+        PAGE_CHAT="archmage"; assert(!contextActions(text,selection).some(a=>a.draft));
+        assert.deepEqual(tabs,[]); assert.deepEqual(copies,[]);
         """)
 
     def test_quote_has_only_the_page_path_and_markdown_uses_the_rendered_message(self):

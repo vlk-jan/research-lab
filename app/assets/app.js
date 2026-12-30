@@ -321,7 +321,7 @@ function workDetail() {
 const answered = (r, d, has) => r.ok && !!d && !d.error && (!has || !!d[has]);
 // A chat log follows new text only at its end or after the reader's own send; else the box keeps its place by itself and a button offers the end. A scroll event does not bubble, hence the capture.
 const logEnd = l => l.scrollHeight - l.scrollTop - l.clientHeight < 60;
-// Read-only context menu. A marker is only a way to find the row. Its text comes
+// The context menu can edit a draft without sending anything. A marker is only a way to find the row. Its text comes
 // from the chat response bound to that exact element, never a data attribute.
 const contextRows = new WeakMap();
 function contextMessages(log, messages, path) {
@@ -329,7 +329,7 @@ function contextMessages(log, messages, path) {
   messages.forEach((m, i) => {
     const row = rows[i];
     if (!row || typeof m?.text !== "string" || !mine(row)) return;
-    contextRows.set(row, {text: m.text, path});
+    contextRows.set(row, {text: m.text, path, log, thread: log.id === "arch-log" ? ARCH?.thread : null});
     row.dataset.ctx = "message";
     row.tabIndex = 0;
     row.setAttribute("aria-haspopup", "menu");
@@ -345,11 +345,45 @@ function contextChat(path) {
   const m = /^\/chat\/([a-z]+)(?:\/([a-z0-9]+))?\/?$/.exec(path || "");
   return m && (isTalker(m[1]) || (m[1] === "archmage" && /^[a-f0-9]{16}$/.test(m[2])) || (!m[2] && ["owl", "archmage"].includes(m[1]))) ? contextURL(path) : "";
 }
+function contextBox(form, box) {
+  return form && box instanceof HTMLTextAreaElement && box.form === form && box.isConnected &&
+    !box.disabled && !box.readOnly && mine(form) && mine(box) ? box : null;
+}
+function contextReply(row, message) {
+  const {log, path, thread} = message;
+  if (!row.isConnected || row.parentElement !== log || contextRows.get(row) !== message || !mine(row)) return null;
+  if (log === $("owl-log") && OPEN === "owl" && path === "/chat/owl") return contextBox($("owl-form"), $("owl-in"));
+  if (log === $("arch-log") && OPEN === "archmage" && ARCH && ARCH.thread === thread) {
+    const main = thread === undefined || thread === "main";
+    if (main ? path === "/chat/archmage" : /^[a-f0-9]{16}$/.test(thread) && path === "/chat/archmage/" + thread)
+      return contextBox($("arch-form"), $("arch-in"));
+  }
+  if (log === $("adv-log")) {
+    const id = advOf(), tid = $("adv-form")?.dataset.advTid;
+    if (id && tid && advHere(id, tid) && path === "/chat/" + id + "/" + tid) return contextBox($("adv-form"), $("adv-in"));
+  }
+  if (log === own(".paper-disc .pd-log") && path === "/chat/citations/" + own(".paper-disc")?.dataset.thread)
+    return contextBox(own(".paper-disc .pd-form"), own(".paper-disc .pd-form textarea"));
+  return null;
+}
+function contextDraft(box, text) {
+  if (!box) return;
+  // Browsing message history leaves the unsent draft in _h until the next edit.
+  const typed = box._h?.shown === box.value ? box._h.draft : box.value;
+  const draft = typed + (typed ? "\n\n" : "") + text.replace(/\r\n?/g, "\n").replace(/^/gm, "> ") + "\n\n";
+  if (draft.length > 20000) { alert("This quote would make the draft too long. Select a shorter passage."); return; }
+  box._h = null;
+  box.value = draft;
+  box.setSelectionRange(draft.length, draft.length);
+  box.dispatchEvent(new Event("input", {bubbles: true}));
+  box.focus();
+}
 function contextActions(target, selection) {
   if (target.isContentEditable || target.closest("input,textarea,select,option,[role=textbox]")) return [];
   const actions = [], trusted = mine(target), row = target.closest("[data-ctx]");
   const message = trusted && contextRows.get(row);
-  let link = message && contextChat(message.path);
+  const box = message && contextReply(row, message);
+  let link = message && contextChat(message.path), selected = "";
   const a = target.closest("a[href]");
   // Markdown links in a chat are not marked data-agent. Only Lab controls supply destinations.
   if (trusted && !message && a) {
@@ -371,11 +405,24 @@ function contextActions(target, selection) {
     if (source && scope?.contains(range.commonAncestorContainer)) {
       const quote = selection.toString().trim();
       if (quote) actions.push({label: "Copy quote with link", text: quote.replace(/^/gm, "> ") + "\n\n[Source](<" + source + ">)"});
+      if (quote && (message ? box : scope === own(".main"))) {
+        selected = quote;
+        if (!PAGE_CHAT || PAGE_CHAT === "owl") actions.push({label: "Quote to the owl", draft() {
+          if (!target.isConnected || (message ? contextReply(row, message) !== box : scope !== own(".main"))) return;
+          if (OPEN !== "owl") openDrawer("owl");
+          if (OPEN === "owl") contextDraft(contextBox($("owl-form"), $("owl-in")), quote);
+        }});
+      }
     }
   }
   if (message && a) return actions;   // leave embedded links to the browser, even links to another chat
   if (message) actions.push({label: "Copy Markdown", text: message.text});
   if (link) actions.push({label: "Copy link", text: link}, {label: "Open in new tab", url: link});
+  if (box && message.text.trim() && !(selected && OPEN === "owl" && message.log === $("owl-log"))) {
+    actions.push({label: "Quote in reply", draft() {
+      if (contextReply(row, message) === box) contextDraft(box, selected || message.text);
+    }});
+  }
   return actions;
 }
 function contextCopyFallback(text) {
@@ -412,7 +459,7 @@ function contextCopyFallback(text) {
     e.preventDefault();
     prior = keyboard ? e.target : document.activeElement;
     menu = document.createElement("div");
-    menu.className = "lab-context"; menu.setAttribute("role", "menu"); menu.setAttribute("aria-label", "Copy and open");
+    menu.className = "lab-context"; menu.setAttribute("role", "menu"); menu.setAttribute("aria-label", "Message and link actions");
     for (const action of actions) {
       const button = document.createElement("button");
       button.type = "button"; button.tabIndex = -1; button.textContent = action.label;
@@ -420,6 +467,7 @@ function contextCopyFallback(text) {
       button.onclick = async event => {
         if (!event.isTrusted || !menu?.contains(button)) return;
         event.stopPropagation(); dismiss(true);
+        if (action.draft) { action.draft(); return; }
         if (action.url) { window.open(action.url, "_blank", "noopener,noreferrer"); return; }
         try { await navigator.clipboard.writeText(action.text); }
         catch { contextCopyFallback(action.text); }
@@ -967,7 +1015,7 @@ function chatKeys(box, send, paper = false) {
   slashCommands(box);
   box.addEventListener("keydown", e => {
     if (e.key !== "Enter" || e.isComposing || e.keyCode === 229 || e.defaultPrevented) return;
-    if (paper ? e.ctrlKey || e.metaKey : !e.shiftKey) { e.preventDefault(); send(); return; }
+    if (paper ? e.ctrlKey || e.metaKey : !e.shiftKey) { e.preventDefault(); if (!e.repeat) send(); return; }
     const end = box.selectionStart, text = box.value;
     if (end !== box.selectionEnd || end < text.length && text[end] !== "\n") return;
     const start = text.lastIndexOf("\n", end - 1) + 1;

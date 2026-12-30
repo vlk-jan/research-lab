@@ -124,12 +124,14 @@ function enter(value, keys = {}, paper = false, s = value.length, end = s) {
     dispatchEvent(e) { assert.equal(e.type, "input"); edited++; }};
   chatKeys(box, () => sent++, paper);
   box.key({key:"Enter", preventDefault() { blocked = true; }, ...keys});
-  assert.equal(blocked, !!(sent || edited));
+  assert.equal(blocked, !!(sent || edited || keys.repeat));
   assert.equal(edited, Number(box.value !== value));
   return sent ? "sent" : box.value;
 }
 const shift = {shiftKey:true};
 assert.equal(enter("- one"), "sent");
+assert.equal(enter("> quoted", {repeat:true}), "> quoted");
+assert.equal(enter("> quoted", {repeat:true, ctrlKey:true}, true), "> quoted");
 assert.equal(enter("  - one", shift), "  - one\n  - ");
 assert.equal(enter("009. one", shift), "009. one\n010. ");
 assert.equal(enter("* [x] done", shift), "* [x] done\n* [ ] ");
