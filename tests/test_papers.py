@@ -134,6 +134,9 @@ if mode == "slow":
 assert Path("parts/body.tex").is_file()
 Path("parts/body.tex").write_text("Modified by the compiler")
 Path("main.aux").write_text(r"\bibdata{refs}" if mode == "bibliography" else r"\relax")
+if mode == "empty-last-pass" and len(exe.with_name("calls").read_text().splitlines()) == 3:
+    Path("main.log").write_text("No pages of output.")
+    sys.exit(0)
 Path("main.log").write_text("! Bad command" if mode == "fail" else "Output written on main.pdf (2 pages, 42 bytes).")
 Path("main.pdf").write_bytes(b"invalid" if mode == "invalid" else b"%PDF-built")
 sys.exit(1 if mode == "fail" else 0)
@@ -179,6 +182,14 @@ sys.exit(1 if mode == "fail" else 0)
                 if mode == "fail":
                     self.assertEqual(result["steps"][0], dict(tool="pdflatex", code=1))
                     self.assertEqual(result["facts"]["errors"], ["! Bad command"])
+
+    def test_empty_last_pass_never_publishes_an_intermediate_pdf(self):
+        (self.paper / "main.tex").write_text("empty-last-pass")
+        result = papers_web.build("sample")
+        self.assertEqual([step["code"] for step in result["steps"]], [0, 0, 0])
+        self.assertEqual(result["facts"]["tail"], ["No pages of output."])
+        self.assertTrue(result.get("error"), result)
+        self.assertEqual(self.pdf.read_bytes(), b"%PDF-previous")
 
     def test_timeout_preserves_previous_pdf_and_releases_lock(self):
         (self.paper / "main.tex").write_text("slow")

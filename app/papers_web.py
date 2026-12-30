@@ -134,6 +134,8 @@ def _compile(work, steps):
                 return "Missing or oversized main.aux."
             if b"\\bibdata{" not in aux:
                 continue
+        else:
+            (work / "main.pdf").unlink(missing_ok=True)   # a pass with no pages can exit 0 and leave the previous PDF
         exe = tex_program(tool)
         if not exe:
             return tool + " was not found outside the project."
