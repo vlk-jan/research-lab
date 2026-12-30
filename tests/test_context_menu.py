@@ -405,6 +405,44 @@ class ContextMenu(unittest.TestCase):
         assert.equal(box.value,"x".repeat(20000)); assert.equal(alerts.length,1);
         """)
 
+    def test_whole_drawer_message_quotes_only_the_rendered_text_to_the_owl(self):
+        self.run_js(r"""
+        const owl=conversation("owl"), {row,log,form,box}=conversation("adv");
+        OPEN="adv:writer"; form.dataset.advTid=advisorThread="t1";
+        const source={text:"**source**\r\n/command"};
+        contextMessages(log,[source],"/chat/writer/t1");
+        source.text=row.dataset.text="forged";
+        const nested=item("/chat/archmage",false); nested.messageRow=row;
+        assert(!fire("contextmenu",nested));
+        owl.box._h={shown:"typed",draft:"unsent"};
+        selection={isCollapsed:true};
+        assert(fire("contextmenu",row)); click(choose("Quote to the owl"));
+        assert.equal(OPEN,"owl"); assert.equal(owl.box.value,"unsent\n\n> **source**\n> /command\n\n");
+        assert.equal(owl.box.inputs,1); assert.equal(document.activeElement,owl.box);
+        assert.equal(box.value,"typed"); assert.equal(box.inputs,0);
+        const arch=conversation("arch"); OPEN="archmage"; ARCH={thread:"main"};
+        contextMessages(arch.log,[{text:"whole"}],"/chat/archmage");
+        selection={rangeCount:1,getRangeAt:()=>({commonAncestorContainer:arch.row,intersectsNode:()=>true}),toString:()=>"part"};
+        assert(fire("contextmenu",arch.row));
+        assert.equal(menu.children.filter(b=>b.textContent==="Quote to the owl").length,1);
+        click(choose("Quote to the owl")); assert(owl.box.value.endsWith("> part\n\n"));
+        OPEN="archmage"; selection=null;
+        assert(key(arch.row,"ContextMenu")); click(choose("Quote to the owl"));
+        assert(owl.box.value.endsWith("> whole\n\n")); assert.deepEqual(tabs,[]);
+        """)
+
+    def test_stale_message_cannot_open_the_owl(self):
+        self.run_js("""
+        const owl=conversation("owl"), {row,log,form}=conversation("adv");
+        OPEN="adv:writer"; form.dataset.advTid=advisorThread="t1";
+        contextMessages(log,[{text:"private"}],"/chat/writer/t1");
+        assert(fire("contextmenu",row)); advisorThread="t2"; click(choose("Quote to the owl"));
+        advisorThread="t1"; assert(fire("contextmenu",row)); row.isConnected=false; click(choose("Quote to the owl"));
+        row.isConnected=true; assert(fire("contextmenu",row)); PAGE_CHAT=OPEN; click(choose("Quote to the owl"));
+        assert(fire("contextmenu",row)); assert(!choose("Quote to the owl"));
+        assert.equal(OPEN,"adv:writer"); assert.equal(owl.box.inputs,0); assert.deepEqual(tabs,[]);
+        """)
+
     def test_stale_menu_does_not_follow_thread_or_composer_changes(self):
         self.run_js(r"""
         const {row,log,box,form}=conversation("adv");

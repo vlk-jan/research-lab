@@ -498,6 +498,15 @@ function contextActions(target, selection) {
       }
     }
   }
+  function quoteToOwl(quote, scope) {
+    if (PAGE_CHAT && PAGE_CHAT !== "owl") return;
+    actions.push({label: "Quote to the owl", run() {
+      if (!target.isConnected || (PAGE_CHAT && PAGE_CHAT !== "owl")) return;
+      if (message ? contextReply(row, message) !== box : scope !== own(".main")) return;
+      if (OPEN !== "owl") openDrawer("owl");
+      if (OPEN === "owl") contextDraft(contextBox($("owl-form"), $("owl-in")), quote);
+    }});
+  }
   // The selection may include an agent's prose. Copy its plain text, never an address it supplies.
   if (selection?.rangeCount === 1 && !selection.isCollapsed && selection.getRangeAt(0).intersectsNode(target)) {
     const range = selection.getRangeAt(0), source = message ? contextChat(message.path) : contextURL(location.pathname);
@@ -507,11 +516,7 @@ function contextActions(target, selection) {
       if (quote) actions.push({label: "Copy quote with link", text: quote.replace(/^/gm, "> ") + "\n\n[Source](<" + source + ">)"});
       if (quote && (message ? box : scope === own(".main"))) {
         selected = quote;
-        if (!PAGE_CHAT || PAGE_CHAT === "owl") actions.push({label: "Quote to the owl", run() {
-          if (!target.isConnected || (message ? contextReply(row, message) !== box : scope !== own(".main"))) return;
-          if (OPEN !== "owl") openDrawer("owl");
-          if (OPEN === "owl") contextDraft(contextBox($("owl-form"), $("owl-in")), quote);
-        }});
+        quoteToOwl(quote, scope);
         if (!message && !PAGE_CHAT && quote.length <= 6000) {
           const menu = $("owl-sel");
           for (const button of menu?.querySelectorAll('button[data-sel]:not([data-sel="owl"])') || []) {
@@ -533,6 +538,8 @@ function contextActions(target, selection) {
     actions.push({label: "Quote in reply", run() {
       if (contextReply(row, message) === box) contextDraft(box, selected || message.text);
     }});
+    if ((!selection || selection.isCollapsed) && (message.log === $("adv-log") || message.log === $("arch-log")))
+      quoteToOwl(message.text);
   }
   return actions;
 }
