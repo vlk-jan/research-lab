@@ -37,7 +37,7 @@ def drawn(running, agents=()):
     cast = {"main": dict(name="The Archmage", img="m"), "worker": dict(name="A Hand", img="w"), "librarian": dict(name="The Librarian", img="l", tier="advisor")}
     code = (f"const window = {{NB_CAST: {json.dumps(cast)}}}, LAB = {{}}, machines = () => [], pic = (s, w) => `<img ${{s}} ${{w}}>`, S = {{hosts: {{}}, agents: {json.dumps(list(agents))}, running: {json.dumps(running)}}};\n"
             + "const " + JS[JS.index("esc = s =>"):JS.index("const bar =")] + JS[JS.index("const mins ="):].split("\n")[0] + "\nconst store = () => [], location = {search: ''};\n"
-            + JS[JS.index("function workItems"):JS.index("let SAYING")] + JS[JS.index("const onSite"):JS.index("function say(w)")] + JS[JS.index("const sentMark"):JS.index("// One way of judging")]
+            + JS[JS.index("function workItems"):JS.index("let SAYING")] + JS[JS.index("const onSite"):JS.index("function say(w")] + JS[JS.index("const sentMark"):JS.index("// One way of judging")]
             + "\nconsole.log(workDetail());")
     return subprocess.run([NODE, "-e", code], capture_output=True, text=True, check=True).stdout
 
