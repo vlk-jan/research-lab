@@ -65,6 +65,11 @@ class Base(unittest.TestCase):
         for p in (mock.patch.dict(os.environ, {"PATH": BIN + ":/usr/bin:/bin", "HOME": os.path.join(TMP, "home")}), mock.patch.object(server.castlib, "USER_SETTINGS", self.file),
                   mock.patch.object(sys, "platform", "darwin")):
             p.start(); self.addCleanup(p.stop)
+        # The guard may have been imported under a previous fixture's HOME.
+        self.enterContext(mock.patch.object(server.guard_module(), "CLAUDE_PROJECTS", os.path.expanduser("~/.claude/projects")))
+        import chat_pick
+        chats = self.enterContext(tempfile.TemporaryDirectory(dir=TMP))
+        self.enterContext(mock.patch.object(chat_pick, "path", return_value=os.path.join(chats, "chats.json")))
         os.environ.pop("LAB_RULE_STUB", None); os.environ.pop("LAB_RULE_MODEL", None)
 
     def user(self, data):
@@ -105,7 +110,6 @@ class Arguments(Base):
         cmds, state = [], dict(session=str(uuid.uuid4()), started=True, chat=[], waiting=[])
 
         import chat_pick
-        self.enterContext(mock.patch.object(chat_pick, "path", return_value=os.path.join(TMP, "protected-session.json")))
 
         def turn(text, *, session=state["session"], transcript=state["session"]):
             chat_pick.put("session/main", session=session, started=True)
