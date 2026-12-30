@@ -419,19 +419,28 @@ function contextActions(target, selection) {
   if (trusted && !message && !link && (!selection || selection.isCollapsed)) {
     const item = target.closest("li"), button = target.closest("button");
     if (item?.matches("#drawer-b ul.work > li") && mine(item)) {
-      // Only the Lab's own controls. An installation or a hand-off never belongs on this menu.
+      // Only the Lab's own controls. Installation stays on the package request.
       const news = OPEN === "news";
       if (news || OPEN === "needs") {
         const control = item.querySelector(news ? ":scope > button.face[data-say]" : ":scope > .muted > button.nd-x[data-dismiss]");
         const key = news ? control?.dataset.say : control?.dataset.dismiss;
-        const current = () => control.isConnected && !control.disabled && item.contains(control) && mine(control) &&
+        const current = (handOff = false) => control.isConnected && !control.disabled && item.contains(control) && mine(control) &&
           (news ? OPEN === "news" && control.dataset.say === key && inbox().some(m => sayKey(m) === key)
-                : OPEN === "needs" && control.dataset.dismiss === key && item.dataset.needKey === key && needs().some(x => x.key === key));
+                : OPEN === "needs" && control.dataset.dismiss === key && item.dataset.needKey === key &&
+                  needs().some(x => x.key === key && (!handOff || x.level === "bad" && !x.packages)));
         if (key && (!button || button === control) && current()) {
           if (news && !store("nb-read").includes(key)) actions.push({label: "Mark read", run() {
             if (current()) { markNewsRead([key]); render(); }
           }});
           actions.push({label: news ? "Hear it again" : "Dismiss", run() { if (current()) control.click(); }});
+        }
+        if (!news && key && !a) {
+          const finish = item.querySelector(":scope > .muted > button.nd-fin[data-finish]");
+          const ready = () => current(true) && finish.isConnected && item.contains(finish) && mine(finish) &&
+            finish.dataset.finish === key && !finish.disabled && finish.getClientRects().length;
+          if (finish && (!button || button === finish) && ready()) {
+            actions.push({label: "Have it finished", run() { if (ready()) finish.click(); }});
+          }
         }
       }
       // A work item may also have a title linking somewhere else.

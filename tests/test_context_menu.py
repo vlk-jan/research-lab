@@ -197,6 +197,37 @@ class ContextMenu(unittest.TestCase):
         assert.deepEqual(calls,["render"]);
         """)
 
+    def test_hand_off_rechecks_the_visible_button_and_the_failed_item(self):
+        self.run_js("""
+        OPEN="needs";
+        const row=element(), dismiss=element(), finish=element(), install=element(), job={key:"job",level:"bad"};
+        let waiting=[job], clicks=0, visible=true;
+        const needs=()=>waiting;
+        row.matches=s=>s==="#drawer-b ul.work > li";
+        row.querySelector=s=>s.includes("data-dismiss") ? dismiss : s.includes("data-finish") ? finish : null;
+        row.children=[dismiss,finish,install];
+        row.workItem=row; row.dataset.needKey=dismiss.dataset.dismiss=finish.dataset.finish=job.key;
+        for (const b of row.children) { b.workItem=row; b.button=b; }
+        finish.click=()=>clicks++; finish.getClientRects=()=>visible ? [{}] : [];
+        const action=()=>choose("Have it finished");
+        assert(fire("contextmenu",row)); assert(choose("Dismiss"));
+        click(action(),false); assert.equal(clicks,0);
+        click(action()); assert.equal(clicks,1);
+        assert(key(finish,"F10",{shiftKey:true})); click(action()); assert.equal(clicks,2);
+        assert(!fire("contextmenu",install));
+        for (const [obj,field,value] of [[finish,"disabled",true],[finish,"agent",true],[finish,"isConnected",false],
+            [finish.dataset,"finish","else"],[row.dataset,"needKey","else"],[dismiss,"disabled",true],
+            [job,"level","warn"],[job,"packages",["x"]]]) {
+          assert(fire("contextmenu",row)); const prior=obj[field]; obj[field]=value;
+          click(action()); assert.equal(clicks,2,field);
+          assert(!fire("contextmenu",finish)); obj[field]=prior;
+        }
+        assert(fire("contextmenu",row)); waiting=[]; click(action()); waiting=[job];
+        assert(fire("contextmenu",row)); visible=false; click(action()); visible=true;
+        assert(fire("contextmenu",row)); OPEN="news"; click(action());
+        assert.equal(clicks,2);
+        """)
+
     def test_drawer_rows_use_only_their_own_report_or_activity_link(self):
         self.run_js(r"""
         const report = item("/run/j1",false), row = element();
