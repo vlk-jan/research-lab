@@ -34,7 +34,8 @@ def files(cid):
         paths += [os.path.join(PAGES, "reviews", "briefs", "common.md"), os.path.join(PAGES, "guide", "writing.md")]
     if c.get("kind") == "writer":   # in the system prompt of his chat, and named to him by write.py
         paths.append(os.path.join(PAGES, "guide", "writing.md"))
-    family = cast.family_now(c)[0]
+    # Non-Claude reviewer runs returned above. Only voices follow the provider fallback here.
+    family = cast.family_now(c)[0] if cid in engines.ANY_FAMILY else "claude"
     if family == "claude" and cast.tier(c) != "voice":   # a voice runs with --safe-mode (claude_json, the Writer's chat): no CLAUDE.md
         paths.append(os.path.join(ROOT, "CLAUDE.md"))
     elif family in cast.CODEX_FAMILIES:   # codex exec -C ROOT reads the AGENTS.md at the top; a family the Lab does not know runs nothing

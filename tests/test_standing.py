@@ -125,6 +125,16 @@ class Standing(unittest.TestCase):
         self.assertIn("AGENTS.md", got)
         self.assertNotIn("CLAUDE.md", got)
 
+    def test_claude_runs_count_project_instructions_even_with_ignored_or_empty_family(self):
+        agents = self.keep(os.path.join(project.ROOT, "AGENTS.md"))
+        cast.write_atomic(agents, "Agents.\n")
+        for cid, family in (("main", "chatgpt"), ("steward", "metacentrum"), ("referee", None)):
+            with self.subTest(cid=cid):
+                self.entry(cid, family=family)
+                names = self.names(cid)
+                self.assertIn("CLAUDE.md", names)
+                self.assertNotIn("AGENTS.md", names)
+
     def test_referee_on_chatgpt_body_only(self):
         self.entry("referee", family="chatgpt")
         agent = cast.registry()["referee"]["agent"]

@@ -12,6 +12,7 @@ from test_run_log import cast, project, server, work
 
 class Start(unittest.TestCase):
     def setUp(self):
+        import chat_pick
         d = tempfile.TemporaryDirectory(dir=project.STATE)
         self.addCleanup(d.cleanup)
         self.base = Path(d.name)
@@ -21,6 +22,7 @@ class Start(unittest.TestCase):
         for patch in (mock.patch.object(server, "claude_follow", self.follow), mock.patch.object(server, "arch_inbox"),
                       mock.patch.object(server, "ARCH_RUN", dict(server.ARCH_RUN, stopped=False)),
                       mock.patch.object(server, "ARCH_FILE", str(self.base / "archmage.json")),
+                      mock.patch.object(chat_pick, "path", return_value=str(self.base / "chats.json")),
                       mock.patch.object(work, "PATH", str(self.base / "work.json")),
                       mock.patch.object(cast, "LOG_DIR", str(self.base / "log")),
                       mock.patch.object(server.chat, "PAGES", str(self.base / "pages")),
