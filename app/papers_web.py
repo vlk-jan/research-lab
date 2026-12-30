@@ -485,8 +485,11 @@ def page(name):
     fs = dict(fs)
     st = stale(folder, fs)
     source = E(sv.project.config().get("papers_dir", DIR).rstrip("/"))
+    available = "main.pdf" in fs and pdf(name)
+    preview = (f'<iframe class="paper-pdf" src="/paper/{name}/main.pdf?v={fs["main.pdf"]}" loading="lazy" title="PDF of {E(name)}"></iframe>'
+               if available else "")
     head = f"No folder {source}/{E(name)} yet." if not folder else (f"main.pdf of {E(eu_when(fs['main.pdf']))}" + (" " + sv.pill_raw("warn", f"older than {st[0]}, changed {eu_when(st[1])}") if st else "") + "."
-            + (f' <a href="/paper/{name}/main.pdf" target="_blank">Open the PDF</a>' if pdf(name) else " A linked PDF is not served." if os.path.islink(os.path.join(folder, "main.pdf")) else "") if "main.pdf" in fs else "main.pdf is a link. A linked PDF is not served." if os.path.islink(os.path.join(folder, "main.pdf")) else f"No main.pdf in {source}/{E(name)} yet.")
+            + (f' <a href="/paper/{name}/main.pdf" target="_blank">Open the PDF</a>' if available else " A linked PDF is not served." if os.path.islink(os.path.join(folder, "main.pdf")) else "") if "main.pdf" in fs else "main.pdf is a link. A linked PDF is not served." if os.path.islink(os.path.join(folder, "main.pdf")) else f"No main.pdf in {source}/{E(name)} yet.")
     li = "".join(f"<li>{E(r)} <span class=\"muted\">{E(eu_when(t))}</span></li>" for r, t in sorted(fs.items()))
     lf = log_facts(folder) if folder else None
     det = f'<details><summary>{len(fs)} files in {source}/{E(name)}{f" (only the first {LIMIT} entries were looked at)" if cut else ""}</summary><ul>{li}</ul></details>' if folder else ""
@@ -528,7 +531,7 @@ def page(name):
                    '<span class="form-msg small" role="status"></span><pre class="small" hidden></pre></div>')
     md = "<script>window.NB_MD = " + json.dumps(rel).replace("<", "\\u003c") + ";</script>" if rel else ""   # the status page's own path, for the advisors (app.js owlPage)
     return sv.shell(title, f"/paper/{name}", f'<article class="prose">{heading}<div class="paper-build"><p>{head}</p>{summary}{rebuild}</div>'
-                    f'{status}{related}{later}{det}{log}</article>', toc, md)
+                    f'{preview}{status}{related}{later}{det}{log}</article>', toc, md)
 
 
 def pdf(name):
@@ -544,3 +547,25 @@ def read(full, tail=0):
     # A paper or the whole source directory may have been swapped for a link since listing.
     b = _valid_base()
     return S().read_inside(full, b, tail) if b else None
+
+
+def serve(h, resource):
+    """Only these successful responses opt into the paper viewer's frame policy."""
+    if resource.endswith("/main.pdf"):
+        path = pdf(resource[:-9])
+        data = read(path) if path else None
+        if data is None:
+            return h.send("not found", code=404)
+        h.raw_file, h.paper_pdf = "application/pdf", True
+        try:
+            return h.send(data, "application/pdf")
+        finally:
+            h.raw_file, h.paper_pdf = None, False
+    body = page(resource)
+    if not body:
+        return h.send(S().shell("Not found", "", "<h1>Not found</h1><p>No such paper.</p>"), code=404)
+    h.paper_page = True
+    try:
+        return h.send(body)
+    finally:
+        h.paper_page = False

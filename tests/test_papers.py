@@ -542,10 +542,19 @@ class PaperPage(unittest.TestCase):
         with urllib.request.urlopen(url) as r:
             self.assertEqual((r.status, r.read()), (200, b"%PDF"))
             self.assertEqual(r.headers["Content-Type"], "application/pdf")
-            self.assertEqual(r.headers["Content-Security-Policy"], "default-src 'none'; frame-ancestors 'none'")
+            self.assertEqual(r.headers["Content-Security-Policy"], "default-src 'none'; frame-ancestors 'self'")
             self.assertEqual(r.headers["X-Content-Type-Options"], "nosniff")
             self.assertEqual(r.headers["Cache-Control"], "no-store")
-        self.assertIn('href="/paper/a/main.pdf" target="_blank"', self.get("/paper/a")[1])
+        status = Path(server.PAGES, "papers")
+        status.mkdir(exist_ok=True)
+        (status / "a.md").write_text('# A\n\n<iframe src="/websec.pdf"></iframe>\n\nPaper status.')
+        body = self.get("/paper/a")[1]
+        self.assertIn('href="/paper/a/main.pdf" target="_blank"', body)
+        self.assertEqual(body.count("<iframe"), 1)
+        self.assertIn('src="/paper/a/main.pdf?v=1000000.0" loading="lazy" title="PDF of a"', body)
+        self.assertLess(body.index("</iframe>"), body.index("Paper status."))
+        self.put("main.pdf", "%PDF", 2000000)
+        self.assertIn('src="/paper/a/main.pdf?v=2000000.0"', self.get("/paper/a")[1])
         os.symlink(self.out, os.path.join(self.base, "out"))
         os.makedirs(os.path.join(self.base, "b"))
         with open(os.path.join(self.base, "b", "main.tex"), "w") as f:

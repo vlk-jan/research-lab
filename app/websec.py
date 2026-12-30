@@ -68,7 +68,8 @@ def headers(h, *, assets_dir=None, offline_fonts=None):
     """Sent with every response. The nonce is dropped once sent, so the next request on this thread gets a new one."""
     raw = getattr(h, "raw_file", None)
     if raw == "application/pdf":   # the sandbox directive stops the browser's PDF viewer: a policy that allows nothing instead
-        csp = "default-src 'none'; frame-ancestors 'none'"
+        ancestor = "self" if getattr(h, "paper_pdf", False) is True else "none"
+        csp = f"default-src 'none'; frame-ancestors '{ancestor}'"
     elif raw and raw not in INERT:   # a file of the project shown as it is: no script, no form, an origin of its own
         csp = "sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; frame-ancestors 'none'"
     else:   # the style attributes of the UI, the <style> in SVG figures and KaTeX need inline styles
@@ -86,6 +87,8 @@ def headers(h, *, assets_dir=None, offline_fonts=None):
         csp = (f"default-src 'none'; script-src 'nonce-{nonce()}'; img-src 'self' data:; connect-src 'self'; "
                f"style-src {' '.join(style_src)}; "
                f"font-src {' '.join(font_src)}; base-uri 'none'; form-action 'none'; object-src 'none'; frame-ancestors 'none'")
+        if not raw and getattr(h, "paper_page", False) is True:
+            csp += "; frame-src 'self'"
     h.send_header("Content-Security-Policy", csp)
     h.send_header("X-Content-Type-Options", "nosniff")
     h.send_header("Referrer-Policy", "no-referrer")

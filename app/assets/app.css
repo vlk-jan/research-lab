@@ -877,6 +877,7 @@ body:has(#prefs-page[open]) { overflow: hidden; }
 .paper-build, .paper-links > div { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr)); gap: .65rem; }
 .paper-build { border-block: 1px solid var(--rule); padding: .8rem 0; margin-bottom: 1.15rem; align-items: center; }
 .paper-build p { margin: 0; color: var(--fg2); font-size: .88rem; overflow-wrap: anywhere; }
+.paper-pdf { display: block; width: 100%; height: 72vh; margin-bottom: 1rem; border: 1px solid var(--rule); }
 .paper-links { margin-bottom: 1rem; }
 .paper-links > div > a { display: grid; align-content: start; gap: .35rem; padding: .8rem .95rem; border: 1px solid var(--rule); background: var(--panel); border-radius: 9px; overflow-wrap: anywhere; }
 .paper-links > div > a:is(:hover, :focus-visible) { border-color: var(--link); text-decoration: none; }

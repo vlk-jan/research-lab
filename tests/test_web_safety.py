@@ -98,6 +98,39 @@ class WebSafety(unittest.TestCase):
         self.assertEqual(csp, "default-src 'none'; frame-ancestors 'none'")   # no nonce, no connect-src, no inline style
         self.assertEqual(sniff, "nosniff")
 
+    def test_only_the_paper_dashboard_can_frame_a_paper_pdf(self):
+        import papers_web
+        with tempfile.TemporaryDirectory(dir=server.ROOT) as folder, mock.patch.object(papers_web, "base", return_value=folder):
+            os.mkdir(os.path.join(folder, "a"))
+            for name in ("main.tex", "main.pdf"):
+                with open(os.path.join(folder, "a", name), "w") as f:
+                    f.write("%PDF-1.4")
+
+            def policy(path, status):
+                try:
+                    r = urllib.request.urlopen(f"http://127.0.0.1:{self.httpd.server_address[1]}{path}")
+                except urllib.error.HTTPError as e:
+                    r = e
+                with r:
+                    self.assertEqual(r.status, status, path)
+                    self.assertEqual(r.headers.get("X-Content-Type-Options"), "nosniff")
+                    if path.startswith("/paper/a/main.pdf") and status == 200:
+                        self.assertIn(r.headers.get("X-Frame-Options"), (None, "SAMEORIGIN"))
+                    return r.headers["Content-Security-Policy"]
+
+            page = policy("/paper/a", 200)
+            for directive in ("frame-src 'self'", "frame-ancestors 'none'", "object-src 'none'"):
+                self.assertIn(directive, page)
+            self.assertEqual(policy("/paper/a/main.pdf?v=1", 200), "default-src 'none'; frame-ancestors 'self'")
+            for path, code in (("/?home=1", 200), ("/websec.pdf", 200), ("/paper/nope", 404), ("/paper/nope/main.pdf", 404)):
+                csp = policy(path, code)
+                self.assertNotIn("frame-src", csp)
+                self.assertIn("frame-ancestors 'none'", csp)
+            with mock.patch.object(papers_web, "read", return_value=None):
+                self.assertIn("frame-ancestors 'none'", policy("/paper/a/main.pdf", 404))
+            with mock.patch.object(papers_web, "page", side_effect=ValueError("broken page")):
+                self.assertNotIn("frame-src", policy("/paper/a", 500))
+
     def test_inert_types_exact(self):
         """Only exact known types are shown unsandboxed: a playlist or an SVG alias gets no trust from its family."""
         import websec
