@@ -107,6 +107,9 @@ def timeline(lines):
                         i = b.get("input") or {}
                         what = next((i[k] for k in ("command", "file_path", "notebook_path", "pattern", "query", "url", "path", "description") if i.get(k)), "")
                         calls[b["id"]] = row = dict(k="tool", id=b["id"], tool=str(b.get("name")), start=stamp(ev), step=S.joblib.step_words(b.get("name"), i), what=" ".join(str(what).split())[:300], result=None, error=False, state="", rows=[])
+                        path = i.get("file_path") or i.get("notebook_path") or i.get("path")
+                        if isinstance(path, str) and path:
+                            row["path"] = path   # the shortened display text can hide distinct paths
                         into.append(row); nest[b["id"]] = (row["rows"], depth + 1) if depth < DEEP else (into, depth)
                     elif t == "user" and b.get("type") == "tool_result" and b.get("tool_use_id") in calls:
                         row = calls[b["tool_use_id"]]
@@ -144,7 +147,7 @@ def timeline(lines):
 
 def summary(group):
     import server as S
-    actions = Counter()
+    actions, files = Counter(), set()
 
     def failures(rows):
         for row in rows:
@@ -161,10 +164,13 @@ def summary(group):
             continue
         elif tool == "Bash":
             actions["ran", "command"] += 1
-        elif tool in ("Read", "NotebookRead"):
-            actions["read", "file"] += 1
-        elif tool in ("Write", "Edit", "NotebookEdit", "MultiEdit"):
-            actions["changed" if r["result"] is not None else "changing", "file"] += 1
+        elif tool in ("Read", "NotebookRead", "Write", "Edit", "NotebookEdit", "MultiEdit"):
+            verb = "read" if tool in ("Read", "NotebookRead") else "changed" if r["result"] is not None else "changing"
+            if r.get("path"):
+                if (verb, r["path"]) in files:
+                    continue
+                files.add((verb, r["path"]))
+            actions[verb, "file"] += 1
         elif tool in ("Agent", "Task"):
             actions["sent", "helper"] += 1
         else:

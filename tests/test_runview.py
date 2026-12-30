@@ -96,6 +96,24 @@ class Timeline(unittest.TestCase):
         self.assertNotIn("<script>", page)
         self.assertNotIn("data-active", page)
 
+    def test_group_counts_paths_per_action_and_commands_per_call(self):
+        prefix = "directory/" * 31    # distinct names even with identical shortened display text
+        ops = [("Bash", "pwd"), ("Bash", "pwd"), ("Read", prefix + "a"), ("Read", prefix + "a"), ("Read", prefix + "b"),
+               ("Write", prefix + "a"), ("Edit", prefix + "a"), ("MultiEdit", prefix + "a"), ("Edit", "failed.txt"),
+               ("NotebookEdit", "b.ipynb"), ("NotebookEdit", "b.ipynb")]
+        calls, results = [], []
+        for n, (tool, path) in enumerate(ops):
+            key = "command" if tool == "Bash" else "notebook_path" if tool == "NotebookEdit" else "file_path"
+            calls.append(dict(type="tool_use", id=str(n), name=tool, input={key: path}))
+            if tool != "NotebookEdit":
+                results.append(dict(type="tool_result", tool_use_id=str(n), content="done", is_error=path == "failed.txt"))
+        lines = [json.dumps(dict(type=role, message=dict(content=blocks))) for role, blocks in (("assistant", calls), ("user", results))]
+        page = runview.draw(runview.timeline(lines), live=True)
+        line = page.split("</summary>", 1)[0]
+        self.assertIn("Ran 2 commands, read 2 files, changed 1 file, changing 1 file", line)
+        self.assertIn("failed.txt", line)
+        self.assertEqual(page.count('class="rv"'), len(ops))
+
     def test_current_group_timing_and_refusal(self):
         lines = [json.dumps({"type": "assistant", "timestamp": "2026-01-02T03:04:05Z",
                              "message": {"content": [{"type": "tool_use", "name": "Write", "id": "i", "input": {"file_path": "<b>.md"}}]}}),
