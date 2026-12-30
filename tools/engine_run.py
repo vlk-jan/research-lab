@@ -22,6 +22,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 import cast
 import commit
@@ -166,24 +167,48 @@ def record(cid, item, answer):
     return f"{err}\nNothing was recorded."
 
 
-def builder_proposal(item):
-    """The current proposal only. The rule request itself cannot authorize a file."""
-    raw = commit.load().get("proposal")
-    p = commit.commit_queue.fit(raw)
-    if (not p or not p["builder_run"] or p["builder_run"] != item.get("id") or not p["builder_files"]
-            or "head" not in raw or raw["head"] != p["head"] or raw.get("builder_files") != p["builder_files"] or raw.get("include") != p["include"]
-            or item.get("because") != commit.RULE_COMMIT or item.get("file") or item.get("page")
-            or item.get("request") != commit.builder_request(commit.RULE_COMMIT, p["builder_files"])):
+def builder_evidence(item):
+    """The rule request itself cannot authorize a file."""
+    state = commit.load()
+    because = item.get("because")
+    if item.get("kind") == "job" or item.get("file") is not None or item.get("page") is not None:
         return None
-    return p
+    if because == commit.RULE_DAILY:
+        d = commit.commit_queue.read(state)
+        daily = d["daily"]
+        if (not daily.get("run") or daily["run"] != item.get("id") or daily.get("day") != time.strftime("%Y-%m-%d")
+                or daily["day"] in d["proposed_days"]):
+            return None
+        p = state["daily"]
+        files = p.get("builder_files")
+        if not isinstance(files, list) or not files or len(files) > 128 or not all(isinstance(x, str) and x and "\0" not in x for x in files):
+            return None
+    elif because == commit.RULE_COMMIT:
+        raw = state.get("proposal")
+        p = commit.commit_queue.fit(raw)
+        if (not p or not p["builder_run"] or p["builder_run"] != item.get("id") or not p["builder_files"]
+                or "head" not in raw or raw["head"] != p["head"] or raw.get("builder_files") != p["builder_files"] or raw.get("include") != p["include"]):
+            return None
+    else:
+        return None
+    if item.get("request") == commit.builder_request(because, p["builder_files"]):
+        return p
 
 
 def builder_current(item, proposal, folder=None, *, preview=False):
     """Check both the staged bytes and the working tree, then repeat the latter before recording."""
     hashes = {}
-    ch = commit.changes(builder_hashes=hashes)
+    daily = item.get("because") == commit.RULE_DAILY
+    ch = commit.changes(builder_hashes=None if daily else hashes)
     files = proposal["builder_files"]
-    if (ch["busy"] or ch["head"] != proposal["head"] or commit.builder_files(ch, proposal["include"]) != files
+    if daily:
+        if cast.forbidden("gemini"):
+            return False
+        current = commit.daily_evidence(ch, commit.changed_today(ch))
+        if not current or any(k not in proposal or proposal[k] != v for k, v in current.items()):
+            return False
+        hashes = current["builder_hashes"]
+    elif (ch["busy"] or ch["head"] != proposal["head"] or commit.builder_files(ch, proposal["include"]) != files
             or any(f["marks"] or not f["text"] for f in ch["files"] if f["path"] in files)
             or not all(name in hashes for name in files)
             or proposal.get("builder_hashes") != {name: hashes[name] for name in files}):
@@ -193,7 +218,7 @@ def builder_current(item, proposal, folder=None, *, preview=False):
     live = next((i for i in rules.load() if i.get("id") == item["id"]), {})
     statuses = ("waiting", "running") if preview else ("running",)
     return (live.get("status") in statuses and live.get("who") == "maintainability" and not live.get("stop")
-            and builder_proposal(live) == proposal)
+            and live.get("because") == item.get("because") and builder_evidence(live) == proposal)
 
 
 def reviewer_body(path):
@@ -242,11 +267,11 @@ def reviewer_path(c, gemini):
 
 def builder_bundle(c, item, body):
     import agy
-    proposal = builder_proposal(item)
+    proposal = builder_evidence(item)
     if not proposal:
-        return [], None, "The Builder request no longer matches the active proposal."
+        return [], None, "The Builder request no longer matches the queued review."
     if not all(agy.allowed(Path(name)) for name in proposal["builder_files"]):
-        return [], None, "A proposed file is excluded by the Gemini file policy."
+        return [], None, "A Builder file is excluded by the Gemini file policy."
     files = bundle_files(c, item, body)
     if not files:
         return [], None, "The Builder instructions name no review briefs."
@@ -264,7 +289,7 @@ def builder_preview(c):
     if not p["builder_files"]:
         return [], "The proposal contains no code for the Builder."
     item = next((i for i in rules.load() if i.get("id") == p["builder_run"]), None)
-    if not p["builder_run"] or not item:
+    if not p["builder_run"] or not item or item.get("because") != commit.RULE_COMMIT:
         return [], "The proposal has no matching Builder run."
     if item.get("who") != "maintainability" or item.get("kind") == "job" or item.get("stop") or item.get("status") not in ("waiting", "running"):
         return [], "The proposal needs a waiting or running Builder review."
@@ -323,7 +348,7 @@ def main(argv):
             tin, tout = result["tokens_in"], result["tokens_out"]
             why = result["error"]
             if not why and verify and not verify():
-                why = "The proposal changed during review. Nothing was recorded."
+                why = "The Builder inputs changed during review. Nothing was recorded."
             if not why:
                 why = record(cid, item, result["answer"])
     elif not why:

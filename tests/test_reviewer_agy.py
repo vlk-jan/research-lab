@@ -80,7 +80,7 @@ class Reviewer(Base):
             record.assert_not_called()
         self.assertEqual(sm.calls(), [])
 
-    def builder(self):
+    def builder(self, daily=False):
         commit = engine_run.commit
         self.roles.stop()
         real = engines.families
@@ -91,13 +91,114 @@ class Reviewer(Base):
             patch.start()
             self.addCleanup(patch.stop)
         rules.change(lambda items: items.clear())
-        proposal, why = commit.propose("Review one file", include=[self.item["file"]])
-        self.assertIsNotNone(proposal, why)
+        if daily:
+            with mock.patch.object(commit, "evening", return_value=(0, 0)):
+                commit.daily_tick()
+            rid = commit.load()["daily"]["run"]
+        else:
+            proposal, why = commit.propose("Review one file", include=[self.item["file"]])
+            self.assertIsNotNone(proposal, why)
+            rid = proposal["builder_run"]
         self.item = rules.load()[0]
-        self.assertEqual(self.item["id"], proposal["builder_run"])
+        self.assertEqual(self.item["id"], rid)
         os.environ["LAB_RULE_RUN"] = self.item["id"]
         rules.change(lambda items: items[0].update(status="running"))
         return commit
+
+    def test_daily_builder_reviews_only_queued_code(self):
+        commit = self.builder(daily=True)
+        files = commit.changed_today()
+        self.assertIn(self.watched.name, files)
+        self.assertEqual(commit.load()["daily"]["builder_files"], files)
+        with mock.patch.object(engine_run, "record", return_value=None) as record:
+            self.invoke(0, "maintainability")
+            record.assert_called_once()
+        self.assertCountEqual(sm.calls()[-1]["files"], [*self.briefs, *files])
+
+    def test_daily_builder_includes_clean_code_from_todays_log(self):
+        commit = engine_run.commit
+        git = commit.git
+        source = self.watched.with_name("Příliš žluťoučký.py")
+        source.write_text("test")
+        self.addCleanup(source.unlink, missing_ok=True)
+
+        def with_log(op, *args, **kw):
+            if op == "log":
+                self.assertIn("-z", args)
+                return 0, os.fsencode(source.name) + b"\0", b""
+            return git(op, *args, **kw)
+
+        ch = dict(files=[], busy=None, head="a" * 40)
+        with mock.patch.object(commit, "changes", return_value=ch), mock.patch.object(commit, "git", side_effect=with_log), \
+                mock.patch.object(engine_run, "record", return_value=None) as record:
+            self.builder(daily=True)
+            self.invoke(0, "maintainability")
+            self.assertCountEqual(sm.calls()[-1]["files"], [*self.briefs, source.name])
+            ch["head"] = "b" * 40
+            self.invoke(1, "maintainability")
+            record.assert_called_once()
+
+    def test_daily_builder_rejects_stale_or_edited_evidence(self):
+        commit = self.builder(daily=True)
+        original = commit.load()["daily"]
+        with mock.patch.object(engine_run, "record") as record:
+            for changes in (dict(run="other"), dict(day="2000-01-01"), dict(head="other"), dict(builder_hashes={}),
+                            dict(builder_files=[None]), dict(builder_files=[])):
+                commit.change(lambda d: d.update(daily=dict(original, **changes)))
+                self.invoke(1, "maintainability")
+            commit.change(lambda d: d.update(daily=original))
+            for changes in (dict(request="edited"), dict(status="done"), dict(stop=True), dict(page="extra.md")):
+                rules.change(lambda items: items.__setitem__(0, dict(dict(self.item, status="running"), **changes)))
+                self.invoke(1, "maintainability")
+            rules.change(lambda items: items[0].update(page=None))
+            other = self.watched.with_name("new.py")
+            other.write_text("extra")
+            self.addCleanup(other.unlink, missing_ok=True)
+            self.invoke(1, "maintainability")
+            other.unlink()
+            self.watched.write_text("Edited after queueing")
+            self.invoke(1, "maintainability")
+            record.assert_not_called()
+        self.assertFalse([c for c in sm.calls() if c["args"] != ["--version"]])
+
+    def test_daily_builder_never_sends_partial_scope(self):
+        secret = self.watched.with_name("credentials.py")
+        secret.write_text("private")
+        self.addCleanup(secret.unlink)
+        self.builder(daily=True)
+        with mock.patch.object(engine_run, "record") as record:
+            self.invoke(1, "maintainability")
+            record.assert_not_called()
+        self.assertEqual(sm.calls(), [])
+
+    def test_daily_builder_rejects_swapped_staged_bytes(self):
+        self.builder(daily=True)
+        read = agy.project_bytes
+        def swapped(path, limit):
+            if str(path) == self.watched.name:
+                patch.stop()
+                return b"Swapped during staging"
+            return read(path, limit)
+        patch = mock.patch.object(agy, "project_bytes", swapped)
+        patch.start()
+        self.addCleanup(patch.stop)
+        with mock.patch.object(engine_run, "record") as record:
+            self.invoke(1, "maintainability")
+            record.assert_not_called()
+        self.assertFalse([c for c in sm.calls() if c["args"] != ["--version"]])
+
+    def test_daily_builder_rechecks_after_return(self):
+        self.builder(daily=True)
+        real = agy._run
+        def edit(*a, **kw):
+            result = real(*a, **kw)
+            if a[0] != ["--version"]:
+                self.watched.write_text("Changed during review")
+            return result
+        with mock.patch.object(agy, "_run", edit), mock.patch.object(engine_run, "record") as record:
+            self.invoke(1, "maintainability")
+            record.assert_not_called()
+        self.assertTrue([c for c in sm.calls() if c["args"] != ["--version"]])
 
     def preview(self):
         return engine_run.builder_preview(sm.cast.registry()["maintainability"])

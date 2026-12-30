@@ -932,18 +932,42 @@ def do_push(head, ps):
 
 
 # ------------------------------------------------------------------ the evening look of the Builder
-def changed_today():
+def changed_today(ch=None):
     """The code files changed today: in commits since midnight, and uncommitted code files written today."""
     day0 = time.mktime(time.strptime(time.strftime("%Y-%m-%d"), "%Y-%m-%d"))
-    log = out("log", "--since=" + time.strftime("%Y-%m-%d 00:00:00"), "--name-only", "--format=") or ""
-    fs = {p for p in log.splitlines() if p and kind_of(p) == "code" and os.path.isfile(os.path.join(ROOT, p))}
-    for f in changes()["files"]:
+    _, log, _ = git("log", "--since=" + time.strftime("%Y-%m-%d 00:00:00"), "--name-only", "--format=", "-z")
+    fs = {p for p in nul(log) if kind_of(p) == "code" and os.path.isfile(os.path.join(ROOT, p))}
+    for f in (changes() if ch is None else ch)["files"]:
         try:
             if f["kind"] == "code" and f["status"] != "deleted" and os.path.getmtime(os.path.join(ROOT, f["path"])) >= day0:
                 fs.add(f["path"])
         except OSError:
             pass
     return sorted(fs)
+
+
+def daily_evidence(ch, files):
+    """Daily code includes clean files in today's commits, absent from the status listing."""
+    from pathlib import Path
+    import agy
+    if not files or len(files) > 128 or ch["busy"] or any(
+            f["marks"] or not f["text"] for f in ch["files"] if f["path"] in files):
+        return None
+    # Check even tracked paths and ignored replacements of files deleted today.
+    code, _, _ = git("check-ignore", "--no-index", "--stdin", "-z", input=os.fsencode("\0".join(files) + "\0"))
+    if code != 1:
+        return None
+    remaining = agy.MAX_BUNDLE
+    maximum = min(TEXT_MAX, large_mb() * 1e6)
+    hashes = {}
+    for name in files:
+        limit = int(min(remaining, maximum))
+        data = agy.project_bytes(Path(name), limit)
+        if data is None or len(data) > limit or b"\0" in data:
+            return None
+        hashes[name] = hashlib.sha256(data).hexdigest()
+        remaining -= len(data)
+    return dict(head=ch["head"], builder_files=files, builder_hashes=hashes)
 
 
 def evening():
@@ -961,13 +985,24 @@ def daily_tick():
     d = commit_queue.read(load())
     if (now.tm_hour, now.tm_min) < (h, m) or d["daily"].get("day") == today:
         return None
+    evidence = None
     if today in d["proposed_days"]:
         why, run = "a commit was proposed today, so the Builder ran then", None
     else:
-        files = changed_today()
+        import engines
+        c = cast.registry().get("maintainability") or {}
+        if "gemini" in (c.get("family"), c.get("fallback")) and "gemini" in engines.families(c):
+            ch = changes()
+            files = changed_today(ch)
+            evidence = daily_evidence(ch, files)
+        else:
+            files = changed_today()
         run = queue_builder(RULE_DAILY, files) if files else None
         why = f"queued on {len(files)} code file{'s' if len(files) != 1 else ''} changed today" if run else "no code was changed today"
-    change(lambda d: d.update(daily=dict(day=today, t=time.time(), note=why, run=(run or {}).get("id"))))
+    daily = dict(day=today, t=time.time(), note=why, run=(run or {}).get("id"))
+    if run and evidence:
+        daily.update(evidence)
+    change(lambda d: d.update(daily=daily))
     return why
 
 
