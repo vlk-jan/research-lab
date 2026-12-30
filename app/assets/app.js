@@ -2253,6 +2253,31 @@ if ($("cm-form") || $("cm-push")) {
   });
   const bl = $("cm-builder"); if (bl && /waiting|running/.test(bl.dataset.state)) { const poll = async () => { try { const r = await (await fetch("/api/commit/builder")).json(); const n = document.createElement("div"); n.innerHTML = r.html; const nb = n.firstElementChild; if (nb) { $("cm-builder").replaceWith(nb); if (/waiting|running/.test(nb.dataset.state)) setTimeout(poll, 8000); } } catch (e) { setTimeout(poll, 15000); } }; setTimeout(poll, 8000); }
 }
+// ---- rebuild a paper from the sources in its folder
+own(".paper-build button[data-paper-build]")?.addEventListener("click", async e => {
+  const b = e.currentTarget;
+  if (!e.isTrusted || !mine(b) || pressed() || b.disabled || !b.dataset.once) return;
+  const status = b.nextElementSibling, log = status.nextElementSibling;
+  b.disabled = true; log.hidden = true;
+  status.classList.remove("bad"); status.textContent = "Building…";
+  try {
+    const response = await fetch("/api/paper/" + encodeURIComponent(b.dataset.paperBuild) + "/build", {
+      method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({once: b.dataset.once})
+    });
+    const d = await response.json();
+    if (response.ok && !d.error && d.steps?.length && d.steps.every(step => step.code === 0)) { location.reload(); return; }
+    status.textContent = d.error || "The PDF build failed.";
+    if (d.once) { b.dataset.once = d.once; b.disabled = false; }
+    else status.textContent += " Reload the page before trying again.";
+    const tail = d.facts?.tail || [];
+    log.textContent = [...(d.steps || []).map(step => step.tool + " · " + step.code),
+      ...(d.facts?.errors || []).filter(line => !tail.includes(line)), ...tail].join("\n");
+    log.hidden = !log.textContent;
+  } catch {
+    status.textContent = "The Lab did not confirm the build. Reload to check the build log.";
+  }
+  status.classList.add("bad");
+});
 // ---- the left panel: the one search, the tabs, folds remembered in this browser, the marks of what you have not seen, the strip
 const SIDE = $("side");
 let FILTER_WAS = null, PREVIOUS_QUERY = "", FIND_BACK = null, COMMANDS = [], CHOSEN = -1;

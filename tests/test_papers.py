@@ -4,7 +4,9 @@ of a paper folder (papers/<name>/main.tex at the top of the project): its stale 
     python3 -m unittest discover -s tests        (from the top of the app; no model is called)
 """
 import atexit
+import json
 import os
+from pathlib import Path
 import shutil
 import subprocess
 import sys
@@ -97,6 +99,129 @@ class PapersDirectory(unittest.TestCase):
                     source.symlink_to(external)
                     self.assertFalse(papers_web.folders())
                     self.assertIsNone(papers_web.read(str(source / "registered" / "main.pdf")))
+
+
+class PaperBuild(unittest.TestCase):
+    def setUp(self):
+        papers = tempfile.TemporaryDirectory(dir=server.ROOT)
+        tools = tempfile.TemporaryDirectory()
+        self.addCleanup(papers.cleanup)
+        self.addCleanup(tools.cleanup)
+        self.paper = Path(papers.name, "sample")
+        self.paper.mkdir()
+        (self.paper / "main.tex").write_text("bibliography")
+        (self.paper / "parts").mkdir()
+        (self.paper / "parts/body.tex").write_text("Source")
+        self.pdf = self.paper / "main.pdf"
+        self.pdf.write_bytes(b"%PDF-previous")
+        self.bin = Path(tools.name)
+        self.calls = self.bin / "calls"
+        for name in ("pdflatex", "bibtex"):
+            exe = self.bin / name
+            exe.write_text(f"#!{sys.executable}\n" + r"""
+import json, os, sys, time
+from pathlib import Path
+exe = Path(__file__)
+with exe.with_name("calls").open("a") as log:
+    print(json.dumps([exe.name, sys.argv[1:], os.getcwd(), os.getenv("openin_any"), os.getenv("openout_any")]), file=log)
+print("x" * 200000)
+if exe.name == "bibtex":
+    Path("main.blg").write_text("Bibliography")
+    sys.exit(0)
+mode = Path("main.tex").read_text()
+if mode == "slow":
+    time.sleep(5)
+assert Path("parts/body.tex").is_file()
+Path("parts/body.tex").write_text("Modified by the compiler")
+Path("main.aux").write_text(r"\bibdata{refs}" if mode == "bibliography" else r"\relax")
+Path("main.log").write_text("! Bad command" if mode == "fail" else "Output written on main.pdf (2 pages, 42 bytes).")
+Path("main.pdf").write_bytes(b"invalid" if mode == "invalid" else b"%PDF-built")
+sys.exit(1 if mode == "fail" else 0)
+""")
+            exe.chmod(0o700)
+        conf = dict(server.project.config(), papers_dir=os.path.basename(papers.name), papers=["sample"])
+        for patch in (mock.patch.object(server.project, "config", return_value=conf), mock.patch.dict(os.environ, PATH=tools.name)):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def test_build_uses_private_copy_and_fixed_commands(self):
+        result = papers_web.build("sample")
+        self.assertFalse(result.get("error"), result)
+        tex = ["-interaction=nonstopmode", "-no-shell-escape", "-file-line-error", "main.tex"]
+        commands = [("pdflatex", tex), ("bibtex", ["main"]), ("pdflatex", tex), ("pdflatex", tex)]
+        calls = [json.loads(line) for line in self.calls.read_text().splitlines()]
+        self.assertEqual([(c[0], c[1]) for c in calls], commands)
+        self.assertEqual(result["steps"], [dict(tool=name, code=0) for name, _ in commands])
+        self.assertEqual({tuple(c[3:]) for c in calls}, {("p", "p")})
+        self.assertEqual({c[2] for c in calls}, {calls[0][2]})
+        self.assertFalse(Path(calls[0][2]).exists())
+        self.assertEqual((self.paper / "parts/body.tex").read_text(), "Source")
+        self.assertFalse((self.paper / "main.aux").exists())
+        self.assertEqual(self.pdf.read_bytes(), b"%PDF-built")
+        self.assertEqual((self.paper / "main.blg").read_text(), "Bibliography")
+        self.assertEqual(result["facts"], papers_web.log_facts(str(self.paper)))
+        self.assertEqual(result["facts"]["pages"], "2")
+
+    def test_no_bibliography_skips_bibtex_even_if_unavailable(self):
+        (self.paper / "main.tex").write_text("plain")
+        (self.bin / "bibtex").unlink()
+        result = papers_web.build("sample")
+        self.assertFalse(result.get("error"), result)
+        self.assertEqual([s["tool"] for s in result["steps"]], ["pdflatex"] * 3)
+
+    def test_error_or_invalid_pdf_preserves_previous_pdf(self):
+        for mode in ("fail", "invalid"):
+            with self.subTest(mode=mode):
+                (self.paper / "main.tex").write_text(mode)
+                result = papers_web.build("sample")
+                self.assertTrue(result.get("error"), result)
+                self.assertEqual(self.pdf.read_bytes(), b"%PDF-previous")
+                if mode == "fail":
+                    self.assertEqual(result["steps"][0], dict(tool="pdflatex", code=1))
+                    self.assertEqual(result["facts"]["errors"], ["! Bad command"])
+
+    def test_timeout_preserves_previous_pdf_and_releases_lock(self):
+        (self.paper / "main.tex").write_text("slow")
+        with mock.patch.object(papers_web, "BUILD_TIMEOUT", .25):
+            result = papers_web.build("sample")
+        self.assertTrue(result.get("error"), result)
+        self.assertEqual(self.pdf.read_bytes(), b"%PDF-previous")
+        self.assertFalse(papers_web.BUILD_LOCK.locked())
+
+    def test_unknown_paper_or_busy_builder_starts_nothing(self):
+        self.assertTrue(papers_web.build("../sample").get("error"))
+        with papers_web.BUILD_LOCK:
+            self.assertTrue(papers_web.build("sample").get("error"))
+        self.assertFalse(self.calls.exists())
+
+    def test_linked_inputs_and_outputs_are_refused(self):
+        for path in (self.paper / "parts" / "link", self.paper / "main.log"):
+            path.symlink_to(self.pdf)
+            self.assertTrue(papers_web.build("sample").get("error"))
+            path.unlink()
+        self.assertFalse(self.calls.exists())
+
+    def test_edit_during_build_keeps_previous_pdf(self):
+        def edit(work, steps):
+            (work / "main.pdf").write_bytes(b"%PDF-stale")
+            (self.paper / "parts/body.tex").write_text("New source")
+        with mock.patch.object(papers_web, "_compile", side_effect=edit):
+            self.assertIn("changed", papers_web.build("sample")["error"])
+        self.assertEqual(self.pdf.read_bytes(), b"%PDF-previous")
+
+    def test_project_program_or_link_is_never_run(self):
+        with tempfile.TemporaryDirectory(dir=server.ROOT) as local, tempfile.TemporaryDirectory() as empty, \
+                mock.patch.dict(os.environ, PATH=os.pathsep.join([local, empty])):
+            exe = Path(local, "pdflatex")
+            for linked in (False, True):
+                if linked:
+                    exe.symlink_to(self.bin / "pdflatex")
+                else:
+                    shutil.copy(self.bin / "pdflatex", exe)
+                self.assertTrue(papers_web.build("sample").get("error"))
+                self.assertFalse(Path(local, "calls").exists())
+                self.assertFalse(self.calls.exists())
+                exe.unlink()
 
 
 class Papers(unittest.TestCase):

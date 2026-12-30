@@ -12032,6 +12032,22 @@ class H(BaseHTTPRequestHandler):
             except Exception as e:  # noqa: BLE001
                 r = dict(error=repr(e)[:300])
             return self.send(json.dumps(r), "application/json", code=403 if str(r.get("error") or "").startswith("Refused") else 200)
+        paper = re.fullmatch(r"/api/paper/([A-Za-z0-9][A-Za-z0-9_.-]{0,63})/build", path)
+        if paper:
+            import papers_web
+            name = paper.group(1)
+            key = "paper-build:" + name
+            try:
+                q = json.loads(raw)
+            except ValueError:
+                q = {}
+            why = approve_refusal(self, key, q.get("once") if isinstance(q, dict) else None)
+            if why:
+                return self.send(json.dumps(dict(error=why)), "application/json", code=403)
+            r = papers_web.build(name)
+            if r.get("error"):
+                r["once"] = token_add(key)
+            return self.send(json.dumps(r), "application/json")
         ms = re.fullmatch(r"/api/machine/(" + project.NAME.pattern + ")/stop", path)
         if ms:   # the owner's Stop on a job or process of a machine's card: asked, confirmed, then run over ssh
             import machine_stop

@@ -39,7 +39,7 @@ import server  # noqa: E402
 
 LAUNCH = server.lab_launch   # the real one: the tests below patch it in setUp
 
-OWNER_ONLY = ("/api/chat-file", "/api/settings/read", "/api/settings/save", "/api/refresh", "/api/logout", "/api/ask", "/api/chat-markdown", "/api/experiment/e1/approve", "/api/commit", "/api/commit/all", "/api/commit/messages", "/api/commit/push", "/api/cast/citations/instruction", "/api/cast/citations/settings",
+OWNER_ONLY = ("/api/paper/a/build", "/api/chat-file", "/api/settings/read", "/api/settings/save", "/api/refresh", "/api/logout", "/api/ask", "/api/chat-markdown", "/api/experiment/e1/approve", "/api/commit", "/api/commit/all", "/api/commit/messages", "/api/commit/push", "/api/cast/citations/instruction", "/api/cast/citations/settings",
               "/api/advisor/proof/adopt", "/api/advisor/writer/place", "/api/advisor/writer/undo", "/api/advisor/writer/dismiss", "/api/advisor/citations/discuss",
               "/api/advisor/citations/new", "/api/advisor/citations/send", "/api/advisor/citations/stop", "/api/advisor/citations/rename",
               "/api/advisor/citations/archive", "/api/advisor/citations/paper", "/api/archmage", "/api/archmage/new", "/api/archmage/rename", "/api/archmage/archive", "/api/archmage/stop",
@@ -107,6 +107,18 @@ class OwnerSession(unittest.TestCase):
             self.assertIn(SAID, body, path)
         for name, m in self.acts.items():
             self.assertFalse(m.called, name)
+
+    def test_build_only_the_paper_shown_once(self):
+        session, path = self.session(), "/api/paper/a/build"
+        with mock.patch("papers_web.build", return_value={"error": "failed"}) as build:
+            for body in ({}, {"once": server.token_add("paper-build:b")}, []):
+                self.assertEqual(self.open(path, body, owner=session)[0], 403)
+            q = dict(once=server.token_add("paper-build:a"), name="b", args=["-shell-escape"])
+            code, _, body = self.open(path, q, owner=session)
+            self.assertEqual(code, 200)
+            self.assertEqual(server.token_take(json.loads(body)["once"])[0], "paper-build:a")
+            self.assertEqual(self.open(path, q, owner=session)[0], 403)
+            build.assert_called_once_with("a")
 
     def test_rule_stop_reaches_the_handler_only_for_an_owner(self):
         with mock.patch.object(server, "rule_stop", return_value=None) as stop:

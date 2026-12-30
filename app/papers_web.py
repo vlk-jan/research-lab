@@ -24,6 +24,13 @@ import json
 import os
 import re
 import shutil
+import secrets
+import stat
+import subprocess
+import tempfile
+import threading
+from contextlib import ExitStack
+from pathlib import Path
 from html.parser import HTMLParser
 from itertools import islice
 
@@ -50,6 +57,134 @@ def tex_program(tool):
     found = shutil.which(tool, path=sv.child_env()["PATH"])
     if found and os.path.isabs(found) and not sv.guard_module().may_be(found, sv.ROOT):
         return found
+
+
+BUILD_LOCK = threading.Lock()
+BUILD_TIMEOUT = 120
+BUILD_BYTES = 512 * 1024 * 1024
+OUTPUTS = {"main.pdf", "main.log", "main.blg", "main.aux", "main.bbl", "main.out", "main.toc"}
+
+
+def _directory(stack, root, parts):
+    for part in parts:
+        if part == "..":
+            raise ValueError("Invalid paper folder.")
+        root = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=root)
+        stack.callback(os.close, root)
+    return root
+
+
+def _snapshot(fd, dest=None):
+    """Copy regular files only. Recheck the same inputs and outputs before publishing."""
+    seen, todo, left = {}, [""], BUILD_BYTES
+    while todo:
+        sub = todo.pop()
+        with ExitStack() as stack:
+            parent = _directory(stack, fd, Path(sub).parts or (".",))
+            entries = stack.enter_context(os.scandir(parent))
+            for entry in entries:
+                if entry.name.startswith("."):
+                    continue
+                rel = os.path.join(sub, entry.name)
+                st = entry.stat(follow_symlinks=False)
+                if len(seen) >= LIMIT or not (stat.S_ISDIR(st.st_mode) or stat.S_ISREG(st.st_mode) and st.st_nlink == 1):
+                    raise ValueError("Build requires at most 1,000 entries and no linked or special files.")
+                seen[rel] = st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+                if stat.S_ISDIR(st.st_mode):
+                    todo.append(rel)
+                    if dest:
+                        (dest / rel).mkdir()
+                elif dest and rel.lower() not in OUTPUTS:
+                    left -= st.st_size
+                    if left < 0:
+                        raise ValueError("Paper sources exceed 512 MiB.")
+                    with open(os.open(entry.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent), "rb") as src:
+                        if not os.path.samestat(st, os.fstat(src.fileno())):
+                            raise ValueError("Paper changed during the build.")
+                        with (dest / rel).open("xb") as target:
+                            while chunk := src.read(1024 * 1024):
+                                if src.tell() > st.st_size:
+                                    raise ValueError("Paper changed during the build.")
+                                target.write(chunk)
+    return seen
+
+
+def _publish(fd, work, name):
+    data = S().read_inside(str(work / name), str(work), head=BUILD_BYTES + 1)
+    if data is None or len(data) > BUILD_BYTES or name == "main.pdf" and not data.startswith(b"%PDF-"):
+        raise ValueError("No valid " + name + " was produced.")
+    tmp = ".lab-" + secrets.token_hex(12)
+    out = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=fd)
+    try:
+        with open(out, "wb") as stream:
+            stream.write(data)
+        os.replace(tmp, name, src_dir_fd=fd, dst_dir_fd=fd)
+    except OSError:
+        os.unlink(tmp, dir_fd=fd)
+        raise
+
+
+def _compile(work, steps):
+    sv = S()
+    env = dict(PATH=sv.child_env()["PATH"], HOME=str(work), TMPDIR=str(work), openin_any="p", openout_any="p", shell_escape="f")
+    for tool in ("pdflatex", "bibtex", "pdflatex", "pdflatex"):
+        if tool == "bibtex":
+            aux = sv.read_inside(str(work / "main.aux"), str(work), head=10_000_000 + 1)
+            if aux is None or len(aux) > 10_000_000:
+                return "Missing or oversized main.aux."
+            if b"\\bibdata{" not in aux:
+                continue
+        exe = tex_program(tool)
+        if not exe:
+            return tool + " was not found outside the project."
+        args = ["main"] if tool == "bibtex" else ["-interaction=nonstopmode", "-no-shell-escape", "-file-line-error", "main.tex"]
+        with subprocess.Popen([exe, *args], cwd=work, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, start_new_session=True) as proc:
+            try:
+                code = proc.wait(timeout=BUILD_TIMEOUT)
+            except subprocess.TimeoutExpired:
+                sv.stop_group(proc.pid)
+                steps.append(dict(tool=tool, code=proc.wait()))
+                return f"{tool} stopped after {BUILD_TIMEOUT} s."
+            steps.append(dict(tool=tool, code=code))
+            if code:
+                return f"{tool} exited with code {code}."
+
+
+def build(name):
+    if not BUILD_LOCK.acquire(blocking=False):
+        return dict(error="A paper build is already running.")
+    result = dict(steps=[], facts=None)
+    try:
+        folder = next((f for n, f, _, _ in papers() if n == name), None)
+        if not folder:
+            return dict(error="Unknown paper or missing main.tex.")
+        with ExitStack() as stack:
+            parts = Path(os.path.relpath(folder, S().ROOT)).parts
+            fd = _directory(stack, None, [os.path.realpath(S().ROOT), *parts])
+            work = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+            before = _snapshot(fd, work)
+            if "main.tex" not in before or not (work / "main.tex").is_file():
+                raise ValueError("Missing main.tex.")
+            error = _compile(work, result["steps"])
+            if not os.path.samefile(folder, fd) or before != _snapshot(fd):
+                raise ValueError("Paper changed during the build. Rebuild again.")
+            for log in ("main.log", "main.blg"):
+                if (work / log).exists():
+                    _publish(fd, work, log)
+            if (work / "main.log").exists():
+                result["facts"] = log_facts(folder)
+            if error:
+                result["error"] = error
+            else:
+                _publish(fd, work, "main.pdf")
+    except OSError:
+        result["error"] = "Could not read the paper, run TeX or publish its output. Check files and permissions."
+    except ValueError as exc:
+        result["error"] = str(exc)
+    finally:
+        BUILD_LOCK.release()
+    return result
 
 
 def base():
@@ -300,8 +435,12 @@ def page(name):
             status = '<p class="muted">The status page could not be read as text.</p>'
     heading = heading or f"<h1>{E(title)}</h1>"
     related = _related(name, notes, body)
+    rebuild = ""
+    if folder and (once := sv.approve_token("paper-build:" + name)):   # folders() requires main.tex
+        rebuild = (f'<div><button type="button" data-paper-build="{E(name)}" data-once="{E(once)}">Rebuild PDF</button> '
+                   '<span class="form-msg small" role="status"></span><pre class="small" hidden></pre></div>')
     md = "<script>window.NB_MD = " + json.dumps(rel).replace("<", "\\u003c") + ";</script>" if rel else ""   # the status page's own path, for the advisors (app.js owlPage)
-    return sv.shell(title, f"/paper/{name}", f'<article class="prose">{heading}<div class="paper-build"><p>{head}</p>{summary}</div>'
+    return sv.shell(title, f"/paper/{name}", f'<article class="prose">{heading}<div class="paper-build"><p>{head}</p>{summary}{rebuild}</div>'
                     f'{status}{related}{later}{det}{log}</article>', toc, md)
 
 
