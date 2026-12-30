@@ -87,7 +87,8 @@ def fill(out):
             if not current and r["who"] != S.WRITER:
                 current = (r.get("pick") or {}).get("model") or model(S, c)
             turn = r.get("turn") or r.get("log")
-            out.append(row("advisor", turn, r["who"], t.get("title"), r.get("since"), state="stopping" if r.get("stopped") else "running",
+            title = "Hand draft · " + t.get("title", "") if r.get("hand") else t.get("title")
+            out.append(row("advisor", turn, r["who"], title, r.get("since"), state="stopping" if r.get("stopped") else "running",
                            stop=None if r.get("stopped") else stop_for("advisor", turn, r["who"], tid),
                            step=r.get("activity") or None, model=current, children=helpers(r.get("trace"))))
     for i in S.rules.load():

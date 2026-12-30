@@ -1169,7 +1169,13 @@ function advListHtml(id) {
 function advLog(id, sent) {
   const a = advSt(id), T = a.thread, l = $("adv-log"), c = CAST[id]; if (!l || !T) return;
   const stale = c.finding && !T.busy && !T.send_token;
-  if ($("adv-send")) $("adv-send").disabled = !!(T.busy || stale);
+  const drafting = a.handPending?.has(T.id);
+  if ($("adv-send")) $("adv-send").disabled = !!(T.busy || stale || drafting);
+  const hand = c.finding && $("adv-hand");
+  if (hand) {
+    hand.parentNode.hidden = !T.hand_token || stale || T.busy || T.id !== a.tid;
+    hand.disabled = !!drafting || hand.parentNode.hidden;
+  }
   if (c.finding && $("adv-load-error")) {
     $("adv-load-error").hidden = !stale;
     $("adv-load-error").textContent = stale ? "This finding is no longer available for discussion. Reopen it from its page. Your draft is kept." : "";
@@ -1180,13 +1186,13 @@ function advLog(id, sent) {
     $("adv-gemini").disabled = T.busy || !!g.why;
     $("adv-scope").textContent = ["Shares the brief, earlier chat" + (g.page ? " and " + g.page : "") + ". Requests a read-only reply without consultations or searches.", g.why, g.failure].filter(Boolean).join(" ");
   }
-  const sig = T.chat.length + "|" + JSON.stringify(T.chat[T.chat.length - 1] || 0) + "|" + T.busy + "|" + T.activity + "|" + (T.partial || "").length + "|" + JSON.stringify(T.trace || []) + "|" + l.querySelectorAll(".prop .pill.good").length + "|" + T.title + "|" + T.chat.map(m => (m.html || "").length).join(",") + "|" + T.run_model + "|" + JSON.stringify(T.model) + "|" + T.discuss + "|" + JSON.stringify(T.pick) + "|" + T.turn;
+  const sig = T.chat.length + "|" + JSON.stringify(T.chat[T.chat.length - 1] || 0) + "|" + T.busy + "|" + T.activity + "|" + (T.partial || "").length + "|" + JSON.stringify(T.trace || []) + "|" + l.querySelectorAll(".prop .pill.good").length + "|" + T.title + "|" + T.hand + "|" + T.chat.map(m => (m.hand ? "h" : "") + (m.html || "").length).join(",") + "|" + T.run_model + "|" + JSON.stringify(T.model) + "|" + T.discuss + "|" + JSON.stringify(T.pick) + "|" + T.turn;
   // Earlier Writer cards can change wording or renew a one-time button without changing length.
   const writerHtml = id === "writer" && T.chat.map(m => m.html);
   if (l.dataset.n === sig && (!writerHtml || writerHtml.every((html, i) => html === l._writerHtml?.[i]))) { const w = $("arch-since"); if (w && T.busy) w.textContent = mins(T.since); return; }
   const follow = sent || logEnd(l); l.dataset.n = sig; l._writerHtml = writerHtml;
   if (T.model) c.now = T.model; if (a.pickShow) a.pickShow(true);
-  const face = pic(c.img, 30), tk = (m, i) => T.id + ":" + (m.turn || i);
+  const face = pic(c.img, 30), handFace = () => pic(CAST.worker?.img || "hand", 30), tk = (m, i) => T.id + ":" + (m.turn || i);
   const live = () => { const rows = T.trace || [], now = `<li><span class="k">now</span><span class="ico"><i class="ring on"></i></span><span class="t">${esc(T.activity || "Thinking")} · <span id="arch-since">${mins(T.since)}</span></span></li>`;
     return `<details class="trace live" data-tk="live"${LIVE_SHUT ? "" : " open"}><summary><i class="ring on"></i> ${rows.length ? traceSum(rows) : "working"}</summary><ul class="steps">${rows.map(r => traceRow(r, id)).join("")}${now}</ul></details>`; };
   l.innerHTML = (T.chat.length ? "" : `<p class="muted small">${c.finding ? "Ask about the quoted finding. This discussion cannot change files, issue a ruling or launch work."
@@ -1196,8 +1202,8 @@ function advLog(id, sent) {
       : "The Librarian answers what is known, checks what a cited work says, and tests whether an idea is new. He marks every claim as read or from memory, says how deep he looked, and keeps a note in the <a href=\"/library/index.md\">Library</a> for each work he reads. His web searches are read by the Lab before they leave."} This thread is kept and continues.</p>`)
     + (T.kind === "consult" ? `<p class="why">A consultation: asked by ${esc(T.by || "someone")} with ask.py.</p>` : "")
     + T.chat.map((m, i) => m.role === "you" ? `<div class="owl-q">${m.quote ? `<blockquote>${esc(m.quote)}</blockquote>` : ""}${m.page ? `<span class="why">on ${esc(m.page)}</span>` : ""}${ownerText(m.text, m.html)}</div>`
-      : `<div class="owl-a${m.error ? " err" : ""}">${face}<div><div class="prose">${m.html || esc(m.text)}</div>${modelLine([FAMILY[m.family], m.model !== m.family && m.model].filter(Boolean).join(" · "), m.seconds, m.handoff)}${traceHtml(m.trace, tk(m, i), TRACE_ASK || TRACE_OPEN.has(tk(m, i)), id, m.turn)}</div></div>`).join("")
-    + (T.busy ? `<div class="owl-a">${face}<div>${T.partial ? `<div class="prose muted">${T.partial}</div>` : ""}${modelLine(FAMILY[T.run_model] || T.run_model)}${live()}</div></div>` : "");
+      : `<div class="owl-a${m.error ? " err" : ""}">${m.hand ? handFace() : face}<div>${m.hand ? '<b class="small">A Hand · Fix draft</b>' : ""}<div class="prose">${m.html || esc(m.text)}</div>${modelLine([FAMILY[m.family], m.model !== m.family && m.model].filter(Boolean).join(" · "), m.seconds, m.handoff)}${traceHtml(m.trace, tk(m, i), TRACE_ASK || TRACE_OPEN.has(tk(m, i)), id, m.turn)}</div></div>`).join("")
+    + (T.busy ? `<div class="owl-a">${T.hand ? handFace() : face}<div>${T.hand ? '<b class="small">A Hand · Drafting a fix</b>' : ""}${T.partial ? `<div class="prose muted">${T.partial}</div>` : ""}${modelLine(FAMILY[T.run_model] || T.run_model)}${live()}</div></div>` : "");
   logAfter(l, follow, T.chat, "/chat/" + id + "/" + T.id);
   if (typeof window.renderMathInElement === "function") renderMathInElement(l, MATH_D);
   const q = $("adv-quote"); if (q) { q.hidden = !T.pending; q.innerHTML = T.pending ? `<span>${T.pending.quote ? esc(T.pending.quote.slice(0, 220)) + (T.pending.quote.length > 220 ? "…" : "") : ""}${T.pending.page ? `<i class="why">on ${esc(T.pending.page)}</i>` : ""}</span>` : ""; }
@@ -1222,28 +1228,29 @@ function settleGeminiDraft(id, tid, a, thread) {
 }
 async function advLoad(id) {
   const a = advSt(id), tid = a.tid; clearTimeout(a.t); if (advOf() !== id) return;
+  const read = a.read = {}, current = () => advHere(id, tid) && a.read === read;   // a pre-click poll cannot overwrite the refresh
   try {
     if (tid) {
       const r = await fetch(`/api/advisor/${id}/thread/${tid}`), d = await r.json();
-      if (!advHere(id, tid)) return;
+      if (!current()) return;
       if (r.ok && d.missing === true) { a.draft[tid] = draftSet(advKey(id, tid), ""); return advOpen(id, null); }
       const warning = $("adv-load-error");
       if (warning) { warning.textContent = d.error || ""; warning.hidden = !d.error; }
       if (r.ok && !d.error) { settleGeminiDraft(id, tid, a, d); a.thread = d; advLog(id); }
     }
-    if (!tid || advFull()) { const L = await (await fetch(`/api/advisor/${id}`)).json(); if (!advHere(id, tid)) return; if (L.error) throw new Error(L.error); a.list = L; const b = $("adv-list"); if (b && !(document.activeElement && document.activeElement.id === "adv-new-in" && $("adv-new-in").value)) { b.innerHTML = advListHtml(id); const on = a.tid && b.querySelector(`[data-thread="${a.tid}"]`); if (on) on.classList.add("on"); } }
+    if (!tid || advFull()) { const L = await (await fetch(`/api/advisor/${id}`)).json(); if (!current()) return; if (L.error) throw new Error(L.error); a.list = L; const b = $("adv-list"); if (b && !(document.activeElement && document.activeElement.id === "adv-new-in" && $("adv-new-in").value)) { b.innerHTML = advListHtml(id); const on = a.tid && b.querySelector(`[data-thread="${a.tid}"]`); if (on) on.classList.add("on"); } }
   } catch (e) {
-    const warning = tid && advHere(id, tid) && $("adv-load-error");
+    const warning = tid && current() && $("adv-load-error");
     if (warning) { warning.textContent = "Could not refresh the conversation. Retrying…"; warning.hidden = false; }
   }
-  if (advHere(id, tid)) a.t = setTimeout(() => advLoad(id), a.thread && a.tid && a.thread.busy ? 1500 : 8000);
+  if (current()) a.t = setTimeout(() => advLoad(id), a.thread && a.tid && a.thread.busy ? 1500 : 8000);
 }
 const PICKING = {};   // per thread: the picks on their way to the server, one after the other; a message waits for them, and is not sent when the last was refused
 async function advSend(id, gemini = false) {
   const a = advSt(id), tid = a.tid, th = a.thread, t = $("adv-in"), typed = t.value, text = typed.trim(); if (!text || !a.thread || a.thread.busy) return;
   const shown = {pick: th.pick || null, family: (CAST[id].now || {}).family};   // what the menu says at this press: the server sends the message nowhere else
   if (CAST[id].finding) {
-    if (!th.send_token) return;
+    if (!th.send_token || a.handPending?.has(tid)) return;
     shown.token = th.send_token;
   }
   if (gemini) {
@@ -1259,15 +1266,33 @@ async function advSend(id, gemini = false) {
   } else if (gemini && d.turn) (a.geminiPending ||= Object.create(null))[tid] = {turn: d.turn, typed};
   advLoad(id);
 }
+async function advHand(id, tid, button) {
+  const a = advSt(id), th = a.thread;
+  if (!advHere(id, tid) || button !== $("adv-hand") || button.disabled || th?.id !== tid || th.busy || !th.send_token || !th.hand_token || a.handPending?.has(tid)) return;
+  (a.handPending ||= new Set()).add(tid);
+  advLog(id);
+  const d = await advPost(id, "draft", {thread: tid, token: th.hand_token}, pressed());
+  a.handPending.delete(tid);
+  if (!advHere(id, tid)) return;
+  const msg = own("#adv-form .form-msg");
+  if (msg) { msg.textContent = d.error || ""; msg.classList.toggle("bad", !!d.error); }
+  if (a.thread?.id === tid) {
+    delete a.thread.hand_token;
+    if (!d.error) delete a.thread.send_token;
+    if ($("adv-hand")) $("adv-hand").parentNode.hidden = true;
+  }
+  return advLoad(id);
+}
 function advBuild(id) {
   const a = advSt(id), tid = a.tid, c = CAST[id], full = advFull(), list = `<div id="adv-list" class="adv" data-adv-panel="${id}">${advListHtml(id)}</div>`; $("drawer-t").textContent = c.name;
   if (!a.tid) { $("drawer-b").innerHTML = full ? `<div class="adv-cols">${list}<div class="adv-none">${c.finding ? "Choose a thread." : "Choose a thread, or start one."}</div></div>` : list; advLoad(id); return; }
   const conv = `<div class="owl adv" data-adv-panel="${id}"><div class="adv-head">${full ? "" : '<button type="button" id="adv-back" title="All threads">‹ Threads</button>'}<b id="adv-title"></b><span><button type="button" id="adv-done" class="quiet" hidden>Done</button><button type="button" id="adv-ren" class="quiet">Rename</button><button type="button" id="adv-arch" class="quiet">Archive</button></span></div>
     <div id="adv-log" class="owl-log"></div><div id="adv-quote" class="owl-quote" hidden></div>
-    <form id="adv-form"><span id="adv-load-error" class="bad" role="status" hidden></span><div id="adv-once" hidden><button type="button" id="adv-gemini" disabled>Send once to Gemini</button>
-      <span class="small muted" id="adv-scope"></span></div><textarea id="adv-in" rows="3" placeholder="${c.finding ? "Ask about this finding…" : id === "writer" ? "Ask what the page says, or name a passage that is unclear…" : id === "skeptic" ? "A conclusion to test, or a question about one…" : id === "proof" ? "Ask about a formula, a symbol, a derivation…" : "Ask what is known, what a work says, whether an idea is new…"}"></textarea><div class="owl-f"><details class="pick"></details><span><button type="button" id="adv-stop" hidden>Stop</button> <button type="submit" id="adv-send">Send</button></span></div><span class="form-msg"></span></form></div>`;
+    <form id="adv-form">${c.finding ? '<div hidden><button type="button" class="quiet" id="adv-hand" aria-describedby="adv-hand-note" disabled>Draft a fix with a Hand</button> <span class="small muted" id="adv-hand-note">Claude Sonnet · Read-only · No file edits</span></div>' : ""}<span id="adv-load-error" class="bad" role="status" hidden></span><div id="adv-once" hidden><button type="button" id="adv-gemini" disabled>Send once to Gemini</button>
+      <span class="small muted" id="adv-scope"></span></div><textarea id="adv-in" rows="3" placeholder="${c.finding ? "Ask about this finding…" : id === "writer" ? "Ask what the page says, or name a passage that is unclear…" : id === "skeptic" ? "A conclusion to test, or a question about one…" : id === "proof" ? "Ask about a formula, a symbol, a derivation…" : "Ask what is known, what a work says, whether an idea is new…"}"></textarea><div class="owl-f"><details class="pick"></details><span><button type="button" id="adv-stop" hidden>Stop</button> <button type="submit" id="adv-send">Send</button></span></div><span class="form-msg" role="status"></span></form></div>`;
   $("drawer-b").innerHTML = full ? `<div class="adv-cols">${list}${conv}</div>` : conv;
   $("adv-form").dataset.advTid = tid;   // a hidden panel can be reopened on another thread of the same advisor
+  if (c.finding) $("adv-hand").onclick = e => advHand(id, tid, e.currentTarget);
   $("adv-gemini").onclick = () => advSend(id, true);
   $("adv-form").addEventListener("submit", e => { e.preventDefault(); advSend(id); });
   $("adv-in").value = a.draft[a.tid] || (a.draft[a.tid] = draftGet(advKey(id, a.tid))); $("adv-in").addEventListener("input", e => { a.draft[a.tid] = draftInput(advKey(id, a.tid), e); });   // a rebuild of the panel keeps what was typed

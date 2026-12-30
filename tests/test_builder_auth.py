@@ -66,6 +66,7 @@ class BuilderAuth(unittest.TestCase):
             self.assertNotIn("forged", view["pending"]["quote"])
             self.assertFalse(view["chat"])
             p["builder_hashes"][files[0]] = "changed"
+            self.assertIn("error", server.adv_post(role, "draft", dict(thread=tid, token=view["hand_token"]), session=True))
             self.assertIn("error", server.adv_post(role, "send", dict(thread=tid, token=view["send_token"], text="Why?"), session=True))
             self.assertIsNone(server.builder_topic(1))
             p["builder_hashes"][files[0]] = "hash"

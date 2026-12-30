@@ -357,10 +357,12 @@ class OpenPoints(unittest.TestCase):
         self.assertIn(NOTE["verdict"], t["quote"])
         self.assertIn("Check the units.", t["quote"])
         self.assertNotIn("made up", t["quote"])
-        send = server.adv_thread_view("audit", tid, clicks=True)["send_token"]
+        view = server.adv_thread_view("audit", tid, clicks=True)
+        send = view["send_token"]
         stale = token()
         cast.log_change("audit", run, lambda old: dict(old, owner_note=dict(NOTE, todo="Compare raw samples.")))
         self.assertIn("error", post(stale))
+        self.assertIn("error", post(view["hand_token"], "draft", thread=tid))
         self.assertIn("error", post(send, "send", thread=tid, text="Why?"))
         self.assertNotIn("send_token", server.adv_thread_view("audit", tid, clicks=True))
         tid2 = post(token())["thread"]
