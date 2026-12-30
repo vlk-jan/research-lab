@@ -88,6 +88,22 @@ class Reuse(J.Base):
         self.assertTrue(X.status(NAME)["judge_ok"])
         self.assertFalse(self.launch())
 
+    def test_withdrawal_link_tracks_the_existing_control(self):
+        def check(offered):
+            rows = server.exp_index()
+            with mock.patch.object(X, "load", side_effect=AssertionError("the rows already know")):
+                panel = server.nav_html("/", rows)
+            self.assertEqual('data-withdraw="1"' in panel, offered)
+            self.assertEqual('id="exp-withdraw"' in "".join(server.exp_header(NAME)), offered)
+        check(True)
+        click = seal.CLICKS[NAME]
+        click["left"] = 0
+        check(False)
+        click["left"] = 1
+        check(True)
+        X.approval_cut(NAME, click["ap"]["t"])
+        check(False)
+
     def test_withdraw(self):
         import owner
         with mock.patch.object(server, "approve_refusal", return_value=None):

@@ -100,6 +100,21 @@ class ContextMenu(unittest.TestCase):
         assert.deepEqual(contextActions(line), []);
         """)
 
+    def test_withdrawal_only_opens_the_existing_control(self):
+        self.run_js("""
+        const row = item("/experiments/2026-01-01-a/index.md");
+        const offered = () => contextActions(row).some(a => a.label === "Review withdrawal…");
+        assert.ok(!offered());
+        row.dataset.withdraw = "1";
+        fire("contextmenu", row);
+        click(choose("Review withdrawal…"));
+        assert.deepEqual(tabs, [["https://lab.test/experiments/2026-01-01-a/index.md#exp-withdraw", "_blank", "noopener,noreferrer"]]);
+        row.agent = true;
+        assert.ok(!offered());
+        row.agent = false; row.href = "/library/a.md";
+        assert.ok(!offered());
+        """)
+
     def test_move_opens_the_existing_form_without_submitting(self):
         prepare = JS[JS.index("  const move = new URLSearchParams"):JS.index("  const post = async", JS.index("  const move = new URLSearchParams"))]
         self.run_js("""

@@ -421,6 +421,8 @@ function contextActions(target, selection) {
     if (a.matches("#side a.r, #side a.foot-set, #side a.strip-gear")) {
       link = contextURL(href);
       const page = link && href.match(/^\/experiments\/([A-Za-z0-9][A-Za-z0-9_-]*)\/index\.md$/);
+      if (page && a.matches("#nav-exps a.r") && a.dataset.withdraw === "1" && (!selection || selection.isCollapsed))
+        actions.push({label: "Review withdrawal…", url: link + "#exp-withdraw"});
       if (page && a.matches("#nav-exps a.r[data-move-from]") && /^[a-z0-9-]+$/.test(a.dataset.moveFrom || "") && (!selection || selection.isCollapsed))
         actions.push({label: "Move to investigation…", url: contextURL("/line/" + a.dataset.moveFrom + "?move=" + page[1])});
       if (link && a.matches("#nav-lines > a.r.iv") && /^\/line\/[a-z0-9-]+$/.test(href) && (!selection || selection.isCollapsed)) {

@@ -708,9 +708,19 @@ def _mt(path):
         return 0
 
 
+def withdrawal_click(name, ap, cut):
+    import seal
+    click = seal.CLICKS.get(name) if seal.KEY else None
+    if click and click.get("left") and seal.approved(name, ap) and cut < ap["t"]:
+        return click
+
+
 def exp_sig():
     """What the index of experiments is computed from: it is computed again when any of it changed."""
     sig = [_mt(lines.FILE), _mt(experiment.FILE), _mt(rules.FILE), _mt(os.path.join(PAGES, "experiments", "index.md")), time.strftime("%Y-%m-%d")]
+    import seal
+    if seal.KEY:
+        sig += [(name, c.get("t")) for name, c in seal.CLICKS.copy().items() if c.get("left")]
     sig += [_mt(ownernote.side_path(STATE)), _mt(os.path.join(STATE, "checks"))]   # ponytail: a folder stamp, not one per check; narrow it if rebuilds show in a profile
     sig += [(n, _mt(os.path.join(PAGES, "experiments", n, "index.md"))) for n in lines.experiments(True)]   # with the folders whose name the Lab cannot run
     logd = os.path.dirname(castlib.log_path("x"))
@@ -911,6 +921,7 @@ def exp_index():
             sline = experiment.BADNAME
         paper = papers_web.row_text(text) if "Paper" in text[:20000] else None
         out[name] = dict(name=name, url="/" + page, page=page, paper=paper[1] if paper and paper[0] == "Paper" else None, title=title, state=state, older=older, sline=sline, date=name[:10] if re.match(r"\d{4}-\d\d-\d\d", name) else "",
+                         withdraw=bool(withdrawal_click(name, rec.get("approval"), experiment.num(rec.get("approval_cut")))),
                          changed=changed, edited=edited, problem_t=problem_t, scored=scored, scored_today=bool(scored and time.strftime("%Y-%m-%d", time.localtime(scored)) == today),
                          audit=None if older or not scored else ("ok" if audit and audit["ruling"] == "fine" else "bad" if audit else "none"),
                          line=pl["line"], also=pl["also"], open=[(reg.get(w, {}).get("name") or w, n) for w, n in opened.items()], line_row=pl["line_row"], also_row=pl["also_row"], pline=prop.get("line"), palso=prop.get("also"),
@@ -1053,6 +1064,8 @@ def research_tabs(X, L, hue, cur, cur_name, marks=None):
             e = X[n]
             q = placed(e)[0]
             facets = nav_data(state=e["state"], changed=max(e["changed"], e.get("edited", 0)), line=[lid for lid in placed(e)[:2] if lid in L])
+            if e.get("withdraw"):
+                facets += ' data-withdraw="1"'
             if len(open_lines) > 1 and e["line"] in open_lines:
                 facets += f' data-move-from="{E(e["line"])}"'
             rows.append(nav_row(e, cur, "sub" if depth else "", qsq(q, "experiments"), facets=facets, tip=f' · investigation: {L[q]["title"]}' if q in L else " · not in an investigation yet"))
@@ -7676,8 +7689,7 @@ def exp_header(name, out=None):
                 + "".join(f"<p>Missing: {E(m)}</p>" for m in experiment.missing(st)[0]) + f'<pre class="exp-cmd">{E(st["command"])}</pre>'
                 f'<div class="cform-f"><button type="button" id="exp-force" data-name="{E(name)}" data-cmd="{E(cmd)}" data-token="{E(tok)}">Start it without approval</button>'
                 '<span class="form-msg muted small"></span></div></div>')
-    click = seal.CLICKS.get(name) if seal.KEY else None
-    if click and click.get("left") and seal.approved(name, ap) and cut < ap["t"]:
+    if click := withdrawal_click(name, ap, cut):
         token = approve_token(f"withdraw:{name}:{click['seal']}")
         ask += (f'<div class="cform-f">{click["left"]} starts left under this approval. '
                 f'<button type="button" id="exp-withdraw" data-name="{E(name)}" data-token="{E(token)}">Withdraw</button><span class="form-msg"></span></div>')
