@@ -554,10 +554,13 @@ def _same_machine(m, h):
     return h.get("kind") == m["kind"] and h.get("via") in m["ssh"]
 
 
-def machine_read(q):
-    """Use the same probe as the machine card. A request never starts an SSH connection."""
+def machine_read(q, caller_key=None):
+    """Use cached probes for status. Only a launch-bound file request contacts the machine."""
     name, job = q.get("machine"), q.get("job")
     m = next((m for m in machines_cfg() if m["name"] == name), None)
+    if m and ("log" in q or "fetch" in q):
+        import remote_read
+        return remote_read.read(m, q, caller_key)
     if not m or set(q) != ({"state", "machine", "job"} if m["kind"] == "slurm" else {"state", "machine"}):
         return dict(error="Give a configured box name, or a cluster name and a job id.")
     if m["kind"] == "slurm" and (not isinstance(job, str) or not re.fullmatch("[0-9]+", job)):
@@ -6465,6 +6468,7 @@ def lab_launch(name, click=None, hand=None):
             return False
         rec = experiment.load().get(name)
         rec = rec if isinstance(rec, dict) else {}
+        import remote_launch
         import seal
         ap, on = experiment.last_seen(name, experiment.load())
         rd = st["ready"]
@@ -6501,6 +6505,7 @@ def lab_launch(name, click=None, hand=None):
                 return False
             if c:
                 c.update(go=False, left=0)
+            remote_launch.invalidate(name)
             return True
         os.makedirs(experiment.state_dir(name), exist_ok=True)
         log = open(experiment.run_log(name), "ab")
@@ -6508,10 +6513,12 @@ def lab_launch(name, click=None, hand=None):
         if released:
             done = experiment.launch_record(name, st, where=force.get("where"), job=force.get("job"), minutes=force.get("minutes"), force=asked, miss=miss, by="lab", release=click[1])
         else:
-            done = experiment.launch_record(name, st, by="lab")
+            done = experiment.launch_record(name, st, by="lab", capture=remote_launch.recording(name, c))
         if done is False:   # another command was stored while the record was made: neither is started, the new one stays queued
             log.write(b"# not started: the start command changed meanwhile\n"); log.close()
             return False
+        if released:
+            remote_launch.invalidate(name)
         if c:
             c.update(go=False, left=c["left"] - 1, finished=None)
         env = {k: v for k, v in child_env(True).items() if k not in ("LAB_SENT_BY", "LAB_BECAUSE", "LAB_TURN", "LAB_SUMMON", "LAB_RULE_RUN")}
@@ -6543,6 +6550,8 @@ def lab_launch(name, click=None, hand=None):
         minutes, t0 = experiment.change(pid)
         if c:
             c.update(launched=t0, waiting=set(), observed=set(), exited=False)
+            if not released:
+                remote_launch.bind(c, t0, proc.pid, began)
         # the reviewers of a running experiment, only now that it runs
         rules.put("speed", experiment.RULE_RUNNING, st["page"], experiment.ask("speed", name))
         rules.put("resources", experiment.RULE_RUNNING, st["page"], experiment.ask("resources", name), delay=max(180, (minutes or 0) * 6))
@@ -7671,8 +7680,18 @@ def exp_header(name, out=None):
                  else "Approve anyway: it may launch" if git_note else "I approve the bars and the cost: it may launch")
         cmd = experiment.cost_mark(rd["argv"]) if pending and st["command"] else ""   # the exact stored command shown above: the click starts only that one
         snapshot = shown_mark(st)
+        alias = remote_mark = ""
+        if cmd and remote:
+            import remote_launch
+            alias, remote_mark = remote_launch.destination(rd)
+        if alias and remote_mark:
+            shown += (f'<label class="small">Remote folder on <code>{E(alias)}</code> (optional) '
+                      f'<input type="text" id="exp-remote-folder" data-mark="{E(remote_mark)}" autocomplete="off" spellcheck="false" '
+                      'placeholder="/absolute/path" aria-describedby="exp-remote-note"></label>'
+                      '<p class="small" id="exp-remote-note">Approving lets running Lab agents read logs and fetch results inside this folder on this SSH host '
+                      'for this launch only. Automatic relaunches do not inherit access. Leave blank to grant no access.</p>')
         ask = (f'<div class="exp-ask"><h3>Needs your approval</h3>{shown}<div class="cform-f">{first}<button type="button" id="exp-approve" data-name="{E(name)}" data-bars="{E(st["marks"]["bars_hash"] or "")}" '
-               f'data-cost="{E(st["marks"]["cost_hash"] or "")}" data-cmd="{E(cmd)}" data-shown="{E(snapshot)}" data-token="{E(approve_token(name + (":" + cmd if cmd else "") + "|" + snapshot))}">{label}</button><span class="form-msg muted small"></span></div>'
+               f'data-cost="{E(st["marks"]["cost_hash"] or "")}" data-cmd="{E(cmd)}" data-shown="{E(snapshot)}" data-token="{E(approve_token(approval_key(name, cmd, snapshot, remote_mark)))}">{label}</button><span class="form-msg muted small"></span></div>'
                '<p class="small">Your click covers this command and up to three relaunches after it ends. The bars, machine and command files must stay the same.</p>'
                '<p class="small">Only files named directly in the command are checked. Imported files and shell expansions are outside this check.</p>'
                '<details class="small"><summary>When a fresh check is needed</summary>'
@@ -11832,6 +11851,12 @@ POST_MAX = 8 << 20   # bytes of a POST other than /ask, /chat-file and /hand: fa
 AGENT_MARKS = (b"LAB_SENT_BY=", b"LAB_RULE_RUN=", b"LAB_TURN=", b"LAB_ADVISOR=", b"LAB_EXPERIMENT=", b"LAB_JOB=")
 
 
+def approval_key(name, cmd, shown, remote_mark):
+    """Bind the host shown beside the optional folder to the same one-time click as the command."""
+    key = name + (":" + cmd if cmd else "") + ("|" + shown if shown else "")
+    return f"remote:{remote_mark}:{key}" if remote_mark else key
+
+
 def approve_token(name):
     """A token for the approve button of this page, or "" when the page is not being served to a browser."""
     if not getattr(REQ, "browser", False):
@@ -12288,7 +12313,8 @@ class H(BaseHTTPRequestHandler):
                 q = q if isinstance(q, dict) else {}
                 cmd = str(q.get("cmd") or "")   # the mark of the start command the page showed, bound into its token
                 shown = str(q.get("shown") or "")   # and the mark of the Setup, the ruling and the ready record it showed
-                err = approve_refusal(self, x.group(1) + (":" + cmd if cmd else "") + ("|" + shown if shown else ""), q.get("token"))
+                remote_mark = q.get("remote_mark", "")
+                err = approve_refusal(self, approval_key(x.group(1), cmd, shown, remote_mark), q.get("token"))
                 if err:
                     print(f"approve {x.group(1)}: {err[:160]}", flush=True)
                     return self.send(json.dumps(dict(error=err)), "application/json", code=403)
@@ -12298,8 +12324,9 @@ class H(BaseHTTPRequestHandler):
                         return self.send(json.dumps(dict(error=CMD_CHANGED)), "application/json")
                     # the approval keeps the mark of the command shown, so it covers that command and no other; approve compares the page's
                     # shown mark (Setup, ruling, ready record) under the file's lock, in the step that signs
-                    import seal
-                    err = experiment.approve(x.group(1), dict(bars_hash=q.get("bars_hash") or None, cost_hash=q.get("cost_hash") or None, cmd=cmd, shown=shown), seal.sign)
+                    import remote_launch
+                    marks = dict(bars_hash=q.get("bars_hash") or None, cost_hash=q.get("cost_hash") or None, cmd=cmd, shown=shown)
+                    err = remote_launch.approve(x.group(1), marks, rd, q.get("remote_folder", ""), remote_mark)
                     if not err:   # the command stored by `experiment.py ready`, never anything of this request, starts if nothing else is missing
                         try:
                             if not lab_launch(x.group(1), (cmd, None)):

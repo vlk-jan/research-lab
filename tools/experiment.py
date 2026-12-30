@@ -1727,7 +1727,12 @@ def record_words(r):
     return (f"run from commit {(r.get('commit') or '')[:7]}" if r.get("commit") else "run from no commit") + (f", with uncommitted changes in {n} file{'s' if n != 1 else ''}" if n else ", with no uncommitted changes")
 
 
-def launch_record(name, st, where=None, job=None, minutes=None, force=None, miss=(), by="hand", pid=None, command=None, release=None):
+def remote_marker(name):
+    """A forced CLI launch can revoke a folder even when it runs outside the server."""
+    return os.path.join(STATE, ".remote-" + hashlib.sha256(name.encode()).hexdigest())
+
+
+def launch_record(name, st, where=None, job=None, minutes=None, force=None, miss=(), by="hand", pid=None, command=None, release=None, capture=None):
     """Record a launch and queue the two reviewers that look at every run. Returns the note of the launch, or False
     when the ready record is no longer the one in st (nothing is then recorded)."""
     now, s, rd = time.time(), st["seen"], st["ready"] or {}
@@ -1761,6 +1766,13 @@ def launch_record(name, st, where=None, job=None, minutes=None, force=None, miss
         rec.update(launch=dict(st["marks"], bars=st["bars_text"], setup=st["setup_text"], t=now, where=where, job=job, minutes=minutes, forced=force if force and miss else None, missing=list(miss) if force else [],
                                judge=bool(st["judge_ok"]), seen=s, note=note, by=by, pid=pid, command=st["command"] if by == "lab" else None, record=prov,
                                judge_notes=st.get("judge_notes") or [], cost=st.get("cost"), until_exit=bool(rd.get("until_exit")), followed=there), ended=None, scored=None)   # until_exit: of this launch, not of a later `ready`
+        # Discard the previous grant under the record lock, including on an offline --force.
+        try:
+            os.unlink(remote_marker(name))
+        except FileNotFoundError:
+            pass
+        if capture:
+            capture(rec["launch"])   # the server keeps its own launch identity before this file becomes agent-writable
         if rec.get("ready"):
             rec["ready"]["done"] = True
             rec.setdefault("family", rec["ready"].get("family"))

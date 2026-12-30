@@ -317,6 +317,19 @@ class RunLog(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertEqual(json.loads(r.stdout), dict(checked=100, jobs=h["jobs"]))
 
+    def test_remote_file_requests_use_the_running_agent_and_one_form(self):
+        env = self.give(kind="job", who="worker")
+        with mock.patch.object(server, "machine_read", return_value={"log": "done"}) as read:
+            self.refused(self.tool("machine.py", "cluster", "--log", "demo", "out.txt"), "running Lab agent")
+            self.refused(self.tool("machine.py", "cluster", "7", "--fetch", "demo", "out.txt", **env), "only for status")
+            self.refused(self.tool("machine.py", "cluster", "--log", "demo", "out", "--fetch", "demo", "out", **env), "not allowed")
+            read.assert_not_called()
+            for action in ("log", "fetch"):
+                result = self.tool("machine.py", "cluster", "--" + action, "demo", "run/out.txt", **env)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                read.assert_called_once_with({"state": project.STATE, "machine": "cluster", "experiment": "demo", action: "run/out.txt"}, env["LAB_CALLER"])
+                read.reset_mock()
+
     def test_the_other_tools_ask_too(self):
         r = self.tool("library.py", "found", "A work, 2020", "--does", "the same")
         self.assertEqual(r.returncode, 0, r.stderr)

@@ -158,7 +158,7 @@ def post(q, key):
     if "machine" in q:
         if not me:
             return dict(error="Only a running Lab agent can read machine state.")
-        return server.machine_read(q)
+        return server.machine_read(q, key)
     if "score" in q:
         import owner
         return owner.score_report(me, q)

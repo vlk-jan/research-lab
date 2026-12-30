@@ -1,4 +1,4 @@
-"""Read the Lab’s last machine check from a running agent."""
+"""Read machine status or an approved remote run file from a running Lab agent."""
 import argparse
 import json
 
@@ -8,5 +8,16 @@ import runlog
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("machine", help="machine name from lab.json")
-    parser.add_argument("job", nargs="?", help="job id, required on a cluster")
-    print(json.dumps(runlog.send(**{k: v for k, v in vars(parser.parse_args()).items() if v is not None}), indent=2))
+    parser.add_argument("job", nargs="?", help="job id, required for cluster status")
+    files = parser.add_mutually_exclusive_group()
+    files.add_argument("--log", nargs=2, metavar=("EXPERIMENT", "PATH"), help="read the end of a log in the approved folder")
+    files.add_argument("--fetch", nargs=2, metavar=("EXPERIMENT", "PATH"), help="copy one result into the Lab's fetched folder")
+    args = parser.parse_args()
+    request = dict(machine=args.machine)
+    if args.log or args.fetch:
+        if args.job is not None:
+            parser.error("A job id is only for status checks.")
+        request["experiment"], request["log" if args.log else "fetch"] = args.log or args.fetch
+    elif args.job is not None:
+        request["job"] = args.job
+    print(json.dumps(runlog.send(**request), indent=2))

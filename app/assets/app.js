@@ -2150,7 +2150,17 @@ if (CP) {
 // ---- an experiment page: the button with which the owner approves its bars and setup
 if ($("exp-approve")) $("exp-approve").addEventListener("click", async e => {
   const b = e.currentTarget, m = b.parentNode.querySelector(".form-msg"); b.disabled = true;
-  try { const d = await (await fetch("/api/experiment/" + encodeURIComponent(b.dataset.name) + "/approve", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({bars_hash: b.dataset.bars, cost_hash: b.dataset.cost, cmd: b.dataset.cmd, shown: b.dataset.shown, token: b.dataset.token})})).json();
+  const folder = $("exp-remote-folder");
+  const approval = {bars_hash: b.dataset.bars, cost_hash: b.dataset.cost, cmd: b.dataset.cmd, shown: b.dataset.shown, token: b.dataset.token};
+  if (folder && folder.closest(".exp-ask") === b.closest(".exp-ask")) {
+    const path = folder.value;
+    folder.setCustomValidity(!path || (path.length <= 1024 && /^(?:\/[A-Za-z0-9_][A-Za-z0-9_.-]{0,254})+$/.test(path)) ? ""
+      : "Enter an absolute path of up to 1024 characters. Use letters, digits, underscores, dots or hyphens. Start each folder name with a letter, digit or underscore.");
+    if (!folder.reportValidity()) { b.disabled = false; return; }
+    approval.remote_folder = path;
+    approval.remote_mark = folder.dataset.mark;
+  }
+  try { const d = await (await fetch("/api/experiment/" + encodeURIComponent(b.dataset.name) + "/approve", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(approval)})).json();
     if (d.error) { m.textContent = d.error; m.classList.add("bad"); b.disabled = false; } else location.reload();
   } catch (err) { m.textContent = "The Lab's server did not answer."; m.classList.add("bad"); b.disabled = false; }
 });
