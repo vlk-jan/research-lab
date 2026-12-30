@@ -70,6 +70,29 @@ class ContextMenu(unittest.TestCase):
         p = subprocess.run(["node", "-e", HARNESS + CODE + actions], text=True, capture_output=True)
         self.assertEqual(p.returncode, 0, p.stderr)
 
+    def test_move_opens_the_existing_form_without_submitting(self):
+        prepare = JS[JS.index("  const move = new URLSearchParams"):JS.index("  const post = async", JS.index("  const move = new URLSearchParams"))]
+        self.run_js("""
+        const row = item("/experiments/2026-01-01-a/index.md");
+        row.dataset.moveFrom = "q";
+        fire("contextmenu", row);
+        click(choose("Move to investigation…"));
+        assert.equal(tabs[0][0], "https://lab.test/line/q?move=2026-01-01-a");
+        const fold = {}, page = {options:[{value:"2026-01-01-a"}]}, LP = {contains:()=>true};
+        let focused = false;
+        controls["form.line-mv"] = {elements:{page, to:{focus(){focused=true}}}, closest:()=>fold, scrollIntoView(){}};
+        function prepare() {
+        """ + prepare + """
+        }
+        location.search = "?move=unknown";
+        prepare();
+        assert.ok(!fold.open && !focused);
+        location.search = new URL(tabs[0][0]).search;
+        prepare();
+        assert.equal(page.value, "2026-01-01-a");
+        assert.ok(fold.open && focused);
+        """)
+
     def test_library_row_copies_only_a_real_citation_and_opens_the_paper_discussion(self):
         self.run_js(r"""
         const note = item("/library/one.md");

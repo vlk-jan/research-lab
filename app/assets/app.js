@@ -408,6 +408,9 @@ function contextActions(target, selection) {
     const href = a.getAttribute("href");
     if (a.matches("#side a.r, #side a.foot-set, #side a.strip-gear")) {
       link = contextURL(href);
+      const page = link && href.match(/^\/experiments\/([A-Za-z0-9][A-Za-z0-9_-]*)\/index\.md$/);
+      if (page && a.matches("#nav-exps a.r[data-move-from]") && /^[a-z0-9-]+$/.test(a.dataset.moveFrom || "") && (!selection || selection.isCollapsed))
+        actions.push({label: "Move to investigation…", url: contextURL("/line/" + a.dataset.moveFrom + "?move=" + page[1])});
       if (link && a.matches("#nav-lib a.r[data-facets]") && a.dataset.facets && (!selection || selection.isCollapsed)) {
         if (a.dataset.citation) actions.push({label: "Copy citation", text: a.dataset.citation});
         if (isTalker("citations") && /^\/library\/[^/?#]+\.md$/.test(href) && href !== "/library/index.md")
@@ -2622,6 +2625,17 @@ function navFilter(text) {
 // ---- the page of a line of inquiry: what the owner decides
 const LP = own("[data-line]");
 if (LP) {
+  const move = new URLSearchParams(location.search).get("move");
+  if (move) {
+    const form = own("form.line-mv");
+    if (form && LP.contains(form) && [...form.elements.page.options].some(o => o.value === move)) {
+      const fold = form.closest("details");
+      if (fold) fold.open = true;
+      form.elements.page.value = move;
+      form.scrollIntoView({block: "center"});
+      form.elements.to.focus({preventScroll: true});
+    }
+  }
   const post = async (act, body) => { try { return await (await fetch(`/api/line/${LP.dataset.line}/${act}`, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body || {})})).json(); } catch (e) { return {error: "The Lab's server did not answer."}; } };
   const tell = (el, d) => { const m = (el.closest(".line-ask, form, td, .cform-f") || LP).querySelector(".form-msg"); if (d.error) { if (m) { m.textContent = d.error; m.classList.add("bad"); } else alert(d.error); return false; } return true; };
   LP.addEventListener("click", async e => {
@@ -2630,7 +2644,7 @@ if (LP) {
     const d = await post(b.dataset.act, body);
     if (tell(b, d)) location.href = b.dataset.act === "decline" ? "/" : location.pathname; else b.disabled = false;
   });
-  LP.addEventListener("submit", async e => { if (!e.target.matches(".line-mv") || !mine(e.target)) return; e.preventDefault(); const f = e.target, d = await post("move", {page: f.elements.page.value, to: f.elements.to.value, also: f.elements.also.checked}); if (tell(f, d)) location.reload(); });
+  LP.addEventListener("submit", async e => { if (!e.target.matches(".line-mv") || !mine(e.target)) return; e.preventDefault(); const f = e.target, d = await post("move", {page: f.elements.page.value, to: f.elements.to.value, also: f.elements.also.checked}); if (tell(f, d)) location.href = location.pathname; });
   LP.addEventListener("submit", async e => { if (!e.target.matches(".line-ren") || !mine(e.target)) return; e.preventDefault(); const f = e.target, d = await post("rename", {title: f.elements.title.value, question: f.elements.question.value}); if (tell(f, d)) location.reload(); });
 }
 // ---- the map of an investigation (server.py, inv_map_html): a chip opens the list of its experiments under its row; one open per row

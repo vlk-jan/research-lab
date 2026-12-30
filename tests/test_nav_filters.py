@@ -81,6 +81,10 @@ def fixture():
     assert data(e["url"]) == dict(state="failed", line=["q", "p"], changed=42)
     assert data("/line/q")["filed"] == "Closed" and data("/line/p")["filed"] == "Suggested"
     assert data("/line/q")["state"] == "Concluded" and data("/line/p")["state"] == "Suggested"
+    assert "data-move-from" not in panel
+    with patch.object(sv.lines, "load", return_value={"lines": [dict(x, state="open") for x in lines]}), patch.object(sv, "inv_wait_n", return_value=0):
+        assert 'data-move-from="q"' in sv.nav_html("/", {"2026-01-03-a": e})
+        assert "data-move-from" not in sv.nav_html("/", {"2026-01-03-a": dict(e, line=None, pline="q")})
     with patch.object(sv.findings_web, "confirmed", return_value=("yes", {})):
         panel = sv.nav_html("/", {})
         assert data("/finding/result")["state"] == "Confirmed"

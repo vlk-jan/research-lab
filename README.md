@@ -103,6 +103,8 @@ Right-click a thread in an Archmage, advisor or Writer chat to rename, archive o
 
 Right-click a machine job to refresh the machines or use its Stop action. Stopping still requires confirmation.
 
+Right-click an experiment in the Experiments tab to open the Move form with that experiment selected. This is available when its main investigation and at least one other investigation are open. Choose the destination and press Move to confirm.
+
 Right-click a Library note to copy its citation or open the paper’s discussion with the Librarian in a new tab. Opening the discussion sends no message.
 
 Right-click a News item to mark it read or hear it again, or a Needs you item to dismiss it. On an unfinished item, **Have it finished** sends it to the Archmage as your message, just like the button on the item. Both menus can copy a report link or open it in a new tab. In Background work the same menu opens the activity page. These actions appear only when the row has that link. For keyboard access, focus the portrait, Dismiss or Have it finished button, report or activity link and press Shift+F10. Shift and right-click keeps the browser’s menu.

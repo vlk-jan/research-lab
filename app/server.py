@@ -1032,6 +1032,7 @@ def research_tabs(X, L, hue, cur, cur_name, marks=None):
     out = []
     # Experiments: by day, newest first; a day's diary linked from its header
     by_day = {}
+    open_lines = {lid for lid, line in L.items() if line.get("state") == "open"}
     for n, e in X.items():
         by_day.setdefault(e["date"] or "", []).append(n)
     diaries = {m.group(1): u for u, _ in section_pages("log") for m in [re.fullmatch(r"/log/(\d{4}-\d\d-\d\d)\.md", u)] if m}
@@ -1046,6 +1047,8 @@ def research_tabs(X, L, hue, cur, cur_name, marks=None):
             e = X[n]
             q = placed(e)[0]
             facets = nav_data(state=e["state"], changed=max(e["changed"], e.get("edited", 0)), line=[lid for lid in placed(e)[:2] if lid in L])
+            if len(open_lines) > 1 and e["line"] in open_lines:
+                facets += f' data-move-from="{E(e["line"])}"'
             rows.append(nav_row(e, cur, "sub" if depth else "", qsq(q, "experiments"), facets=facets, tip=f' · investigation: {L[q]["title"]}' if q in L else " · not in an investigation yet"))
         label = day_words(d) if d else "Undated"
         di = diaries.get(d)
