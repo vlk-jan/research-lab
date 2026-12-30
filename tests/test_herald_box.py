@@ -16,7 +16,10 @@ class HeraldBox(unittest.TestCase):
             return js[i:js.index(end, i)]
 
         code = """
-const data = {}, localStorage = {getItem: k => data[k], setItem: (k,v) => data[k] = v};
+const data = {}, mode = process.argv[1], localStorage = {
+  getItem(k) { if (mode === "blocked") throw Error("denied"); return data[k]; },
+  setItem(k,v) { if (mode !== "normal") throw Error("full"); data[k] = v; }
+};
 const CAST = {herald: {}}, SHOT = false, OPEN = "", mine = () => true, render = () => {};
 const esc = s => s, pic = (_, size) => { if (size > 32) throw Error("oversized portrait"); return ""; };
 const setInterval = () => { throw Error("toast must display the whole message immediately"); };
@@ -29,7 +32,7 @@ const S = {digest:[item(0)]};
         code += part("const sayKey =", "const SHOT =")
         code += part("const onSite =", "function say(w")
         code += part("function say(w", "// Who started")
-        code += part("const store =", "// What needs you")
+        code += part("const unsavedMarks =", "// What needs you")
         code += part("function inbox()", "// The Herald")
         code += part('document.addEventListener("click", e => { if (e.target.id !== "news-all"', "function render()")
         code += """
@@ -54,5 +57,7 @@ newMessages();
 if (box.innerHTML.includes("Read the report")) throw Error("unsafe report link");
 console.log(JSON.stringify({quiet, first, more, closed, left, next:SAYING, unread:unread()}));
 """
-        got = json.loads(subprocess.check_output(["node", "-e", code], text=True))
-        self.assertEqual(got, dict(quiet=None, first="k249", more=True, closed=None, left=0, next="k251", unread=1))
+        for mode in ("normal", "blocked", "full"):
+            with self.subTest(mode=mode):
+                got = json.loads(subprocess.check_output(["node", "-e", code, mode], text=True))
+                self.assertEqual(got, dict(quiet=None, first="k249", more=True, closed=None, left=0, next="k251", unread=1))

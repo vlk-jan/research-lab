@@ -1480,13 +1480,23 @@ shortcutHints();
 // ---- the party bar: who needs you, who is working, when the next job ends, news, the Archmage, the owl
 const hms = s => { if (!s) return 0; let d = 0; if (s.includes("-")) { d = +s.split("-")[0]; s = s.split("-")[1]; } const p = s.split(":").map(Number); while (p.length < 3) p.unshift(0); return d * 86400 + p[0] * 3600 + p[1] * 60 + p[2]; };
 const span = s => s < 90 ? Math.max(1, Math.round(s)) + " s" : s < 5400 ? Math.round(s / 60) + " min" : (s / 3600).toFixed(1) + " h";
+const unsavedMarks = new Map();   // quota or storage denial must not bring a dismissed message straight back
 const store = (k, v) => {
+  if (v === undefined) {
+    const pending = unsavedMarks.get(k) || [];
+    try {
+      const saved = JSON.parse(localStorage.getItem(k) || "[]");
+      if (!Array.isArray(saved)) return pending;
+      return pending.length ? [...new Set(saved.concat(pending))] : saved;
+    } catch (e) { return pending; }
+  }
+  // Today's inbox can exceed 200. Keep every current mark plus a bounded history.
+  const current = new Set(k === "nb-ack" ? [] : (S.digest || []).concat(S.agents || []).map(sayKey));
+  const kept = v.filter((x, i) => i >= v.length - 200 || current.has(x));
   try {
-    if (v === undefined) { const l = JSON.parse(localStorage.getItem(k) || "[]"); return Array.isArray(l) ? l : []; }
-    // Today's inbox can exceed 200. Keep every current mark plus a bounded history.
-    const current = new Set(k === "nb-ack" ? [] : (S.digest || []).concat(S.agents || []).map(sayKey));
-    localStorage.setItem(k, JSON.stringify(v.filter((x, i) => i >= v.length - 200 || current.has(x))));
-  } catch (e) { return []; }
+    localStorage.setItem(k, JSON.stringify(kept));
+    unsavedMarks.delete(k);
+  } catch (e) { unsavedMarks.set(k, kept); }
 };
 // What needs you: the server's list (waiting items, failed runs, what the Herald marked), and failed jobs on a cluster.
 // Each item can be dismissed from the list; one that did not finish can also be handed to the Archmage ("Have it finished"),
