@@ -371,9 +371,10 @@ def cmd_doctor(a):
     print("Optional:")
     lab = a.lab or os.environ.get("LAB_DIR")
     on = None   # who runs on ChatGPT in this project; None when no project was named
-    if lab and os.path.isfile(os.path.join(lab, "cast.json")):
-        use_lab(lab)
+    if lab:
+        lab = use_lab(lab)
         import cast
+        import papers_web
         codex = (None, "", *cast.CODEX_FAMILIES)   # a missing or empty family means chatgpt
         now = lambda f: f" (on its fallback, Claude, until {'MetaCentrum' if f == 'metacentrum' else 'Codex'} can be used)"   # such a one does not stop without Codex  # noqa: E731
         on = [c["name"] + (now(c.get("family")) if cast.family_now(c)[0] == "claude" else "") for c in cast.registry().values() if c.get("family") in codex]
@@ -416,11 +417,12 @@ def cmd_doctor(a):
     row(bool(browser), "a Chromium browser", (browser + "; the Painter takes pictures of pages with it") if browser else "without it: the Painter (look review) cannot take pictures of pages")
     im = shutil.which("magick") or (shutil.which("convert") and shutil.which("identify"))
     row(bool(im), "ImageMagick", "makes portraits (`lab portraits`)" if im else "without it: `lab portraits` cannot make your own portraits")
+    for tool, why in (("pdflatex", "paper PDFs"), ("bibtex", "bibliographies")):
+        found = papers_web.tex_program(tool) if lab else shutil.which(tool)
+        row(bool(found), tool, found or f"needed for {why}" + (" (looked outside the project)" if lab else ""))
     if not lab:
         print("No Lab folder was named, so no project was checked:  lab doctor <Lab folder>")
         return
-    lab = use_lab(lab)
-    import cast
     import project
     import server
     cfg = project.config()

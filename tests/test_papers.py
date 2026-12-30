@@ -38,6 +38,19 @@ server.castlib.USER_SETTINGS = os.path.join(os.path.dirname(os.path.abspath(__fi
 
 
 class PapersDirectory(unittest.TestCase):
+    def test_paper_tools_are_found_outside_the_project_without_running_them(self):
+        from pathlib import Path
+        with tempfile.TemporaryDirectory(dir=server.ROOT) as local, tempfile.TemporaryDirectory() as external:
+            for name in (Path(local, "bibtex"), Path(external, "pdflatex")):
+                name.touch(mode=0o755)
+            Path(external, "bibtex").symlink_to(Path(local, "bibtex"))
+            Path(local, "pdflatex").symlink_to(Path(external, "pdflatex"))
+            with mock.patch.dict(os.environ, PATH=os.pathsep.join([local, ".", external])), mock.patch.object(subprocess, "Popen", side_effect=AssertionError):
+                self.assertEqual(papers_web.tex_program("pdflatex"), str(Path(external, "pdflatex")))
+                self.assertIsNone(papers_web.tex_program("bibtex"))
+                Path(external, "bibtex").unlink()
+                self.assertIsNone(papers_web.tex_program("bibtex"))
+
     def test_invalid_folders_use_the_default(self):
         for raw in ({}, []):
             self.assertEqual(server.project.check_config(raw)[0]["papers_dir"], "papers")

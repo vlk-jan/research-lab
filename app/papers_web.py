@@ -23,6 +23,7 @@ import html
 import json
 import os
 import re
+import shutil
 from html.parser import HTMLParser
 from itertools import islice
 
@@ -41,6 +42,14 @@ SOURCES = (".tex", ".bib", ".sty", ".cls", ".bst", ".pdf", ".png", ".jpg", ".jpe
 def S():
     import server
     return server
+
+
+def tex_program(tool):
+    """Use the Lab's child PATH. A program outside the project may itself link back into it."""
+    sv = S()
+    found = shutil.which(tool, path=sv.child_env()["PATH"])
+    if found and os.path.isabs(found) and not sv.guard_module().may_be(found, sv.ROOT):
+        return found
 
 
 def base():
