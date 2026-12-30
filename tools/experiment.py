@@ -1835,6 +1835,8 @@ def say(st):
     out = [state_line(st), f"{st['name']}  ({LABREL}/pages/{st['page']})" + (f"  repeats {st['repeats']}" if st["repeats"] else "")]
     if st.get("partial"):
         out.append(f"  Partial result: {st['partial']} ({incomplete(ln) or st.get('stopped') or 'incomplete run'})")
+    elif ln and st["ended"] and (details := incomplete(ln)):
+        out.append(f"  Incomplete jobs: {details}")
     w = st.get("withdrawn")
     if w:
         out.append(f"  withdrawn:     at {when(w.get('t'))}: {w.get('reason')}. Nothing starts it; `ready` brings it back, with a new ruling of the Judge and a new approval.")

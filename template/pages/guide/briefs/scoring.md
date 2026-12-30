@@ -9,7 +9,7 @@ reads it at every run.
 
 Only for a scoring Hand started by the owner's partial scoring button, an ended run can be scored despite failed
 or missing tasks. In that case continue past the failure checks in steps 1 and 2 below. Still stop for a running
-command or job, an open attempt, a replacement launch or an existing score. List missing jobs and tasks in Results,
+command or job, an open attempt, a replacement launch or an existing score. List the incomplete jobs and task IDs from `status` in Results,
 mark the result as partial and leave bars without enough evidence undecided. Use the ordinary score command in
 step 10. Never pass `--partial` yourself. The Lab applies the owner's written reason only to the requested launch.
 
@@ -28,8 +28,12 @@ step 10. Never pass `--partial` yourself. The Lab applies the owner's written re
 
 ## Then score
 
-3. Fetch the results named in the Record section from the machine they were written on, into the same paths in the
-   project (for example with `scp`). Nothing heavy runs on this computer: reading files and small tables only.
+3. Use the result files named in the Record section. For remote files use paths relative to the folder the owner
+   approved for this launch. Here `<folder>` is the experiment name from step 1.
+   Read a log with `python3 {{LAB}}/tools/machine.py <machine> --log <folder> <path>`.
+   Fetch each result with `python3 {{LAB}}/tools/machine.py <machine> --fetch <folder> <path>` and use the returned
+   path under `{{LAB}}/state/fetched/<folder>/`. If a fetch fails, report it. Never assume a file from a previous
+   run belongs to this one. Nothing heavy runs on this computer: reading files and small tables only.
 4. Fill the Results section from the files by computation, never by eye: a small script beside the page (no decimal
    point in its name) reads the result files and prints the numbers and tables, and its output is what goes on the
    page. Name the script in the Record section.
