@@ -124,6 +124,18 @@ def _publish(fd, work, name):
         raise
 
 
+def _bib_failure(work):
+    """BibTeX can put many lines of statistics after the actual error."""
+    data = S().read_inside(str(work / "main.blg"), str(work), tail=TAIL)
+    if not data:
+        return None
+    lines = data.decode("utf-8", "replace").splitlines()
+    prefixes = ("!", "I couldn't", "I was expecting", "Illegal", "Repeated entry", "I'm skipping",
+                "There was", "(There was", "(There were")
+    errors = (line[:512] for line in lines if line.startswith(prefixes) or "---line " in line)
+    return dict(pages=None, cites=0, errors=list(islice(errors, 12)), tail=[line[:512] for line in lines[-40:]])
+
+
 def _compile(work, steps):
     sv = S()
     env = dict(PATH=sv.child_env()["PATH"], HOME=str(work), TMPDIR=str(work), openin_any="p", openout_any="p", shell_escape="f")
@@ -131,14 +143,16 @@ def _compile(work, steps):
         if tool == "bibtex":
             aux = sv.read_inside(str(work / "main.aux"), str(work), head=10_000_000 + 1)
             if aux is None or len(aux) > 10_000_000:
-                return "Missing or oversized main.aux."
+                return "Missing or oversized main.aux.", None
             if b"\\bibdata{" not in aux:
                 continue
         else:
             (work / "main.pdf").unlink(missing_ok=True)   # a pass with no pages can exit 0 and leave the previous PDF
+        # A previous pass can leave a log even when the failing tool writes none.
+        (work / ("main.blg" if tool == "bibtex" else "main.log")).unlink(missing_ok=True)
         exe = tex_program(tool)
         if not exe:
-            return tool + " was not found outside the project."
+            return tool + " was not found outside the project.", tool
         args = ["main"] if tool == "bibtex" else ["-interaction=nonstopmode", "-no-shell-escape", "-file-line-error", "main.tex"]
         with subprocess.Popen([exe, *args], cwd=work, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                               stderr=subprocess.DEVNULL, start_new_session=True) as proc:
@@ -147,10 +161,11 @@ def _compile(work, steps):
             except subprocess.TimeoutExpired:
                 sv.stop_group(proc.pid)
                 steps.append(dict(tool=tool, code=proc.wait()))
-                return f"{tool} stopped after {BUILD_TIMEOUT} s."
+                return f"{tool} stopped after {BUILD_TIMEOUT} s.", tool
             steps.append(dict(tool=tool, code=code))
             if code:
-                return f"{tool} exited with code {code}."
+                return f"{tool} exited with code {code}.", tool
+    return None, None
 
 
 def build(name):
@@ -168,13 +183,15 @@ def build(name):
             before = _snapshot(fd, work)
             if "main.tex" not in before or not (work / "main.tex").is_file():
                 raise ValueError("Missing main.tex.")
-            error = _compile(work, result["steps"])
+            error, failed_tool = _compile(work, result["steps"])
             if not os.path.samefile(folder, fd) or before != _snapshot(fd):
                 raise ValueError("Paper changed during the build. Rebuild again.")
             for log in ("main.log", "main.blg"):
                 if (work / log).exists():
                     _publish(fd, work, log)
-            if (work / "main.log").exists():
+            if failed_tool == "bibtex":
+                result["facts"] = _bib_failure(work)
+            elif (work / "main.log").exists():
                 result["facts"] = log_facts(folder)
             if error:
                 result["error"] = error
@@ -421,6 +438,8 @@ def page(name):
         when = f' · {E(eu_when(fs["main.log"]))}' if "main.log" in fs else ""
         summary = (f'<p><b>Last build log</b>{when}<br>main.log: pages {E(lf["pages"] or "not written")}, '
                    f'errors {len(lf["errors"])}, undefined citations {lf["cites"]}.</p>')
+        if lf["errors"]:
+            summary += f'<pre class="bad">{E(lf["errors"][0][:512])}</pre>'
         errors = f'<pre>{E(chr(10).join(lf["errors"]))}</pre>' if lf["errors"] else ""
         log = f'<details><summary>The end of main.log</summary>{errors}<pre>{E(chr(10).join(lf["tail"]))}</pre></details>'
     title, heading, body, later, toc = name, "", "", "", ()

@@ -125,15 +125,20 @@ exe = Path(__file__)
 with exe.with_name("calls").open("a") as log:
     print(json.dumps([exe.name, sys.argv[1:], os.getcwd(), os.getenv("openin_any"), os.getenv("openout_any")]), file=log)
 print("x" * 200000)
+mode = Path("main.tex").read_text()
 if exe.name == "bibtex":
+    if mode == "bib-fail":
+        Path("main.blg").write_bytes(b"old header\n" + b"x" * 250000 + b"\nI couldn't open database file <refs>.bib\xff\n" + b"stats\n" * 50)
+        sys.exit(2)
+    if mode == "bib-no-log":
+        sys.exit(2)
     Path("main.blg").write_text("Bibliography")
     sys.exit(0)
-mode = Path("main.tex").read_text()
 if mode == "slow":
     time.sleep(5)
 assert Path("parts/body.tex").is_file()
 Path("parts/body.tex").write_text("Modified by the compiler")
-Path("main.aux").write_text(r"\bibdata{refs}" if mode == "bibliography" else r"\relax")
+Path("main.aux").write_text(r"\bibdata{refs}" if mode == "bibliography" or mode.startswith("bib-") else r"\relax")
 if mode == "empty-last-pass" and len(exe.with_name("calls").read_text().splitlines()) == 3:
     Path("main.log").write_text("No pages of output.")
     sys.exit(0)
@@ -164,6 +169,35 @@ sys.exit(1 if mode == "fail" else 0)
         self.assertEqual((self.paper / "main.blg").read_text(), "Bibliography")
         self.assertEqual(result["facts"], papers_web.log_facts(str(self.paper)))
         self.assertEqual(result["facts"]["pages"], "2")
+
+    def test_bib_failure_only_reports_current_bounded_diagnostics(self):
+        (self.paper / "main.tex").write_text("bib-fail")
+        result = papers_web.build("sample")
+        self.assertIn("bibtex", result["error"])
+        self.assertEqual(result["steps"], [dict(tool="pdflatex", code=0), dict(tool="bibtex", code=2)])
+        self.assertEqual(len(self.calls.read_text().splitlines()), 2)
+        self.assertEqual(self.pdf.read_bytes(), b"%PDF-previous")
+        self.assertIn("I couldn't open database file <refs>.bib\ufffd", result["facts"]["errors"])
+        self.assertEqual(result["facts"]["tail"], ["stats"] * 40)
+        self.assertNotIn("old header", json.dumps(result))
+        self.assertLess(len(json.dumps(result)), 20000)
+
+    def test_bib_failure_without_log_ignores_old_files_and_first_tex_success(self):
+        (self.paper / "main.tex").write_text("bib-no-log")
+        (self.paper / "main.blg").write_text("I couldn't open OLD")
+        (self.paper / "main.log").write_text("! OLD")
+        result = papers_web.build("sample")
+        self.assertIn("bibtex", result["error"])
+        self.assertIsNone(result["facts"])
+        self.assertEqual(self.pdf.read_bytes(), b"%PDF-previous")
+
+    def test_missing_bibtex_does_not_report_previous_success(self):
+        (self.bin / "bibtex").unlink()
+        (self.paper / "main.blg").write_text("I couldn't open OLD")
+        result = papers_web.build("sample")
+        self.assertIn("bibtex was not found", result["error"])
+        self.assertIsNone(result["facts"])
+        self.assertEqual(self.pdf.read_bytes(), b"%PDF-previous")
 
     def test_no_bibliography_skips_bibtex_even_if_unavailable(self):
         (self.paper / "main.tex").write_text("plain")
@@ -216,6 +250,7 @@ sys.exit(1 if mode == "fail" else 0)
         def edit(work, steps):
             (work / "main.pdf").write_bytes(b"%PDF-stale")
             (self.paper / "parts/body.tex").write_text("New source")
+            return None, None
         with mock.patch.object(papers_web, "_compile", side_effect=edit):
             self.assertIn("changed", papers_web.build("sample")["error"])
         self.assertEqual(self.pdf.read_bytes(), b"%PDF-previous")
@@ -538,6 +573,16 @@ class PaperPage(unittest.TestCase):
         self.assertNotIn("<script>alert", body); self.assertNotIn("<b>thing", body)
         self.assertIn("pages 3,", body)
 
+    def test_first_error_is_visible_before_folded_log(self):
+        for prefix in ("! ", "./main.tex:12: "):
+            self.put("main.log", prefix + "Bad <cmd>\n! Second\n")
+            body = self.get("/paper/a")[1]
+            summary, details = body.split("<details><summary>The end of main.log")
+            self.assertIn(prefix + "Bad &lt;cmd&gt;", summary)
+            self.assertNotIn("! Second", summary)
+            self.assertIn("! Second", details)
+            self.assertNotIn("Bad <cmd>", body)
+
     def test_log_link_not_read(self):
         with open(os.path.join(self.out, "main.log"), "w") as f:
             f.write("SECRET-LOG ! secret\n")
@@ -674,7 +719,8 @@ class PaperRows(unittest.TestCase):
         self.assertLess(body.index("pages 2,"), body.index("Which baseline?"))
         self.assertLess(body.index("Long history."), body.index("<details><summary>2 files"))
         self.assertLess(body.index("Long history."), body.index("<details><summary>The end of main.log"))
-        self.assertLess(body.index("<details><summary>The end of main.log"), body.index("! Error &lt;tag&gt;"))
+        self.assertLess(body.index("! Error &lt;tag&gt;"), body.index("Which baseline?"))
+        self.assertLess(body.index("<details><summary>The end of main.log"), body.rindex("! Error &lt;tag&gt;"))
 
     def test_dashboard_surfaces_remaining_work_and_live_experiment_details(self):
         self.put("support-maps.md", "# Maps\n\nPaper: ral-support-maps\n\n## Background\n\nOld context.\n\n"
