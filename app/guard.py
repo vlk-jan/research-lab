@@ -1861,6 +1861,7 @@ def starts_code(word, cwd):
 
 
 GIT_ENV = ("GIT_", "HOME=", "XDG_CONFIG_HOME=", "PAGER=", "EDITOR=", "VISUAL=")   # variables through which git is told to run a program or load a file; all but GIT_* only on a line that names git
+GIT_ENV_LITERAL = re.compile(r"(?:GIT_)?PAGER=(?:cat)?|GIT_(?:TERMINAL_PROMPT|LFS_SKIP_SMUDGE|OPTIONAL_LOCKS)=(?:[01]|true|false|yes|no|on|off)")
 SETS_ENV = WRAPPERS | {"export", "declare", "typeset", "readonly", "local"}   # programs that take NAME=value among their words
 
 
@@ -2246,16 +2247,20 @@ def words_refusal(words, cwd, raw, depth):
         why = ASSIGN.fullmatch(a) and starts_code(a, cwd)
         if why:
             return why
-    while words and ASSIGN.fullmatch(words[0]):   # NAME=value before the program
-        if words[0].replace("+=", "=", 1).upper().startswith(env):
-            return "it sets git configuration through the environment"
-        words = words[1:]
+    def protected(a):
+        name = a.split("=", 1)[0].split("[", 1)[0].removesuffix("+")
+        # Tokenization consumes control markers, including ones produced by ANSI-C quoting.
+        return (name.upper() + "=").startswith(env) and not (
+            GIT_ENV_LITERAL.fullmatch(a) and raw == CALL[0] and "$'" not in raw and not re.search(r"[\x00-\x08\x0b-\x1f\x7f]", raw))
+    if any(protected(a) for a in words[:k]):
+        return "it sets git configuration through the environment"
+    words = words[k:]
     if not words:
         return None
     words = applet(uv_run(words))
     prog = os.path.basename(words[0].lstrip("\\")).lower()   # a volume that ignores letter case finds GIT as git
     rest = words[1:]
-    if prog in SETS_ENV and any(re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", a) and a.upper().startswith(env) for a in rest):   # env NAME=value git, export NAME=value
+    if prog in SETS_ENV and any(ASSIGN.fullmatch(a) and protected(a) for a in rest):   # env NAME=value git, export NAME=value
         return "it sets git configuration through the environment"
     if "$" in words[0] or "`" in words[0]:
         return "the program is given by a variable, and the line names a step of git that is refused; write the program out in full instead of a variable" if GIT_VERB_WORD.search(unquoted(raw)) else None

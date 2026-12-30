@@ -130,6 +130,22 @@ class GuardPaths(unittest.TestCase):
         for cmd in ("env LC_ALL=C git status", "export FOO=1; git status", "echo GIT_PAGER=less", "HOME=/tmp/h ls", "LC_ALL=C sort file", "timeout 5 ls"):
             self.assertEqual(run_guard("Bash", {"command": cmd})[0], 0, cmd)
 
+    def test_git_pager_and_switches_must_be_literals(self):
+        for cmd in ("GIT_PAGER= git log", "env PAGER='cat' git -p status", "export GIT_PAGER=cat; git diff",
+                    "GIT_TERMINAL_PROMPT=0 GIT_LFS_SKIP_SMUDGE=1 GIT_OPTIONAL_LOCKS=false git status"):
+            self.assertEqual(run_guard("Bash", {"command": cmd})[0], 0, cmd)
+        for cmd in ("GIT_PAGER='cat;x' git log", "env PAGER=$P git -p status", "P=cat; GIT_PAGER=$P git log",
+                    "GIT_PAGER+=cat git log", "export GIT_PAGER+=cat; git log", "export PAGER=cat; PAGER[0]=evil; git log", "env GIT_PAGER='cat\nx' git log", "busybox env GIT_PAGER=sh git log",
+                    "env GIT_OPTIONAL_LOCKS=$P git status", "GIT_LFS_SKIP_SMUDGE=x git status", "GIT_TERMINAL_PROMPT=1 GIT_SSH=x git fetch",
+                    "GIT_PAGER=cat git push", "GIT_PAGER=cat git -c core.pager=sh log", "env GIT_PAGER=cat GIT_PAGER=sh git log"):
+            self.refused("Bash", {"command": cmd})
+
+    def test_git_pager_cannot_hide_a_character_in_a_tokenizer_marker(self):
+        for cmd in (r"GIT_PAGER=$'cat\001' git log", r"env PAGER=$'cat\x01' git log", r"export GIT_PAGER=$'cat\cA'; git log",
+                    r"GIT_PAGER=$'cat\000x' git log", "GIT_PAGER=cat\x01 git log", "env PAGER=cat\x02 git log",
+                    r"bash -c $'GIT_PAGER=cat\002 git log'", "env GIT_OPTIONAL_LOCKS=1\x01 git status"):
+            self.refused("Bash", {"command": cmd})
+
     def test_program_name_in_any_case_is_read(self):
         for cmd in ("GIT commit --allow-empty -m x", "/usr/bin/GIT add .", "BASH -c 'git commit -m x'", "PYTHON3 -c 'import os; os.system(\"git commit -m x\")'", "ENV git commit -m x"):
             self.refused("Bash", {"command": cmd})
