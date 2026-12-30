@@ -1587,7 +1587,17 @@ document.addEventListener("click", async e => {   // "Have it finished": the ite
   } catch (err) { b.textContent = "Have it finished"; b.disabled = false; }
 });
 function inbox() { return (S.digest || []).map(asSay); }
-function markNewsRead(keys) { store("nb-read", [...new Set(store("nb-read").concat(keys))]); }
+function markNewsRead(keys) {
+  const read = new Set(store("nb-read")), before = read.size;
+  if (keys.includes(SAYING) && !read.has(SAYING)) {
+    $("say").hidden = true;
+    SAYING = null;
+  }
+  for (const key of keys) read.add(key);
+  if (read.size === before) return false;
+  store("nb-read", [...read]);
+  return true;
+}
 // The Herald's list, grouped by line of inquiry or experiment, newest group first, each group by hour, newest first.
 // A group is marked read when it is opened; "Mark all read" marks everything.
 const NEWS_OPEN = new Set();
@@ -1608,7 +1618,7 @@ function newsDetail() {
     <p class="muted small">She decides by <a href="/guide/what-matters.md">what matters to me</a>.</p>`;
 }
 document.addEventListener("toggle", e => { const d = e.target; if (!d.matches || !d.matches("details.news-g") || !mine(d)) return;
-  if (d.open) { NEWS_OPEN.add(d.dataset.g); const keys = inbox().filter(m => (m.gkey || "other") === d.dataset.g).map(sayKey); markNewsRead(keys); setTimeout(() => { if (S) render(); }, 1500); } else NEWS_OPEN.delete(d.dataset.g); }, true);
+  if (d.open) { NEWS_OPEN.add(d.dataset.g); const keys = inbox().filter(m => (m.gkey || "other") === d.dataset.g).map(sayKey); if (markNewsRead(keys)) setTimeout(() => { if (S) render(); }, 1500); } else NEWS_OPEN.delete(d.dataset.g); }, true);
 document.addEventListener("click", e => { if (e.target.id !== "news-all" || !mine(e.target)) return; markNewsRead(inbox().map(sayKey)); render(); });
 const shownNotices = new Set();
 function providerNotices() {

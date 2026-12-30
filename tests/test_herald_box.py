@@ -47,11 +47,14 @@ if (box.textContent !== "message 249" || !box.innerHTML.includes('href="/report"
 S.digest.unshift(item(250));
 newMessages();
 document.markAll({target:{id:"news-all"}});
-box.close();
+if (!box.hidden || SAYING) throw Error("marking all read left the current alert open");
 newMessages();
 const closed = SAYING;
 const unread = () => inbox().filter(m => !store("nb-read").includes(m.key)).length;
 const left = unread();
+say(inbox()[0]);
+if (markNewsRead(inbox().map(sayKey)) || box.hidden) throw Error("re-render closed a requested replay");
+box.close();
 S.digest.unshift({...item(251), link:"/api/run/x"});
 newMessages();
 if (box.innerHTML.includes("Read the report")) throw Error("unsafe report link");
