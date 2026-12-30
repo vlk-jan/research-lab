@@ -130,7 +130,7 @@ def blocks(ev):
     return [b for b in c if isinstance(b, dict)] if isinstance(c, list) else []
 
 
-def step_of(lines, bg=None):
+def step_of(lines, bg=None, *, live=None):
     """(the current step in words, or None) from new lines of a job's event file; the last step wins. bg: a dict kept
     by the caller between calls, of the commands and helpers it runs in the background (task id: description).
     It never raises, whatever form an event has: the caller also ends the run at its limit."""
@@ -142,6 +142,8 @@ def step_of(lines, bg=None):
             continue
         if not isinstance(ev, dict):
             continue
+        if live is not None and (ev.get("type"), ev.get("subtype")) == ("system", "init") and isinstance(ev.get("model"), str):
+            live["model"] = ev["model"]
         if ev.get("type") == "assistant" and not ev.get("parent_tool_use_id"):
             for b in blocks(ev):
                 if b.get("type") == "tool_use":
@@ -332,7 +334,7 @@ def main():
     h.add_argument("name", help="three to six words naming the job")
     h.add_argument("brief", nargs="?", help="the whole brief, as one argument (in single quotes)")
     h.add_argument("--brief-file", help="read the brief from this file instead")
-    h.add_argument("--model", choices=("opus", "sonnet", "haiku"), help="the model of the Hand (default: as set on the Hand's page)")
+    h.add_argument("--model", choices=cast.CLAUDE_MODELS, help="the model of the Hand (default: as set on the Hand's page)")
     h.add_argument("--minutes", type=float, help=f"stop it after this long (default {LIMIT_MIN})")
     h.add_argument("--task", choices=KINDS, help="the kind of work, which sets the Hand's color")
     h.add_argument("--page", help="the experiment the job is about (its folder): the Lab starts no Hand of its own to answer the Judge on it meanwhile")
@@ -340,7 +342,7 @@ def main():
     h.add_argument("--anyway", action="store_true", help="queue it even while a Hand of the Lab answers the Judge on an experiment it names")
     c = sub.add_parser("continue", help="run the same Hand again with a follow-up, with its earlier context")
     c.add_argument("id"); c.add_argument("message")
-    c.add_argument("--model", choices=("opus", "sonnet", "haiku")); c.add_argument("--minutes", type=float)
+    c.add_argument("--model", choices=cast.CLAUDE_MODELS); c.add_argument("--minutes", type=float)
     c.add_argument("--page", help="the experiment the follow-up is about (its folder), when it is not that of the job")
     c.add_argument("--anyway", action="store_true", help="queue it even while a Hand of the Lab answers the Judge on the experiment of --page")
     sub.add_parser("list", help="the jobs that run or wait, and those that ended today")

@@ -49,7 +49,7 @@ def choices(cid):
         short = NOT_HERE.get(cid, "needs the Lab's check of each step on that provider") if family not in CHAT_FAMILIES[cid] else next((s for w, s in SHORT if w in why), "cannot be used now") if why else None
         return dict(id=family, name=NAMES[family], why=short, more=why, models=[] if short else models(family))
     families = [one(f) for f in NAMES]   # before the default: family_now's answer about Codex is then fresh
-    return dict(default=server.model_now(castlib.registry().get(cid) or {}), families=families, efforts=list(efforts(cid)))
+    return dict(default=server.model_now(castlib.registry().get(cid) or {}, chat=True), families=families, efforts=list(efforts(cid)))
 
 
 def settings(c, pick):

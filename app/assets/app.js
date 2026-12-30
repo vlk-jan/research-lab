@@ -130,8 +130,9 @@ function workItems() {
       return r.kind === "chat" && a.who === "main" && a.name === "Archmage" && !a.ended;
     };
     const w = live.filter(a => a.kind === "agent" && its(a)).pop();   // the newest comes first: the run's own entry, not one of a helper it sent
-    if (w) Object.assign(w, {step: r.step, children: kids, chat_turn});
-    else if ((r.kind === "job" || r.kind === "rule" || r.kind === "advisor" || kids.length) && CAST[r.who] && !(S.agents || []).some(its)) live.push({children: kids, kind: "agent", who: r.who, name: r.name || r.because || (r.kind === "advisor" ? CAST[r.who].name : "a Hand"), status: r.state, job: r.kind === "job" && r.id, rule_run: r.kind === "rule" && r.id, chat_turn, since: typeof r.since === "number" ? ago(r.since) : "", started: r.since, note: r.step || "", task: r.task, sent_by: r.sent_by, because: r.because});
+    const reviewerModel = r.engine && [r.engine === "codex" ? (r.family === "metacentrum" ? "MetaCentrum" : "ChatGPT") + " through Codex" : r.family, r.model, r.effort && "effort " + r.effort].filter(Boolean).join(" · ");
+    if (w) Object.assign(w, {step: r.step, children: kids, chat_turn, reviewerModel});
+    else if ((r.kind === "job" || r.kind === "rule" || r.kind === "advisor" || kids.length) && CAST[r.who] && !(S.agents || []).some(its)) live.push({children: kids, reviewerModel, kind: "agent", who: r.who, name: r.name || r.because || (r.kind === "advisor" ? CAST[r.who].name : "a Hand"), status: r.state, job: r.kind === "job" && r.id, rule_run: r.kind === "rule" && r.id, chat_turn, since: typeof r.since === "number" ? ago(r.since) : "", started: r.since, note: r.step || "", task: r.task, sent_by: r.sent_by, because: r.because});
   }
   return {live, done, idle};
 }
@@ -202,7 +203,7 @@ function item(w) {
   const name = onSite(w.link) ? `<a href="${esc(w.link)}">${esc(w.name)}</a>` : esc(w.name);
   const face = CAST[w.who] ? `<button type="button" class="face" data-say="${esc(sayKey(w))}" title="${esc(CAST[w.who].name)}${w.say ? ": hear the message again" : ""}">${pic(faceOf(w), 36)}</button>` : "";
   return `<li>${face}<div class="w-h">${sentMark(w)}<span class="tag">${esc(w.kind)}</span><span class="mono w-n">${name}</span><span class="pill ${cls}">${esc(w.status)}</span></div>
-    <div class="muted small">${esc(w.where || "")}${w.since ? " · " + esc(w.since) : ""}${w.note ? " · " + mdi(noteOf(w.note)) : ""}${w.step && w.step !== w.note ? " · " + mdi(w.step) : ""}${runPage(w.job || w.chat_turn, w.rule_run, w.status) ? ` · <a href="${runPage(w.job || w.chat_turn, w.rule_run, w.status)}">activity</a>` : ""}</div>${sentWords(w) ? `<div class="why">${mdi(sentWords(w))}</div>` : ""}
+    <div class="muted small">${esc(w.where || "")}${w.reviewerModel ? " · " + esc(w.reviewerModel) : ""}${w.since ? " · " + esc(w.since) : ""}${w.note ? " · " + mdi(noteOf(w.note)) : ""}${w.step && w.step !== w.note ? " · " + mdi(w.step) : ""}${runPage(w.job || w.chat_turn, w.rule_run, w.status) ? ` · <a href="${runPage(w.job || w.chat_turn, w.rule_run, w.status)}">activity</a>` : ""}</div>${sentWords(w) ? `<div class="why">${mdi(sentWords(w))}</div>` : ""}
     ${(w.flags || []).length ? `<div class="flags">${w.flags.map(f => `<span class="pill warn">${esc(f)}</span>`).join(" ")}</div>` : ""}${(w.children || []).length ? `<ul class="kids">${w.children.map(kid).join("")}</ul>` : ""}</li>`;
 }
 function workDetail() {
@@ -389,7 +390,7 @@ function jobsHtml() {
     const run = j.status === "running", face = pic(faceOf({who: "worker", task: j.task}), 24, 'alt=""');
     const st = run ? `running <span data-since="${Number(j.started) || 0}">${mins(Number(j.started) || 0)}</span>` : `waiting to start · <span data-since="${Number(j.queued) || 0}">${mins(Number(j.queued) || 0)}</span>`;
     const step = j.stopping ? "stopping…" : run && j.step ? `${esc(j.step)}${j.step_t ? ` · <span data-since="${Number(j.step_t) || 0}">${mins(Number(j.step_t) || 0)}</span>` : ""}` : "";
-    return `<div class="job" data-job="${esc(j.id)}">${face}<div class="job-t"><b>${runPage(j.id) ? `<a href="${runPage(j.id)}">${esc(j.name || j.id)}</a>` : esc(j.name || j.id)}</b> <span class="muted">${st}</span>${step ? `<div class="job-s"><i class="ring on"></i> ${step}</div>` : ""}</div>`
+    return `<div class="job" data-job="${esc(j.id)}">${face}<div class="job-t"><b>${runPage(j.id) ? `<a href="${runPage(j.id)}">${esc(j.name || j.id)}</a>` : esc(j.name || j.id)}</b> <span class="muted">${j.model ? esc(j.model === "inherit" ? "Claude Code's default" : j.model) + " · " : ""}${st}</span>${step ? `<div class="job-s"><i class="ring on"></i> ${step}</div>` : ""}</div>`
       + (j.stopping ? "" : `<button type="button" class="quiet job-stop" data-stop="${esc(j.id)}" title="Stop this job; the Archmage is told that you stopped it">${JOB_SURE.has(j.id) ? "Stop it? Press again" : "Stop"}</button>`) + `</div>`;
   }, T = Math.min(...J.map(j => Number(j.started) || Number(j.queued) || 0).filter(Boolean), Infinity);
   return `<details class="jobs-fold"${objGet("nb-fold")["arch-jobs"] ? " open" : ""}><summary title="He is woken when ${J.length === 1 ? "it ends" : "each ends"}">${plural(J.length, "job")} he sent${T < Infinity ? ` · longest <span data-since="${T}">${mins(T)}</span>` : ""}</summary>${J.filter(j => !j.stopping).map(row).join("")}</details>` + J.filter(j => j.stopping).map(row).join("");
@@ -401,7 +402,7 @@ const finishQ = m => `<div class="owl-q by-button"><div class="why"><span class=
 const modelLine = (m, s, more) => m ? `<div class="small muted">${esc(m)}${s != null ? " · " + secs(s) : ""}${more ? " · " + esc(more) : ""}</div>` : "";
 function archLog(sent) {
   const l = $("arch-log"); if (!l || !ARCH) return;
-  const jb = $("arch-jobs"); if (jb) { const js = JSON.stringify((ARCH.jobs || []).map(j => [j.id, j.status, j.step, j.step_t, j.stopping, j.task, JOB_SURE.has(j.id)])); if (jb.dataset.n !== js) { jb.dataset.n = js; jb.innerHTML = jobsHtml(); jb.hidden = !(ARCH.jobs || []).length; } }
+  const jb = $("arch-jobs"); if (jb) { const js = JSON.stringify((ARCH.jobs || []).map(j => [j.id, j.status, j.model, j.step, j.step_t, j.stopping, j.task, JOB_SURE.has(j.id)])); if (jb.dataset.n !== js) { jb.dataset.n = js; jb.innerHTML = jobsHtml(); jb.hidden = !(ARCH.jobs || []).length; } }
   const follow = sent || logEnd(l), n = l.dataset.n, sig = ARCH.chat.length + "|" + JSON.stringify(ARCH.chat[ARCH.chat.length - 1] || 0) + "|" + ARCH.busy + "|" + ARCH.activity + "|" + ARCH.activity_t + "|" + (ARCH.partial || "").length + "|" + JSON.stringify(ARCH.trace || []) + "|" + JSON.stringify(ARCH.waiting || []) + "|" + ARCH.run_model + "|" + JSON.stringify(ARCH.model) + "|" + JSON.stringify(ARCH.pick);
   sinceTick(jb);
   if (n === sig) { sinceTick(l); return; }
@@ -650,6 +651,7 @@ function setSide(open) {
   if (open) document.documentElement.removeAttribute("data-side"); else document.documentElement.setAttribute("data-side", "closed");
   try { localStorage.setItem("nb-side", open ? "open" : "closed"); } catch (e) {}
   sideMarks(); applySize();
+  if (open) showCur();
   if (!open && inside) { const t = own("[data-side-tog]"); if (t) t.focus({preventScroll: true}); }
 }
 function toggleSide() { if (wideScreen()) setSide(sideClosed()); }
@@ -981,7 +983,6 @@ if (SIDE) {
   if (mine) { seenBase(); const sn = objGet("nb-seen"); sn[current] = Math.max(+mine.dataset.ch, +(mine.dataset.pb || 0), sn[current] || 0); objPut("nb-seen", sn); }
   navMarks();
   SIDE.addEventListener("toggle", e => { const d = e.target; if (!d.matches || !d.matches("details[data-k]")) return; if (d.dataset.prog) { delete d.dataset.prog; return; } const f = objGet("nb-fold"); f[d.dataset.k] = d.open; objPut("nb-fold", f); navMarks(); }, true);
-  const showCur = () => { const vis = sel => [...SIDE.querySelectorAll(sel)].find(x => x.offsetParent), c = vis(".r.on") || vis(".side-full .tab-on details[data-cur] > summary"); if (c) c.scrollIntoView({block: "nearest"}); };   // the current page's row in the tab shown
   showCur();
   const q = $("nav-q"); if (q) q.addEventListener("input", () => navFilter(q.value));
   // the tabs of the sections: a click, or the arrow keys, Home and End in the row; a chosen tab ends a search
@@ -992,10 +993,15 @@ if (SIDE) {
     const j = {ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: all.length - 1}[e.key]; if (j === undefined) return;
     e.preventDefault(); const t = all[(j + all.length) % all.length]; window.nbTab(t.dataset.tab, true); t.focus(); showCur();
   });
-  SIDE.addEventListener("click", e => { const b = e.target.closest("[data-strip]"); if (!b) return; if (sideClosed() && wideScreen() && b.dataset.strip !== "nav-q") setSide(true); else peekSide(true); const t = $(b.dataset.strip); if (t && t.dataset.sec && typeof window.nbTab === "function") window.nbTab(t.dataset.sec, true); if (b.dataset.strip === "nav-q") openFind(); else if (t) t.scrollIntoView({block: "start"}); });
+  SIDE.addEventListener("click", e => { const b = e.target.closest("[data-strip]"); if (!b) return; if (sideClosed() && wideScreen() && b.dataset.strip !== "nav-q") setSide(true); else peekSide(true); const t = $(b.dataset.strip); if (t && t.dataset.sec && typeof window.nbTab === "function") window.nbTab(t.dataset.sec, true); if (b.dataset.strip === "nav-q") openFind(); else if (t) { SIDE.querySelector(".side-full").scrollTop = 0; showCur(); } });
   document.addEventListener("click", e => { if (!e.target.closest("#side")) peekSide(false); });
   const hook = new URLSearchParams(location.search).get("filter"); if (hook && q) { q.value = hook; navFilter(hook); }   // ?filter=<text>: the filter as typed (also a test hook)
   const find = new URLSearchParams(location.search).get("find"); if (find !== null && q) { openFind(); q.value = find; navFilter(find); }   // ?find=<text>: the search opened and typed into (also a test hook)
+}
+function showCur() {
+  const vis = sel => [...SIDE.querySelectorAll(sel)].find(x => x.offsetParent);
+  const c = vis(".r.on") || vis(".side-full .tab-on details[data-cur] > summary");
+  if (c) c.scrollIntoView({block: "nearest"});
 }
 function peekSide(on) { if (SIDE) SIDE.classList.toggle("peek", !!on && (sideClosed() || matchMedia("(max-width: 760px)").matches)); }
 // the one search: opened by the keys / and f and by the magnifier of the strip; Escape or a chosen tab clears it

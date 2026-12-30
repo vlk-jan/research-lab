@@ -92,6 +92,38 @@ class ModelNow(unittest.TestCase):
         m = server.model_now(dict(self.reg["main"], settings={}), [dict(model="claude-x", ended=5), dict(model=None)])
         self.assertEqual((m["model"], m["default"], m["last"], m["last_t"]), (None, "Claude Code's default", "claude-x", 5))
 
+    def test_archmage_effort_and_logged_model_choices(self):
+        c = dict(self.reg["main"], settings=dict(effort="xhigh", model="opus"))
+        recs = [dict(model=m, ended=5) for m in ("opus", "claude-x", "<unsafe>", "claude-x")]
+        form = server.settings_html(c, recs)
+        for m in (*cast.CLAUDE_MODELS, "claude-x"):
+            self.assertEqual(form.count(f'<option value="{m}">'), 1)
+        self.assertNotIn("<unsafe>", form)
+        self.assertIn('<option value="xhigh" selected>', form)
+        self.assertIn(f"opus, thinking effort xhigh. The last run used claude-x at {server.f_when(5)}.", server.model_words(c, recs))
+        with mock.patch.object(cast, "set_settings", return_value=True) as save:
+            for effort in ("max", ""):
+                self.assertTrue(server.cast_post("main", "settings", dict(effort=effort))["ok"])
+                self.assertEqual(save.call_args.args[1], dict(effort=effort))
+            self.assertIn("error", server.cast_post("main", "settings", dict(effort="oops")))
+            self.assertEqual(save.call_count, 2)
+
+    def test_reviewer_rule_and_advisor_chat_use_different_defaults(self):
+        c = dict(self.reg["skeptic"], family="chatgpt", settings=dict(model="gpt-x"), agent=agent(self, "model: sonnet\n"))
+        self.assertIn("gpt-x", server.model_words(c, []))
+        self.assertEqual(server.model_now(c, chat=True)["model"], "sonnet")
+
+    def test_job_models_use_the_member_that_will_run(self):
+        reg = dict(worker=dict(agent=agent(self, "model: opus\n")), speed=dict(agent=agent(self, "model: haiku\n")))
+        link = os.path.join(project.ROOT, ".claude", "agents", "linked.md")
+        os.symlink(os.path.join(APP, "README.md"), link)
+        self.addCleanup(os.remove, link)
+        reg["linked"] = dict(agent=os.path.relpath(link, project.ROOT))
+        jobs = [dict(id=str(n), who=who, status="waiting", model="sonnet" if n == 0 else None)
+                for n, who in enumerate(("worker", "worker", "speed", "linked", "missing"))]
+        with mock.patch.object(cast, "registry", return_value=reg), mock.patch.object(server.joblib, "jobs", return_value=jobs):
+            self.assertEqual([j["model"] for j in server.jobs_view()], ["sonnet", "opus", "haiku", None, None])
+
     def test_advisor(self):
         self.assertEqual(self.now("proof", agent=agent(self, "model: sonnet\n")), ("claude", "sonnet", None))
         m = server.model_now(dict(self.reg["proof"], agent=agent(self, "")))
@@ -145,7 +177,7 @@ class ModelNow(unittest.TestCase):
         """/cast/<id> says the model in words: one in the log or in the settings that is not text must not break the page."""
         for bad in (12345, True, 1.5, ["m"], {"m": 1}):
             with mock.patch.object(cast, "log_read", return_value=[dict(run="r1", model="claude-x", ended=4), dict(run="r2", model=bad, ended=5)]):
-                self.assertIn("(the last run used claude-x)", server.cast_page("main"), repr(bad))
+                self.assertIn(f"The last run used claude-x at {server.f_when(4)}.", server.cast_page("main"), repr(bad))
                 for cid in self.reg:
                     self.assertIn("<h1>", server.cast_page(cid), (cid, bad))
             reg = {cid: dict(c, settings=dict(c.get("settings") or {}, model=bad)) for cid, c in self.reg.items()}
@@ -183,6 +215,15 @@ class ModelNowIsWhatRuns(unittest.TestCase):
                 with self.assertRaises(Stop):
                     server.arch_run("hello")
             self.assertEqual(self.flag(follow.call_args[0][0], "--model"), server.model_now(reg["main"])["model"])
+
+    def test_archmage_effort_is_overridden_by_the_conversation(self):
+        reg = cast.registry()
+        for default, pick, expected in (("xhigh", {}, "xhigh"), ("xhigh", {"effort": "low"}, "low"), ("bad", {}, None)):
+            reg["main"] = dict(reg["main"], settings=dict(effort=default))
+            with mock.patch.object(cast, "registry", return_value=reg), mock.patch.object(server, "arch_save"), mock.patch.object(server, "arch_work"), \
+                    mock.patch.object(server, "claude_follow", side_effect=Stop) as follow, self.assertRaises(Stop):
+                server.arch_run("hello", pick=pick)
+            self.assertEqual(self.flag(follow.call_args.args[0], "--effort"), expected)
 
     def test_advisor_thread_and_rule_run(self):
         for line in ("model: sonnet\n", ""):

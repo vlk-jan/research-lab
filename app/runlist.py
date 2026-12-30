@@ -21,11 +21,23 @@ def helpers(trace):
             for r in trace or [] if r.get("k") == "sent" and r.get("status") == "running"]
 
 
-def model(S, c, item=None):
+def model_info(S, c, item=None):
+    import engines
+    if item and item.get("kind") == "job" and item.get("status") == "running":
+        live = S.JOB_LIVE.get(item.get("id")) or {}
+        m = live.get("model") or item.get("launch_model") or item.get("model")
+        return dict(model=m if isinstance(m, str) else None)
+    if c and item is not None and engines.off_claude(item, c):
+        now = S.model_now(c)
+        return {k: now[k] for k in ("engine", "family", "effort", "model")}
     try:
-        return (item or {}).get("model") or (S.agent_model(c) if c else None)
+        return dict(model=(item or {}).get("model") or (S.agent_model(c) if c else None))
     except ValueError:   # an agent file that is a link out of its folder
-        return None
+        return dict(model=None)
+
+
+def model(S, c, item=None):
+    return model_info(S, c, item)["model"]
 
 
 def running():
@@ -54,16 +66,25 @@ def fill(out):
         if r.get("busy"):
             c = reg.get(r.get("who")) or {}
             t = S.adv_thread(S.adv_state(r["who"]), tid) or {}
+            picked = r.get("pick") or {}
+            current = r.get("model") or picked.get("model")
+            if not current and r["who"] == S.WRITER:
+                if picked:
+                    import chat_pick
+                    current = chat_pick.settings(c, picked).get("model") or ("opus" if picked["family"] == "claude" else None)
+                else:
+                    current = S.model_now(c, chat=True)["model"]
             out.append(row("advisor", r.get("turn"), r["who"], t.get("title"), r.get("since"), state="stopping" if r.get("stopped") else "running",
-                           step=r.get("activity") or None, model=r.get("model") or (None if r["who"] == S.WRITER else model(S, c)), children=helpers(r.get("trace"))))
+                           step=r.get("activity") or None, model=current or (None if r["who"] == S.WRITER else model(S, c)), children=helpers(r.get("trace"))))
     for i in S.rules.load():
         if isinstance(i, dict) and i.get("status") in ("waiting", "running"):
             job = i.get("kind") == "job"
             live = S.JOB_LIVE.get(i.get("id")) or {}
             stop = job and (i.get("stop") or S.JOB_STOP.get(i.get("id")))
+            info = model_info(S, reg.get(i.get("who")), i)
             out.append(row("job" if job else "rule", i.get("id"), i.get("who"), i.get("name") or i.get("because"), i.get("started") or i.get("queued"),
                            state="stopping" if stop else i["status"], step=live.get("step"), children=[dict(name=d) for d in list((live.get("bg") or {}).values())], task=i.get("task"),
-                           model=model(S, reg.get(i.get("who")), i), sent_by=i.get("sent_by") or (None if job else "rule"), because=i.get("because"), page=i.get("page")))
+                           **info, sent_by=i.get("sent_by") or (None if job else "rule"), because=i.get("because"), page=i.get("page")))
     recs = S.experiment.load()
     for e in S.exp_running():
         launch = (recs.get(e["name"]) or {}).get("launch") or {}

@@ -161,7 +161,7 @@ details { margin-top: .6rem; } summary { cursor: pointer; color: var(--fg2); fon
 .arch-jobs summary { font-size: .74rem; } .arch-jobs details { margin-top: 0; } .arch-jobs .job + .job { margin-top: .3rem; }
 .arch-jobs .job { display: grid; grid-template-columns: 24px minmax(0, 1fr) auto; gap: .5rem; align-items: start; }
 .arch-jobs .job img { width: 24px; height: 24px; border-radius: 6px; object-fit: cover; display: block; }
-.arch-jobs .job-t { min-width: 0; overflow-wrap: anywhere; } .arch-jobs .job-t .muted { color: var(--fg2); font-size: .76rem; white-space: nowrap; }
+.arch-jobs .job-t { min-width: 0; overflow-wrap: anywhere; } .arch-jobs .job-t .muted { color: var(--fg2); font-size: .76rem; white-space: normal; }
 .arch-jobs .job-s { color: var(--fg2); font-size: .76rem; display: flex; gap: .35rem; align-items: center; } .arch-jobs .job-s .ring { flex: none; }
 .owl-q.waiting { opacity: .8; border: 1px dashed var(--warn); } .owl-q.waiting .why { display: flex; gap: .4rem; align-items: center; flex-wrap: wrap; font-size: .74rem; color: var(--fg2); white-space: normal; }
 .owl-q.waiting .why button { margin-left: auto; }

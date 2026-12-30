@@ -2900,7 +2900,9 @@ def arch_run(text, summon=None, rule=None, shown=None, headline=None, pick=None)
     cmd = ["claude", "-p", prompt_arg(text), "--output-format", "stream-json", "--verbose", "--permission-mode", mode, "--append-system-prompt", with_lessons("main", brief("main"))]
     if MODEL_NAME.fullmatch(str(st.get("model") or "")):
         cmd += model_args(st["model"])
-    cmd += ["--effort", pick["effort"]] if pick.get("effort") else []
+    effort = pick.get("effort") or st.get("effort")
+    if effort in castlib.CLAUDE_EFFORTS:
+        cmd += ["--effort", effort]
     cmd += session_args(sid, started)
     notes, blocked = None, None
     if not st.get("may_work"):   # the default: he plans and delegates, and the program holds him to it
@@ -3510,7 +3512,7 @@ def adv_thread_view(cid, tid):
                 discuss=next((i["id"] for i in discuss.open_items(cid) if isinstance(i.get("id"), str) and (i.get("thread") == tid or i["id"] == t.get("discuss"))), None),
                 pending=None if t.get("started") or t["chat"] and t["chat"][0]["role"] == "you" else {k: t[k] for k in ("quote", "page") if t.get(k)} or None,
                 busy=busy, activity=run.get("activity") or "" if busy else "", since=run.get("since") or 0, trace=run.get("trace") or [] if busy else [],
-                partial=md_chat(run["partial"]) if busy and run.get("partial") else "", run_model=run.get("model") if busy else None, model=model_now(c), pick=chat_pick.now(cid, f"{cid}/{tid}"))
+                partial=md_chat(run["partial"]) if busy and run.get("partial") else "", run_model=run.get("model") if busy else None, model=model_now(c, chat=True), pick=chat_pick.now(cid, f"{cid}/{tid}"))
 
 
 def advisors_now():
@@ -3934,7 +3936,7 @@ def writer_about(page):
 
 # ------------------------------------------------------------------ the cast: one page per character
 PER_PAGE = 30
-AGENT_MODELS = ("inherit", "opus", "sonnet", "haiku")
+AGENT_MODELS = ("inherit", *castlib.CLAUDE_MODELS)
 CODEX_MODELS = dict(t=0, items=[])
 E = html.escape
 
@@ -4196,36 +4198,33 @@ def pill_raw(cls, text):
 
 
 def model_words(c, recs):
-    import engines
-    if engines.ignored_family(c) is not None: c = dict(c, family="claude")   # said as it will run
-    s = c.get("settings") or {}   # the log and cast.json are written by agents: as in model_now, a model in the log that is not text counts as none
-    last = next((r["model"] for r in reversed(recs) if isinstance(r, dict) and isinstance(r.get("model"), str) and r["model"]), None)
-    if c.get("family") == "gemini" and "gemini" in engines.families(c):
-        if c.get("id") in ("owl", "herald") and (m := model_now(c))["fallback"]:
-            return f"Gemini is unavailable. The fallback is {E(m['family'])}."
-        return f"Gemini through agy, {E(str(s.get('model') or 'default model'))}."
-    if c.get("family") in castlib.CODEX_FAMILIES:
-        if c.get("kind") != "reviewer" and castlib.forbidden(c["family"]) and (m := model_now(c))["family"] == "claude":
-            return f"Claude, through the claude command line: {E(m['model'])}. The privacy settings in lab.json keep its own provider from being used."
-        return f"{'MetaCentrum' if c['family'] == 'metacentrum' else 'ChatGPT'}, through the Codex command line: {E(str(s.get('model') or 'the default model of Codex'))}, thinking effort {E(str(s.get('effort') or 'default'))}."
-    if c.get("kind") == "main":
-        return f"Claude, through Claude Code: {E(str(s.get('model') or 'the default model'))}" + (f" (the last run used {E(last)})" if last and not s.get("model") else "") + "."
-    if claude_cli(c):
-        return (f"Claude, through the claude command line: {E(str(s.get('model') or claude_default(c)[1]))}" + (f" (the last run used {E(last)})" if last and not s.get("model") else "")
-                + f", thinking effort {E(str(s.get('effort') or 'default'))}.")
-    m = agent_model(c)
-    if castlib.tier(c) == "advisor":
-        return "Claude, through Claude Code: " + ("the default model" + (f" (the last run used {E(last)})" if last else "") if m == "inherit" else E(m)) + "."
-    return "Claude: " + ("the same model as the session that starts it." if m == "inherit" else f"{E(m)}.")
+    m = model_now(c, recs)
+    if m["engine"] == "codex":
+        provider = ("MetaCentrum" if m["family"] == "metacentrum" else "ChatGPT") + ", through the Codex command line"
+    elif m["engine"] == "agy":
+        provider = "Gemini through agy"
+    elif m["engine"] == "unknown":
+        provider = f"Unknown provider {E(str(m['family']))}"
+    else:
+        provider = "Claude, through the claude command line" if c.get("id") in (WRITER, "herald", "owl") else "Claude, through Claude Code"
+    words = f"{provider}: {E(m['model'] or m['default'])}, thinking effort {E(m['effort'] or 'default')}."
+    if m["fallback"]:
+        words += " This is the fallback provider."
+    elif m["fallback"] is None:
+        words += " The fallback applies if this provider is unavailable."
+    if m["last"] and m["last"] not in castlib.CODEX_FAMILIES:
+        words += f" The last run used {E(m['last'])}" + (f" at {f_when(m['last_t'])}" if m["last_t"] else "") + "."
+    return words
 
 
-def model_now(c, recs=None):
+def model_now(c, recs=None, *, chat=False):
     """What the next run of a character is given, as the code that starts it passes it (arch_run, adv_run, rule_cmd,
-    herald_once, ask_owl, tools/write.py): engine ("claude" or "codex"), family, model (None when none is passed),
+    herald_once, ask_owl, tools/write.py): engine, family, model (None when none is passed),
     default (what None means), effort, fallback (True on its fallback, None when Codex has not answered within the
     minute), and the model and time of the last run in recs.
     Never raises, and starts no command line but for a character on Claude while Claude is missing: whether Codex can
     take over is then asked, at most once a minute, since the menu must name what a message will run on.
+    For an advisor who also reviews, chat=True describes the conversation rather than the rule run.
     On a broken entry the model is None and the default "unknown"."""
     last = next((r for r in reversed(recs or []) if isinstance(r, dict) and isinstance(r.get("model"), str) and r["model"]), {})   # the log is written by agents: a model that is not text counts as none
     out = dict(engine="claude", family="claude", model=None, default="unknown", effort=None, fallback=False, last=last.get("model"), last_t=last.get("ended") or last.get("started"))
@@ -4235,17 +4234,24 @@ def model_now(c, recs=None):
             return out
         if c.get("kind") == "main":
             m = str(s.get("model") or "")
-            return dict(out, model=m if MODEL_NAME.fullmatch(m) else None, default="Claude Code's default")
-        if cid not in (WRITER, "herald", "owl"):   # the others run through Claude Code with the model line of their agent file
+            return dict(out, model=m if MODEL_NAME.fullmatch(m) else None, default="Claude Code's default",
+                        effort=s.get("effort") if s.get("effort") in castlib.CLAUDE_EFFORTS else None)
+        import engines
+        reviewer = not chat and engines.off_claude({}, c)   # advisor chats and jobs still use the agent file
+        if reviewer and own not in engines.families(c):
+            return dict(out, engine="unknown", family=own)
+        if not reviewer and cid not in engines.ANY_FAMILY:
             m = agent_model(c)
             return dict(out, model=None if m == "inherit" else m, default="Claude Code's default")
         if own in castlib.CODEX_FAMILIES and c.get("fallback") in castlib.voice_families(c) and c["fallback"] != own and time.time() - castlib._CODEX["t"] > 60 and not castlib.forbidden(own):
             family, fb = own, None   # family_now would ask Codex whether it is signed in, which takes seconds
         else:
             family, s = castlib.family_now(c); fb = family != own and family in castlib.voice_families(c)
+        if reviewer and family == "claude":   # engines.rule_cmd never moves a reviewer to Claude
+            family, s, fb = own, c.get("settings") or {}, False
         out.update(family=family, fallback=fb)
         eff = s.get("effort") if s.get("effort") in castlib.EFFORTS else None
-        if family == "gemini" and cid in ("owl", "herald"):
+        if family == "gemini" and "gemini" in engines.families(c):
             m = str(s.get("model") or "")
             return dict(out, engine="agy", model=m if castlib.CLAUDE_MODEL_NAME.fullmatch(m) else None, default="Gemini's default", effort=eff)
         if family in castlib.CODEX_FAMILIES:
@@ -4268,22 +4274,43 @@ def claude_default(c):
     return (project.CLAUDE_MODEL, project.CLAUDE_MODEL) if c.get("kind") == "herald" else ("opus", "opus, the newest Opus")
 
 
-def settings_html(c):
+META_MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._\-]{0,79}")
+
+
+def settings_html(c, recs=()):
     import engines
     was, ignored = str(c.get("family") or "chatgpt"), engines.ignored_family(c)
     if ignored is not None: c = dict(c, family="claude")   # the fields of the runner that will really run
     s, o = c.get("settings") or {}, []
     sel = lambda name, cur, opts: f'<select name="{name}">' + "".join(f'<option value="{E(v)}"{" selected" if v == cur else ""}>{E(t)}</option>' for v, t in opts) + "</select>"  # noqa: E731
+
+    def claude_models():
+        # Older logs have no provider. Only a Claude name is evidence for an unlabelled entry.
+        seen = (r["model"] for r in reversed(recs) if isinstance(r, dict) and isinstance(r.get("model"), str)
+                and (r.get("family") == "claude" or not r.get("family") and r["model"].startswith("claude-")))
+        models = dict.fromkeys(castlib.CLAUDE_MODELS)
+        if c.get("id") == "herald":
+            models[project.CLAUDE_MODEL] = None
+        models.update(dict.fromkeys(m for m in seen if castlib.CLAUDE_MODEL_NAME.fullmatch(m)))
+        return '<datalist id="claude-models">' + "".join(f'<option value="{E(m)}">' for m in models) + "</datalist>"
+
     if c.get("id") in engines.ANY_FAMILY:
         import chat_pick
         c = dict(c, family=was)
         cur = was
         o.append('<label>Provider<select name="family">' + "".join(f'<option value="{f["id"]}"{" selected" if f["id"] == cur else ""}{" disabled" if f["why"] else ""}>{E(f["name"] + (" (" + f["why"] + ")" if f["why"] else ""))}</option>' for f in chat_pick.choices(c["id"])["families"]) + "</select></label>")
     if c.get("family") in castlib.CODEX_FAMILIES:
-        ms = codex_models(); cur = str(s.get("model") or "")
-        o.append("<label>Model" + sel("model", cur, [("", "default of Codex")] + [(m, m) for m in ms] + ([(cur, cur + " (not in the list of Codex)")] if cur and cur not in ms else [])) + "</label>")
+        cur = str(s.get("model") or "")
+        if c["family"] == "metacentrum":
+            import chat_pick
+            options = "".join(f'<option value="{E(m)}">' for m in chat_pick.models("metacentrum") if META_MODEL.fullmatch(m))
+            o.append(f'<label>Model<input name="model" type="text" value="{E(cur)}" list="meta-models" maxlength="80" pattern="{META_MODEL.pattern}" placeholder="default of MetaCentrum" autocomplete="off"><datalist id="meta-models">{options}</datalist></label>')
+            note = "A MetaCentrum model name starts with a letter or digit and holds up to 80 ASCII letters, digits, dots, underscores or hyphens."
+        else:
+            ms = codex_models()
+            o.append("<label>Model" + sel("model", cur, [("", "default of Codex")] + [(m, m) for m in ms] + ([(cur, cur + " (not in the list of Codex)")] if cur and cur not in ms else [])) + "</label>")
+            note = "Used from the next call. The models are those that Codex lists on this machine."
         o.append("<label>Thinking effort" + sel("effort", s.get("effort") or "medium", [(e, e) for e in castlib.EFFORTS]) + "</label>")
-        note = "Used from the next call. The models are those that Codex lists on this machine."
         if castlib.forbidden(c["family"]):
             note = project.IMAGES if project.config()["private_images"] else "The privacy settings in lab.json allow only Claude, so this character " + ("is not called while it is on this provider." if c.get("kind") == "reviewer" else "runs on Claude with its default model, and the model and effort above are not used.")
         if castlib.tier(c) == "advisor":   # the Duelist: only her rule runs leave Claude
@@ -4294,11 +4321,12 @@ def settings_html(c):
         note = ("Gemini is experimental. It receives the Herald’s instructions, messages and briefing facts in an empty folder."
                 if c["id"] == "herald" else "Gemini receives the page and the conversation.")
     elif claude_cli(c):
-        o.append(f'<label>Model<input name="model" type="text" value="{E(str(s.get("model") or ""))}" placeholder="{claude_default(c)[0]}" list="claude-models" autocomplete="off"><datalist id="claude-models"><option value="opus"><option value="sonnet"><option value="claude-opus-5-6"><option value="claude-opus-5-5"></datalist></label>')
+        o.append(f'<label>Model<input name="model" type="text" value="{E(str(s.get("model") or ""))}" placeholder="{claude_default(c)[0]}" list="claude-models" autocomplete="off">{claude_models()}</label>')
         o.append("<label>Thinking effort" + sel("effort", s.get("effort") or "medium", [(e, e) for e in castlib.EFFORTS]) + "</label>")
         note = "Used from the next call. Leave the model empty for " + ("the alias opus, the newest Opus." if claude_default(c)[0] == "opus" else claude_default(c)[1] + ".")
     elif c.get("kind") == "main":
-        o.append(f'<label>Model<input name="model" type="text" value="{E(str(s.get("model") or ""))}" placeholder="default" list="claude-models" autocomplete="off"><datalist id="claude-models"><option value="opus"><option value="sonnet"><option value="haiku"></datalist></label>')
+        o.append(f'<label>Model<input name="model" type="text" value="{E(str(s.get("model") or ""))}" placeholder="default" list="claude-models" autocomplete="off">{claude_models()}</label>')
+        o.append("<label>Thinking effort" + sel("effort", s.get("effort") or "", [("", "default")] + [(e, e) for e in castlib.CLAUDE_EFFORTS]) + "</label>")
         o.append("<label>Permission mode" + sel("permission_mode", s.get("permission_mode") or "auto", [("auto", "auto: an automatic check approves his steps"), ("acceptEdits", "acceptEdits: file edits pass, other steps that need approval are refused"), ("plan", "plan: he reads and plans, and changes nothing")]) + "</label>")
         o.append(f'<label class="check"><input type="checkbox" name="may_work"{" checked" if s.get("may_work") else ""}> May do the work himself</label>')
         note = ("Used from his next message in the chat. Leave the model empty for the default of Claude Code. When \u201cMay do the work himself\u201d is off, he can read files, start Hands and reviewers, "
@@ -4315,6 +4343,9 @@ def settings_html(c):
         note += " The provider is the default of every new conversation." + (" It holds for his chat about a page and for his tool (<code>tools/write.py</code>)." if c["id"] == WRITER else "")
     if c.get("id") == "herald":
         note += " The provider holds for her judging of messages and for the morning briefing. When it cannot be used and no fallback can, messages pass unjudged and the briefing is a plain list."
+    if (c.get("id") in engines.ANY_FAMILY or engines.off_claude({}, c)) and (now := model_now(c))["fallback"]:
+        import chat_pick
+        note += f" The active fallback is {E(chat_pick.NAMES.get(now['family'], now['family']))}. The settings above apply to the selected provider."
     if ignored is not None:
         note += f" <code>cast.json</code> names the family {E(repr(ignored))} for this character, but it runs on Claude only, so that entry has no effect."
     return f'<form id="settings-form" class="cform" data-was="{E(was)}">{"".join(o)}<div class="cform-f"><button type="submit">Save settings</button><span class="form-msg muted small"></span></div></form><p class="muted small">{note}</p>'
@@ -4357,7 +4388,7 @@ def cast_page(cid, page=0):
         instr.append((f"<h3>{E(label)}</h3>" if len(cast_files(c)) > 1 else "") + view + f'<details class="instr-edit"><summary>Edit</summary><form class="cform instr-form" data-which="{k}"><textarea rows="{min(26, max(8, text.count(chr(10)) + 2))}" spellcheck="false">{E(text)}</textarea>'
                      f'<div class="cform-f"><button type="submit">Save</button><span class="form-msg muted small"></span></div></form></details><p class="muted small">File: <code>{E(rel)}</code>. A change is used from the next run.{extra}{link}</p>')
     instr.append("</section>")
-    settings = f'<section><h2 id="settings">Settings</h2>{settings_html(c)}</section>'
+    settings = f'<section><h2 id="settings">Settings</h2>{settings_html(c, recs)}</section>'
     summon, toc = "", [("now", "Now"), ("cost", "Cost"), ("history", "History"), ("lessons", "Lessons"), ("instruction", "Instruction"), ("settings", "Settings")]
     if c.get("kind") in ("reviewer", "worker"):
         ph = "What to do" if c["kind"] == "worker" else "What to look at"
@@ -4562,8 +4593,10 @@ def cast_post(cid, act, q):
             c = dict(c, family="claude")
         if c.get("family") in castlib.CODEX_FAMILIES:
             if "model" in q:
-                if q["model"] and q["model"] != (c.get("settings") or {}).get("model") and (not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}", str(q["model"])) if c["family"] == "metacentrum" else q["model"] not in codex_models()):   # the stored one may stay when Codex is not asked
-                    return dict(error="Codex does not list that model.")
+                if not isinstance(q["model"], str):
+                    return dict(error="The model name must be text.")
+                if q["model"] and q["model"] != (c.get("settings") or {}).get("model") and (not META_MODEL.fullmatch(q["model"]) if c["family"] == "metacentrum" else q["model"] not in codex_models()):   # the stored one may stay when Codex is not asked
+                    return dict(error="That is not a valid MetaCentrum model name." if c["family"] == "metacentrum" else "Codex does not list that model.")
                 new["model"] = q["model"] or ""
             if "effort" in q:
                 if q["effort"] not in castlib.EFFORTS:
@@ -4583,6 +4616,10 @@ def cast_post(cid, act, q):
                 if q["model"] and not castlib.CLAUDE_MODEL_NAME.fullmatch(str(q["model"])):
                     return dict(error="That is not the name of a model.")
                 new["model"] = q["model"] or ""
+            if "effort" in q:
+                if q["effort"] not in ("", *castlib.CLAUDE_EFFORTS):
+                    return dict(error="Choose default or one of the listed efforts.")
+                new["effort"] = q["effort"]
             if "permission_mode" in q:
                 if q["permission_mode"] not in ARCH_MODES:
                     return dict(error="The permission mode is auto, acceptEdits or plan.")
@@ -4860,7 +4897,7 @@ def job_watch(jid, out):
     if cut < 0:
         return
     st["pos"] += cut + 1
-    step = joblib.step_of(data[:cut].decode("utf-8", "replace").splitlines(), st["bg"])
+    step = joblib.step_of(data[:cut].decode("utf-8", "replace").splitlines(), st["bg"], live=st)
     if step and step != st["step"]:
         st.update(step=step, step_t=time.time())
 
@@ -4937,14 +4974,19 @@ def jobs_view():
     """The jobs that run or wait, for the chat: name, since when, the current step and since when."""
     out = []
     import work as worklib
-    items = joblib.jobs()
-    work = {w.get("job"): w for w in worklib.load() if w.get("job")} if any(i.get("status") in joblib.LIVE for i in items) else {}
+    items = [i for i in joblib.jobs() if i.get("status") in joblib.LIVE]
+    reg = castlib.registry() if any(i.get("status") == "waiting" and not i.get("model") for i in items) else {}
+    work = {w.get("job"): w for w in worklib.load() if w.get("job")} if items else {}
     num = lambda v: float(v) if isinstance(v, (int, float)) else None  # noqa: E731  a time goes into the page as it is: a number or nothing
     for i in items:
-        if i.get("status") not in joblib.LIVE:
-            continue
         live = JOB_LIVE.get(i["id"]) or {}
-        out.append(dict(id=i["id"], name=i.get("name"), status=i["status"], queued=num(i.get("queued")), started=num(i.get("started")), step=live.get("step") or ("starting" if i["status"] == "running" else None),
+        try:
+            model = live.get("model") or i.get("launch_model") or i.get("model")
+            if not model and i["status"] == "waiting":
+                model = agent_model(reg[i["who"]])
+        except (KeyError, ValueError, TypeError):
+            model = None
+        out.append(dict(id=i["id"], name=i.get("name"), model=model if isinstance(model, str) else None, status=i["status"], queued=num(i.get("queued")), started=num(i.get("started")), step=live.get("step") or ("starting" if i["status"] == "running" else None),
                         step_t=num(live.get("step_t")), task=(work.get(i["id"]) or {}).get("task") or i.get("task"), stopping=bool(i.get("stop") or JOB_STOP.get(i["id"])),
                         follow=bool(i.get("resume")), limit_s=i.get("limit_s")))
     return out
@@ -5053,10 +5095,15 @@ def rule_follow(item, adopt=False):
                                **logbook.give(rid, "rule", item["who"], sent_by="rule", because=item.get("because"), rule_run=rid))
                 if engines.off_claude(item, c) and castlib.family_now(c)[0] == "metacentrum":   # child_env strips it; Codex on MetaCentrum needs it
                     env.update((k, v) for k, v in castlib.codex_env("metacentrum").items() if k == "METACENTRUM_API_KEY")
+                cmd = rule_cmd(item, c)
                 with open(stream_open(out), "w") as fo, open(stream_open(out + ".err"), "w") as fe:
-                    proc = subprocess.Popen(rule_cmd(item, c), cwd=ROOT, env=env, stdin=subprocess.DEVNULL, stdout=fo, stderr=fe, start_new_session=True)
+                    proc = subprocess.Popen(cmd, cwd=ROOT, env=env, stdin=subprocess.DEVNULL, stdout=fo, stderr=fe, start_new_session=True)
                 pid = proc.pid
-                rules.change(lambda items: [i.update(pid=pid) for i in items if i.get("id") == rid])
+                # A queued job follows the current agent file. After launch it keeps the model we passed.
+                launch = {}
+                if job and not os.environ.get("LAB_RULE_STUB"):
+                    launch["launch_model"] = cmd[cmd.index("--model") + 1] if "--model" in cmd else "inherit"
+                rules.change(lambda items: [i.update(pid=pid, **launch) for i in items if i.get("id") == rid])
                 if job and JOB_STOP.get(rid):   # a Stop that came before there was a pid to signal
                     stop_group(pid)
         deadline = (rules.num(item.get("started")) or time.time()) + (rules.num(item.get("limit_s")) or 1200)
@@ -5111,9 +5158,9 @@ def rule_follow(item, adopt=False):
 RULE_KEEP_FAILED = 20   # the output of this many failed rule runs is kept in state/rules/, to read why they failed
 
 
-def failure_words(out, err_file, got, blocked):
-    """Why a rule run ended without a ruling, in words a person can act on, from the file of its events, what Claude
-    Code wrote to standard error, and the steps the Lab's check refused."""
+def failure_words(out, err_file, got, blocked, program="Claude Code"):
+    """Why a rule run ended without a ruling, in words a person can act on, from the file of its events, what the program
+    wrote to standard error, and the steps the Lab's check refused."""
     evs, hook_errs, tool_errs = [], [], []
     for ln in read_text(out).splitlines():
         try:
@@ -5129,24 +5176,24 @@ def failure_words(out, err_file, got, blocked):
                     (hook_errs if broken else tool_errs).append(" ".join(t.split())[:240])
     tail = [x for x in read_text(err_file).strip().splitlines() if x.strip()][-1:]
     if not evs:
-        return ("Claude Code wrote nothing, so it probably did not start: " + tail[0][:200] if tail else
-                "Claude Code wrote nothing, so it probably did not start. Check that `claude -p hello` works in a terminal of this computer.")
+        hint = " Check that `claude -p hello` works in a terminal of this computer." if program == "Claude Code" else ""
+        return f"{program} wrote nothing, so it probably did not start" + (": " + tail[0][:200] if tail else "." + hint)
     if hook_errs and len(hook_errs) >= max(1, len(tool_errs)):
         first = hook_errs[0]
         cause = ("The Python or the file that runs the check was missing; this happened when a restart of the Lab removed the Python the check ran with, and the check now runs with a Python that outlives the server."
                  if re.search(r"not found|No such file", first) else
                  "The check itself failed, as when app/guard.py is read while it is being edited; the Lab now runs a copy made when the server starts." if re.search(r"Traceback|SyntaxError|Error:", first) else
                  "The check took too long or could not be started.")
-        return f"the Lab's check of each step could not be run, so Claude Code refused {len(hook_errs)} of its steps and the run gave up. The first refusal said: {first}. {cause}"
+        return f"the Lab's check of each step could not be run, so {program} refused {len(hook_errs)} of its steps and the run gave up. The first refusal said: {first}. {cause}"
     if got.get("error"):
-        return f"Claude Code ended with an error: {got['error'][:200]}"
+        return f"{program} ended with an error: {got['error'][:200]}"
     if not any(ev.get("type") == "result" for ev in evs):
-        return ("it stopped before it finished: Claude Code ended without its final message (the process was stopped from outside, or it crashed)"
+        return (f"it stopped before it finished: {program} ended without its final message (the process was stopped from outside, or it crashed)"
                 + (f"; the last line it wrote on ending: {cut_words(tail[0], 160)}" if tail else ""))
     if blocked:
         return f"the Lab refused {blocked} of its steps (see the run on the reviewer's page), and it did not record a ruling"
     if tail:
-        return f"Claude Code wrote this on ending: {cut_words(tail[0], 200)}"
+        return f"{program} wrote this on ending: {cut_words(tail[0], 200)}"
     last = cut_words(got.get("answer"), 200)
     return "it finished without recording its ruling with work.py done" + (f"; its last message was: {last}" if last else "")
 
@@ -5190,7 +5237,13 @@ def rule_close(item, c, out, timeout, err):
     rec = next((r for r in reversed(castlib.log_read(who)) if r.get("rule_run") == rid), None) if re.fullmatch(r"[a-z]+", who or "") else None
     status = "ran out of time" if timeout else "failed"
     if not timeout and not (rec and rec.get("ended")):   # it ended without a ruling: say why in words, and try it once more
-        why = why or failure_words(out, out + ".err", got, use.get("blocked"))
+        if not why:
+            import engines
+            program = "Claude Code"
+            if engines.off_claude(item, c):
+                family = model_now(c)["family"]
+                program = "Codex" if family in castlib.CODEX_FAMILIES else "Gemini" if family == "gemini" else str(family)
+            why = failure_words(out, out + ".err", got, use.get("blocked"), program)
         again = rule_retry(item, why)
         if again:
             why = why.rstrip(".") + ". It was started again once (entry " + again + ")."

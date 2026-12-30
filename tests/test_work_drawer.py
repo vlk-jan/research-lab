@@ -47,6 +47,13 @@ CHAT = {"kind": "chat", "id": "t1", "who": "main", "name": "answering in the cha
 
 
 class WorkDrawer(unittest.TestCase):
+    def test_a_review_shows_its_engine_model_and_effort_once(self):
+        review = dict(RULE, engine="codex", family="metacentrum", model="meta-<x>", effort="high", name="Review")
+        for agents in ([], [dict(who="worker", status="running", name="Review", rule_run="r1")]):
+            out = drawn([review], agents)
+            self.assertEqual(out.count("MetaCentrum through Codex · meta-&lt;x&gt; · effort high"), 1)
+            self.assertNotIn("<x>", out)
+
     def test_lab_experiment_links_to_its_log(self):
         exp = dict(kind="experiment", id="trial-5", name="Run 5", state="running", log=True)
         self.assertIn('href="/run/exp/trial-5"', drawn([exp]))
