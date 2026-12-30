@@ -679,6 +679,7 @@ function advBuild(id) {
     <div id="adv-log" class="owl-log"></div><div id="adv-quote" class="owl-quote" hidden></div>
     <form id="adv-form"><textarea id="adv-in" rows="3" placeholder="${id === "writer" ? "Ask what the page says, or name a passage that is unclear…" : id === "skeptic" ? "A conclusion to test, or a question about one…" : id === "proof" ? "Ask about a formula, a symbol, a derivation…" : "Ask what is known, what a work says, whether an idea is new…"}"></textarea><div class="owl-f"><details class="pick"></details><span><button type="button" id="adv-stop" hidden>Stop</button> <button type="submit" id="adv-send">Send</button></span></div><span class="form-msg"></span></form></div>`;
   $("drawer-b").innerHTML = full ? `<div class="adv-cols">${list}${conv}</div>` : conv;
+  $("adv-form").dataset.advTid = tid;   // a hidden panel can be reopened on another thread of the same advisor
   $("adv-form").addEventListener("submit", e => { e.preventDefault(); advSend(id); });
   $("adv-in").value = a.draft[a.tid] || (a.draft[a.tid] = draftGet(advKey(id, a.tid))); $("adv-in").addEventListener("input", e => { a.draft[a.tid] = draftInput(advKey(id, a.tid), e); });   // a rebuild of the panel keeps what was typed
   chatKeys($("adv-in"), () => advSend(id));
@@ -736,7 +737,12 @@ let NEWS_BACK = "";   // ponytail: the view opened from News (a machine, Needs, 
 function renderDrawer() {
   if (OPEN === "owl") { if (!$("owl-form")) owlBuild(); return; }
   if (OPEN === "archmage") { if (!$("arch-form")) archBuild(); return; }
-  if (advOf()) { if (!CAST[advOf()]) return openDrawer(OPEN); const p = own("[data-adv-panel]"); if (!p || p.dataset.advPanel !== advOf()) advBuild(advOf()); return; }
+  if (advOf()) {
+    const id = advOf(), p = own("[data-adv-panel]");
+    if (!CAST[id]) return openDrawer(OPEN);
+    if (!p || p.dataset.advPanel !== id || ($("adv-form")?.dataset.advTid || null) !== advSt(id).tid) advBuild(id);
+    return;
+  }
   if (!OPEN || !S) return;
   const H = S.hosts, m = mOf(OPEN);
   if (OPEN !== "work" && OPEN !== "news" && OPEN !== "needs" && !m) return openDrawer(OPEN);   // a machine that is no longer in lab.json: close
@@ -1752,16 +1758,25 @@ document.addEventListener("click", async e => {
   box.outerHTML = `<p class="oi-done"><span class="pill good">chosen</span> ${act === "now" ? "Sent to the Archmage as a request." : act === "drop" ? "Dropped." : "Kept until " + esc(until) + "."}</p>`;
 });
 
-// ---- the page of a check (/text/<id>, /look/<id>): the owner's buttons. "not a problem" asks for one line of why, which becomes a line of the figure guide.
+// ---- the page of a check (/text/<id>, /look/<id>, /proof/<id>): the owner's buttons. "not a problem" asks for one line of why, which becomes a line of the figure guide.
 document.addEventListener("click", async e => {
   const b = e.target.closest(".chk-act"); if (!b || !mine(b) || !window.NB_CHECK || Object.getPrototypeOf(window.NB_CHECK) !== Object.prototype) return; e.preventDefault();
   const C = window.NB_CHECK, act = b.dataset.act, body = {k: b.dataset.k ? +b.dataset.k : undefined}, msg = $("chk-msg");
   if (act === "notproblem") { const i = b.parentNode.querySelector(".look-why"), why = i ? i.value.trim() : "";
     if (!why) { if (i) i.focus(); if (msg) { msg.textContent = "Say in one line why it is not a problem; the line is added to the figure guide and to the Painter's lessons."; msg.className = "form-msg small warn"; } return; } body.why = why; }
-  if (C.kind === "text") body.token = b.dataset.token;
+  if (C.kind === "text" || C.kind === "proof") body.token = b.dataset.token;
   if (C.kind === "look") body.token = b.closest(".look-v")?.dataset.token;
   b.disabled = true;
-  try { const d = await (await fetch(`/api/check/${C.kind}/${C.id}/${act}`, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)})).json();
+  try { const r = await fetch(`/api/check/${C.kind}/${C.id}/${act}`, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)}), d = await r.json();
+    if (C.kind === "proof") {
+      b.disabled = false;
+      if (!r.ok || !d.ok || !/^[a-z0-9]+$/.test(d.thread || "")) {
+        if (msg) { msg.textContent = d.error || "Could not open the conversation. Reload the proof check and try again."; msg.className = "form-msg small bad"; }
+        return;
+      }
+      b.dataset.token = d.token; if (msg) msg.textContent = "";   // another click checks the same finding afresh
+      return advOpen("proof", d.thread);
+    }
     if (d.error) { b.disabled = false; if (msg) { msg.textContent = d.error; msg.className = "form-msg small bad"; } } else if (d.note && msg) { msg.textContent = d.note; msg.className = "form-msg small warn"; } else location.reload(); }
   catch (x) { b.disabled = false; if (msg) msg.textContent = "The Lab's server did not answer."; }
 });

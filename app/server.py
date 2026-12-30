@@ -10573,12 +10573,70 @@ def diff_html(diff):
     return "".join(f'<span class="{"d-add" if ln.startswith("+") and not ln.startswith("+++") else "d-del" if ln.startswith("-") and not ln.startswith("---") else "d-ctx"}">{E(ln)}</span>' for ln in diff.splitlines(True))
 
 
+def proof_topics(cid, c):
+    """Only the Arithmancer has both a proof report and an owner chat. Bind a topic to the report as displayed."""
+    import hashlib
+    if not c or c.get("id") != cid or c.get("kind") != "proof" or c.get("who") != "proof" or c.get("state") != "closed" or "proof" not in talkers():
+        return {}
+    version = hashlib.sha256(json.dumps(c, sort_keys=True).encode()).hexdigest()
+    source = f"Proof check /proof/{cid} · {c.get('page') or c.get('target') or ''}"
+    topics = {}
+    second = {r["k"]: r for r in c.get("second") or []} if c.get("report") else {}
+    for i, e in enumerate(c.get("equations") or [], 1):
+        other = second.get(e["k"]) or {}
+        result, cls = verdict(e, other)
+        if cls == "good":
+            continue
+        quote = (f"{source}\nEquation {e['label']}: {result}.\nAs written: {e['written']}\nYour derivation: {e['derived']}\n{e.get('note') or ''}")
+        if other:
+            quote += f"\nSecond derivation: {other.get('derived') or ''}\n{other.get('reason') or other.get('error') or ''}"
+        topics["equation", i] = (f"proof:{cid}:equation:{i}:{version}", quote[:6000])
+    for i, x in enumerate(c.get("symbols") or [], 1):
+        quote = f"{source}\nAs written: {x['old']}\nProposed line: {x['new']}\nWhy: {x['why']}"
+        topics["symbol", i] = (f"proof:{cid}:symbol:{i}:{version}", quote[:6000])
+    return topics
+
+
+def proof_discuss(cid, act, q):
+    """Open or recover the ordinary owner thread. Only Send there starts a turn."""
+    got = token_take(q.get("token"))
+    k = q.get("k")
+    topic = proof_topics(cid, checklib.load(cid)).get((act, k)) if type(k) is int else None
+    if not got or time.time() - got[1] > 86400 or not topic or got[0] != topic[0]:
+        return dict(error="Refused: reload the proof check and choose a current finding.")
+    key, quote = topic
+
+    def open_it(d):
+        for t in d["threads"]:
+            if t["kind"] == "owner" and t.get("proof_topic") == key and t.get("quote") == quote and re.fullmatch(r"[a-z0-9]+", t["id"]):
+                t["archived"] = False
+                return t["id"]
+        t = adv_make(f"Proof {cid} · {act} {k}", proof_topic=key, quote=quote)
+        d["threads"].append(t)
+        return t["id"]
+
+    return dict(ok=True, thread=adv_change("proof", open_it), token=token_add(key))
+
+
 def proof_page(cid):
     c = checklib.load(cid)
     if not c or c.get("kind") != "proof":
         return None
+    topics = proof_topics(cid, c) if getattr(REQ, "browser", False) else {}
+
+    def button(kind, i):
+        topic = topics.get((kind, i))
+        if not topic:
+            return ""
+        return (f'<br><button type="button" class="chk-act quiet" data-act="{kind}" data-k="{i}" data-token="{approve_token(topic[0])}">'
+                'Discuss with the Arithmancer</button>')
+
     sec = {r["k"]: r for r in c.get("second") or []}
-    o = ['<div class="check-page">', check_head(c, "Proof check"), "<h2>Equations</h2>"]
+    o = ['<div class="check-page">', check_head(c, "Proof check")]
+    if topics:
+        o.append('<p class="small muted">Discuss opens a conversation about one finding. Only Send starts a turn. Nothing is approved or changed.</p>'
+                 '<p class="form-msg small" id="chk-msg" role="status"></p>')
+    o.append("<h2>Equations</h2>")
     if c.get("second_skipped"):
         o.append(f'<p class="warn">{E(c["second_skipped"])}</p>')
     elif not c.get("report"):
@@ -10590,22 +10648,22 @@ def proof_page(cid):
     if eqs:
         head = "<tr><th>Equation</th><th>As written</th><th>Her derivation</th>" + ("<th>Second derivation</th>" if c.get("report") else "") + "<th>Verdict</th></tr>"
         rows = []
-        for e in eqs:
+        for i, e in enumerate(eqs, 1):
             s = sec.get(e["k"]) or {}
             v, cls = verdict(e, s if c.get("report") else None)
             col3 = ""
             if c.get("report"):
                 col3 = f'<td>{("\\(" + E(s["derived"]) + "\\)") if s.get("derived") else ""}<p class="small muted">{E(s.get("reason") or s.get("error") or ("waiting" if c.get("state") != "closed" else ""))}</p></td>'
-            rows.append(f'<tr><td>{E(e["label"])}</td><td>\\({E(bare_math(e["written"]))}\\)</td><td>\\({E(bare_math(e["derived"]))}\\)<p class="small muted">{E(e.get("note") or "")}</p></td>{col3}<td>{pill_raw(cls, v)}</td></tr>')
+            rows.append(f'<tr><td>{E(e["label"])}</td><td>\\({E(bare_math(e["written"]))}\\)</td><td>\\({E(bare_math(e["derived"]))}\\)<p class="small muted">{E(e.get("note") or "")}</p></td>{col3}<td>{pill_raw(cls, v)}{button("equation", i)}</td></tr>')
         o.append('<table class="chk eq" data-math>' + head + "".join(rows) + "</table>")
     else:
         o.append('<p class="muted">She recorded no equation.</p>')
     o.append("<h2>Symbols against the notation page</h2>")
     sy = c.get("symbols") or []
-    o.append(('<table class="chk"><tr><th>As written</th><th>Proposed line</th><th>Why</th></tr>' + "".join(f'<tr><td><del>{E(s["old"])}</del></td><td><ins>{E(s["new"])}</ins></td><td class="small">{E(s["why"])}</td></tr>' for s in sy) + "</table>"
+    o.append(('<table class="chk"><tr><th>As written</th><th>Proposed line</th><th>Why</th></tr>' + "".join(f'<tr><td><del>{E(s["old"])}</del></td><td><ins>{E(s["new"])}</ins></td><td class="small">{E(s["why"])}{button("symbol", i)}</td></tr>' for i, s in enumerate(sy, 1)) + "</table>"
               '<p class="muted small">Nothing she finds is changed without you: these lines are proposals.</p>') if sy else '<p class="muted">None.</p>')
     o.append("</div>")
-    return shell("Proof check", "/proof/" + cid, "".join(o))
+    return shell("Proof check", "/proof/" + cid, "".join(o), extra=f'<script>window.NB_CHECK = {json.dumps(dict(id=cid, kind="proof"))};</script>')
 
 
 def png_size(path):
@@ -10852,6 +10910,8 @@ def check_post(handler, kind, cid, act, q):
     err = owner_refusal(handler)
     if err:
         return dict(error=err)
+    if kind == "proof" and act in ("equation", "symbol"):
+        return proof_discuss(cid, act, q)
     if kind == "text" and act in ("undo", "apply"):
         return text_actions.perform(cid, act, q.get("k"), q.get("token"))
     if kind == "look" and act in ("agreed", "notproblem"):
@@ -11128,7 +11188,7 @@ class H(BaseHTTPRequestHandler):
         x = re.fullmatch(r"/api/experiment/([A-Za-z0-9][A-Za-z0-9_-]*)/approve", path)
         v = re.fullmatch(r"/api/advisor/([a-z]+)/([a-z]+)", path)
         lp = re.fullmatch(r"/api/line/([a-z0-9-]+)/([a-z-]+)", path)
-        ckp = re.fullmatch(r"/api/check/(text|look)/([a-z0-9]+)/([a-z]+)", path)
+        ckp = re.fullmatch(r"/api/check/(text|look|proof)/([a-z0-9]+)/([a-z]+)", path)
         ncp = re.fullmatch(r"/api/notation/([a-z0-9-]{6,40})/([a-z]+)", path)
         flp = re.fullmatch(r"/api/flag/([a-z0-9][a-z0-9_-]*-\d+)/(fix|putoff)", path)
         plp = re.fullmatch(r"/api/line/([a-z0-9-]+)/plan", path)
