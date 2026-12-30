@@ -195,6 +195,14 @@ def builder_evidence(item):
         return p
 
 
+def proposal_matches(proposal, ch, hashes):
+    files = proposal["builder_files"]
+    return not (ch["busy"] or ch["head"] != proposal["head"] or commit.builder_files(ch, proposal["include"]) != files
+            or any(f["marks"] or not f["text"] for f in ch["files"] if f["path"] in files)
+            or not all(name in hashes for name in files)
+            or proposal.get("builder_hashes") != {name: hashes[name] for name in files})
+
+
 def builder_current(item, proposal, folder=None, *, preview=False):
     """Check both the staged bytes and the working tree, then repeat the latter before recording."""
     hashes = {}
@@ -208,10 +216,7 @@ def builder_current(item, proposal, folder=None, *, preview=False):
         if not current or any(k not in proposal or proposal[k] != v for k, v in current.items()):
             return False
         hashes = current["builder_hashes"]
-    elif (ch["busy"] or ch["head"] != proposal["head"] or commit.builder_files(ch, proposal["include"]) != files
-            or any(f["marks"] or not f["text"] for f in ch["files"] if f["path"] in files)
-            or not all(name in hashes for name in files)
-            or proposal.get("builder_hashes") != {name: hashes[name] for name in files}):
+    elif not proposal_matches(proposal, ch, hashes):
         return False
     if folder and any(hashlib.sha256(Path(folder, name).read_bytes()).hexdigest() != hashes[name] for name in files):
         return False

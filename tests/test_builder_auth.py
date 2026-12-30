@@ -1,5 +1,7 @@
 """A Builder run signs only its own findings, on the running Lab."""
+import json
 import os
+import re
 import tempfile
 import unittest
 from unittest import mock
@@ -25,6 +27,55 @@ class BuilderAuth(unittest.TestCase):
 
     def post(self, key, **change):
         return logbook.post(dict(state=server.STATE, builder_finding=dict(self.f, **change), rule_run=self.rid), key)
+
+    def test_discussion_rechecks_proposal_and_finding(self):
+        import owner
+        self.post(self.key)
+        logbook.drop(self.rid)
+        files = ["src/a.py"]
+        p = commit.commit_queue.fit(dict(t=1, message="Review", head="abc", builder_run=self.rid,
+                                         builder_files=files, builder_hashes={files[0]: "hash"}))
+        item = dict(id=self.rid, status="done", because=commit.RULE_COMMIT, who="maintainability",
+                    request=commit.builder_request(commit.RULE_COMMIT, files))
+        rec = dict(via="rule:" + self.rid, status="done", ruling="fine", rule_run=self.rid)
+
+        def changes(builder_hashes):
+            builder_hashes[files[0]] = "hash"
+            return dict(busy=False, head="abc", files=[dict(path=files[0], kind="code", status="new", marks=[], text=True)])
+
+        folder = self.enterContext(tempfile.TemporaryDirectory(dir=server.STATE))
+        with (mock.patch.object(server, "ADV_DIR", folder), mock.patch.object(server, "APPROVE_TOKENS", {}),
+              mock.patch.object(commit, "changes", side_effect=changes), mock.patch.object(commit, "load", return_value=dict(proposal=p)),
+              mock.patch.object(server.rules, "load", return_value=[item]), mock.patch.object(owner, "SESSIONS", ["ok"]),
+              mock.patch.object(server.castlib, "review_log", return_value=[rec]), mock.patch.object(server.threading, "Thread") as worker):
+            h = mock.Mock(path="/api/commit/builder", headers={"Sec-Fetch-Site": "same-origin"})
+            server.H.do_GET(h)
+            self.assertNotIn("data-builder-point", json.loads(h.send.call_args.args[0])["html"])
+            h.headers["X-Lab-Owner"] = "ok"
+            server.H.do_GET(h)
+            html = json.loads(h.send.call_args.args[0])["html"]
+            token = re.search(r'data-builder-point="1" data-token="([^"]+)"', html)[1]
+            q = dict(point=1, token=token, quote="forged")
+            role = "maintainability"
+            self.assertIn("error", server.adv_post(role, "finding", q))
+            first = server.adv_post(role, "finding", q, session=True)
+            self.assertIn("error", server.adv_post(role, "finding", q, session=True))
+            tid = first["thread"]
+            view = server.adv_thread_view(role, tid, clicks=True)
+            self.assertIn("Repeated sum", view["pending"]["quote"])
+            self.assertNotIn("forged", view["pending"]["quote"])
+            self.assertFalse(view["chat"])
+            p["builder_hashes"][files[0]] = "changed"
+            self.assertIn("error", server.adv_post(role, "send", dict(thread=tid, token=view["send_token"], text="Why?"), session=True))
+            self.assertIsNone(server.builder_topic(1))
+            p["builder_hashes"][files[0]] = "hash"
+            item["status"] = "running"
+            self.assertIsNone(server.builder_topic(1))
+            item["status"] = "done"
+            fs = commit.findings_of(self.rid)
+            self.assertEqual(server.builder_topics(p, fs + fs), {})
+            self.assertEqual(server.builder_topics(p, [dict(fs[0], title="changed")]), {})
+            worker.assert_not_called()
 
     def test_only_the_active_builder_can_record_a_finding(self):
         for key in ("", "wrong", self.give("other")):

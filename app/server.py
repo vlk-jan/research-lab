@@ -4147,7 +4147,7 @@ def adv_thread_view(cid, tid, *, clicks=False):
     busy = bool(run.get("busy"))
     chat = [dict({k: v for k, v in m.items() if k != "rewrites"}, html=md_chat(m["text"]) if cid in FINDING_CHATS or m["role"] == "you" or m.get("opened") or m.get("family") == "gemini" else writer_html(m["text"], i, m.get("rewrites"), tid if clicks else None) if cid == WRITER else adv_html(m["text"], i))
             for i, m in enumerate(t["chat"][-80:], max(0, len(t["chat"]) - 80))]
-    key = finding_send_key(cid, t) if cid in FINDING_CHATS and clicks and not busy else None
+    key = finding_send_key(cid, t, check_files=False) if cid in FINDING_CHATS and clicks and not busy else None
     return dict(id=tid, advisor=cid, name=c["name"], title=t["title"], **(dict(send_token=token_add(key, reuse=True)) if key else {}),
                 gemini=dict(page=t.get("page"), why=engines.advisor_problem(cid) if t["kind"] == "owner" else "No consultations.",
                             failure=run.get("failure")), kind=t["kind"], by=who_words(t.get("by")) if t["kind"] == "consult" else None, archived=bool(t.get("archived")), chat=chat,
@@ -4181,6 +4181,12 @@ def adv_post(cid, act, q, session=False):
     c = talkers().get(cid)
     if not c:
         return dict(error="There is no such advisor.")
+    if cid == "maintainability" and session and act == "finding":
+        n = q.get("point")
+        got = token_take(q.get("token"))
+        if not got or time.time() - got[1] > 86400 or not (topic := builder_topic(n)) or got[0] != topic[0]:
+            return dict(error="Reload the commit page and choose a current finding.")
+        return finding_thread(cid, f"Builder · finding {n}", *topic)
     if cid == "referee" and session and act == "blocking":
         name, point = q.get("name"), q.get("point")
         got = token_take(q.get("token"))
@@ -4342,7 +4348,7 @@ def adv_post(cid, act, q, session=False):
 # shows it as a card, and only the owner's click on "Place on the page" changes the file. The Lab, not the model,
 # replaces the passage, after the guards of rw_refusal().
 WRITER = "writer"
-FINDING_CHATS = {"viewer": "the Painter", "referee": "the Judge"}
+FINDING_CHATS = {"viewer": "the Painter", "referee": "the Judge", "maintainability": "the Builder"}
 WRITER_BRIEF = os.path.join(PAGES, "guide", "briefs", "writer_chat.md")
 WRITER_FRAME = """You are run by the Research Lab, a local web app, as the Writer, in a chat with the owner of the project. Today is {date}.
 Your reply is read as Markdown in a narrow side panel. Formulas are written as \\( ... \\). You can read and search the
@@ -4357,7 +4363,7 @@ RW_PROTECT = re.compile(r"^[ \t]*(?:#|--8<--|<figure|</figure|<figcaption|</figc
 
 
 def talkers():
-    """The characters the owner talks with in threads: the advisors, the Writer and, on findings only, the Painter and the Judge."""
+    """The advisors, the Writer and reviewers with finding-only threads."""
     reg = castlib.registry()
     out = castlib.advisors()
     if WRITER in reg:
@@ -9562,7 +9568,60 @@ def builder_result(results):
     return pill_raw("warn" if results else "good", "could change results: " + ("yes" if results else "no"))
 
 
-def builder_html(p):
+def builder_topics(p, fs, *, check_files=True):
+    import engine_run
+    import hashlib
+    import logbook
+    import standing
+    rid = (p or {}).get("builder_run")
+    if not fs or not re.fullmatch(r"[a-f0-9]{12}", rid or "") or "maintainability" not in talkers():
+        return {}
+    items = [i for i in rules.load() if i.get("id") == rid]
+    if len(items) != 1:
+        return {}
+    item = items[0]
+    if (item.get("who") != "maintainability" or item.get("because") != commitlib.RULE_COMMIT or item.get("status") != "done"
+            or item.get("stop") or engine_run.builder_evidence(item) != p):
+        return {}
+    if not any(r.get("rule_run") == rid and r.get("via") == "rule:" + rid and r.get("status") == "done" and r.get("ruling")
+               for r in castlib.review_log("maintainability")):
+        return {}
+    # Polling the thread need not rescan Git. Opening it and sending a message always do.
+    hashes = {}
+    if check_files:
+        ch = commitlib.changes(builder_hashes=hashes)
+        if not engine_run.proposal_matches(p, ch, hashes):
+            return {}
+    topics = {}
+    seen = set()
+    for f in fs:
+        n = f.get("n")
+        if type(n) is not int or n < 1:
+            continue
+        if n in seen:
+            topics.pop(n, None)
+            continue
+        seen.add(n)
+        if not logbook.builder_verified(rid, f):
+            continue
+        quote = f"Commit review {rid} · finding {n} · {f['title']}\n{f['where']}\n{f['what']}"
+        if f.get("fix"):
+            quote += "\nSuggested: " + f["fix"]
+        if not standing.hidden(quote):
+            version = hashlib.sha256(json.dumps([p, f], sort_keys=True).encode()).hexdigest()
+            topics[n] = (f"builder:{n}:{version}", quote)
+    return topics
+
+
+def builder_topic(n, *, check_files=True):
+    if type(n) is not int or n < 1:
+        return None
+    p = commitlib.commit_queue.fit(commitlib.load().get("proposal"))
+    if p and p["builder_run"]:
+        return builder_topics(p, commitlib.findings_of(p["builder_run"]), check_files=check_files).get(n)
+
+
+def builder_html(p, *, clicks=False):
     """The Builder's part of the page: his findings for this proposal, or that he is still reading."""
     c = castlib.registry().get("maintainability") or {}
     face_h = pic(c["portrait"], 36, 'alt=""') if c.get("portrait") else ""
@@ -9585,10 +9644,20 @@ def builder_html(p):
                 + (f' <a href="{E(link)}">His report</a>.' if link else "") + (f' {E(rec["reason"])}' if rec and rec.get("reason") else ""))
     else:
         head = pill_raw("warn", st) + " " + E((item or {}).get("note") or "His run did not finish, so there are no findings for this proposal.")
+    topics = builder_topics(p, fs) if clicks or getattr(REQ, "browser", False) else {}
+
+    def discuss(f):
+        n = f.get("n")
+        if type(n) is not int or n not in topics:
+            return ""
+        token = token_add(topics[n][0], reuse=True)
+        return (f'<button type="button" class="quiet" data-builder-point="{n}" data-token="{token}">Discuss with the Builder</button>'
+                '<span class="form-msg small" role="status"></span>')
+
     rows = "".join(f'<li><div><b>{E(f["title"])}</b> {builder_result(f.get("results"))} '
                    f'<span class="pill mid">{E(commitlib.SIZES.get(f.get("size"), f.get("size") or ""))}</span>' + (' <span class="pill mid">copies</span>' if f.get("copies") else "")
                    + f'</div><div class="mono small">{E(f.get("where") or "")}</div><div class="small">{E(f.get("what") or "")}</div>'
-                   + (f'<div class="small muted">Suggested: {E(f["fix"])}</div>' if f.get("fix") else "") + "</li>" for f in fs)
+                   + (f'<div class="small muted">Suggested: {E(f["fix"])}</div>' if f.get("fix") else "") + discuss(f) + "</li>" for f in fs)
     return (f'<div class="cm-builder" id="cm-builder" data-state="{E(st)}">{face_h}<div><b><a href="/cast/maintainability">{name}</a></b><p class="small">{head}</p>'
             + (f'<ol class="cm-find">{rows}</ol>' if rows else "") + "</div></div>")
 
@@ -11525,11 +11594,14 @@ def judge_topic(name, point):
     return (f"judge:{name}:{point}:{key}", f"/{st['page']} · Judge’s blocking point {point + 1}:\n{text}"[:6000])
 
 
-def finding_send_key(cid, t):
+def finding_send_key(cid, t, *, check_files=True):
     key = str(t.get("finding_topic"))
     if t["kind"] != "owner":
         return None
-    if cid == "referee":
+    if cid == "maintainability":
+        m = re.fullmatch(r"builder:([1-9][0-9]{0,15}):[a-f0-9]{64}", key)
+        topic = m and builder_topic(int(m[1]), check_files=check_files)
+    elif cid == "referee":
         m = re.fullmatch(r"judge:([^:]+):([0-9]{1,16}):fix-point:[a-f0-9]{64}", key)
         topic = m and judge_topic(m[1], int(m[2]))
     else:
@@ -12697,7 +12769,8 @@ class H(BaseHTTPRequestHandler):
                 text, more = commitlib.diff_of(rel, staged)
                 return self.send(json.dumps(dict(text=text, more=more)), "application/json")
             if path == "/api/commit/builder":
-                return self.send(json.dumps(dict(html=builder_html(commitlib.commit_queue.read(commitlib.load())["proposal"]))), "application/json")
+                import owner
+                return self.send(json.dumps(dict(html=builder_html(commitlib.commit_queue.read(commitlib.load())["proposal"], clicks=not owner.refusal(self, "")))), "application/json")
             lr = re.fullmatch(r"/launch/([A-Za-z0-9][A-Za-z0-9_-]*)(/diff)?", path.rstrip("/"))
             if lr:
                 if lr.group(2):

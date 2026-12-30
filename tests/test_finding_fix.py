@@ -106,20 +106,24 @@ class FindingFix(J.Base):
     @unittest.skipUnless(shutil.which("node"), "needs node")
     def test_judge_click_uses_discussion_only(self):
         src = (Path(__file__).resolve().parents[1] / "app/assets/app.js").read_text()
-        handler = src[src.index('all("[data-judge-point]")'):src.index('all("[data-fix-point]')]
+        handler = src[src.rindex('document.addEventListener("click"', 0, src.index('[data-judge-point]')):src.index('all("[data-fix-point]')]
         script = """
 const assert = require("node:assert/strict"), mine = () => true;
 let click, opened = [], posts = [];
 const b = {isConnected:true, dataset:{name:"exp",judgePoint:"1",token:"one"},addEventListener(k,f){click=f;}};
-const all = () => [b], advOpen = (...args) => opened.push(args);
+const document = b, advOpen = (...args) => opened.push(args);
 async function advPost(...args) { posts.push(args); return {thread:"abc", token:"next"}; }
 """ + handler + """
 (async () => {
-  await click({currentTarget:b});
+  await click({target:{closest:()=>b}});
   assert.deepEqual(posts,[["referee","blocking",{name:"exp",point:1,token:"one"}]]);
   assert.deepEqual(opened,[["referee","abc"]]);
   assert.equal(b.dataset.token,"next");
   assert.equal(b.disabled,false);
+  b.dataset = {builderPoint:"2",token:"new"};
+  await click({target:{closest:()=>b}});
+  assert.deepEqual(posts[1],["maintainability","finding",{point:2,token:"new"}]);
+  assert.deepEqual(opened[1],["maintainability","abc"]);
 })().catch(err => {console.error(err); process.exitCode = 1;});
 """
         subprocess.run(["node", "-e", script], check=True)
