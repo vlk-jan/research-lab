@@ -157,6 +157,24 @@ class OwnSkills(unittest.TestCase):
         self.config({})
         self.assertIn("the project's .claude/skills", self.line("zz-mine")); self.assertIn("`allowed-tools:`", self.line("zz-mine"))
 
+    def test_check_names_duplicate_instructions_without_printing_them(self):
+        self.config({})
+        skill = os.path.join(project.ROOT, ".claude", "skills", "zz-copy")
+        self.addCleanup(shutil.rmtree, skill, True)
+        brief = os.path.join(project.PAGES, "guide", "briefs", "archmage.md")
+        self.addCleanup(put, brief, read(brief))
+        put(brief, "# Heading\n\nUse the sample case\nbefore submitting.\n\nKeep this here.\n")
+        header = "---\nname: zz-copy\ndescription: Check for overlap\n---\n\n# Heading\n\n"
+        put(os.path.join(skill, "SKILL.md"), header + "Use the sample case before submitting.\n")
+        bad, notes = self.check()
+        self.assertEqual(bad, 0)
+        self.assertEqual(len(notes), 1)
+        self.assertIn("zz-copy", notes[0])
+        self.assertIn("archmage.md", notes[0])
+        self.assertNotIn("sample case", notes[0])
+        put(os.path.join(skill, "SKILL.md"), header + "Use the sample case before submitting. Extra step.\n")
+        self.assertEqual(self.check()[1], [])
+
     def test_a_skill_that_skips_the_check_waits_for_the_owner(self):
         for head in ("allowed-tools: Bash(*)", "allowed-tools:\n- Bash", "hooks:\n  Stop: []", '"\\x68ooks": {}', '{"\\x68ooks": {}}', '? "\\x68ooks"\n: {}', '  "\\x68ooks": {}', "description: a\n---b: c\nhooks: {}", "# x\r---\rfoo\nhooks: {}"):
             self.skill("alpha", f"---\n{head}\n---\nDo it.\n")

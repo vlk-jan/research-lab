@@ -12514,6 +12514,39 @@ def hard_links():
     return hardlinks.notes(guard_module(), GUARD_HOOK["path"], [a for p in ("open", "steward", *guard_module().ADVISOR) for a in output_areas(p)])
 
 
+def skill_overlaps():
+    """Name repeated instructions without printing the owner's text."""
+    def paragraphs(path):
+        raw = read_inside(path, ROOT, head=1_000_001)
+        if not raw or len(raw) > 1_000_000:
+            return set()
+        _, body = split_front(raw.decode("utf-8", "replace").replace("\r\n", "\n"))
+        body = re.sub(r"^#{1,6}[ \t]+.*$", "\n", body, flags=re.M)
+        return {" ".join(p.split()) for p in re.split(r"\n[ \t]*\n", body) if p.strip()}
+
+    own = os.path.join(ROOT, ".claude", "skills")
+    if not os.path.isdir(own) or not inside(own, ROOT):
+        return
+    briefs = {os.path.join(ROOT, "CLAUDE.md"), os.path.join(PAGES, "reviews", "briefs", "common.md")}
+    for c in castlib.registry().values():
+        for rel in (c.get("instruction"), *(x["path"] for x in c.get("also", []))):
+            try:
+                briefs.add(cast_path(c, rel))
+            except ValueError:
+                continue
+    texts = {path: paragraphs(path) for path in sorted(briefs)}
+    try:
+        names = sorted(os.listdir(own))
+    except OSError:
+        return
+    for name in names:
+        path = os.path.join(own, name, "SKILL.md")
+        content = paragraphs(path)
+        for brief_path, text in texts.items():
+            if content & text:
+                yield f"NOTE skill {name!r} repeats a paragraph from {os.path.relpath(brief_path, ROOT)}"
+
+
 def check():
     bad = 0
     for p in project.config()["problems"]:
@@ -12534,6 +12567,8 @@ def check():
         print("NOTE " + line)
     for line in __import__("own_skills").report():   # noticed, not counted: the runs go on without one that is left out
         print(line)
+    for note in skill_overlaps():
+        print(note)
     import papers_web
     for _, folder, status, _ in papers_web.papers():
         if folder and not status:

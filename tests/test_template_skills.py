@@ -76,6 +76,20 @@ class Skills(unittest.TestCase):
             self.assertIn(f"{SHOWN}: left as it is; edited in the project", self.lab("update"))
             self.assertEqual(read(self.path), "my own skill of that name\n")
 
+    def test_shipped_skills_have_a_matching_name_and_description(self):
+        skills = os.path.join(lab.TEMPLATE, "skills")
+        for name in os.listdir(skills):
+            if not os.path.isdir(os.path.join(skills, name)):
+                continue
+            with self.subTest(name=name):
+                self.assertRegex(name, r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+                self.assertLessEqual(len(name), 64)
+                header = read(os.path.join(skills, name, "SKILL.md")).split("---\n", 2)
+                self.assertEqual(len(header), 3)
+                self.assertEqual(header[0], "")
+                self.assertIn("name: " + name, header[1].splitlines())
+                self.assertRegex(header[1], r"(?m)^description: \S[^\n]{0,1023}$")
+
     def test_the_skills_hold_no_command_that_runs_when_they_are_loaded(self):
         found = [os.path.join(d, f) for d, _, fs in os.walk(os.path.join(lab.TEMPLATE, "skills")) for f in fs]
         self.assertTrue(found)
