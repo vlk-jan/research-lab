@@ -18,7 +18,9 @@ import math
 import os
 import re
 import secrets
+import threading
 import time
+from contextlib import nullcontext
 
 STATUS = ("running", "done", "failed", "waiting")
 TEXTS = ("name", "asked", "status", "result", "link", "model", "sent_by", "because", "page", "ruling", "reason", "task")
@@ -44,9 +46,13 @@ def give(rid, kind, who, **known):
     return dict(LAB_CALLER=f"{rid}.{s}", **(dict(LAB_PORT=str(port)) if port else {}))
 
 
+REVIEW_LOCK = threading.Lock()
+
+
 def drop(rid):
-    if os.path.lexists(path(rid)):
-        os.remove(path(rid))
+    with REVIEW_LOCK:
+        if os.path.lexists(path(rid)):
+            os.remove(path(rid))
 
 
 def chat(me):   # the dict the turn goes in, while it goes
@@ -220,13 +226,18 @@ def post(q, key):
         row = S.log_merge(old, update)
         recorded.append(row)
         return row
-    S.log_change(who, r["run"], change, add=True)
-    if no:
-        return dict(error=no[0] + ". Start a new entry.")
-    if who == "referee" and recorded and r.get("ruling") in X.BEFORE:
-        import seal
-        row = recorded[0]
-        c = seal.CLICKS.get(X.name_of(row.get("page")))
-        if c and me["kind"] in ("rule", "job") and now >= c["t"]:
-            c["ruling"] = seal.ruling(row)
+    # Revocation must also stop a report that passed authentication just before drop().
+    review = me and me["kind"] == "rule" and any(k in r for k in RULES)
+    with REVIEW_LOCK if review else nullcontext():
+        if review and not caller(key):
+            return dict(error="The Lab no longer accepts a review from this run.")
+        S.log_change(who, r["run"], change, add=True)
+        if no:
+            return dict(error=no[0] + ". Start a new entry.")
+        if who == "referee" and recorded and r.get("ruling") in X.BEFORE:
+            import seal
+            row = recorded[0]
+            c = seal.CLICKS.get(X.name_of(row.get("page")))
+            if c and me["kind"] in ("rule", "job") and now >= c["t"]:
+                c["ruling"] = seal.ruling(row)
     return dict(ok=True)

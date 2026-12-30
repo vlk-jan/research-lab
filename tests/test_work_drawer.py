@@ -141,6 +141,9 @@ class WorkDrawer(unittest.TestCase):
         self.assertIn("stopping", drawn([dict(CHAT, state="stopping")], [w]))
         self.assertIn("data-run-stop", drawn([dict(JOB, state="waiting", stop=dict(route="/api/jobs/j0123456/stop", body={}))]))
 
+        route = "/api/rules/012345abcdef/stop"
+        self.assertIn(route, drawn([dict(RULE, state="waiting", stop=dict(route=route, body={}))]))
+
     def test_a_press_spanning_a_poll_never_stops_the_replacement_turn(self):
         if not NODE:
             self.skipTest("node is not installed")
@@ -194,11 +197,14 @@ const press = b => document.click({target:{closest: () => b}});
   await press(first); await press(second);
   if (posts.length || !second.textContent.includes("again")) throw new Error("premature stop");
   await press(second); await press(second);
+  const review = button("review", false, "/api/rules/012345abcdef/stop");
+  await press(review); await press(review);
   console.log(JSON.stringify(posts));
 })();
 """
         result = subprocess.run([NODE, "-e", code], capture_output=True, text=True, check=True)
-        self.assertEqual(json.loads(result.stdout), [["writer", "stop", dict(turn="new", thread="tw")]])
+        self.assertEqual(json.loads(result.stdout), [["writer", "stop", dict(turn="new", thread="tw")],
+                                                     ["/api/rules/012345abcdef/stop", dict(turn="review", thread="tw"), "ok"]])
 
     def test_other_states_and_kinds_are_not_added(self):
         rows = [dict(JOB, state="waiting")] + [dict(JOB, kind=k) for k in ("chat", "experiment", "voice", "work")]

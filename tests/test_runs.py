@@ -148,6 +148,190 @@ class Runs(unittest.TestCase):
 class Stop(unittest.TestCase):
     setUp = Runs.setUp
 
+    def reviewer(self, who="viewer"):
+        tmp = tempfile.TemporaryDirectory(dir=project.STATE)
+        self.addCleanup(tmp.cleanup)
+        for obj, key, name in ((rules, "FILE", "rules.json"), (server, "RULE_DIR", "rules"), (cast, "LOG_DIR", "log"),
+                               (work, "PATH", "work.json"), (server.checklib, "DIR", "checks")):
+            patch = mock.patch.object(obj, key, os.path.join(tmp.name, name))
+            patch.start()
+            self.addCleanup(patch.stop)
+        item = rules.put(who, "a test", None, "Review the toy figure.")
+        self.addCleanup(server.JOB_STOP.pop, item["id"], None)
+        return item
+
+    def test_stopped_reviewer_and_child_end_without_retry_or_alert(self):
+        item = self.reviewer()
+        pidf = os.path.join(TMP, "review-child.pid")
+        os.environ.update(FAKE_ARM="1", FAKE_CHILD="1", FAKE_CHILD_PID=pidf)
+        item.update(status="running", started=time.time())
+        rules.change(lambda items: items[0].update(item))
+        th = threading.Thread(target=server.rule_follow, args=(item,), daemon=True)
+        th.start()
+        self.addCleanup(th.join, 15)
+        self.addCleanup(lambda: th.is_alive() and rules.load()[0].get("pid") and server.stop_group(rules.load()[0]["pid"]))
+        for _ in range(100):
+            if os.path.isfile(pidf) and open(pidf).read().strip():
+                break
+            time.sleep(0.1)
+        child = int(open(pidf).read())
+        self.assertIsNone(server.rule_stop(item["id"]))
+        th.join(15)
+        self.assertFalse(th.is_alive())
+        self.assertRaises(ProcessLookupError, os.kill, child, 0)
+        stopped, = rules.load()
+        self.assertEqual((stopped["status"], stopped["note"]), ("stopped", "stopped by the owner"))
+        self.assertEqual(cast.log_read("viewer")[-1]["status"], "stopped")
+        self.assertEqual(work.load(), [])
+        self.assertIsNotNone(server.rule_stop(item["id"]))
+
+    def test_waiting_check_does_not_apply_partial_findings_or_block_a_new_request(self):
+        item = self.reviewer()
+        c = server.checklib.new("look", who="viewer", target="toy.png", round=1, rounds=[dict(n=1, rule_run=item["id"])])
+        self.assertIsNone(server.rule_stop(item["id"]))
+        self.assertEqual(rules.load()[0]["status"], "stopped")
+        with mock.patch.object(server.threading.Thread, "start") as launch:
+            server.checks_tick()
+            server.checks_tick()
+            launch.assert_not_called()
+        self.assertEqual(server.checklib.load(c["id"])["state"], "stopped")
+        self.assertIsNone(server.open_check("look", target="toy.png"))
+        self.assertIsNotNone(rules.put("viewer", "a test", None, "Check it again."))
+
+    def test_only_reviewers_can_be_stopped_by_the_rule_route(self):
+        item = self.reviewer("worker")
+        self.assertIsNotNone(server.rule_stop(item["id"]))
+        rules.change(lambda items: items[0].update(who="viewer", kind="job"))
+        self.assertIsNotNone(server.rule_stop(item["id"]))
+        self.assertEqual(rules.load()[0]["status"], "waiting")
+
+    def test_review_stop_before_launch_starts_no_program(self):
+        item = self.reviewer()
+        item.update(status="running", started=time.time())
+        rules.change(lambda items: items[0].update(item))
+        self.assertIsNone(server.rule_stop(item["id"]))
+        with mock.patch.object(server.subprocess, "Popen") as start:
+            server.rule_follow(item)
+            start.assert_not_called()
+        self.assertEqual(rules.load()[0]["status"], "stopped")
+
+    def test_late_ruling_after_stop_counts_for_neither_launch_nor_notifications(self):
+        item = self.reviewer("referee")
+        item.update(status="running", started=time.time())
+        rules.change(lambda items: items[0].update(item))
+        self.assertIsNone(server.rule_stop(item["id"]))
+        rec = cast.record(run=cast.new_run(), who="referee", rule_run=item["id"], name="Judge", status="done", started=time.time(),
+                          ended=time.time(), ruling="may launch", reason="fine")
+        cast.log_put(rec)
+        work.save([dict(rec, link="/report", say="Read this")])
+        server.rule_follow(item)
+        log, = cast.log_read("referee")
+        w, = work.load()
+        self.assertEqual((log["status"], log["ruling"], w["status"], w["link"], w["say"]), ("stopped", None, "stopped", None, None))
+
+    def test_an_adopted_review_never_signals_a_process_by_pid(self):
+        import logbook
+        item = self.reviewer()
+        item.update(status="running", started=time.time() - 300, pid=4242, limit_s=30)
+        rules.change(lambda items: items[0].update(item))
+        self.assertIn("cannot verify", server.rule_stop(item["id"]))
+        self.assertNotIn("stop", rules.load()[0])
+        env = logbook.give(item["id"], "rule", item["who"], rule_run=item["id"])
+        self.addCleanup(logbook.drop, item["id"])
+        with mock.patch.object(server, "pid_state", return_value=True), mock.patch.object(server, "stop_group") as stop:
+            server.rule_follow(rules.load()[0], adopt=True)
+        stop.assert_not_called()
+        ended, = rules.load()
+        self.assertEqual(ended["status"], "ran out of time")
+        self.assertIn("no signal was sent", ended["note"])
+        self.assertIsNone(logbook.caller(env["LAB_CALLER"]))
+        row = dict(run=cast.new_run(), who=item["who"], name="Review", status="done", started=time.time(), ruling="fine")
+        self.assertIn("error", logbook.post(dict(state=project.STATE, row=row), env["LAB_CALLER"]))
+
+        check = server.checklib.new("look", who="viewer", target="toy.png", round=1, rounds=[dict(n=1, rule_run=item["id"])])
+        with mock.patch.object(server.threading.Thread, "start") as launch:
+            server.checks_tick()
+            launch.assert_not_called()
+        self.assertEqual(server.checklib.load(check["id"])["state"], "failed")
+
+    def test_a_review_in_flight_cannot_report_after_revocation(self):
+        import logbook
+        item = self.reviewer()
+        env = logbook.give(item["id"], "rule", item["who"], rule_run=item["id"])
+        self.addCleanup(logbook.drop, item["id"])
+        row = dict(run=cast.new_run(), who=item["who"], name="Review", status="done", started=time.time(), ruling="fine")
+        with mock.patch.object(logbook, "problem", side_effect=lambda r: logbook.drop(item["id"])):
+            result = logbook.post(dict(state=project.STATE, row=row), env["LAB_CALLER"])
+        self.assertIn("no longer accepts", result["error"])
+        self.assertFalse(cast.log_read(item["who"]))
+
+    def test_restart_never_relaunches_a_reviewer_with_a_missing_pid(self):
+        import logbook
+        item = self.reviewer()
+        for pid, stop in ((None, None), (None, "the owner"), (4242, "the owner")):
+            with self.subTest(pid=pid, stop=stop):
+                rid = cast.new_run()
+                current = dict(item, id=rid, status="running", started=time.time(), pid=pid, stop=stop)
+                rules.change(lambda items: items.__setitem__(slice(None), [dict(current)]))
+                env = logbook.give(rid, "rule", item["who"], rule_run=rid)
+                self.addCleanup(logbook.drop, rid)
+                server.revoke_interrupted_reviews()
+                self.assertIsNone(logbook.caller(env["LAB_CALLER"]))
+                with mock.patch.object(server.threading.Thread, "start", autospec=True, side_effect=lambda t: t.run()), \
+                        mock.patch.object(server, "pid_state") as probe, mock.patch.object(server, "rule_cmd") as launch:
+                    server.rules_tick()
+                    server.rules_tick()
+                probe.assert_not_called()
+                launch.assert_not_called()
+                self.assertIsNone(logbook.caller(env["LAB_CALLER"]))
+                closed, = rules.load()
+                self.assertEqual(closed["status"], "failed")
+                self.assertTrue(closed["review_unverified"])
+
+    def test_a_persisted_stop_cannot_target_an_adopted_process(self):
+        item = self.reviewer()
+        item.update(status="running", started=time.time(), pid=4242, stop="the owner")
+        rules.change(lambda items: items[0].update(item))
+        with mock.patch.object(server, "pid_state", side_effect=[None, True, False]), mock.patch.object(server.time, "sleep"), \
+                mock.patch.object(server, "stop_group") as stop:
+            server.rule_follow(rules.load()[0], adopt=True)
+        stop.assert_not_called()
+        ended, = rules.load()
+        self.assertEqual(ended["status"], "failed")
+        self.assertIn("could not be confirmed", ended["note"])
+
+    def test_stop_needs_a_signal_and_confirmed_group_exit(self):
+        item = self.reviewer()
+        for signal_sent, timed_out, group_gone in ((False, False, True), (True, True, True), (True, False, False)):
+            with self.subTest(signal_sent=signal_sent, timed_out=timed_out, group_gone=group_gone):
+                current = dict(item, id=cast.new_run(), status="running", started=time.time())
+                rules.change(lambda items: items.__setitem__(slice(None), [dict(current)]))
+                proc = mock.Mock(pid=4242, returncode=None)
+                proc.poll.side_effect = lambda: server.rule_stop(current["id"])
+                proc.wait.side_effect = subprocess.TimeoutExpired("claude", 10) if timed_out else None
+                with mock.patch.object(server, "rule_cmd", return_value=["claude"]), mock.patch.object(server, "rule_notes", return_value=None), \
+                        mock.patch.object(server.subprocess, "Popen", return_value=proc), mock.patch.object(server, "stop_group", return_value=signal_sent) as stop, \
+                        mock.patch.object(server, "group_ended", return_value=group_gone):
+                    server.rule_follow(current)
+                stop.assert_called_once_with(4242)
+                ended, = rules.load()
+                self.assertEqual(ended["status"], "failed")
+                self.assertIn("could not be confirmed", ended["note"])
+
+    def test_morning_briefing_waits_for_the_latest_review_attempt(self):
+        day = server.chat.today()
+        state = dict(morning=dict(day=day, run="one", t=time.time() - 7200), evening=dict(day=day))
+        queue = [dict(id="one", status="failed", retried="two"), dict(id="two", status="waiting")]
+        with mock.patch.object(server.chat, "load", return_value=state), mock.patch.object(server.rules, "load", return_value=queue), \
+                mock.patch.dict(server.CHAT_BUSY, briefing=False), mock.patch.object(server.threading.Thread, "start") as start:
+            for status in ("waiting", "running", "stopped"):
+                queue[-1].update(status=status)
+                server.chat_tick()
+                start.assert_not_called()
+            queue[-1].update(status="done")
+            server.chat_tick()
+            start.assert_called_once()
+
     def test_stop_ends_the_turn_and_what_it_started(self):
         pidf = os.path.join(TMP, "child.pid")
         os.environ.update(FAKE_CHILD="1", FAKE_CHILD_PID=pidf)

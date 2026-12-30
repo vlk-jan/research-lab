@@ -96,7 +96,7 @@ class PidAlive(unittest.TestCase):
             with mock.patch.object(server, "pid_state", side_effect=look), mock.patch.object(server, "stop_group") as stop, mock.patch.object(server, "rule_close") as close, \
                     mock.patch.object(server.time, "sleep", lambda s: now.__setitem__(0, now[0] + s)), mock.patch.object(server.time, "time", lambda: now[0]), \
                     mock.patch.object(server, "rule_notes", return_value=clock.get("notes")), mock.patch.object(server, "guard_notes", return_value=(False, [])), \
-                    mock.patch.object(server, "read_text", return_value='"type":"assistant"' if clock.get("notes") else ""):
+                    mock.patch.object(server, "read_text", return_value='{"type":"system","subtype":"init","mcp_servers":[]}\n{"type":"assistant"}' if clock.get("notes") else ""):
                 server.rule_follow(item, adopt=True)
             close.assert_called_once()
             return len(seen), close.call_args.args, [c.args for c in stop.call_args_list]
@@ -104,9 +104,9 @@ class PidAlive(unittest.TestCase):
         self.assertEqual((n, timeout, err, stopped), (4, False, None, []))   # asked again, not signalled
         n, args, stopped = follow([None])   # never known: its limit and a minute more, then closed as out of time, which starts no second one
         self.assertGreater(n, 170); self.assertEqual((args[3], stopped), (True, []))
-        self.assertEqual(follow([None] * 125 + [True])[2], [(4242,)])   # past its limit it is stopped at the first certain look
-        n, args, stopped = follow([None, None, True], notes="notes.jsonl")   # without the check of its steps: stopped, once it is certain
-        self.assertEqual((n, stopped), (3, [(4242,)])); self.assertIn("could not be switched on", args[4])
+        self.assertEqual(follow([None] * 125 + [True])[2], [])   # a start time alone cannot authorize a signal after restart
+        n, args, stopped = follow([None, None, True], notes="notes.jsonl")   # a missing guard invalidates the run without signalling an unverified process
+        self.assertEqual((n, stopped), (3, [])); self.assertIn("could not be switched on", args[4])
         self.assertTrue(follow([OSError("look")])[1][0].get("no_retry"))   # it may still run
 
     @unittest.skipUnless(os.path.isdir("/proc/self"), "Linux only")

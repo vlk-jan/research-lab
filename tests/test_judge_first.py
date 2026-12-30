@@ -380,6 +380,20 @@ class CommandBound(Base):
 class JudgeFirst(Base):
     """(b) no approval is offered before "may launch"."""
 
+    def test_stopping_the_judge_waits_until_an_explicit_request(self):
+        sys.path.insert(0, os.path.join(APP, "app"))
+        import server
+        ready()
+        rid = next(i["id"] for i in rules.load() if i["because"] == X.RULE_BEFORE)
+        self.assertIsNone(server.rule_stop(rid))
+        for _ in range(2):
+            self.assertNotIn("judge queued", X.settle(NAME))
+        self.assertFalse(X.status(NAME)["judge_ok"])
+        self.assertFalse(X.status(NAME)["offer"])
+        self.assertFalse([i for i in rules.load() if i["status"] == "waiting"])
+        ready()
+        self.assertEqual(len([i for i in rules.load() if i["status"] == "waiting" and i["because"] == X.RULE_BEFORE]), 1)
+
     def test_not_offered_before_ruling(self):
         ready()
         st = X.status(NAME)

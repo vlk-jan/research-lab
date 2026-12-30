@@ -311,7 +311,7 @@ def parts(rid, at=""):
         kind = "job" if job else "rule"
         if folder == S.RUN_DIR:
             kind = "chat" if it["who"] == "main" else "advisor"
-        action = runlist.stop_for(kind, rid, it.get("who"), it.get("thread"))
+        action = runlist.stop_for(kind, rid, it.get("who"), it.get("thread"), reviewer=c.get("kind") == "reviewer")
         if action:
             head += f'<button type="button" class="quiet" data-run-stop="{E(json.dumps(action))}">Stop</button>'
     report = S.read_inside(S.joblib.report_file(rid), S.STATE, REPORT) if job and not live else None   # written a moment before the job is marked as ended

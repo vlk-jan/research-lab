@@ -115,6 +115,18 @@ class Running(unittest.TestCase):
                 self.assertIsNone(r["stop"])
                 self.assertNotIn("data-run-stop", runview.parts(r["id"])["head"])
 
+    def test_reviewer_stop_is_shown_on_the_list_and_run_page(self):
+        import runview
+        item = rules.put("viewer", "a test", None, "Check the figure")
+        rid = item["id"]
+        expected = dict(route=f"/api/rules/{rid}/stop", body={})
+        self.assertEqual(runlist.running()[0]["stop"], expected)
+        self.assertIn(server.E(json.dumps(expected)), runview.parts(rid)["head"])
+        rules.change(lambda items: items[0].update(status="running", stop="the owner"))
+        row = runlist.running()[0]
+        self.assertEqual((row["state"], row["stop"]), ("stopping", None))
+        self.assertNotIn("data-run-stop", runview.parts(rid)["head"])
+
     def test_new_turn_does_not_inherit_the_last_stop_target(self):
         server.ARCH_RUN.update(busy=False, turn=None, log="old")
         with mock.patch.object(threading.Thread, "start"):

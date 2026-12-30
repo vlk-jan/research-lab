@@ -4805,18 +4805,32 @@ def pid_state(pid, token=None, since=None):
 
 
 def stop_group(pid):
-    """End a process we started as its own session, with everything it started: ask first, then insist."""
+    """Ask, then insist. True means a signal was sent, not necessarily that the group is gone."""
+    sent = False
     for sig in (signal.SIGTERM, signal.SIGKILL):
         try:
             os.killpg(int(pid), sig)
+            sent = True
         except (OSError, TypeError, ValueError):
-            return
+            return sent
         for _ in range(50):
             try:
                 os.killpg(int(pid), 0)   # the leader may be gone while a program it started still ends
             except OSError:
-                return
+                return sent
             time.sleep(0.1)
+    return sent
+
+
+def group_ended(pid):
+    """A denied lookup is no proof of exit."""
+    try:
+        os.killpg(pid, 0)
+    except ProcessLookupError:
+        return True
+    except OSError:
+        pass
+    return False
 
 
 def event_cost(ev):
@@ -4906,7 +4920,9 @@ def rule_notes(item, c):
 # Archmage with the reports of all jobs that ended, as soon as he is not in a turn (after the owner's waiting messages).
 JOB_KEEP = 60        # the event files of this many ended jobs, turns and successful rule runs are kept per kind
 JOB_LIVE = {}        # id of a running job or rule run: {step, step_t, pos} read from its events
-JOB_STOP = {}        # id of a job: who stopped it ("the owner")
+JOB_STOP = {}        # id of a job or reviewer run: who stopped it ("the owner")
+REVIEW_PROCS = {}     # only a child launched by this server can be signalled by Stop
+REVIEW_END = threading.Lock()   # an accepted Stop must precede the decision to retry
 RULE_JOB_END = "a job he sent ended"
 
 
@@ -4992,6 +5008,39 @@ def job_stop(jid, by="the owner"):
     pid = now.get("pid")
     if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0 and (not pid_alive(pid) or pid_alive(pid, "LAB_JOB=" + jid, now.get("started"))):   # a leader that ended may leave children in its group; a live stranger holding the id is not signalled
         threading.Thread(target=stop_group, args=(pid,), daemon=True).start()
+    return None
+
+
+def rule_stop(rid):
+    """The supervisor signals its own process group. Never trust a pid from a browser or the queue alone."""
+    if not isinstance(rid, str) or not re.fullmatch(r"[a-f0-9]{12}", rid):
+        return "There is no such reviewer run."
+    reg = castlib.registry()
+
+    def mark(items):
+        matches = [i for i in items if i.get("id") == rid]
+        if len(matches) != 1 or matches[0].get("kind") == "job" or (reg.get(str(matches[0].get("who"))) or {}).get("kind") != "reviewer":
+            return "There is no such reviewer run."
+        it = matches[0]
+        if it.get("status") == "waiting":
+            it.update(status="stopped", ended=time.time(), seconds=0, stop="the owner", note="stopped by the owner")
+        elif it.get("status") == "running":
+            proc = REVIEW_PROCS.get(rid)
+            if it.get("pid") is not None and (not proc or proc.pid != it["pid"]):
+                return "This Lab cannot verify the reviewer process after a restart. No signal was sent."
+            if proc and proc.returncode is not None:
+                return "The reviewer run has already ended."
+            it.update(stop="the owner")
+        else:
+            return "The reviewer run has already ended."
+        return it
+
+    with REVIEW_END:
+        result = rules.change(mark)
+        if isinstance(result, str):
+            return result
+        if result["status"] == "running":
+            JOB_STOP[rid] = "the owner"
     return None
 
 
@@ -5097,8 +5146,13 @@ def rule_follow(item, adopt=False):
     import logbook
     rid, c = item["id"], castlib.registry().get(item["who"]) or {}
     job = item.get("kind") == "job"
+    adopted_review = adopt and not job   # the cast can change across restarts, so never rely on it for process identity
+    stopped = signalled = False
     out, proc, err, timeout, pid = os.path.join(joblib.DIR if job else RULE_DIR, rid + ".jsonl"), None, None, False, item.get("pid")
     try:
+        if adopted_review and (item.get("stop") == "the owner" or not pid):
+            logbook.drop(rid)
+            err = "The reviewer process cannot be verified after restart. Check whether it is still running."
         if not adopt:
             if not c.get("subagent"):
                 err = "there is no such reviewer in cast.json"
@@ -5107,7 +5161,8 @@ def rule_follow(item, adopt=False):
                 err = castlib.family_problem(c["family"])
             elif not os.environ.get("LAB_RULE_STUB") and not engines.off_claude(item, c) and not shutil.which("claude"):
                 err = "Claude Code is not installed on this computer"
-            elif job and JOB_STOP.get(rid):   # stopped after it was taken from the queue: it is not started at all
+            elif JOB_STOP.get(rid):   # stopped after it was taken from the queue: it is not started at all
+                stopped = True
                 err = "stopped before it started"
             else:
                 os.makedirs(os.path.dirname(out), exist_ok=True)
@@ -5124,6 +5179,8 @@ def rule_follow(item, adopt=False):
                 with open(stream_open(out), "w") as fo, open(stream_open(out + ".err"), "w") as fe:
                     proc = subprocess.Popen(cmd, cwd=ROOT, env=env, stdin=subprocess.DEVNULL, stdout=fo, stderr=fe, start_new_session=True)
                 pid = proc.pid
+                if not job:
+                    REVIEW_PROCS[rid] = proc
                 # A queued job follows the current agent file. After launch it keeps the model we passed.
                 launch = {}
                 if job and not os.environ.get("LAB_RULE_STUB"):
@@ -5134,14 +5191,21 @@ def rule_follow(item, adopt=False):
         deadline = (rules.num(item.get("started")) or time.time()) + (rules.num(item.get("limit_s")) or 1200)
         notes, armed = rule_notes(item, c), False
         while err is None:
-            ours = proc.poll() is None if proc else pid_state(pid, ("LAB_JOB=" if job else "") + rid, item.get("started"))
+            ours = proc.poll() is None if proc else pid_state(pid, ("LAB_JOB=" if job else "LAB_RULE_RUN=") + rid, item.get("started"))
+            if proc and ours and not job and JOB_STOP.get(rid):
+                logbook.drop(rid)
+                signalled = stop_group(proc.pid)
+                break
             if ours is False:   # None, it cannot be told: not ended, so nothing is started in its place, and not signalled; asked again
                 break
             if ours and notes and not armed and '"type":"assistant"' in read_text(out).replace('": "', '":"'):   # its first step: the guard must have written its line by now
                 armed = guard_notes(notes)[0]
                 if not armed:
                     err = "the Lab's check of the steps of this run could not be switched on (Claude Code did not load it), so the run was stopped before its first step"
-                    stop_group(pid)
+                    if not adopted_review:
+                        stop_group(pid)
+                    else:
+                        err = "The check could not be switched on. The reviewer process cannot be verified after a restart, so no signal was sent."
                     break
             job_watch(rid, out)
             if time.time() > deadline:
@@ -5149,13 +5213,14 @@ def rule_follow(item, adopt=False):
                     time.sleep(1)
                     continue
                 timeout = True
-                if ours:
+                if ours and not adopted_review:
                     stop_group(pid)
                 break
             time.sleep(1)
         if proc:
             try:
                 proc.wait(timeout=10)
+                stopped = signalled and group_ended(proc.pid)
             except subprocess.TimeoutExpired:
                 pass
     except Exception as e:  # noqa: BLE001
@@ -5175,7 +5240,17 @@ def rule_follow(item, adopt=False):
                 drop_notes(notes)
             job_close(item, out, timeout, err)
         else:
-            rule_close(item, c, out, timeout, err)
+            with REVIEW_END:
+                try:
+                    requested = JOB_STOP.get(rid) or item.get("stop") == "the owner"
+                    if requested and not stopped:
+                        err = "Stop could not be confirmed. Check whether the reviewer is still running."
+                    if not stopped and (requested or adopted_review and (timeout or err)):
+                        item = dict(item, no_retry=True, review_unverified=True, adopted_review=adopted_review)
+                    rule_close(dict(item, stop="the owner" if stopped else None), c, out, timeout, err)
+                finally:
+                    REVIEW_PROCS.pop(rid, None)
+                    JOB_STOP.pop(rid, None)
     finally:
         RULE_LIVE.pop(rid, None); JOB_LIVE.pop(rid, None)
 
@@ -5242,6 +5317,30 @@ def rule_retry(item, why):
     return new["id"]
 
 
+def discard_review(item, c, use, now, status, why):
+    """Keep the cost but no ruling, even when a late result raced Stop or loss of supervision."""
+    import logbook
+    import work as worklib
+    rid, who = item["id"], item["who"]
+    if not re.fullmatch(r"[a-z]+", who or ""):
+        return
+    reset = dict.fromkeys(logbook.RULES)
+    reset.update(ended=now, status=status, result=why)
+    rows = [r for r in castlib.log_read(who) if r.get("rule_run") == rid or r.get("via") == "rule:" + rid]
+    if not rows and c:
+        castlib.log_put(castlib.record(run=castlib.new_run(), who=who, name=(c.get("label") or who).capitalize(), asked=item.get("request"),
+                        started=item.get("started"), sent_by="rule", because=item.get("because"), page=item.get("page"), rule_run=rid, **reset, **use))
+    for row in rows:
+        metered = use if row is rows[-1] else {}
+        castlib.log_change(who, row["run"], lambda old: castlib.record(**dict(old, **reset, **metered, seconds=None)))
+    with WORK_LOCK:
+        items = worklib.load()
+        for w in items:
+            if w.get("rule_run") == rid or any(w.get("run") == r["run"] for r in rows):
+                w.update(reset, note=reset["result"], say=None, link=None)
+        worklib.save(items)
+
+
 def rule_close(item, c, out, timeout, err):
     """Write down how a rule run ended: its tokens and cost on the reviewer's own record of the run, a record of its
     own when the reviewer wrote none, and the end in the queue."""
@@ -5252,7 +5351,7 @@ def rule_close(item, c, out, timeout, err):
         owner.PARTIAL.pop(rid, None)
     err = err or got["error"]
     limit = f_dur(rules.num(item.get("limit_s")))
-    why = f"ran out of time: stopped after {limit}, the limit of a rule run" if timeout else (f"did not finish: {err}" if err else None)
+    why = f"ran out of time after {limit}, the limit of a rule run" if timeout else (f"did not finish: {err}" if err else None)
     use = {k: got[k] for k in ("model", "tokens_in", "tokens_out", "cost_usd") if got[k] is not None}
     notes = rule_notes(item, c)
     if notes:   # how many of its steps the guard refused; the steps themselves are kept for its page
@@ -5260,8 +5359,11 @@ def rule_close(item, c, out, timeout, err):
         use.update(dict(blocked=nb) if nb else {})
         drop_notes(notes)
     rec = next((r for r in reversed(castlib.log_read(who)) if r.get("rule_run") == rid), None) if re.fullmatch(r"[a-z]+", who or "") else None
+    stopped = item.get("stop") == "the owner"
     status = "ran out of time" if timeout else "failed"
-    if not timeout and not (rec and rec.get("ended")):   # it ended without a ruling: say why in words, and try it once more
+    if stopped:
+        status, why, err = "stopped", "stopped by the owner", None
+    elif not item.get("review_unverified") and not timeout and not (rec and rec.get("ended")):   # it ended without a ruling: say why in words, and try it once more
         if not why:
             import engines
             program = "Claude Code"
@@ -5272,7 +5374,11 @@ def rule_close(item, c, out, timeout, err):
         again = rule_retry(item, why)
         if again:
             why = why.rstrip(".") + ". It was started again once (entry " + again + ")."
-    if rec and rec.get("ended"):
+    if stopped or item.get("review_unverified"):
+        if item.get("adopted_review") and timeout:
+            why += ". The reviewer process cannot be verified after a restart, so no signal was sent."
+        discard_review(item, c, use, now, status, why)
+    elif rec and rec.get("ended"):
         status = rec.get("status") or "done"
         why = why or (None if status == "done" else (rec.get("result") or rec.get("note") or "it ended its entry as failed")[:400])
         castlib.log_change(who, rec["run"], lambda old: dict(old, **use))
@@ -5291,7 +5397,9 @@ def rule_close(item, c, out, timeout, err):
                                        status=status, result=why, sent_by="rule", because=item.get("because"), page=item.get("page"), rule_run=rid, **use))
         subprocess.run([sys.executable, WORK_TOOL, "fail", f"{c['name']}: {item.get('because')}", "--who", who, "--no-log", "--sent-by", "rule", "--because", str(item.get("because") or ""),
                         "--note", why] + (["--page", item["page"]] if item.get("page") else []), capture_output=True)
-    tail = read_text(out + ".err").strip().splitlines()[-1:] if status != "done" else []
+    tail = read_text(out + ".err").strip().splitlines()[-1:] if status not in ("done", "stopped") else []
+    if item.get("review_unverified"):
+        use["review_unverified"] = True
     rules.change(lambda items: [i.update(status=status, ended=now, note=why, error=(tail[0][:300] if tail else None), **{k: v for k, v in use.items() if k != "blocked"}) for i in items if i.get("id") == rid])
     for f in (out, out + ".err"):
         if not os.path.exists(f) or os.environ.get("LAB_RULE_KEEP"):
@@ -5304,6 +5412,16 @@ def rule_close(item, c, out, timeout, err):
     JOB_LIVE.pop(rid, None)
     prune_streams(RULE_DIR, RULE_KEEP_FAILED, ".failed.jsonl")
     prune_streams(RULE_DIR, JOB_KEEP)   # a failed stream has a separate suffix and retention limit
+
+
+def revoke_interrupted_reviews():
+    """Close the reporting window before the first tick or request after restart."""
+    import logbook
+    for run in rules.load():
+        rid = run.get("id")
+        if (run.get("status") == "running" and run.get("kind") != "job" and isinstance(rid, str)
+                and rules.ID.fullmatch(rid) and (not run.get("pid") or run.get("stop") == "the owner")):
+            logbook.drop(rid)
 
 
 def rules_tick():
@@ -5325,7 +5443,8 @@ def rules_tick():
         n = sum(1 for i in items if i.get("status") == "running") + adv_places()
         for i in items:
             if i.get("status") == "running" and i["id"] not in RULE_LIVE:
-                if i.get("pid"):
+                if i.get("pid") or i.get("kind") != "job":
+                    # A reviewer may have launched just before a crash prevented saving its pid.
                     adopt.append(dict(i))
                 else:   # the server stopped between taking the entry and starting it
                     i.update(status="waiting", started=None); n -= 1
@@ -8830,8 +8949,8 @@ def chat_tick():
         return
     mo = chat.load().get("morning") or {}
     if mo.get("day") == day and (d.get("briefing") or {}).get("day") != day and not CHAT_BUSY["briefing"]:
-        run = next((i for i in rules.load() if i.get("id") == mo.get("run")), None)
-        if run is None or run.get("status") not in ("waiting", "running") or time.time() - (mo.get("t") or 0) > 3600:
+        ended, run = run_ended(mo.get("run"))
+        if ended and not (run and (run.get("stop") or run.get("review_unverified") or run.get("status") == "stopped")):
             CHAT_BUSY["briefing"] = True
             threading.Thread(target=chat_briefing, daemon=True).start()
     if (now.tm_hour, now.tm_min) >= (eh, em) and (d.get("evening") or {}).get("day") != day and not CHAT_BUSY["log"]:
@@ -9020,8 +9139,11 @@ def tell(who, name, say, link=None, page=None, ruling=None, reason=None, because
 def run_ended(rid):
     """Has this rule run ended, with the run it was retried as? (ended, the last entry of the chain)."""
     items = {i["id"]: i for i in rules.load()}
-    it = items.get(rid)
+    it, seen = items.get(rid), set()
     while it and it.get("retried") and it["retried"] in items:
+        if it["id"] in seen:   # a malformed queue must not block the rules loop
+            return False, it
+        seen.add(it["id"])
         it = items[it["retried"]]
     if it is None:
         return True, None
@@ -9056,7 +9178,7 @@ def check_close_round(c):
 
 
 def open_check(kind, **match):
-    return next((c for c in checklib.all_checks(kind) if c.get("state") not in ("closed", "failed") and all(c.get(k) == v for k, v in match.items())), None)
+    return next((c for c in checklib.all_checks(kind) if c.get("state") not in ("closed", "failed", "stopped") and all(c.get(k) == v for k, v in match.items())), None)
 
 
 # ---- the Scribe
@@ -10150,12 +10272,17 @@ def moments_tick():
 def checks_tick():
     """Move each open check on when the run it waits for has ended."""
     for c in checklib.all_checks():
-        if c["id"] in CHECK_BUSY or c.get("state") in ("closed", "failed"):
+        if c["id"] in CHECK_BUSY or c.get("state") in ("closed", "failed", "stopped"):
             continue
         st = c.get("state")
         if c.get("round") is not None and c["rounds"] and c["rounds"][-1].get("rule_run"):
             ended, it = run_ended(c["rounds"][-1]["rule_run"])
             if not ended:
+                continue
+            if it and (it.get("status") == "stopped" or it.get("review_unverified")):
+                # Never apply partial findings or start a second round. A new request may open a fresh check.
+                state = "failed" if it.get("review_unverified") else "stopped"
+                checklib.change(c["id"], lambda d: d.update(round=None, state=state, note=it.get("note") or "stopped by the owner"))
                 continue
             step = {("text", 1): text_round1, ("text", 2): text_round2, ("proof", 1): proof_round, ("look", 1): look_round1, ("look", 2): look_round2}.get((c["kind"], c["round"]))
         elif st == "writer":
@@ -10184,7 +10311,7 @@ def checks_tick():
 
 
 # ---- the report pages of the checks, with the owner's buttons
-CHECK_STATE = {"open": "the reviewer is reading", "again": "in the second look", "writer": "the Writer is rewriting the passages that need judgment", "second": "the equations are derived again", "hand": "a Hand is fixing the figure",
+CHECK_STATE = {"stopped": "stopped by the owner", "open": "the reviewer is reading", "again": "in the second look", "writer": "the Writer is rewriting the passages that need judgment", "second": "the equations are derived again", "hand": "a Hand is fixing the figure",
                "pictures": "the Lab is taking the pictures", "closed": "finished", "failed": "did not finish"}
 
 
@@ -11012,7 +11139,8 @@ class H(BaseHTTPRequestHandler):
                 r = dict(error=repr(e)[:300])
             return self.send(json.dumps(r), "application/json", code=403 if str(r.get("error") or "").startswith("Refused") else 200)
         js = re.fullmatch(r"/api/jobs/(j[0-9a-f]{7})/stop", path)
-        if path not in ("/api/ask", "/api/archmage", "/api/archmage/new", "/api/archmage/stop", "/api/archmage/unwait", "/api/archmage/pick", "/api/commit", "/api/commit/all", "/api/commit/push", "/api/needs/dismiss", "/api/needs/finish", "/api/open-items") and not m and not x and not v and not lp and not js:
+        rs = re.fullmatch(r"/api/rules/([0-9a-f]{12})/stop", path)
+        if path not in ("/api/ask", "/api/archmage", "/api/archmage/new", "/api/archmage/stop", "/api/archmage/unwait", "/api/archmage/pick", "/api/commit", "/api/commit/all", "/api/commit/push", "/api/needs/dismiss", "/api/needs/finish", "/api/open-items") and not m and not x and not v and not lp and not js and not rs:
             return self.send("not found", code=404)
         try:
             q = json.loads(raw)
@@ -11122,7 +11250,7 @@ class H(BaseHTTPRequestHandler):
                 except ValueError as e:   # the chat cannot be read: the reason, as a sentence
                     err = str(e)
                 return self.send(json.dumps(dict(error=err) if err else arch_view()), "application/json")
-            if js:   # the owner's Stop on a job in the chat
+            if js or rs:   # the owner stops a job or a reviewer run
                 try:
                     pid = peer_pid(self.client_address, self.server.server_address) if sys.platform.startswith("linux") else None
                 except Exception:  # noqa: BLE001
@@ -11130,7 +11258,7 @@ class H(BaseHTTPRequestHandler):
                 who = agent_origin(pid) if pid else None
                 if who:
                     return self.send(json.dumps(dict(error=f"Refused: only the owner stops a job from the chat ({who}).")), "application/json", code=403)
-                err = job_stop(js.group(1))
+                err = job_stop(js.group(1)) if js else rule_stop(rs.group(1))
                 return self.send(json.dumps(dict(error=err) if err else dict(ok=True)), "application/json")
             if path == "/api/archmage/stop":
                 with ARCH_LOCK:
@@ -11580,6 +11708,7 @@ def serve(port=None):
     if not dev_mode():
         asset_load()
     guard_install()
+    revoke_interrupted_reviews()
     import seal
     seal.start()   # a new key: an approval counts only when this run of the Lab recorded it
     exp_tick()   # before it answers a request: every approval in the file that could still start something is one this run did not record, so it is cut and offered again

@@ -43,7 +43,7 @@ OWNER_ONLY = ("/api/refresh", "/api/logout", "/api/ask", "/api/experiment/e1/app
               "/api/advisor/proof/adopt", "/api/advisor/writer/place", "/api/advisor/writer/undo", "/api/advisor/citations/discuss",
               "/api/advisor/citations/new", "/api/advisor/citations/send", "/api/advisor/citations/stop", "/api/advisor/citations/rename",
               "/api/advisor/citations/archive", "/api/advisor/citations/paper", "/api/archmage", "/api/archmage/new", "/api/archmage/stop",
-              "/api/archmage/unwait", "/api/archmage/pick", "/api/needs/dismiss", "/api/needs/finish", "/api/open-items", "/api/jobs/j0123abc/stop",
+              "/api/archmage/unwait", "/api/archmage/pick", "/api/needs/dismiss", "/api/needs/finish", "/api/open-items", "/api/jobs/j0123abc/stop", "/api/rules/012345abcdef/stop",
               "/api/line/l1/plan", "/api/line/l1/close", "/api/check/text/c1/undo", "/api/notation/abcdef/accept", "/api/flag/fig-1/fix",
               "/api/finding/f1/confirm", "/api/experiment/e1/force", "/api/experiment/e1/fix")
 SAID = "Open the address `lab serve` printed"   # the session's refusal, not an older check's
@@ -107,6 +107,15 @@ class OwnerSession(unittest.TestCase):
             self.assertIn(SAID, body, path)
         for name, m in self.acts.items():
             self.assertFalse(m.called, name)
+
+    def test_rule_stop_reaches_the_handler_only_for_an_owner(self):
+        with mock.patch.object(server, "rule_stop", return_value=None) as stop:
+            path = "/api/rules/012345abcdef/stop"
+            self.assertEqual(self.open(path, {})[0], 403)
+            stop.assert_not_called()
+            code, _, body = self.open(path, {}, owner=self.session())
+            self.assertEqual((code, json.loads(body)), (200, {"ok": True}))
+            stop.assert_called_once_with("012345abcdef")
 
     def test_refusal_leaves_cast_json(self):
         reg = server.castlib.REGISTRY

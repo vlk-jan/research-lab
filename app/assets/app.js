@@ -116,7 +116,7 @@ function workItems() {
   }
   for (const a of (S.agents || [])) (/(running|working|waiting)/.test(a.status) ? live : done).push(Object.assign({}, a, {kind: "agent", run_stop: null}));
   // Join live steps and helpers to work.py entries. Advisor turns, Hands and rules can run without one.
-  for (const r of (S.running || [])) if (/^(running|stopping)$/.test(r.state) || (r.kind === "job" && r.state === "waiting" && r.stop)) {
+  for (const r of (S.running || [])) if (/^(running|stopping)$/.test(r.state) || ((r.kind === "job" || r.kind === "rule") && r.state === "waiting" && r.stop)) {
     if (r.kind === "experiment" && r.log && typeof r.id === "string" && /^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(r.id)) {
       live.push({kind: "experiment", name: r.name, link: "/run/exp/" + r.id, status: r.state, since: typeof r.since === "number" ? ago(r.since) : ""});
       continue;
@@ -475,7 +475,7 @@ document.addEventListener("click", async e => {
   const b = e.target.closest("button[data-run-stop]");
   if (!b || !mine(b) || b.disabled) return;
   const {route, body} = JSON.parse(b.dataset.runStop), advisor = /^\/api\/advisor\/([a-z]+)\/stop$/.exec(route);
-  if (!advisor && route !== "/api/archmage/stop" && !/^\/api\/jobs\/j[0-9a-f]{7}\/stop$/.test(route)) return;
+  if (!advisor && route !== "/api/archmage/stop" && !/^\/api\/(?:jobs\/j[0-9a-f]{7}|rules\/[0-9a-f]{12})\/stop$/.test(route)) return;
   if (!b.dataset.sure) {
     b.dataset.sure = "yes"; b.textContent = "Stop it? Press again";
     setTimeout(() => { if (!b.disabled) { delete b.dataset.sure; b.textContent = "Stop"; } }, 4000);

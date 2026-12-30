@@ -15,11 +15,14 @@ def row(kind, id, who, name, since, **more):
     return dict(dict(kind=kind, id=id, who=who, name=name, model=None, since=since, state="running", step=None, task=None, sent_by=None, because=None, page=None, stop=None, children=[]), **more)
 
 
-def stop_for(kind, rid, who=None, thread=None):
+def stop_for(kind, rid, who=None, thread=None, *, reviewer=False):
     """Only live runs with their own stop route. A thread can start another turn before a click arrives."""
+    import re
     import send
     if not rid:
         return None
+    if kind == "rule" and reviewer and isinstance(rid, str) and re.fullmatch(r"[0-9a-f]{12}", rid):
+        return dict(route=f"/api/rules/{rid}/stop", body={})
     if kind == "job" and send.given(rid):
         return dict(route=f"/api/jobs/{rid}/stop", body={})
     if kind == "chat":
@@ -96,10 +99,10 @@ def fill(out):
         if isinstance(i, dict) and i.get("status") in ("waiting", "running"):
             job = i.get("kind") == "job"
             live = S.JOB_LIVE.get(i.get("id")) or {}
-            stop = job and (i.get("stop") or S.JOB_STOP.get(i.get("id")))
+            stop = i.get("stop") or S.JOB_STOP.get(i.get("id"))
             info = model_info(S, reg.get(i.get("who")), i)
             out.append(row("job" if job else "rule", i.get("id"), i.get("who"), i.get("name") or i.get("because"), i.get("started") or i.get("queued"),
-                           stop=stop_for("job", i.get("id")) if job and not stop else None,
+                           stop=None if stop else stop_for("job" if job else "rule", i.get("id"), reviewer=(reg.get(i.get("who")) or {}).get("kind") == "reviewer"),
                            state="stopping" if stop else i["status"], step=live.get("step"), children=[dict(name=d) for d in list((live.get("bg") or {}).values())], task=i.get("task"),
                            **info, sent_by=i.get("sent_by") or (None if job else "rule"), because=i.get("because"), page=i.get("page")))
     recs = S.experiment.load()
