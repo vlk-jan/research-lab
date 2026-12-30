@@ -647,6 +647,35 @@ class Unknown(Base):
             server.check()
         self.assertEqual(len([ln for ln in out.getvalue().splitlines() if "fallback" in ln and ("herald" in ln or "owl" in ln)]), 2)
 
+    def test_a_family_the_runner_does_not_support_is_not_offered(self):
+        server.CODEX_MODELS.update(t=time.time(), items=["gpt-new"]); self.addCleanup(server.CODEX_MODELS.update, t=0, items=[])
+
+        def said():
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                server.check()
+            return [ln for ln in out.getvalue().splitlines() if "no effect" in ln]
+        herald("chatgpt", cid="main", model="")
+        c = cast.registry()["main"]
+        form = server.settings_html(c)
+        self.assertIn('name="permission_mode"', form); self.assertIn('data-was="chatgpt"', form)
+        self.assertNotIn("default of Codex", form); self.assertIn("has no effect", form)
+        self.assertNotIn("Codex", server.model_words(c, []))
+        self.assertIn("error", server.cast_post("main", "settings", dict(was="chatgpt", model="gpt-new")))
+        self.assertTrue(server.cast_post("main", "settings", dict(was="chatgpt", model="opus")).get("ok"))
+        self.assertEqual((cast.registry()["main"]["family"], cast.registry()["main"]["settings"]["model"]), ("chatgpt", "opus"))
+        self.assertEqual([ln.startswith("NOTE ") and "main: family 'chatgpt'" in ln for ln in said()], [True])
+        herald(None, cid="main")
+        self.assertNotIn("no effect", server.settings_html(cast.registry()["main"]))
+        self.assertEqual(said(), [])
+        herald("chatgpt", cid="maintainability")
+        form = server.settings_html(cast.registry()["maintainability"])
+        self.assertIn("default of Codex", form); self.assertNotIn("no effect", form)
+        self.assertTrue(server.cast_post("maintainability", "settings", dict(model="gpt-new", effort="low")).get("ok"))
+        self.assertEqual(said(), [])
+        herald("chatgpt", cid="skeptic")   # an advisor whose rule runs alone follow the family
+        self.assertIn("run on Claude", server.settings_html(cast.registry()["skeptic"]))
+
     def test_lab_check_knows_metacentrum(self):
         herald("metacentrum"); fallback("herald", "chatgpt")
         out = io.StringIO()

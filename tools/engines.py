@@ -6,6 +6,8 @@ rule runs of reviewers whose family is not Claude (app/server.py rule_cmd).
     run_json(prompt, schema, effort, second, timeout=900)   the dict of cast.claude_json (answer, error, model, tokens_in, tokens_out); never raises
     off_claude(item, c)   does this rule run of the character c go to tools/engine_run.py instead of Claude Code?
     rule_cmd(item, c)     the command of such a run
+    families(c)           the families the runner of the character c supports
+    ignored_family(c)     the family cast.json names for c when its runner starts Claude whatever it says, else None
 """
 import json
 import os
@@ -58,6 +60,19 @@ def run_json(prompt, schema, effort, second, timeout=900):
 
 CLAUDE_ONLY = ("editor", "steward", "viewer", "citations", "proof",   # reviewers that write project files or check as advisors: always under the guard
                "speed", "resources")   # they record an end estimate, flags and resource cards with the Lab's tools, and replace time.md / resources.md
+
+
+ANY_FAMILY = ("owl", "writer", "herald")   # with the reviewers not in CLAUDE_ONLY, those whose runner follows the family
+
+
+def families(c):
+    ok = c.get("id") not in CLAUDE_ONLY if c.get("kind") == "reviewer" else c.get("id") in ANY_FAMILY
+    return cast.FAMILIES if ok else ("claude",)
+
+
+def ignored_family(c):
+    f = c.get("family")
+    return f if f not in (None, "", "claude") and families(c) == ("claude",) else None
 
 
 def off_claude(item, c):

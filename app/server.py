@@ -4079,6 +4079,8 @@ def pill_raw(cls, text):
 
 
 def model_words(c, recs):
+    import engines
+    if engines.ignored_family(c) is not None: c = dict(c, family="claude")   # said as it will run
     s = c.get("settings") or {}   # the log and cast.json are written by agents: as in model_now, a model in the log that is not text counts as none
     last = next((r["model"] for r in reversed(recs) if isinstance(r, dict) and isinstance(r.get("model"), str) and r["model"]), None)
     if c.get("family") in castlib.CODEX_FAMILIES:
@@ -4143,6 +4145,9 @@ def claude_default(c):
 
 
 def settings_html(c):
+    import engines
+    was, ignored = str(c.get("family") or "chatgpt"), engines.ignored_family(c)
+    if ignored is not None: c = dict(c, family="claude")   # the fields of the runner that will really run
     s, o = c.get("settings") or {}, []
     sel = lambda name, cur, opts: f'<select name="{name}">' + "".join(f'<option value="{E(v)}"{" selected" if v == cur else ""}>{E(t)}</option>' for v, t in opts) + "</select>"  # noqa: E731
     if c.get("id") in ("owl", WRITER):
@@ -4156,6 +4161,8 @@ def settings_html(c):
         note = "Used from the next call. The models are those that Codex lists on this machine."
         if castlib.forbidden(c["family"]):
             note = project.IMAGES if project.config()["private_images"] else "The privacy settings in lab.json allow only Claude, so this character " + ("is not called while it is on this provider." if c.get("kind") == "reviewer" else "runs on Claude with its default model, and the model and effort above are not used.")
+        if castlib.tier(c) == "advisor":   # the Duelist: only her rule runs leave Claude
+            note += " This holds for the runs that a rule starts; the chat, the consultations and the jobs sent to this character run on Claude, with the model line of the agent file."
     elif claude_cli(c):
         o.append(f'<label>Model<input name="model" type="text" value="{E(str(s.get("model") or ""))}" placeholder="{claude_default(c)[0]}" list="claude-models" autocomplete="off"><datalist id="claude-models"><option value="opus"><option value="sonnet"><option value="claude-opus-5-6"><option value="claude-opus-5-5"></datalist></label>')
         o.append("<label>Thinking effort" + sel("effort", s.get("effort") or "medium", [(e, e) for e in castlib.EFFORTS]) + "</label>")
@@ -4176,7 +4183,9 @@ def settings_html(c):
         note += " When “may interrupt me” is off, the Herald keeps this character's messages for later and never shows them at once."
     if c.get("id") in ("owl", WRITER):
         note += " The provider is the default of every new conversation." + (" It holds for his chat about a page and for his tool (<code>tools/write.py</code>)." if c["id"] == WRITER else "")
-    return f'<form id="settings-form" class="cform" data-was="{E(str(c.get("family") or "chatgpt"))}">{"".join(o)}<div class="cform-f"><button type="submit">Save settings</button><span class="form-msg muted small"></span></div></form><p class="muted small">{note}</p>'
+    if ignored is not None:
+        note += f" <code>cast.json</code> names the family {E(repr(ignored))} for this character, but it runs on Claude only, so that entry has no effect."
+    return f'<form id="settings-form" class="cform" data-was="{E(was)}">{"".join(o)}<div class="cform-f"><button type="submit">Save settings</button><span class="form-msg muted small"></span></div></form><p class="muted small">{note}</p>'
 
 
 def cast_page(cid, page=0):
@@ -4412,6 +4421,11 @@ def cast_post(cid, act, q):
                 return dict(error=problem)
             family = q["family"]
             c, q = dict(c, family=family), {k: v for k, v in q.items() if k != "model"}   # the model in the form was one of the old family
+        import engines
+        if engines.ignored_family(c) is not None:   # judged by the runner that will really run
+            if q.get("model") and q["model"] in codex_models():
+                return dict(error="That is a model of Codex, and this character runs on Claude.")
+            c = dict(c, family="claude")
         if c.get("family") in castlib.CODEX_FAMILIES:
             if "model" in q:
                 if q["model"] and q["model"] != (c.get("settings") or {}).get("model") and (not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}", str(q["model"])) if c["family"] == "metacentrum" else q["model"] not in codex_models()):   # the stored one may stay when Codex is not asked
@@ -11127,7 +11141,10 @@ def check():
     bad = 0
     for p in project.config()["problems"]:
         print(f"CONFIG {LABREL}/lab.json: {p}"); bad += 1
+    import engines
     for cid, c in castlib.registry().items():
+        if (f := engines.ignored_family(c)) is not None:   # noticed, not counted: the runs go on, on Claude
+            print(f"NOTE {LABREL}/cast.json: {cid}: family {f!r} has no effect: this character runs on Claude only")
         if c.get("family") not in (None, "", *castlib.FAMILIES):
             print(f"CAST {LABREL}/cast.json: {cid}: family {c['family']!r} is not \"claude\", \"chatgpt\" or \"metacentrum\""); bad += 1
         if c.get("fallback") is not None and (c["fallback"] not in castlib.FAMILIES or c["fallback"] == ("chatgpt" if c.get("family") in (None, "") else c["family"])):

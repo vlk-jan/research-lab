@@ -63,6 +63,8 @@ The family `"metacentrum"` (for a character or the second model) also runs throu
 
 A reviewer started by a rule may also run on `"chatgpt"` or `"metacentrum"`, except the Editor, the Chatelaine, the Viewer, the Librarian, the Arithmancer, the Clockwright and the Vaultwarden, which stay on Claude (the last two record an end estimate, flags and resource cards with the Lab's tools), and except a job sent to a reviewer. Its family in `cast.json` decides (a missing or empty one means Claude here; any other value that is not a family the Lab knows stops the run; a fallback to Claude is not taken). Such a run is one `codex exec -s read-only` in the project, without the guard, MCP servers or AGENTS.md: Codex gets the reviewer's agent definition and the request, may read files but writes none and has no network for its commands, and answers once in a schema; `tools/engine_run.py` checks the answer whole and records it as work.py and commit.py would (a report only as a new file in `pages/reviews` or the experiment's folder). Its reads are not confined to the project. A private project refuses such a run.
 
+The Archmage, the advisors, the Hands, the Searchers and the reviewers named above as staying on Claude run on Claude whatever family `cast.json` names for them. The Duelist is the exception: her rule runs follow her family and her page shows its settings, while her chat, consultations and jobs run on Claude. The pages of the others show the Claude settings and say that the entry has no effect, and `lab check` names it in a NOTE.
+
 Three keys of `lab.json` are about privacy, and each does one thing:
 
 - `"private": true` decides the provider: ChatGPT and MetaCentrum are not used for this project, only Claude.

@@ -15,11 +15,11 @@ import tempfile
 import threading
 
 import cast as castlib
+import engines
 import project
 import server
 
-CHAT_FAMILIES = {"owl": ("claude", "chatgpt", "metacentrum"), "writer": ("claude", "chatgpt", "metacentrum"),
-                 **dict.fromkeys(("main", *castlib.ADVISORS.values()), ("claude",))}   # the providers each chat can run on
+CHAT_FAMILIES = {cid: engines.families(dict(id=cid)) for cid in ("owl", "writer", "main", *castlib.ADVISORS.values())}   # the providers each chat can run on
 NOT_HERE = {"owl": "not yet", "writer": "not for the Writer"}   # why the others are greyed; for the rest it is the check of app/guard.py, which only Claude Code runs
 NAMES = {"claude": "Claude", "chatgpt": "ChatGPT through Codex", "metacentrum": "MetaCentrum through Codex", "gemini": "Gemini"}
 # a sentence of family_problem: the few words beside the greyed provider
