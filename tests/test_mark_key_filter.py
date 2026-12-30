@@ -111,6 +111,51 @@ class MarkKeyFilter(unittest.TestCase):
                     if act != "confirm":
                         self.assertRegex(page, f'data-act="{act}" data-token=')
 
+    def test_check_key_shows_only_the_current_review_and_its_answers(self):
+        def key(page):
+            return page.split('id="mk-key" popover', 1)[1].split("</div>", 1)[0]
+        c = dict(id="a1", kind="look", who="viewer", state="closed", look="tour", findings=[dict(k=1, kind="right")])
+        with mock.patch.object(server.checklib, "load", return_value=c):
+            tour = key(server.look_page("a1"))
+            self.assertIn("Painter", tour)
+            self.assertIn("note to copy", tour)
+            self.assertNotIn("figure guide", tour)
+            self.assertNotIn("makes one open item", tour)
+            c["look"] = "page"
+            report = key(server.look_page("a1"))
+            self.assertIn("makes one open item", report)
+            self.assertIn("figure guide", report)
+            self.assertNotIn("note to copy", report)
+            c["findings"][0]["status"] = "fixed"
+            self.assertNotIn("makes one open item", key(server.look_page("a1")))
+            c.update(kind="text", who="editor", apply=True, findings=[])
+            text = key(server.text_page("a1"))
+            self.assertIn("Scribe", text)
+            self.assertIn("passed the second look", text)
+            self.assertNotIn("Painter", text)
+            for view in (tour, text):
+                self.assertIn(server.pill_raw("good", server.check_state("closed")), view)
+                self.assertIn(server.pill_raw("bad", server.check_state("failed")), view)
+                self.assertIn('data-marks="bar"', view)
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_bar_key_uses_work_origins_and_only_configured_machine_dots(self):
+        with open(os.path.join(APP, "app", "assets", "app.js")) as f:
+            js = f.read()
+        script = js[js.index("const WORDS ="):js.index("let S =")] + js[js.index("const sentMark ="):js.index("// The page of a job")] + """
+        const assert = require("node:assert/strict"), esc = String, list = [], machines = () => list;
+        assert(!barMarkRows().includes("dot free"));
+        list.push({});
+        const rows = barMarkRows();
+        for (const [dot,label] of Object.entries(WORDS)) {
+          assert(rows.includes('class="dot '+dot+'"') && rows.includes(label));
+        }
+        for (const sent_by of ["archmage","rule"]) {
+          assert(rows.includes(sentMark({sent_by})) && rows.includes(sentWords({sent_by})));
+        }
+        """
+        subprocess.run(["node", "-e", script], check=True)
+
     def test_map_key_uses_chip_renderer_and_descriptions(self):
         self.assertEqual(server.marks_popup(set()), ("", ""))
         m = server.inv_map_parse("1. Which route?\nlane open: First")
@@ -156,6 +201,11 @@ class MarkKeyFilter(unittest.TestCase):
         assert(!button.hidden);
         assert.deepEqual(update("findings"),["findings","page"]);
         assert.equal(button.title,"findings, page");
+        box.children.push(section("bar"));
+        assert.deepEqual(update("library"),["page","bar"]);
+        box.children.splice(-2,1);
+        assert.deepEqual(update("library"),[]);
+        assert(button.hidden);
         """
         subprocess.run(["node", "-e", script], check=True)
 

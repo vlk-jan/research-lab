@@ -142,7 +142,11 @@ addEventListener("storage", e => {
   }
 });
 let sidePopup;
-if (marks) marks.addEventListener("toggle", () => anchorPanel(marks, own("#side [popovertarget=mk-key]")));
+if (marks) marks.addEventListener("toggle", () => {
+  const barKey = marks.querySelector('[data-marks="bar"] ul');
+  if (barKey && marks.matches(":popover-open")) barKey.innerHTML = barMarkRows();
+  anchorPanel(marks, own("#side [popovertarget=mk-key]"));
+});
 addEventListener("keydown", e => {
   if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
   if (e.key === "Escape" && sidePopup) return;   // leave the drawer as it is
@@ -296,6 +300,14 @@ const sentMark = w => w.sent_by === "archmage" ? `<span class="corner" title="Se
   : isAdvisor(w.sent_by) ? `<span class="corner adv" title="Sent by ${esc(CAST[w.sent_by].name.replace(/^T/, "t"))}">${esc(shortName(CAST[w.sent_by])[0])}</span>` : "";
 const sentWords = w => w.sent_by === "rule" ? "started by a rule" + (w.because ? ": " + w.because : "") : w.sent_by === "archmage" ? "sent by the Archmage" + (w.because ? ": " + w.because : "") : w.sent_by === "you" ? "you asked for it"
   : isAdvisor(w.sent_by) ? "sent by " + CAST[w.sent_by].name.replace(/^T/, "t") : "";
+function barMarkRows() {
+  const origins = ["archmage", "rule"].map(sent_by => `<li>${sentMark({sent_by})}${esc(sentWords({sent_by}))}</li>`).join("");
+  const dots = Object.entries(WORDS).map(([dot, label]) => `<span><i class="dot ${dot}"></i> ${esc(label)}</span>`).join(" ");
+  return '<li><i class="ring on"></i>Running agents and machine jobs. Open the count for details.</li>'
+    + '<li><span class="shield" aria-hidden="true">2</span>Steps the Lab refused in this or the last turn.</li>'
+    + '<li>! means something needs you. The Herald counts unread news. Advisor counts mark things to discuss.</li>'
+    + origins + (machines().length ? `<li><span>Machine dots in News<br>${dots}</span></li>` : "");
+}
 // The page of a job, a rule run or a turn of a chat (app/runview.py): the events of a rule run that ended well are not kept, so it has none. The id is an agent's text: only one of the Lab's form is a link.
 const runPage = (job, rule, status) => { const id = job || (/done/.test(status) ? "" : rule); return typeof id === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(id) ? "/run/" + id : ""; };
 // A helper inside a run, under its parent. It has no Stop: only the parent can be stopped.

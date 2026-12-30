@@ -1511,7 +1511,7 @@ if(key&&box){
   var names=[];
   for(var section of box.children){
     var tab=section.dataset.marks;
-    section.hidden=tab!=="page"&&tab!==(k==="now"?"experiments":k);
+    section.hidden=tab==="bar"?!names.length:tab!=="page"&&tab!==(k==="now"?"experiments":k);
     if(tab==="experiments"){
       var square=section.querySelector(".square");
       if(square)square.hidden=k==="now";
@@ -1577,8 +1577,24 @@ def marks_popup(marks):
                 f'<li>{builder_result(True)}The fix could affect results.</li>'
                 f'<li>{builder_result(False)}The Builder expects results to stay the same.</li>'
                 f'<li>{pill_raw("mid", "copies")}The same code appears in several places.</li>')
+    if "look" in marks or "text" in marks:
+        section("page", "Check status",
+                f'<li>{check_pill("again")}The reviewer is checking the revision.</li>'
+                f'<li>{check_pill("closed")}The check ended. Findings may still need a decision.</li>'
+                f'<li>{check_pill("failed")}The check could not finish.</li>')
+    if "look" in marks:
+        kinds = "".join(f'<li><span class="lk-tag {kind}">{E(label)}</span>{E(meaning)}</li>'
+                        for kind, (label, meaning) in LOOK_KINDS.items())
+        answers = "".join(f'<li>{E(hint)}</li>' for key, (_, hint) in LOOK_AGREEMENTS.items() if key in marks)
+        if answers:
+            answers += f'<li>{E(LOOK_NOTPROBLEM_TOUR if "tour" in marks else LOOK_NOTPROBLEM)}</li>'
+        section("page", "Painter findings", kinds + answers)
+    if "text" in marks:
+        section("page", "Scribe findings", "".join(
+            f'<li>{pill_raw(cls, label)}{E(meaning)}</li>' for cls, label, meaning in SCRIBE_MARKS.values()))
     if not sections:
         return "", ""
+    section("bar", "Top bar and background work", "")   # app.js fills this last section from the drawer's marks
     return ('<button type="button" class="nav-tool" popovertarget="mk-key" title="Marks" aria-label="Marks" hidden>?</button>',
             '<div id="mk-key" popover role="region" aria-label="Marks">' + "".join(sections) + '</div>')
 
@@ -11176,6 +11192,10 @@ def check_state(state, other="", by=None):
     return f"{by or castlib.second_words()} derives the equations again" if state == "second" else CHECK_STATE.get(state, other)
 
 
+def check_pill(state, other="", by=None):
+    return pill_raw("good" if state == "closed" else "bad" if state == "failed" else "mid", check_state(state, other, by))
+
+
 def check_head(c, title):
     reg = castlib.registry()
     who = reg.get(c["who"]) or {}
@@ -11184,7 +11204,7 @@ def check_head(c, title):
     target = f'<a href="{E(pu)}">{E(c["page"])}</a>' if pu else f"<code>{E(c.get('target') or '')}</code>"
     return (f'<p class="muted small"><a href="/cast/{E(c["who"])}">{E(who.get("name", c["who"]))}</a> · check {E(c["id"])} · started {E(f_when(c.get("created")))} by the rule \u201c{E(c.get("because") or "")}\u201d</p>'
             f'<h1>{E(title)}</h1><p class="lead">{target}' + (f' · section \u201c{E(c["scope"])}\u201d' if c.get("scope") not in (None, "file") else "") + "</p>"
-            + f'<p>{pill_raw("good" if c.get("state") == "closed" else "bad" if c.get("state") == "failed" else "mid", check_state(c.get("state"), c.get("state") or "", c.get("second_by")))}'
+            + f'<p>{check_pill(c.get("state"), c.get("state") or "", c.get("second_by"))}'
             + (pill_raw(RULING_CLS.get(rul, "warn"), "ruling: " + rul) if rul else "") + (f' <span class="small">{E(c.get("reason") or "")}</span>' if c.get("reason") else "")
             + (f' <span class="small bad">{E(c.get("note") or "")}</span>' if c.get("note") else "") + "</p>")
 
@@ -11216,7 +11236,16 @@ def text_page(cid):
         if isinstance(a, dict) and not a.get("undone"):
             o.append(text_actions.preview(c, "undo", a.get("k")))
     o.append('<p class="form-msg small" id="chk-msg"></p></div>')
-    return shell("Edit review", "/text/" + cid, "".join(o), extra=f'<script>window.NB_CHECK = {json.dumps(dict(id=cid, kind="text"))};</script>')
+    return shell("Edit review", "/text/" + cid, "".join(o), page_marks=() if c.get("standing") else ("text",), extra=f'<script>window.NB_CHECK = {json.dumps(dict(id=cid, kind="text"))};</script>')
+
+
+SCRIBE_MARKS = {
+    "proposed": ("mid", "in the proposed change", "Review the edit before applying it."),
+    "undone": ("warn", "undone", "The earlier edit was reversed."),
+    "passed": ("good", "passed the second look", "The Scribe accepted the rewrite."),
+    "failed": ("bad", "still fails: yours to decide", "There is no automatic third round."),
+    "waiting": ("mid", "waiting", "The rewrite has no verdict yet."),
+}
 
 
 def text_findings(c):
@@ -11237,9 +11266,9 @@ def text_findings(c):
             a = applied.get(("mechanical", f["k"]))
             act = ""
             if a and a.get("undone"):
-                act = '<span class="pill warn">undone</span>'
+                act = pill_raw(*SCRIBE_MARKS["undone"][:2])
             elif f.get("status") == "proposed":
-                act = '<span class="pill mid">in the proposed change</span>'
+                act = pill_raw(*SCRIBE_MARKS["proposed"][:2])
             elif f.get("status"):
                 act = f'<span class="pill bad">{E(f["status"])}</span> <span class="small">{E(f.get("why") or "")}</span>'
             rows.append(f'<tr><td class="small">{E(f["rule"])}</td><td><del>{E(f["old"])}</del></td><td><ins>{E(f["new"])}</ins></td><td>{act}</td></tr>')
@@ -11251,8 +11280,8 @@ def text_findings(c):
         o.append('<p class="muted">None: nothing needed judgment.</p>')
     for p in ps:
         two = {f["k"]: f for f in c["findings"] if f["round"] == 2 and f.get("passage") == p["k"]}
-        state = ('<span class="pill good">passed the second look</span>' + (" applied to the page" if p.get("status") == "applied" and c.get("apply") else " in the proposed change" if p.get("status") == "proposed" else f" {E(p.get('why') or '')}")
-                 if p.get("passed") else '<span class="pill bad">still fails: yours to decide</span>' if p.get("passed") is False else f'<span class="pill bad">{E(p["error"])}</span>' if p.get("error") else '<span class="pill mid">waiting</span>')
+        state = (pill_raw(*SCRIBE_MARKS["passed"][:2]) + (" applied to the page" if p.get("status") == "applied" and c.get("apply") else " in the proposed change" if p.get("status") == "proposed" else f" {E(p.get('why') or '')}")
+                 if p.get("passed") else pill_raw(*SCRIBE_MARKS["failed"][:2]) if p.get("passed") is False else f'<span class="pill bad">{E(p["error"])}</span>' if p.get("error") else pill_raw(*SCRIBE_MARKS["waiting"][:2]))
         rest = "".join(f'<li><b>{E(f["rule"])}</b>: {E(f.get("aim") or "")} <span class="small muted">(marked in the rewrite)</span></li>' for f in two.values() if f["kind"] == "judgment")
         marked = p.get("final") or p.get("rewrite") or ""
         for f in two.values():
@@ -11393,6 +11422,13 @@ def look_region(region, size):
     return (x0, y0, x1 - x0, y1 - y0) if x1 - x0 >= 2 and y1 - y0 >= 2 else None
 
 
+LOOK_KINDS = {"right": ("one right answer", "A specific correction can be checked."),
+              "judgment": ("your judgment", "You decide whether this needs changing.")}
+LOOK_AGREEMENTS = {
+    "tour": ("Agreed: give me a note to copy", "Agreed gives you a note to copy. No project task is created."),
+    "fixed": ("Agreed", "On a fixed finding, Agreed records your answer on this check only."),
+    "item": ("Agreed: make an open item", "Agreed makes one open item asking an agent to fix it. No Hand is started."),
+}
 LOOK_NOTPROBLEM = ("Not a problem needs one line of why; that line goes into the figure guide under \u201cLearned from reviews\u201d and into the Painter's lessons, "
                    "which she reads before every run, so she should not raise it again.")
 LOOK_NOTPROBLEM_TOUR = ("Not a problem needs one line of why; on the Lab's screens it goes only into the Painter's lessons (when cast.json names her lessons file), "
@@ -11432,26 +11468,22 @@ def look_page(cid):
          + "</div>"
          + ('<p class="lk-sub">This is a check of the Lab itself, not of your project. Its findings are about the Lab\'s own screens, which the project\'s agents cannot change. '
             "To have one fixed, copy its note to whoever keeps the Lab.</p>" if c.get("look") == "tour" else "")
-         + '<p class="lk-sub">' + pill_raw("good" if st == "closed" else "bad" if st == "failed" else "mid", check_state(st, st or "state not recorded", c.get("second_by")))
+         + '<p class="lk-sub">' + check_pill(st, "state not recorded", c.get("second_by"))
          + (f' <span>{E(c.get("reason") or "")}</span>' if c.get("reason") else "") + (f' <span class="small bad">{E(c.get("note") or "")}</span>' if c.get("note") else "") + "</p>"]
     for rnd, notes in sorted((c.get("picture_notes") or {}).items()):
         if notes:
             o.append(f'<p class="warn small">Pictures of round {E(rnd)} that could not be taken: {E("; ".join(notes))}</p>')
-    words = {"right": "one right answer", "judgment": "your judgment"}
     data_f = []
     o.append(f'<h2 id="findings">Findings</h2>' + ("" if fs else '<p class="muted">None.</p>'))
     tour = c.get("look") == "tour"
     not_problem = LOOK_NOTPROBLEM_TOUR if tour else LOOK_NOTPROBLEM
 
     def agreement(f):
-        if tour:
-            return "Agreed: give me a note to copy", "Agreed gives you a note to copy. No project task is created."
-        if f.get("status") == "fixed":
-            return "Agreed", "On a fixed finding, Agreed records your answer on this check only."
-        return "Agreed: make an open item", "Agreed makes one open item asking an agent to fix it. No Hand is started."
+        return "tour" if tour else "fixed" if f.get("status") == "fixed" else "item"
 
+    answers = dict.fromkeys(agreement(f) for f in fs)
     if fs:
-        agreed = " ".join(dict.fromkeys(agreement(f)[1] for f in fs))
+        agreed = " ".join(LOOK_AGREEMENTS[key][1] for key in answers)
         o.append('<p class="muted small">Each finding shows the part of the picture it is about, outlined. Click it to see the whole picture.</p>'
                  f'<p class="muted small">{E(agreed)} {E(not_problem)}</p>'
                  + ('<p class="muted small">A finding with one right answer on a figure made by a script went to a Hand once before you saw it. The status shows the outcome of the second look.</p>'
@@ -11480,7 +11512,7 @@ def look_page(cid):
         own = f.get("owner")
         oi = f.get("owner_item") if re.fullmatch(r"oi-\d+", str(f.get("owner_item") or "")) else None
         done = (f'Open item <a href="/open-items.md#{oi}">{oi}</a> asks an agent to fix it.' if oi else "Recorded on this check only; nothing was started." if own == "agreed" else "Added to the Painter's lessons, marked as about the Lab's own screens (when cast.json names her lessons file)." if c.get("look") == "tour" else "Added to the figure guide and to the Painter's lessons (when cast.json names her lessons file).")
-        label, hint = agreement(f)
+        label, hint = LOOK_AGREEMENTS[agreement(f)]
         btn = (f'<span class="pill {"good" if own == "agreed" else "warn"}">{E(own)}</span>' + (f' <span class="small">{E(f.get("owner_why") or "")}</span>' if f.get("owner_why") else "")
                + f' <span class="small muted">{E(eu_when(f["owner_t"]) + ". " if isinstance(f.get("owner_t"), (int, float)) else "")}{done if oi else E(done)}</span>' if own else
                f'<p class="small muted"><a href="#finding-{E(str(f["of"]))}">see finding #{E(str(f["of"]))}</a></p>' if f.get("of") else
@@ -11497,7 +11529,7 @@ def look_page(cid):
         if f.get("of"):
             meta.append(f"of finding {E(str(f['of']))}")
         o.append(f'<article class="lk-card {kind}" id="finding-{E(str(f.get("k")))}"><button type="button" class="lk-crop" data-lb-f="{i}" aria-label="Open the whole picture {E(n)} for finding {E(str(f.get("k")))}">{crop}</button>'
-                 f'<div class="lk-txt"><p class="lk-tags"><span class="lk-tag {kind}">{words[kind]}</span>'
+                 f'<div class="lk-txt"><p class="lk-tags"><span class="lk-tag {kind}">{E(LOOK_KINDS[kind][0])}</span>'
                  + (f" {pill_raw('good' if stx == 'fixed' else 'bad' if stx == 'still fails' else 'mid', stx)}" if stx else "") + f'<span class="lk-k">#{E(str(f.get("k")))}</span></p>'
                  f'<p class="lk-what">{E(f.get("what") or "")}</p>'
                  + (f'<p class="lk-rule"><span>Rule</span> {E(f["rule"])}</p>' if f.get("rule") else "")
@@ -11519,7 +11551,7 @@ def look_page(cid):
     o.append("</div>")
     o.append('<p class="form-msg small" id="chk-msg"></p></div>')
     look = json.dumps(dict(pics=data_p, finds=data_f)).replace("<", "\\u003c")   # every "<": "<!--<script>" in a finding would swallow the closing tag
-    return shell(title, "/look/" + cid, "".join(o), toc=[("findings", "Findings"), ("pictures", "All pictures")] if fs else (),
+    return shell(title, "/look/" + cid, "".join(o), page_marks=("look", *answers), toc=[("findings", "Findings"), ("pictures", "All pictures")] if fs else (),
                  extra=f'<script>window.NB_CHECK = {json.dumps(dict(id=cid, kind="look"))}; window.NB_LOOK = {look};</script>')
 
 
