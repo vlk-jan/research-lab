@@ -559,6 +559,40 @@ class Page(unittest.TestCase):
         self.assertEqual((len(three["open"]), two["inner"], three["inner"]), (3, 5, 5))   # a result scrolled inside its box stays there
         self.assertEqual(res["asked"], [f"/api/run/j0123abf?at={a} run-test" for a in ("", *(x["at"] for x in answers[:3]))])   # each with what it shows and the owner's session; it stops when the run has ended
 
+    def test_work_inspection_follows_only_an_open_run(self):
+        answers = self.grow("j0123abf", 9, 11)
+        page = server.shell("Work", "/", "<p>Work</p>")
+        drive = """<script>(async () => {
+  const sleep = ms => new Promise(r => setTimeout(r, ms)), asked = [], result = {asked};
+  window.LAB_OWNER = "run-test";
+  window.fetch = async (u, o) => {
+    if (!u.startsWith("/api/run/")) return {ok:true, json:async () => ({})};
+    asked.push([u, o.headers["X-Lab-Owner"]]);
+    return {ok:true, json:async () => ANSWERS.shift()};
+  };
+  await sleep(500);
+  S = {hosts:{}, machines:[], running:[{id:"j0123abf", kind:"job", name:"Count", who:"worker", state:"running", stop:{}}]};
+  openDrawer("work"); await sleep(100);
+  result.before = asked.length;
+  const panel = document.querySelector(".work-inspect"), box = panel.querySelector("[data-agent]");
+  panel.open = true; await sleep(100);
+  const group = box.querySelector(".rv-group"), summary = group.querySelector("summary");
+  result.active = group.open;
+  box.style.maxHeight = "30px"; box.scrollTop = 5; renderDrawer();
+  result.scroll = box.scrollTop;
+  summary.click(); summary.focus(); await sleep(100); renderDrawer(); await sleep(2100);
+  result.closed = !box.querySelector(".rv-group").open;
+  result.focus = document.activeElement === box.querySelector(".rv-group > summary");
+  result.updated = box.textContent.includes("plum 40 g");
+  panel.open = false; await sleep(2300);
+  document.body.insertAdjacentHTML("beforeend", "<pre id=res></pre>");
+  document.getElementById("res").textContent = JSON.stringify(result);
+})()</script>"""
+        res = self.browse(page, drive.replace("<script>", "<script>const ANSWERS = " + json.dumps(answers).replace("<", "\\u003c") + ";", 1))
+        self.assertEqual(res["asked"], [[f"/api/run/j0123abf?at={at}", "run-test"] for at in ("", answers[0]["at"])])
+        self.assertEqual((res["before"], res["scroll"]), (0, 5))
+        self.assertTrue(all(res[k] for k in ("active", "closed", "focus", "updated")), res)
+
     def test_a_page_that_lists_runs_asks_for_none(self):
         page = server.shell("A character", "/cast/x", '<ul><li class="run" data-run="r1">one run</li></ul>')
         res = self.browse(page, """<script>(async () => { const bad = [], asked = []; addEventListener("error", e => bad.push(e.message));

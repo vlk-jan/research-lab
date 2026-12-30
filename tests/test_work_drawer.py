@@ -47,6 +47,47 @@ CHAT = {"kind": "chat", "id": "t1", "who": "main", "name": "answering in the cha
 
 
 class WorkDrawer(unittest.TestCase):
+    def test_inspection_requires_a_live_run_with_a_valid_page(self):
+        for run in (JOB, RULE, CHAT, dict(CHAT, kind="advisor", who="librarian", state="stopping")):
+            out = drawn([dict(run, since=1000)])
+            self.assertIn(f'href="/run/{run["id"]}"', out)
+            self.assertIn(f'data-work-run="{run["id"]}"', out)
+            self.assertIn('data-work-start="1000"', out)
+            self.assertIn('<div data-agent', out)
+        for run in (dict(JOB, id="../api/x"), dict(JOB, state="waiting", stop={"route": "/stop"}), dict(JOB, state="done")):
+            self.assertNotIn("work-inspect", drawn([run]))
+        self.assertNotIn("work-inspect", drawn([], [dict(name="Old", status="running", job="j1", inspect="j1")]))
+
+    @unittest.skipUnless(NODE, "node is not installed")
+    def test_inspection_pauses_and_shows_owner_refusal_as_text(self):
+        code = """
+const assert = require("node:assert/strict"), asked = [], timers = [];
+let OPEN = "work";
+const box = {addEventListener() {}}, summary = {};
+const art = {dataset:{workRun:"j1"}, isConnected:true, open:false,
+             querySelector: s => s === "summary" ? summary : box};
+const setTimeout = fn => timers.push(fn), logEnd = () => true;
+const fetch = async url => {
+  asked.push(url);
+  return {json:async () => asked.length === 1 ? {live:true, log:null} : {error:"Owner only <b>"}};
+};
+""" + JS[JS.index("function watchRun("):JS.index("// A file enters")] + """
+(async () => {
+  watchRun(art, true);
+  assert.equal(asked.length, 0);
+  art.open = true; art.ontoggle(); art.resumeRun();
+  await new Promise(setImmediate);
+  assert.equal(asked.length, 1);
+  OPEN = null; await timers.shift()();
+  assert.equal(asked.length, 1);
+  OPEN = "work"; art.resumeRun(); await new Promise(setImmediate);
+  assert.deepEqual(asked, ["/api/run/j1?at=", "/api/run/j1?at="]);
+  assert.equal(box.textContent, "Owner only <b>");
+  assert.equal(timers.length, 0);
+})().catch(err => {console.error(err); process.exitCode = 1;});
+"""
+        subprocess.run([NODE, "-e", code], check=True)
+
     def test_a_review_shows_its_engine_model_and_effort_once(self):
         review = dict(RULE, engine="codex", family="metacentrum", model="meta-<x>", effort="high", name="Review")
         for agents in ([], [dict(who="worker", status="running", name="Review", rule_run="r1")]):

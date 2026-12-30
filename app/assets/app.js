@@ -216,7 +216,7 @@ function workItems() {
       for (const j of h.done) done.push({kind: "job", where: m.label, name: j.name, status: j.state, since: "ran " + j.elapsed, note: j.max_gb ? `used ${j.max_gb.toFixed(1)} of ${j.req_gb.toFixed(0)} GB` : "", flags: j.flags});
     }
   }
-  for (const a of (S.agents || [])) (/(running|working|waiting)/.test(a.status) ? live : done).push(Object.assign({}, a, {kind: "agent", run_stop: null}));
+  for (const a of (S.agents || [])) (/(running|working|waiting)/.test(a.status) ? live : done).push(Object.assign({}, a, {kind: "agent", run_stop: null, inspect: null}));
   // Join live steps and helpers to work.py entries. Advisor turns, Hands and rules can run without one.
   for (const r of (S.running || [])) if (/^(running|stopping)$/.test(r.state) || ((r.kind === "job" || r.kind === "rule") && r.state === "waiting" && r.stop)) {
     if (r.kind === "experiment" && r.log && typeof r.id === "string" && /^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(r.id)) {
@@ -224,6 +224,7 @@ function workItems() {
       continue;
     }
     const kids = r.children || [], chat_turn = (r.kind === "chat" || r.kind === "advisor") && r.id;
+    const inspect = r.state !== "waiting" && (chat_turn || r.kind === "job" || r.kind === "rule") && r.id;
     const its = a => {
       if (a.who && a.who !== r.who) return false;
       if (r.kind === "job") return a.job === r.id;
@@ -233,8 +234,8 @@ function workItems() {
     };
     const w = live.filter(a => a.kind === "agent" && its(a)).pop();   // the newest comes first: the run's own entry, not one of a helper it sent
     const reviewerModel = r.engine && [r.engine === "codex" ? (r.family === "metacentrum" ? "MetaCentrum" : "ChatGPT") + " through Codex" : r.family, r.model, r.effort && "effort " + r.effort].filter(Boolean).join(" · ");
-    if (w) Object.assign(w, {step: r.step, children: kids, chat_turn, reviewerModel, run_stop: r.stop, status: r.state === "stopping" ? r.state : w.status});
-    else if (r.stop || ((r.kind === "job" || r.kind === "rule" || r.kind === "advisor" || kids.length) && CAST[r.who] && !(S.agents || []).some(its))) live.push({children: kids, reviewerModel, run_stop: r.stop, kind: "agent", who: r.who, name: r.name || r.because || (r.kind === "advisor" ? CAST[r.who]?.name || r.who : "a Hand"), status: r.state, job: r.kind === "job" && r.id, rule_run: r.kind === "rule" && r.id, chat_turn, since: typeof r.since === "number" ? ago(r.since) : "", started: r.since, note: r.step || "", task: r.task, sent_by: r.sent_by, because: r.because});
+    if (w) Object.assign(w, {inspect, sinceRun: r.since, step: r.step, children: kids, chat_turn, reviewerModel, run_stop: r.stop, status: r.state === "stopping" ? r.state : w.status});
+    else if (r.stop || ((r.kind === "job" || r.kind === "rule" || r.kind === "advisor" || (chat_turn && r.state === "stopping" && r.who === "main") || kids.length) && CAST[r.who] && !(S.agents || []).some(its))) live.push({inspect, sinceRun: r.since, children: kids, reviewerModel, run_stop: r.stop, kind: "agent", who: r.who, name: r.name || r.because || (r.kind === "advisor" ? CAST[r.who]?.name || r.who : "a Hand"), status: r.state, job: r.kind === "job" && r.id, rule_run: r.kind === "rule" && r.id, chat_turn, since: typeof r.since === "number" ? ago(r.since) : "", started: r.since, note: r.step || "", task: r.task, sent_by: r.sent_by, because: r.because});
   }
   return {live, done, idle};
 }
@@ -300,14 +301,21 @@ const runPage = (job, rule, status) => { const id = job || (/done/.test(status) 
 // A helper inside a run, under its parent. It has no Stop: only the parent can be stopped.
 const kid = c => `<li>${CAST[c.who] ? pic(faceOf(c), 24, 'alt=""') : '<span class="ico">◇</span>'}<div>${esc(c.who || c.sub ? helperName(c) : "In the background")}${c.name ? ": " + esc(c.name) : ""}${c.state === "waiting" ? ' <span class="pill warn">waiting</span>' : ""}
     <div class="muted small">${[typeof c.since === "number" ? mins(c.since) : "", c.step ? mdi(c.step) : ""].filter(Boolean).join(" · ")}</div></div></li>`;
+function workElapsed(start) {
+  const s = Math.max(0, Math.floor(Date.now() / 1000 - start));
+  return [Math.floor(s / 3600), Math.floor(s / 60) % 60, s % 60].map(n => String(n).padStart(2, "0")).join(":");
+}
 function item(w) {
+  const page = runPage(w.job || w.chat_turn, w.rule_run, w.status), inspect = page && page === runPage(w.inspect);
+  const timer = Number.isFinite(w.sinceRun) ? `<span data-work-start="${w.sinceRun}">${workElapsed(w.sinceRun)}</span>` : "";
+  const steps = inspect ? `<details class="work-inspect" data-work-run="${w.inspect}"><summary>Live steps ${timer}</summary><div data-agent tabindex="0" aria-label="Run steps">Loading…</div></details>` : "";
   const cls = /running|working/.test(w.status) ? "mid" : /completed|done/.test(w.status) ? "good" : /pending|waiting/.test(w.status) ? "warn" : "bad";
   const stop = w.run_stop ? '<button type="button" class="quiet" data-run-stop="' + esc(JSON.stringify(w.run_stop)) + '">Stop</button>' : "";
   const name = onSite(w.link) ? `<a href="${esc(w.link)}">${esc(w.name)}</a>` : esc(w.name);
   const face = CAST[w.who] ? `<button type="button" class="face" data-say="${esc(sayKey(w))}" title="${esc(CAST[w.who].name)}${w.say ? ": hear the message again" : ""}">${pic(faceOf(w), 36)}</button>` : "";
   return `<li>${face}<div class="w-h">${sentMark(w)}<span class="tag">${esc(w.kind)}</span><span class="mono w-n">${name}</span><span class="pill ${cls}">${esc(w.status)}</span>${stop}</div>
-    <div class="muted small">${esc(w.where || "")}${w.reviewerModel ? " · " + esc(w.reviewerModel) : ""}${w.since ? " · " + esc(w.since) : ""}${w.note ? " · " + mdi(noteOf(w.note)) : ""}${w.step && w.step !== w.note ? " · " + mdi(w.step) : ""}${runPage(w.job || w.chat_turn, w.rule_run, w.status) ? ` · <a data-ctx="report" href="${runPage(w.job || w.chat_turn, w.rule_run, w.status)}">activity</a>` : ""}</div>${sentWords(w) ? `<div class="why">${mdi(sentWords(w))}</div>` : ""}
-    ${(w.flags || []).length ? `<div class="flags">${w.flags.map(f => `<span class="pill warn">${esc(f)}</span>`).join(" ")}</div>` : ""}${(w.children || []).length ? `<ul class="kids">${w.children.map(kid).join("")}</ul>` : ""}</li>`;
+    <div class="muted small">${esc(w.where || "")}${w.reviewerModel ? " · " + esc(w.reviewerModel) : ""}${w.since ? " · " + esc(w.since) : ""}${w.note ? " · " + mdi(noteOf(w.note)) : ""}${w.step && w.step !== w.note ? " · " + mdi(w.step) : ""}${page ? ` · <a data-ctx="report" href="${page}">activity</a>` : ""}</div>${sentWords(w) ? `<div class="why">${mdi(sentWords(w))}</div>` : ""}
+    ${steps}${(w.flags || []).length ? `<div class="flags">${w.flags.map(f => `<span class="pill warn">${esc(f)}</span>`).join(" ")}</div>` : ""}${(w.children || []).length ? `<ul class="kids">${w.children.map(kid).join("")}</ul>` : ""}</li>`;
 }
 function workDetail() {
   const {live, done, idle} = workItems(), under = live.flatMap(w => (w.children || []).map(c => c.run)).filter(Boolean), top = live.filter(w => w.job || w.rule_run || !under.includes(w.run)), nflag = done.filter(w => (w.flags || []).length).length;
@@ -1172,8 +1180,10 @@ function renderDrawer() {
   const H = S.hosts, m = mOf(OPEN);
   if (OPEN !== "work" && OPEN !== "news" && OPEN !== "needs" && !m) return openDrawer(OPEN);   // a machine that is no longer in lab.json: close
   $("drawer-t").textContent = OPEN === "work" ? "Background work" : OPEN === "news" ? "News" : OPEN === "needs" ? "Needs you" : m.label;
-  $("drawer-b").innerHTML = (NEWS_BACK === OPEN ? '<p><button type="button" id="drawer-back" class="quiet">‹ News</button></p>' : "") + (OPEN === "news" ? newsDetail() : OPEN === "needs" ? needsDetail() : OPEN === "work" ? workDetail() : m.kind === "slurm" ? slurmDetail(H[m.name], m.gpu_cap, m.name) : boxDetail(m.name, H[m.name]))
+  const html = (NEWS_BACK === OPEN ? '<p><button type="button" id="drawer-back" class="quiet">‹ News</button></p>' : "") + (OPEN === "news" ? newsDetail() : OPEN === "needs" ? needsDetail() : OPEN === "work" ? workDetail() : m.kind === "slurm" ? slurmDetail(H[m.name], m.gpu_cap, m.name) : boxDetail(m.name, H[m.name]))
     + (machines().length ? `<p class="drawer-f"><button id="refresh2" type="button">Check now</button> <a href="/machines">All machines on one page</a></p>` : "");
+  if (OPEN === "work") renderWork(html);
+  else $("drawer-b").innerHTML = html;
   if ($("refresh2")) $("refresh2").addEventListener("click", () => load(true));
 }
 // ---- the drawer in three sizes: narrow, half of the page's width (the page stays beside it), full. Each drawer remembers its own.
@@ -2821,10 +2831,37 @@ document.addEventListener("click", async e => {
   if (d.error) { if (m) { m.textContent = d.error; m.classList.add("bad"); } else alert(d.error); b.disabled = false; return; }
   location.reload();
 });
+// Keep the inspected log and its fold choices across status refreshes.
+function renderWork(html) {
+  const body = $("drawer-b"), drawer = $("drawer"), top = drawer.scrollTop, focus = document.activeElement;
+  const kept = new Map([...body.querySelectorAll(".work-inspect")].map(x => [x.dataset.workRun, x]));
+  const link = body.contains(focus) && focus.matches('a[data-ctx="report"]') && focus.href;
+  const scroll = [...body.querySelectorAll(".work-inspect [data-agent], .work-inspect pre")].filter(x => x.scrollTop).map(x => [x, x.scrollTop]);
+  const next = document.createElement("template");
+  next.innerHTML = html;
+  for (const panel of next.content.querySelectorAll(".work-inspect")) {
+    const old = kept.get(panel.dataset.workRun);
+    if (old) { panel.replaceWith(old); kept.delete(old.dataset.workRun); }
+    else watchRun(panel, true);
+  }
+  body.replaceChildren(next.content);
+  for (const [x, y] of scroll) x.scrollTop = y;
+  for (const panel of body.querySelectorAll(".work-inspect[open]")) panel.resumeRun();
+  if (body.contains(focus)) focus.focus({preventScroll: true});
+  else if (link) [...body.querySelectorAll('a[data-ctx="report"]')].find(x => x.href === link)?.focus({preventScroll: true});
+  drawer.scrollTop = top;
+}
+setInterval(() => {
+  if (OPEN !== "work") return;
+  for (const x of all(".work-inspect [data-work-start]")) x.textContent = workElapsed(+x.dataset.workStart);
+}, 1000);
+
 // ---- the page of one run (app/runview.py): what it did is asked for at once and, while it goes, every 2 s. Only the rows that changed are replaced, so the others keep their place and what is selected in them.
-(() => {
-  const art = own("article[data-run]"); if (!art) return;   // a character's page has rows with data-run
-  const box = art.querySelector(":scope > [data-agent]"), was = [], end = document.scrollingElement;
+const runArticle = own("article[data-run]");
+if (runArticle) watchRun(runArticle, false);
+function watchRun(art, inline) {
+  const box = art.querySelector(":scope > [data-agent]"), was = [], end = inline ? box : document.scrollingElement;
+  const id = inline ? art.dataset.workRun : art.dataset.run;
   const math = x => { if (typeof window.renderMathInElement === "function") renderMathInElement(x, MATH_D); };
   const chosen = new Map();
   box.addEventListener("toggle", e => {
@@ -2832,15 +2869,23 @@ document.addEventListener("click", async e => {
     if (group.matches("details.rv-group") && (chosen.has(group.dataset.f) || group.open !== group.hasAttribute("data-active")))
       chosen.set(group.dataset.f, group.open);
   }, true);
-  let at = "", head;
+  const visible = () => art.isConnected && (!inline || (art.open && OPEN === "work"));
+  let at = "", head, polling = false;
   const tick = async () => {
-    let d = null; try { d = await (await fetch(`/api/run/${art.dataset.run}?at=${at}`)).json(); } catch (e) {}
+    if (!visible()) { polling = false; return; }
+    polling = true;
+    let d = null; try { d = await (await fetch(`/api/run/${id}?at=${at}`)).json(); } catch (e) {}
+    if (!visible()) { polling = false; return; }
+    if (inline && !d && !at) box.textContent = "Connection lost. Retrying…";
+    if (inline && d?.error) { box.textContent = d.error; art.querySelector("summary").textContent = "Steps unavailable"; return; }
     if (d && d.error) { own("[data-run-head]").insertAdjacentHTML("beforeend", `<p>${esc(d.error)}</p>`); return; }   // the queue no longer has it, or this browser is not the owner's
     if (d) {
-      const follow = at && logEnd(end);   // the first answer leaves the reader at the top
-      if (!at) { art.querySelector("h1").textContent = d.name; own("[data-run-task]").textContent = d.request; document.title = document.title.replace("A run", () => d.name); }
-      if (d.head !== head) own("[data-run-head]").innerHTML = head = d.head;
+      const follow = inline ? !at || logEnd(end) : at && logEnd(end), top = end.scrollTop;   // the first answer leaves the reader at the top
+      if (!inline && !at) { art.querySelector("h1").textContent = d.name; own("[data-run-task]").textContent = d.request; document.title = document.title.replace("A run", () => d.name); }
+      if (!inline && d.head !== head) own("[data-run-head]").innerHTML = head = d.head;
       if (d.log !== null) {
+        const focus = document.activeElement, key = box.contains(focus) && focus.closest("details[data-f]")?.dataset.f;
+        if (inline && !at) box.textContent = "";
         const t = document.createElement("template"), open = new Set([...box.querySelectorAll("details[open]")].map(x => x.dataset.f)); t.innerHTML = d.log; at = d.at;
         const rows = [...t.content.children]; was.length = rows.length;
         while (box.children.length > rows.length) box.lastElementChild.remove();
@@ -2857,17 +2902,21 @@ document.addEventListener("click", async e => {
           }
           if (old) old.replaceWith(x); else box.append(x);
           math(x); x.querySelectorAll("details > pre").forEach(p => { p.scrollTop = tops.get(p.parentElement.dataset.f) || 0; }); });
+        if (key && !focus.isConnected) [...box.querySelectorAll("details[data-f]")].find(x => x.dataset.f === key)?.querySelector("summary").focus({preventScroll: true});
       }
       if (!d.live) box.querySelectorAll("details[data-active]").forEach(g => {
         g.removeAttribute("data-active"); g.open = chosen.get(g.dataset.f) ?? false;
       });
-      if (d.report) { art.insertAdjacentHTML("beforeend", d.report); math(art.lastElementChild); }
+      if (!inline && d.report) { art.insertAdjacentHTML("beforeend", d.report); math(art.lastElementChild); }
+      if (inline && !d.live) art.querySelector("summary").textContent = d.state;
       if (follow && (d.log !== null || d.report)) end.scrollTop = end.scrollHeight;
+      else if (inline && d.log !== null) end.scrollTop = top;
     }
     if (!d || d.live) setTimeout(tick, 2000);
   };
-  tick();
-})();
+  if (inline) art.ontoggle = art.resumeRun = () => { if (!polling && art.open) tick(); };
+  else tick();
+}
 
 // A file enters the message only through Preview, then Insert. No parsing on send or on restored drafts.
 (function chatFilePreview() {

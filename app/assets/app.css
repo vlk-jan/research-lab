@@ -280,6 +280,24 @@ details.rv { border-left: 2px solid var(--rule); padding: .15rem 0 .15rem .7rem;
 details.rv > :not(summary) { margin: .4rem 0; } details.rv > details:not(.rv) > summary { font-size: .8rem; color: var(--fg2); }
 details.rv pre.chk-t { max-height: 32rem; overflow: auto; }
 .rv-m { white-space: pre-wrap; overflow-wrap: anywhere; margin: .8rem 0; } .rv-end { font-variant-numeric: tabular-nums; }
+/* Live run inside Work */
+.work-inspect { min-width: 0; font-size: .82rem; font-variant-numeric: tabular-nums; }
+.work-inspect > summary { padding: .3rem 0; color: var(--link); border-top: 1px solid var(--rule); }
+.work-inspect [data-work-start] { float: right; color: var(--fg2); font: .78rem var(--mono); }
+.work-inspect > [data-agent] { max-height: min(42vh, 26rem); overflow: auto; padding: 0 .45rem .2rem; border-left: 1px solid var(--rule); }
+.work-inspect details.rv-group, .work-inspect .rv-m { margin: .25rem 0; }
+.work-inspect details.rv { padding: .12rem 0 .12rem .5rem; border-left-width: 1px; }
+.work-inspect details > summary { font-size: inherit; line-height: 1.5; }
+.work-inspect details.rv > summary code { white-space: pre-wrap; font-size: .76rem; }
+.work-inspect details.rv pre.chk-t { max-height: 18vh; font-size: .76rem; }
+.work-inspect summary:focus-visible { outline: 2px solid var(--link); outline-offset: -2px; }
+@media (max-width: 36rem) {
+  .work li:has(.face) > .work-inspect { grid-column: 1 / -1; }
+  .work-inspect details.rv { padding-left: .3rem; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .work-inspect, .work-inspect * { scroll-behavior: auto; transition: none; animation: none; }
+}
 /* the header of an experiment page: its state as a row of steps, what waits for the owner, and its reviews */
 .prose > .exp-head { max-width: none; display: flex; flex-direction: column; gap: .7rem; margin: 0 0 1.4rem; } .prose > .exp-head:not(.xt) + p { font-size: 1.07rem; color: var(--fg2); }
 .state { display: flex; gap: .4rem; flex-wrap: wrap; align-items: baseline; font-size: .8rem; color: var(--fg3); } .state i { font-style: normal; }
