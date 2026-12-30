@@ -110,12 +110,20 @@ class HandDraft(unittest.TestCase):
         last = self.thread()["chat"][-1]
         self.assertTrue(last["error"] and last["hand"])
         self.assertIn("discarded", last["text"])
+        import runview
+        page = runview.parts(last["turn"])
+        self.assertIn("A Hand · Fix draft", page["head"])
+        self.assertEqual(page["state"], "failed")
         self.assertNotIn("Suggested fix.", str(self.view()))
 
     def test_stop_only_the_current_hand(self):
         def stop(*args):
             busy = self.view()
             self.assertTrue(busy["hand"])
+            import runview
+            head = runview.parts(busy["turn"])["head"]
+            self.assertIn("A Hand · Fix draft", head)
+            self.assertIn("/api/advisor/editor/stop", head)
             self.assertNotIn("hand_token", busy)
             path = "/api/advisor/editor/stop"
             self.assertIn("error", self.s.post(path, thread=self.tid, turn="stale"))

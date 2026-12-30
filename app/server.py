@@ -4081,8 +4081,7 @@ def adv_run(cid, tid, text, by, depth=None):
         th = adv_thread(d, tid)
         if hand and (not th or run["finding"] != finding_send_key(cid, th)):
             err = "The finding changed. The draft was discarded."
-            kept.clear()
-            kept.update(role="advisor", hand=True, error=True, t=time.time(), text=err)
+            kept.update(error=True, text=err, trace=[])
         if th is not None:
             th["chat"].append(kept); th["updated"] = time.time()
             if family == "claude" and not hand:

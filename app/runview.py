@@ -242,7 +242,8 @@ def turn(rid):
                 break
             asked.insert(0, q["text"])
         ended = None if live else S.rules.num(m.get("t"))
-        return dict(id=rid, who=who, thread=thread, name=name, request="\n\n".join(asked), model_used=run.get("model") if live else m.get("model"), stop=live and run.get("stopped"),
+        hand = who in S.HAND_DRAFTS and (run if live else m).get("hand") is True
+        return dict(id=rid, who=who, thread=thread, name=name, hand=hand, request="\n\n".join(asked), model_used=run.get("model") if live else m.get("model"), stop=live and run.get("stopped"),
                     started=run.get("since") if live else ended - S.rules.num(m.get("seconds")), ended=ended, note=m["text"] if m.get("error") else None,
                     status="running" if live else "failed" if m.get("error") else "stopped" if m.get("stopped") else "done")
     return None   # also when its events are still on disk: a chat that was cleared is not shown by another way
@@ -320,7 +321,8 @@ def parts(rid, at=""):
         log = log or f'<p class="muted">{"No events yet." if live else "No events are kept for this run."}</p>'
     state = "stopping" if live and (it.get("stop") or S.JOB_STOP.get(rid)) else str(it.get("status"))
     model = it.get("model_used") or (None if folder == S.RUN_DIR else runlist.model(S, c, it))   # of a turn only what its events named
-    head = " · ".join(E(str(x)) for x in (c.get("name") or it.get("who"), model, ("since " if live else "started ") + S.f_when(it["started"]) if it.get("started") else "not started",
+    label = "A Hand · Fix draft" if folder == S.RUN_DIR and it.get("hand") else c.get("name") or it.get("who")
+    head = " · ".join(E(str(x)) for x in (label, model, ("since " if live else "started ") + S.f_when(it["started"]) if it.get("started") else "not started",
                                           "ran " + S.f_dur(S.rules.num(it["ended"]) - S.rules.num(it["started"])) if it.get("started") and it.get("ended") else "") if x)
     head = (f'<p>{S.pill_raw({"running": "mid", "done": "good", "waiting": "warn"}.get(state, "bad"), state)} <span class="muted">{head}</span></p>'
             + (f'<p>{E(str(it["note"]))}</p>' if it.get("note") else "") + ("" if live else refused(rid)))
