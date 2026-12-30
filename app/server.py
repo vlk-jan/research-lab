@@ -2571,7 +2571,7 @@ HOME_SECRETS = (".ssh", ".gnupg", ".codex", ".claude/.credentials.json", ".claud
                 ".netrc", ".git-credentials", ".config/git/credentials", ".npmrc", ".pypirc", "Library/Keychains")
 
 
-def arch_guard(sid, profile="archmage", role=None):
+def arch_guard(sid, profile="archmage", role=None, text=""):
     """What is added to the command of Claude Code so that the Archmage cannot do the work himself: (arguments, notes
     file). A hook, given for this run only (in a file of the owner's folder, guard_home, and in no settings file of the
     project or the person), runs app/guard.py before every tool call.
@@ -2579,7 +2579,8 @@ def arch_guard(sid, profile="archmage", role=None):
     subagents and a few commands. It writes "armed" into the notes file when the session starts and one line for
     each call it refused. The run loads only the project's and the Lab's settings (--setting-sources project,local);
     own_settings() carries over the person's deny and ask rules and a sandbox that is on. role "hand": a Hand can work
-    in the run, so sandbox_profile() is added to them; "reader": as there, with the output areas of the profile."""
+    in the run, so sandbox_profile() is added to them; "reader": as there, with the output areas of the profile. text: what
+    the run is asked, by which it gets the skills of the machines it names (own_skills.py)."""
     if not rules.ID.fullmatch(str(sid)):   # it names a file that is removed: a session id comes from a state file
         raise ValueError("not a session id of the Lab")
     notes = os.path.join(guard_home(), f"guard_{sid}.jsonl")   # not in the project: an agent could write "armed" there itself
@@ -2611,6 +2612,11 @@ def arch_guard(sid, profile="archmage", role=None):
         if isinstance(d.get("sandbox"), dict):
             ex.append(d["sandbox"].get("excludedCommands"))
     bare = bare or any(ex)
+    import own_skills
+    # an advisor, the steward and the reader load the project's skills at most (guard.skill_refusal), so they get none of these
+    top = own_skills.give(notes, text) if profile in ("archmage", "open") else None
+    if top:   # --add-dir opens the folder to the commands of a sandbox, also of one that only the project's settings turn on
+        own = settings_merge(own, dict(sandbox=dict(filesystem=dict(denyWrite=list(dict.fromkeys((top, os.path.realpath(top))))))))
     hook = dict(type="command", command=" ".join(shlex.quote(x) for x in (stable_python(), GUARD_HOOK["path"], ROOT, LABREL, notes, profile, APP, *(["novenv"] if bare else []))) + " || exit 2", timeout=30)
     # the person's own settings (hooks, plugins, env, allow rules) are not loaded; what keeps them safe is carried over.
     # In a file of the owner's own, not on the command line: every account sees a command (ps), and one argument holds 128 KB
@@ -2620,11 +2626,12 @@ def arch_guard(sid, profile="archmage", role=None):
     with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600), "w", encoding="utf-8") as f:
         # the commands in a skill's text would run as it is loaded, and PreToolUse is not asked about them
         json.dump(dict(own, disableSkillShellExecution=True, hooks=dict(PreToolUse=[dict(matcher="*", hooks=[dict(hook, onFailure="block")])], SessionStart=[dict(hooks=[hook])])), f)
-    return ["--setting-sources", "project,local", "--settings", path, "--strict-mcp-config"], notes   # a guarded run loads no MCP server
+    return [*(["--add-dir", top] if top else []), "--setting-sources", "project,local", "--settings", path, "--strict-mcp-config"], notes   # a guarded run loads no MCP server
 
 
 def drop_notes(notes):
-    """Removes the notes file of a guarded run that has ended and the settings file it was started with."""
+    """Removes the notes file of a guarded run that has ended, the settings file it was started with and its copy of the owner's skills."""
+    __import__("own_skills").drop(notes)
     for p in (notes, notes.removesuffix(".jsonl") + ".settings.json"):
         if os.path.lexists(p):
             os.remove(p)
@@ -2799,10 +2806,10 @@ def arch_run(text, summon=None, rule=None, shown=None, headline=None, pick=None)
     cmd += session_args(sid, started)
     notes, blocked = None, None
     if not st.get("may_work"):   # the default: he plans and delegates, and the program holds him to it
-        extra, notes = arch_guard(sid, "archmage", "hand")   # his Hands run inside his turn, in the same sandbox
+        extra, notes = arch_guard(sid, "archmage", "hand", text)   # his Hands run inside his turn, in the same sandbox
         cmd += extra
     else:   # his instruction says that the Lab refuses his own steps; with the setting on, only the steps of git that the owner takes are refused
-        extra, notes = arch_guard(sid, "open", "hand")
+        extra, notes = arch_guard(sid, "open", "hand", text)
         cmd += extra
         cmd[cmd.index("--append-system-prompt") + 1] += ("\n\nFor now the owner has switched on \u201cMay do the work himself\u201d on your page: you may edit files and run commands yourself where that is quicker than sending a Hand. "
                                                          "The Lab still refuses, for you and your helpers, every step of git that commits, pushes, stages files or throws work away: the owner commits on the commit page.")
@@ -4640,8 +4647,10 @@ def rule_cmd(item, c):
     # every rule run gets the guard: an advisor checks as a reviewer under its own limits (the profile for a check);
     # any other reviewer may do what its definition lets it do, except the steps of git that only the owner takes.
     # A job gets the same guard as a Hand the Archmage starts inside his turn: everything but those steps of git.
+    # a follow-up may not name the machine that the job was sent to: what its session was asked before counts too
+    asked = "\n".join(str(i.get("request")) for i in [item, *(joblib.jobs() if item.get("resume") else [])] if i.get("session") == item.get("session"))
     # the steward keeps her own profile however she was queued (send.py hand --as steward carries none)
-    cmd += arch_guard("rule_" + item["id"], ("steward" if c.get("id") == "steward" else ADV_PROFILE[c["id"]] + "-check" if c.get("id") in ADV_PROFILE else "open"), "hand" if c.get("subagent") == "hand" or c.get("kind") == "worker" else "reader")[0]
+    cmd += arch_guard("rule_" + item["id"], ("steward" if c.get("id") == "steward" else ADV_PROFILE[c["id"]] + "-check" if c.get("id") in ADV_PROFILE else "open"), "hand" if c.get("subagent") == "hand" or c.get("kind") == "worker" else "reader", asked)[0]
     return cmd
 
 
@@ -11120,6 +11129,8 @@ def check():
     if w := sandbox_unavailable():   # noticed, not counted: the machine, not the project
         print("NOTE " + w)
     for line in hard_links():   # noticed, not counted
+        print("NOTE " + line)
+    for line in __import__("own_skills").problems():   # noticed, not counted: the runs go on without it
         print("NOTE " + line)
     for n in lines.experiments(True):
         if not experiment.NAME.fullmatch(n):

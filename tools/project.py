@@ -19,7 +19,8 @@ project is read from that folder; the app's own folder holds no project data.
               Painter's pictures of pages are taken; 1500), and second_model (the model of the two calls that belong to no
               character, the reading check for flags and the second derivation of equations: {"family": "chatgpt" | "claude",
               "model": "...", "fallback": the other family when its own cannot be used}; without it, ChatGPT through Codex. tools/cast.py second_model() reads it), and run_limit (how many runs
-              go at once: advisors, rule runs and jobs together; 4), and private (true: only Claude is used, nothing goes to Codex; false). In watch, "who" names characters by id or by name
+              go at once: advisors, rule runs and jobs together; 4), and private (true: only Claude is used, nothing goes to Codex; false), and skills
+              (folders of the owner's own skills, which app/own_skills.py gives to the runs; a machine may have its own). In watch, "who" names characters by id or by name
               ("scribe", "arithmancer", "duelist", "painter", "librarian"); tools/cast.py resolve() turns names into ids.
     writable(path)      True when the Lab may write path: not a link, and in the project or the Lab folder once its folder's links are followed, never in a .git, and a page only
                         in the pages folder (tools/cast.py write_atomic refuses the rest)
@@ -38,7 +39,7 @@ POLL_S = 90
 CLAUDE_MODEL = "claude-opus-5-6"   # the Claude model of the Herald and of the second model when none is named
 SCHEMES = {"current": "Current neutral", "slate": "Night slate", "oak": "Lamp and oak", "desk": "Lit desk"}   # app/assets/app.css holds their colors
 KEYS = ("project", "port", "machines", "private_words", "watch", "commit_large_file_mb", "builder_evening", "report_dir", "colors", "chatelaine_morning", "chatelaine_evening",
-        "screen_width", "second_model", "run_limit", "private", "private_images", "lab_is_project", "papers")   # every key of lab.json the Lab knows: check_config reads them, and the guard reads lab_is_project (app/guard.py)
+        "screen_width", "second_model", "run_limit", "private", "private_images", "lab_is_project", "papers", "skills")   # every key of lab.json the Lab knows: check_config reads them, and the guard reads lab_is_project (app/guard.py)
 IMAGES = "This project may hold private images (private_images in lab.json, or a lab.json that cannot be trusted): the Lab calls no model for it until OS-level separation exists."
 
 
@@ -106,9 +107,16 @@ _CACHE = dict(mtime=None, value=None)
 def check_config(raw):
     """(config, problems). The config always has every field; a machine with a problem is left out and named."""
     problems = []
+
+    def skills(d, where=""):   # folders of the owner's: a path from the project would name what agents write
+        v = d.get("skills", [])
+        if isinstance(v, list) and all(isinstance(p, str) and p.startswith(("/", "~/")) and "\0" not in p for p in v):
+            return v
+        problems.append(f"{where}skills must be a list of folders, each written from / or ~/; none is used")
+        return []
     if not isinstance(raw, dict):
         return dict(project="", port=8000, machines=[], private_words=[], watch=[], commit_large_file_mb=1, builder_evening="18:00", report_dir=None, colors="current",
-                    chatelaine_morning="07:00", chatelaine_evening="19:00", screen_width=1500, second_model=dict(family="chatgpt", model=""), run_limit=4, private=True, private_images=True, papers=None), ["lab.json must hold one object"]
+                    chatelaine_morning="07:00", chatelaine_evening="19:00", screen_width=1500, second_model=dict(family="chatgpt", model=""), run_limit=4, private=True, private_images=True, papers=None, skills=[]), ["lab.json must hold one object"]
     port = raw.get("port", 8000)
     if not isinstance(port, int) or not 1024 <= port <= 65535:
         problems.append(f"port {port!r} is not a number from 1024 to 65535; 8000 is used"); port = 8000
@@ -135,7 +143,7 @@ def check_config(raw):
         if not isinstance(pools, dict) or not all(isinstance(k, str) and NAME.fullmatch(k) and isinstance(v, str) and re.fullmatch(r"[A-Za-z0-9 ._()-]{1,24}", v) for k, v in pools.items()):
             problems.append(f"machine {name}: pools must map GRES models or partition names to short labels (letters, digits, spaces, . _ ( ) -)"); pools = {}
         seen.add(name)
-        machines.append(dict(name=name, label=str(m.get("label") or name)[:24], kind=kind, ssh=aliases, partitions=parts, gpu_cap=cap, ignore_gpus=ign, pools=pools))
+        machines.append(dict(name=name, label=str(m.get("label") or name)[:24], kind=kind, ssh=aliases, partitions=parts, gpu_cap=cap, ignore_gpus=ign, pools=pools, skills=skills(m, f"machine {name}: ")))
     words = raw.get("private_words", [])   # only a missing key means no words: false, null or "" may be a list gone wrong
     if not isinstance(words, list) or not all(isinstance(w, str) and w.strip() for w in words):
         problems.append("private_words must be a list of words; until it is, no web search of an advisor is let through"); words = []
@@ -199,7 +207,7 @@ def check_config(raw):
             if near:
                 private = images = True
     return dict(project=str(raw.get("project") or "")[:80], port=port, machines=machines, private_words=[w.strip() for w in words if w.strip()], watch=watch,
-                commit_large_file_mb=big, builder_evening=eve, report_dir=rep, colors=colors, screen_width=width, second_model=second, run_limit=limit, private=private, private_images=images, papers=reg, **hours), problems
+                commit_large_file_mb=big, builder_evening=eve, report_dir=rep, colors=colors, screen_width=width, second_model=second, run_limit=limit, private=private, private_images=images, papers=reg, skills=skills(raw), **hours), problems
 
 
 def _once(pairs):
