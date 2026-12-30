@@ -409,11 +409,28 @@ function contextActions(target, selection) {
     if (a.matches("#side a.r, #side a.foot-set, #side a.strip-gear")) link = contextURL(href);
     else if (a.matches("#drawer > header #drawer-tab, .line-page[data-line] > ul.list.threads > li > div > a")) link = contextChat(href);
   }
-  if (trusted && !message && !link && (!selection || selection.isCollapsed) && !target.closest("button")) {
-    // Use only the Lab's report link. A work item may also have a title linking somewhere else.
-    const item = target.closest("li");
-    const report = item?.matches("#drawer-b ul.work > li") && item.querySelector(':scope > .muted > a[data-ctx="report"]');
-    if (report && mine(report) && (!a || a.getAttribute("href") === report.getAttribute("href"))) link = contextURL(report.getAttribute("href"));
+  if (trusted && !message && !link && (!selection || selection.isCollapsed)) {
+    const item = target.closest("li"), button = target.closest("button");
+    if (item?.matches("#drawer-b ul.work > li") && mine(item)) {
+      // Only the Lab's own controls. An installation or a hand-off never belongs on this menu.
+      const news = OPEN === "news";
+      if (news || OPEN === "needs") {
+        const control = item.querySelector(news ? ":scope > button.face[data-say]" : ":scope > .muted > button.nd-x[data-dismiss]");
+        const key = news ? control?.dataset.say : control?.dataset.dismiss;
+        const current = () => control.isConnected && !control.disabled && item.contains(control) && mine(control) &&
+          (news ? OPEN === "news" && control.dataset.say === key && inbox().some(m => sayKey(m) === key)
+                : OPEN === "needs" && control.dataset.dismiss === key && item.dataset.needKey === key && needs().some(x => x.key === key));
+        if (key && (!button || button === control) && current()) {
+          if (news && !store("nb-read").includes(key)) actions.push({label: "Mark read", run() {
+            if (current()) { markNewsRead([key]); render(); }
+          }});
+          actions.push({label: news ? "Hear it again" : "Dismiss", run() { if (current()) control.click(); }});
+        }
+      }
+      // A work item may also have a title linking somewhere else.
+      const report = !button && item.querySelector(':scope > .muted > a[data-ctx="report"]');
+      if (report && mine(report) && (!a || a.getAttribute("href") === report.getAttribute("href"))) link = contextURL(report.getAttribute("href"));
+    }
   }
   if (trusted && !message && !link) {
     const thread = target.closest("#arch-list button.th[data-chat-id], #adv-list button.th[data-thread], .cast-page a[data-adv][data-thread]");
@@ -1526,6 +1543,7 @@ document.addEventListener("click", async e => {   // "Have it finished": the ite
   } catch (err) { b.textContent = "Have it finished"; b.disabled = false; }
 });
 function inbox() { return (S.digest || []).map(asSay); }
+function markNewsRead(keys) { store("nb-read", [...new Set(store("nb-read").concat(keys))]); }
 // The Herald's list, grouped by line of inquiry or experiment, newest group first, each group by hour, newest first.
 // A group is marked read when it is opened; "Mark all read" marks everything.
 const NEWS_OPEN = new Set();
@@ -1546,8 +1564,8 @@ function newsDetail() {
     <p class="muted small">She decides by <a href="/guide/what-matters.md">what matters to me</a>.</p>`;
 }
 document.addEventListener("toggle", e => { const d = e.target; if (!d.matches || !d.matches("details.news-g") || !mine(d)) return;
-  if (d.open) { NEWS_OPEN.add(d.dataset.g); const keys = inbox().filter(m => (m.gkey || "other") === d.dataset.g).map(sayKey); store("nb-read", store("nb-read").concat(keys).filter((v, i, x) => x.indexOf(v) === i)); setTimeout(() => { if (S) render(); }, 1500); } else NEWS_OPEN.delete(d.dataset.g); }, true);
-document.addEventListener("click", e => { if (e.target.id !== "news-all" || !mine(e.target)) return; store("nb-read", store("nb-read").concat(inbox().map(sayKey)).filter((v, i, x) => x.indexOf(v) === i)); render(); });
+  if (d.open) { NEWS_OPEN.add(d.dataset.g); const keys = inbox().filter(m => (m.gkey || "other") === d.dataset.g).map(sayKey); markNewsRead(keys); setTimeout(() => { if (S) render(); }, 1500); } else NEWS_OPEN.delete(d.dataset.g); }, true);
+document.addEventListener("click", e => { if (e.target.id !== "news-all" || !mine(e.target)) return; markNewsRead(inbox().map(sayKey)); render(); });
 const shownNotices = new Set();
 function providerNotices() {
   for (const {who, provider, t} of S.notices || []) {

@@ -148,6 +148,37 @@ class ContextMenu(unittest.TestCase):
         row.agent=true; assert(!fire("contextmenu",row));
         """)
 
+    def test_news_and_needs_actions_use_only_the_original_live_item(self):
+        self.run_js("""
+        const row=element(), face=element(), dismiss=element(), finish=element(), report=item("/run/report",false);
+        const read=[], calls=[], inbox=()=>[{key:"message"}], sayKey=m=>m.key, store=()=>read;
+        const markNewsRead=keys=>read.push(...keys), render=()=>calls.push("render");
+        let waiting=[{key:"job"}]; const needs=()=>waiting;
+        row.matches=s=>s==="#drawer-b ul.work > li";
+        row.querySelector=s=>s.includes("data-say") ? face : s.includes("data-dismiss") ? dismiss : report;
+        row.children=[face,dismiss,finish,report];
+        row.workItem=row; report.workItem=row;
+        for (const b of [face,dismiss,finish]) { b.button=b; b.workItem=row; }
+        face.dataset.say="message"; face.click=()=>calls.push("replay");
+        row.dataset.needKey=dismiss.dataset.dismiss="job"; dismiss.click=()=>calls.push("dismiss");
+        OPEN="news";
+        assert(key(face,"F10",{shiftKey:true})); click(choose("Mark read"));
+        assert.deepEqual(read,["message"]); assert.deepEqual(calls,["render"]);
+        assert(fire("contextmenu",row)); assert(!choose("Mark read") && choose("Copy link"));
+        click(choose("Hear it again")); assert.equal(calls.pop(),"replay");
+        assert(fire("contextmenu",face)); face.isConnected=false; click(choose("Hear it again"));
+        OPEN="needs";
+        assert(!fire("contextmenu",finish)); assert(key(dismiss,"F10",{shiftKey:true}));
+        assert(!choose("Have it finished")); click(choose("Dismiss")); assert.equal(calls.pop(),"dismiss");
+        assert(fire("contextmenu",row)); waiting=[]; click(choose("Dismiss")); waiting=[{key:"job"}];
+        assert(fire("contextmenu",row)); dismiss.isConnected=false; click(choose("Dismiss")); dismiss.isConnected=true;
+        assert(fire("contextmenu",row)); dismiss.dataset.dismiss="other"; click(choose("Dismiss")); dismiss.dataset.dismiss="job";
+        dismiss.agent=true; assert(!fire("contextmenu",dismiss)); dismiss.agent=false;
+        dismiss.disabled=true; assert(!fire("contextmenu",dismiss)); dismiss.disabled=false;
+        row.agent=true; assert(!fire("contextmenu",row));
+        assert.deepEqual(calls,["render"]);
+        """)
+
     def test_drawer_rows_use_only_their_own_report_or_activity_link(self):
         self.run_js(r"""
         const report = item("/run/j1",false), row = element();
