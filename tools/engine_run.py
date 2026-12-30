@@ -139,7 +139,7 @@ def record(cid, item, answer):
             err = run(argv + ["--", answer["name"].strip() or item.get("who") or cid], env)
         if not err:
             # by its record in the permanent log the server closes the rule run: one it took without knowing the run does not name it
-            if not any(r.get("rule_run") == rid and r.get("ended") for r in cast.log_read(cid)):
+            if not any(r.get("rule_run") == rid and r.get("ended") for r in cast.review_log(cid)):
                 return "the work was marked done, but its record in the permanent log was not written; the report and the findings were kept"
             return None
     except Exception as e:  # noqa: BLE001  whatever failed, what was written is taken back

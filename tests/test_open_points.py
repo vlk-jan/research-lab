@@ -109,6 +109,89 @@ class OpenPoints(unittest.TestCase):
             self.rule("audit", "fine")
             self.assertEqual(self.e()["state"], "audited")
 
+    def test_outside_review_cannot_notify_or_approve(self):
+        import logbook
+        import seal
+        import work
+        with tempfile.TemporaryDirectory(dir=server.STATE) as tmp, mock.patch.object(cast, "LOG_DIR", tmp), \
+                mock.patch.object(work, "PATH", os.path.join(tmp, "work.json")), \
+                mock.patch("runlog.send", side_effect=lambda **body: logbook.post(dict(state=server.STATE, **body), None)), \
+                mock.patch.dict(seal.CLICKS, {NAME: dict(t=self.t)}):
+            args = ["Outside", "--who", "referee", "--page", PAGE]
+            work.main(["start", *args, "--link", "/report.md", "--say", "Check now"])
+            work.main(["done", *args, "--ruling", "may launch", "--reason", "Important", "--say", "Launch now"])
+            row, = work.load()
+            self.assertTrue(row["ended"])
+            self.assertFalse(row.get("say") or row.get("link"))
+            self.assertIn("not started by the Lab", row["note"])
+            self.assertIn("Review not started by the Lab", server.run_html(cast.registry()["referee"], cast.log_read("referee")[-1]))
+            self.assertNotIn("ruling", seal.CLICKS[NAME])
+            self.assertFalse(experiment.status(NAME)["judge_ok"])
+            with mock.patch.object(server, "news_today", return_value=[]), mock.patch.object(server, "work_file", work.load), \
+                    mock.patch.object(cast, "family_now", return_value=("claude", {})), mock.patch.object(cast, "family_problem", side_effect=AssertionError):
+                server.herald_once()
+
+    def test_marked_rows_do_not_count_even_if_they_hold_ruling_fields(self):
+        with tempfile.TemporaryDirectory(dir=server.STATE) as tmp, mock.patch.object(cast, "LOG_DIR", tmp):
+            self.rule("audit", "fine")
+            self.assertEqual(self.e()["state"], "audited")
+            for mark in (dict(outside=True), dict(via="unvouched")):
+                for who, word in (("audit", "flag"), ("referee", "may launch"), ("speed", "return")):
+                    fake = dict(who=who, run=cast.new_run(), page=PAGE, started=self.t + 5, ended=self.t + 6, status="done",
+                                rule_run="r-outside", ruling=word, reason="Fix cpu-1", **mark)
+                    cast.log_put(fake)
+                    self.assertFalse(server.open_points([fake]))
+                    self.assertFalse(server.run_ruling(who, "r-outside"))
+                self.assertEqual(self.e()["state"], "audited")
+                self.assertEqual(experiment.audit_marks()[NAME], "ok")
+                self.assertIsNone(experiment.status(NAME)["judge"])
+            with mock.patch.object(experiment, "load", return_value={NAME: dict(launch=dict(t=self.t, minutes=5))}), \
+                    mock.patch.object(server, "arch_start") as wake, mock.patch.object(experiment, "change"):
+                server.exp_returns()
+                wake.assert_not_called()
+                flag = dict(id="cpu-1", family="cpu", state="open", saving_min=10, fix_min=2)
+                with mock.patch.object(experiment.cards, "all_flags", return_value=[flag]):
+                    self.assertFalse(experiment.flag_histories()["cpu-1"]["due"])
+                    base = dict(who="speed", page=PAGE, started=self.t + 5, ended=self.t + 6, status="done", result="Fix cpu-1")
+                    cast.log_put(dict(base, run=cast.new_run(), via="job:worker"))
+                    self.assertFalse(experiment.flag_histories()["cpu-1"]["due"])
+                    cast.log_put(dict(base, run=cast.new_run(), ruling="flag"))   # a real review from before via
+                    self.assertTrue(experiment.flag_histories()["cpu-1"]["due"])
+
+    def test_audit_marks_follow_completion_order(self):
+        for started, ended, ruling in [(1, 4, "flag"), (2, 3, "fine")]:
+            cast.log_put(dict(who="audit", run=cast.new_run(), page=PAGE, started=self.t + started, ended=self.t + ended, ruling=ruling, status="done"))
+        self.assertEqual(experiment.status(NAME)["audit"]["ruling"], "flag")
+        self.assertEqual(experiment.audit_marks()[NAME], "bad")
+
+    def test_unlogged_rulings_cannot_be_announced_after_restart(self):
+        import ask
+        import work
+        with tempfile.TemporaryDirectory(dir=server.STATE) as tmp, mock.patch.object(work, "PATH", os.path.join(tmp, "work.json")), \
+                mock.patch("runlog.send", side_effect=ask.Offline("offline")), mock.patch.object(work.time, "monotonic", side_effect=[0, 30]):
+            args = ["done", "Terminal", "--who", "speed", "--page", PAGE, "--ruling", "return", "--link", "/bad.md", "--say", "Stop"]
+            with self.assertRaises(SystemExit):
+                work.main(args)
+            work.main([*args, "--no-log"])
+            for row in work.load():
+                self.assertTrue(row["ended"])
+                self.assertFalse(row.get("say") or row.get("link") or row.get("ruling"))
+            server.tell("proof", "Proof", "Read both equations", ruling="return", link="/proof/a")
+            self.assertEqual(work.load()[-1].get("say"), "Read both equations")
+
+    def test_outside_text_cannot_expose_another_file(self):
+        import logbook
+        with tempfile.TemporaryDirectory(dir=server.STATE) as tmp, mock.patch.object(cast, "LOG_DIR", tmp):
+            target = os.path.join(tmp, "private")
+            with open(target, "w") as file:
+                file.write("not a review")
+            path = logbook.outside_path(PAGE, "audit", False)
+            os.makedirs(os.path.dirname(path))
+            for link in (os.symlink, os.link):
+                link(target, path)
+                self.assertEqual(logbook.outside_text(PAGE, "audit", False), "")
+                os.unlink(path)
+
     def test_hand_review_cannot_close_a_different_run(self):
         import logbook
         with tempfile.TemporaryDirectory(dir=server.STATE) as tmp, mock.patch.object(cast, "LOG_DIR", tmp), \

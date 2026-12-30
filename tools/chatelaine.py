@@ -254,7 +254,7 @@ def reviewer_runs(a, b):
     for cid, c in reg.items():
         if c.get("kind") != "reviewer":
             continue
-        for r in cast.log_read(cid):
+        for r in cast.review_log(cid):
             if r.get("ended") and a <= r["ended"] < b and (r.get("ruling") or r.get("status") not in ("done",)):
                 out.append(dict(who=c["name"], page=r.get("page"), ruling=r.get("ruling"), status=r.get("status"), reason=(r.get("reason") or r.get("result") or "")[:240], t=r["ended"]))
     return sorted(out, key=lambda r: r["t"])

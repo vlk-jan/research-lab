@@ -726,7 +726,7 @@ def latest_points(revs):
     A consultation (a row with a thread) is counted beside the reviewer's own runs: it can open a point, never settle one a review left."""
     last = {}
     for r in sorted(revs, key=lambda r: r.get("ended") or 0):
-        if r.get("ended") and r.get("ruling") in ("fine", "flag", "return"):
+        if castlib.lab_review(r) and r.get("ended") and r.get("ruling") in ("fine", "flag", "return"):
             last[r.get("who"), bool(r.get("thread"))] = r
             if not r.get("thread"):   # a review settles what was said in a consultation before it
                 last.pop((r.get("who"), True), None)
@@ -804,7 +804,7 @@ def exp_index():
     by_page = {}
     for cid, c in reg.items():
         if c.get("kind") == "reviewer":
-            for r in castlib.log_read(cid):
+            for r in castlib.review_log(cid):
                 if r.get("page"):
                     by_page.setdefault(r["page"], []).append(r)
     outcomes = {u: o for _, u, _, o in experiment_rows()}
@@ -4190,6 +4190,8 @@ def run_html(c, r, known=None):
     nb, rid = r.get("blocked") or 0, str(r.get("rule_run") or "")
     shown = f' <a href="/run/{E(rid)}">Which, and why</a>' if nb and rules.ID.fullmatch(rid) and os.path.exists(refused_file(rid)) else ""
     tried = f'<p class="run-r small">{pill_raw("warn", ("tried to do the work himself: " if c["id"] == "main" else "steps off the list: ") + str(nb) + (" time" if nb == 1 else " times"))} The Lab refused each of these steps.{shown}</p>' if nb else ""
+    if r.get("outside"):
+        res = "Review not started by the Lab · information only"
     lesson = f"About the run of {f_when(r.get('started'))}" + (f' ("{" ".join(str(asked).split())[:70]}")' if asked and c["id"] != "owl" else "") + ": "
     return (f'<li class="run" id="run-{E(r.get("run") or "")}" data-run="{E(r.get("run") or "")}"><div class="run-h"><span class="num muted">{f_when(r.get("started"))}</span><b>{E(r.get("name") or "")}</b>{pill(r.get("status"))}'
             f'<span class="muted small num run-n">{f_dur(r.get("seconds"))} · {tokens_of(r)}{" · " + E(str(r["model"])) if r.get("model") else ""}{" · " + E(str(r["handoff"])) if r.get("handoff") else ""}{steps}</span></div>{ask_h}{f"<p class=\'run-r small\'>{res}</p>" if res else ""}{tried}'
@@ -5358,7 +5360,7 @@ def rule_close(item, c, out, timeout, err):
         nb = refused_keep(rid, notes)
         use.update(dict(blocked=nb) if nb else {})
         drop_notes(notes)
-    rec = next((r for r in reversed(castlib.log_read(who)) if r.get("rule_run") == rid), None) if re.fullmatch(r"[a-z]+", who or "") else None
+    rec = next((r for r in reversed(castlib.review_log(who)) if r.get("rule_run") == rid), None) if re.fullmatch(r"[a-z]+", who or "") else None
     stopped = item.get("stop") == "the owner"
     status = "ran out of time" if timeout else "failed"
     if stopped:
@@ -6015,7 +6017,7 @@ def exp_returns():
             continue
         page, seen = f"experiments/{name}/index.md", {x.get("run") for x in rec.get("returns") or []}
         for who in ("speed", "resources"):
-            for r in castlib.log_read(who):
+            for r in castlib.review_log(who):
                 if r.get("page") != page or r.get("ruling") != "return" or not r.get("ended") or r["ended"] < ln["t"] or r.get("run") in seen:
                     continue
                 who_name = (reg.get(who) or {}).get("name") or who
@@ -7590,7 +7592,7 @@ def library_extras(rel, body, toc):
 def duelist_reports(names):
     """The Duelist's reports that name one of these experiment pages: (link, title, result) each."""
     out, seen = [], set()
-    for r in reversed(castlib.log_read("skeptic") if "skeptic" in castlib.registry() else []):
+    for r in reversed(castlib.review_log("skeptic") if "skeptic" in castlib.registry() else []):
         link = on_site(r.get("link"))
         if not link or link in seen or not link.endswith(".md"):
             continue
@@ -8666,7 +8668,7 @@ def builder_html(p):
     if st in ("waiting", "running"):
         head = pill_raw("mid", "reading" if st == "running" else "queued") + f" He is {'reading' if st == 'running' else 'about to read'} the {n} code file{'s' if n != 1 else ''} of this proposal. His findings appear here; they do not hold the commit."
     elif st == "done":
-        rec = next((r for r in reversed(castlib.log_read("maintainability")) if r.get("rule_run") == rid), None)
+        rec = next((r for r in reversed(castlib.review_log("maintainability")) if r.get("rule_run") == rid), None)
         link = on_site((rec or {}).get("link"))
         head = (pill_raw(RULING_CLS.get((rec or {}).get("ruling"), "good"), (rec or {}).get("ruling") or "done") + f" He read the {n} code file{'s' if n != 1 else ''} and recorded {len(fs)} finding{'s' if len(fs) != 1 else ''}."
                 + (f' <a href="{E(link)}">His report</a>.' if link else "") + (f' {E(rec["reason"])}' if rec and rec.get("reason") else ""))
@@ -9130,10 +9132,10 @@ def tell(who, name, say, link=None, page=None, ruling=None, reason=None, because
     """A message from the Lab on behalf of a character, as an ended entry of the list of work: the Herald judges it by
     what matters to the owner, as every message. The name is not that of the character's own entry, so that entry
     is not closed by it."""
-    cmd = [sys.executable, WORK_TOOL, "done", name, "--no-log", "--sent-by", "rule", "--say", say[:1500], "--note", short_note(say)]
+    cmd = ["done", name, "--no-log", "--sent-by", "rule", "--say", say[:1500], "--note", short_note(say)]
     cmd += (["--who", who] if who in castlib.registry() else []) + (["--link", link] if link else []) + (["--page", page] if page else [])
     cmd += (["--ruling", ruling] if ruling else []) + (["--reason", reason[:300]] if reason else []) + (["--because", because] if because else [])
-    subprocess.run(cmd, capture_output=True, env=child_env())
+    work_tool(*cmd)   # only the Lab can announce its own ruling without sending it to the logbook
 
 
 def run_ended(rid):
@@ -9154,7 +9156,7 @@ def run_ruling(who, rid):
     """The reviewer's own record of a rule run (its ruling, reason and link), from its log."""
     _, it = run_ended(rid)
     ids = {rid} | ({it["id"]} if it else set())
-    return next((r for r in reversed(castlib.log_read(who)) if r.get("rule_run") in ids), None) or {}
+    return next((r for r in reversed(castlib.review_log(who)) if r.get("rule_run") in ids), None) or {}
 
 
 def check_open_round(c, n, because, request):

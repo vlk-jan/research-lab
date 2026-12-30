@@ -614,7 +614,7 @@ def reviews(page):
     out = []
     for cid, c in cast.registry().items():
         if c.get("kind") == "reviewer":
-            out += [r for r in cast.log_read(cid) if r.get("page") == page and not r.get("outside")]
+            out += [r for r in cast.review_log(cid) if r.get("page") == page]
     return sorted(out, key=lambda r: r.get("started") or 0)
 
 
@@ -888,9 +888,9 @@ def flag_histories():
     X = load()
     revs = {}
     for who in ("speed", "resources"):
-        for r in cast.log_read(who):
+        for r in cast.review_log(who):
             n = name_of(r.get("page") or "")
-            if n and r.get("ended"):
+            if n and r.get("ended") and r.get("ruling") in ("fine", "flag", "return"):
                 txt = " ".join(str(r.get(k) or "") for k in ("reason", "result"))
                 link = str(r.get("link") or "")
                 if link.startswith("/") and link.endswith(".md"):
@@ -1788,7 +1788,8 @@ def start_open(ln):
 def audit_marks():
     """{folder name: "ok" | "none" | "bad"} for every experiment that was scored with a record: audited and fine, not
     yet audited, or the audit found problems. A page scored before the record existed is not in it."""
-    audits = [r for r in cast.log_read("audit") if r.get("ended") and r.get("ruling") in ("fine", "flag", "return")]
+    audits = [r for r in cast.review_log("audit") if r.get("ended") and r.get("ruling") in ("fine", "flag", "return")]
+    audits.sort(key=lambda r: (num(r["ended"]), num(r.get("started"))))   # as in status(), the last to finish counts
     out = {}
     for name, rec in load().items():
         sc = rec.get("scored") if isinstance(rec, dict) else None

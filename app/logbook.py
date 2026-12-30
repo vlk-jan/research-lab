@@ -126,15 +126,10 @@ def outside_path(page, who, before):
 
 def outside_text(page, who, before):
     """Only the review cell reads this text. It never becomes a ruling in a character's log."""
-    import project
+    import server
     path = outside_path(page, who, before)
-    if not os.path.isfile(path) or not project.writable(path):
-        return ""
-    try:
-        with open(path, encoding="utf-8") as f:
-            return f.read(2048)
-    except (OSError, ValueError):
-        return ""
+    raw = server.read_inside(path, server.STATE, 8192)   # 2048 characters, up to four bytes each
+    return raw.decode("utf-8", "replace")[:2048] if raw else ""
 
 
 def counts_as_review(me, mine, ruling):

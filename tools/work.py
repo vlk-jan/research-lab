@@ -175,6 +175,7 @@ def main(argv=None, keep=None):
     if a.ruling is not None and experiment.name_of(cur.get("page")):   # the Bars the ruling was given on
         cur.update(experiment.marks_of(cur["page"]))
     cur.setdefault("run", cast.new_run())
+    unlogged = keep is None and a.ruling is not None and (a.no_log or not cur.get("who"))
     if cur.get("who") and not a.no_log:   # the permanent log: opened at the start if the character is known, closed at the end
         # a ruling and what goes with it only from this very call: state/work.json, where the entry lies meanwhile, is any agent's to write
         given = cur if a.ruling is None else vars(a)   # the Lab adds the page and the link this run gave at its start
@@ -191,7 +192,9 @@ def main(argv=None, keep=None):
                     reply = runlog.send(row=new)
                     if not (reply or {}).get("outside"):
                         break
-                    print("Review not started by the Lab. Shown for information only. No ruling was accepted.", file=sys.stderr)
+                    unlogged = True
+                    cur["note"] = "Review not started by the Lab. Shown for information only."
+                    print(cur["note"] + " No ruling was accepted.", file=sys.stderr)
                 except ask.Offline as e:
                     left = deadline - time.monotonic()
                     if left > 0:
@@ -199,8 +202,7 @@ def main(argv=None, keep=None):
                         continue
                     print(f"Warning: only the work list will be saved. {e}", file=sys.stderr)
                     lost_ruling = a.ruling is not None
-                for field in ("ruling", "reason", "blocking", "to_fix", "saving_min", "owner_note"):
-                    cur.pop(field, None)
+                    unlogged = True
                 break
             fresh = load()   # others may have written the list while the Lab answered
             at = next((i for i, w in enumerate(fresh) if w.get("run") == cur["run"]), len(fresh))
@@ -211,6 +213,12 @@ def main(argv=None, keep=None):
                 keep(dict(new, **{k: cur.get(k) for k in ("ended", "blocked", "bars_hash", "setup_hash", "turn", "rule_run", "job", "usage_scope", "session")}))
             except Exception as e:  # noqa: BLE001  the list of work must not fail because the log could not be written
                 print(f"(log not written: {e!r})")
+    if unlogged:
+        for field in ("ruling", "reason", "blocking", "to_fix", "saving_min", "owner_note"):
+            cur.pop(field, None)
+        if a.ruling is not None:   # even a link from the start of this entry would wake the Herald on completion
+            cur.pop("say", None)
+            cur.pop("link", None)
     save(items)
     if lost_ruling:
         sys.exit("The Lab did not receive the ruling. Send it again once the Lab is running.")

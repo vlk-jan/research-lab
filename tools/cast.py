@@ -191,6 +191,16 @@ def log_read(cid):
     return out
 
 
+def lab_review(row):
+    """External reports are for display only. Older Lab records predate the via field."""
+    return not row.get("outside") and row.get("via") != "unvouched"
+
+
+def review_log(cid):
+    """Review records eligible for decisions, distinct from the full History on the character's page."""
+    return [r for r in log_read(cid) if lab_review(r)]
+
+
 def record(**kw):
     """A log record with every field present; what is not known stays None."""
     r = {k: None for k in FIELDS}
