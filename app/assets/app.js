@@ -1661,14 +1661,17 @@ for (const [action, button] of [["force", $("exp-force")], ["withdraw", $("exp-w
     if (d.error) { m.textContent = d.error; m.classList.add("bad"); } else location.reload();   // the token is spent: the button stays off until the page is loaded again
   } catch (err) { m.textContent = "The Lab's server did not answer."; m.classList.add("bad"); b.disabled = false; }
 });
-if ($("exp-fix")) $("exp-fix").addEventListener("click", async e => {   // the owner sends the Hand for one more round, with his note
+all("[data-fix-point], #exp-fix").forEach(button => button.addEventListener("click", async e => {
   const b = e.currentTarget, m = b.parentNode.querySelector(".form-msg");
-  if ($("exp-fix-allow").checked && !$("exp-fix-note").value.trim()) { m.textContent = "Write in the note what this round may change."; m.classList.add("bad"); return; }   // the server refuses it too
+  const point = b.dataset.fixPoint;
+  if (point === undefined && $("exp-fix-allow").checked && !$("exp-fix-note").value.trim()) { m.textContent = "Write in the note what this round may change."; m.classList.add("bad"); return; }   // the server refuses it too
   b.disabled = true;
-  try { const d = await (await fetch("/api/experiment/" + encodeURIComponent(b.dataset.name) + "/fix", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({token: b.dataset.token, note: $("exp-fix-note").value, allow: $("exp-fix-allow").checked})})).json();
+  const body = {token: b.dataset.token};
+  if (point === undefined) Object.assign(body, {note: $("exp-fix-note").value, allow: $("exp-fix-allow").checked});
+  try { const d = await (await fetch("/api/experiment/" + encodeURIComponent(b.dataset.name) + (point === undefined ? "/fix" : "/fix-point/" + point), {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)})).json();
     if (d.error) { m.textContent = d.error; m.classList.add("bad"); } else location.reload();   // the token is spent: the button stays off until the page is loaded again
   } catch (err) { m.textContent = "The Lab's server did not answer."; m.classList.add("bad"); b.disabled = false; }
-});
+}));
 // ---- an experiment page, "Steps and reviews": a tag (or the note of a stage) opens its finding under the block, one at
 // a time, and closes it on a second click; ?review=<key> opens one on load (numbers-traced, time, ...)
 all(".sr").forEach(sr => {

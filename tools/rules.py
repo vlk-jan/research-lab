@@ -73,7 +73,7 @@ def change(fn):
     return out
 
 
-def put(who, because, page, request, delay=0, limit_s=None, file=None, model=None, profile=None, each=False, launch=None, retry_failed=False):
+def put(who, because, page, request, delay=0, limit_s=None, file=None, model=None, profile=None, each=False, launch=None, retry_failed=False, fix_round=None):
     """Queue one run. Nothing is added when the same reviewer already waits for the same page (and file) under the same rule;
     with each, only when he waits with the same request; with launch, when an entry for that launch is in the queue at all,
     except one refused before it started. With retry_failed an explicit request may also replace a failed or timed-out run.
@@ -83,6 +83,9 @@ def put(who, because, page, request, delay=0, limit_s=None, file=None, model=Non
     item = dict(id=cast.new_run(), who=who, because=because, page=page, request=request, queued=now, not_before=now + max(0, delay),
                 limit_s=limit_s or LIMIT_S.get(who, 20 * 60), status="waiting", started=None, ended=None, pid=None, **(dict(file=file) if file else {}),
                 **(dict(model=model) if model else {}), **(dict(profile=profile) if profile else {}), **(dict(launch=launch) if launch is not None else {}))
+
+    if fix_round is not None:
+        item["round"] = fix_round
 
     def add(items):
         mine = [i for i in items if (i.get("who"), i.get("because"), i.get("page"), i.get("file")) == (who, because, page, file)]

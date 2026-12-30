@@ -29,6 +29,15 @@ LISTS = ("blocking", "to_fix")
 RULES = ("ruling", "reason", "blocking", "to_fix", "owner_note", "saving_min")   # a ruling and what goes with it: only from a run the Lab knows
 
 
+# Only a ruling seen here can supply text to a new Hand. Log files can be edited after the review.
+JUDGE_POINTS = {}
+
+
+def judge_mark(row):
+    fields = ("who", "page", "run", "via", "rule_run", "status", "ended", "bars_hash", "setup_hash", "ruling", "blocking")
+    return hashlib.sha256(json.dumps([row.get(k) for k in fields]).encode()).hexdigest()
+
+
 def path(rid):
     import server
     if not server.rules.ID.fullmatch(str(rid)):   # it names a file
@@ -235,6 +244,8 @@ def post(q, key):
         if who == "referee" and recorded and r.get("ruling") in X.BEFORE:
             import seal
             row = recorded[0]
+            if me["kind"] in ("rule", "job") and X.name_of(row.get("page")):
+                JUDGE_POINTS[row["page"]] = judge_mark(row)
             c = seal.CLICKS.get(X.name_of(row.get("page")))
             if c and me["kind"] in ("rule", "job") and now >= c["t"]:
                 c["ruling"] = seal.ruling(row)

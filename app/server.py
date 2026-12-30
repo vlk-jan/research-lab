@@ -7315,10 +7315,10 @@ def exp_header(name):
     # ---- the Judge before a launch: his blocking points, and his notes to fix, which do not block
     judge_h = ""
     if pending and j and st["judge_here"] and j["ruling"] == "not yet":
-        judge_h += (f'<div class="exp-judge block"><h3>The Judge ruled “not yet” ({E(eu_when(j.get("ended")))})</h3><ul>' + "".join(f"<li>{E(x)}</li>" for x in st["blocking"] or [j.get("reason") or ""]) + "</ul>"
+        import owner
+        judge_h += (f'<div class="exp-judge block"><h3>The Judge ruled “not yet” ({E(eu_when(j.get("ended")))})</h3><ul>' + owner.blocking_list(st, name) + "</ul>"
                     + ('<p class="muted small">Stuck: no further round is started today.</p></div>' if st["stuck"] or sline.startswith("stuck") else
                        f'<p class="muted small">{E(cap(sline))}. The Hand fixes these against the records; it changes no bar, may only lower the cost, and you are asked only if it gets stuck.</p></div>'))
-        import owner
         judge_h += owner.fix_box(st, name)   # the owner may send the Hand for one more round
     if st["judge_notes"]:
         judge_h += ('<div class="exp-judge notes"><h3>Notes from the Judge, to fix</h3><ul>' + "".join(f"<li>{E(x['text'])}</li>" for x in st["judge_notes"]) + "</ul>"
@@ -11514,6 +11514,7 @@ class H(BaseHTTPRequestHandler):
         plp = re.fullmatch(r"/api/line/([a-z0-9-]+)/plan", path)
         fdp = re.fullmatch(r"/api/finding/([a-z0-9-]+)/(confirm|plan)", path)
         fx = re.fullmatch(r"/api/experiment/([A-Za-z0-9][A-Za-z0-9_-]*)/(force|fix|withdraw|partial)", path)
+        fp = re.fullmatch(r"/api/experiment/([A-Za-z0-9][A-Za-z0-9_-]*)/fix-point/([0-9]{1,2})", path)
         rv = re.fullmatch(r"/api/experiment/([A-Za-z0-9][A-Za-z0-9_-]*)/review/([a-z]+)", path)
         hd = re.fullmatch(r"/api/experiment/([A-Za-z0-9][A-Za-z0-9_-]*)/hand", path)
         site = self.headers.get("Sec-Fetch-Site")
@@ -11631,6 +11632,13 @@ class H(BaseHTTPRequestHandler):
             except Exception as e:  # noqa: BLE001
                 r = dict(error=repr(e)[:300])
             return self.send(json.dumps(r), "application/json", code=403 if str(r.get("error") or "").startswith("Refused") else 200)
+        if fp:
+            try:
+                q = json.loads(raw)
+                r = owner.fix_round(self, fp[1], q if isinstance(q, dict) else {}, point=int(fp[2]))
+            except (ValueError, TypeError):
+                r = dict(error="Refused: invalid request for a blocking point.")
+            return self.send(json.dumps(r), "application/json", code=403 if r.get("error") else 200)
         if rv:   # the owner sends a reviewer on this page: the Lab starts him, by its own records
             import review_run
             try:
