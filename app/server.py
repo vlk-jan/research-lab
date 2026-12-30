@@ -1580,7 +1580,8 @@ def shell(title, cur, body, toc=(), extra="", chat=None, page_marks=()):
     marks = {"experiments"} if experiments else set()
     side = nav_html(cur, experiments, marks)
     key_button, key = marks_popup(marks.union(page_marks))
-    return f"""<!doctype html><html lang="en" data-theme="dark" data-colors="{E(project.config()["colors"])}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+    return f"""<!doctype html><html lang="en" data-theme="dark" data-colors="{E(cfg["colors"])}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<script nonce="{n}" src="/assets/theme.js?v={asset_v()}"></script>
 <script nonce="{n}">try {{ if (localStorage.getItem("nb-bar") === "auto") document.documentElement.dataset.bar = "auto"; }} catch (e) {{}}</script>
 <script nonce="{n}">(() => {{ const m = /^#owner=([A-Za-z0-9_-]+)$/.exec(location.hash); if (!m) return; window.LAB_OWNER = m[1]; try {{ localStorage.setItem("lab-owner", m[1]); }} catch (e) {{}} history.replaceState(null, "", location.pathname + location.search); }})();</script>
 <title>{html.escape(title)}{" · " + html.escape(pname) if pname else ""} · Research Lab</title>
@@ -1588,6 +1589,7 @@ def shell(title, cur, body, toc=(), extra="", chat=None, page_marks=()):
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
 <link rel="icon" type="image/svg+xml" href="/assets/favicon.svg">
 <link rel="stylesheet" href="/assets/app.css?v={asset_v()}">
+<link rel="stylesheet" href="/assets/theme.css?v={asset_v()}">
 {nc(READ_JS)}
 </head>
 <body{f' class="chat-page" data-chat="{E(chat)}"' if chat else ""}><header class="bar"><button type="button" class="side-tog" data-side-tog title="Hide the panel ([)" aria-label="Hide the panel" aria-expanded="true" aria-controls="side">{mark("pane-l")}</button><a class="brand" href="/">Research <span>Lab</span></a>{'<span class="proj">' + html.escape(pname) + "</span>" if pname else ""}
@@ -10928,7 +10930,7 @@ def tour_specs():
 def app_version():
     import hashlib
     h = hashlib.sha256()
-    for f in ("app/server.py", "app/guard.py", "app/assets/app.js", "app/assets/app.css"):
+    for f in ("app/server.py", "app/guard.py", *("app/" + rel for rel in APP_ONLY)):
         if os.path.exists(os.path.join(APP, f)):
             with open(os.path.join(APP, f), "rb") as fh:   # closed here, not when it is collected: a signal that arrives during that is lost, and serve() calls this while it starts
                 h.update(fh.read())
@@ -12374,7 +12376,7 @@ class H(BaseHTTPRequestHandler):
             REQ.browser = REQ.reading = False
 
 
-APP_ONLY = (os.path.join("assets", "app.js"), os.path.join("assets", "app.css"))   # never taken from the project
+APP_ONLY = tuple(os.path.join("assets", name) for name in ("app.js", "app.css", "theme.js", "theme.css"))   # never taken from the project
 # The app's script and style sheet are read once, when the server starts, and served from memory: a page and its
 # script then always come from the same version of the app, also while its files are being edited. `lab serve --dev`
 # (or LAB_DEV=1) reads them from disk at every request instead, for work on the app itself.
@@ -12386,16 +12388,16 @@ def dev_mode():
 
 
 def asset_load():
-    """Read app.js and app.css into memory, with a stamp of their text for the address (so a browser never mixes versions)."""
+    """Read app and theme assets into memory, with a stamp of their text for the address (so a browser never mixes versions)."""
     import hashlib
     for rel in APP_ONLY:
-        b = open(os.path.join(ASSETS, rel[7:]), "rb").read()
-        ASSET_MEM[rel] = b
+        with open(os.path.join(ASSETS, rel[7:]), "rb") as asset:
+            ASSET_MEM[rel] = asset.read()
     ASSET_MEM["v"] = hashlib.sha256(b"".join(ASSET_MEM[r] for r in APP_ONLY)).hexdigest()[:10]
 
 
 def asset_v():
-    """The stamp put after /assets/app.js and /assets/app.css in every page."""
+    """The stamp put after the app and theme assets in every page."""
     if dev_mode():
         return str(int(max(_mt(os.path.join(ASSETS, r[7:])) for r in APP_ONLY)))
     if "v" not in ASSET_MEM:

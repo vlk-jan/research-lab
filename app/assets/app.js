@@ -2801,6 +2801,7 @@ addEventListener("load", () => {
   const later = () => { if (!busy && !queued) { queued = true; requestAnimationFrame(fit); } };
   fit();
   addEventListener("resize", later);
+  new MutationObserver(later).observe(document.documentElement, {attributes: true, attributeFilter: ["data-cast-style"]});
   new MutationObserver(later).observe(bar, {childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["hidden"]});
   if (document.fonts && document.fonts.ready) document.fonts.ready.then(later);
   const shut = () => { bar.classList.remove("more-open"); mt.setAttribute("aria-expanded", "false"); };

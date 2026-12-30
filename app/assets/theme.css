@@ -1,0 +1,100 @@
+/* Project palettes retain app.css's colors. Custom palettes share a tonal scale. */
+:root[data-colors="zinc"]  { --h: 265; --tint: .006; --accent: 255; }
+:root[data-colors="chat"]  { --h: 170; --tint: .004; --accent: 168; }
+:root[data-colors="grove"] { --h: 148; --tint: .023; --accent: 145; }
+:root[data-colors="ocean"] { --h: 242; --tint: .032; --accent: 231; }
+:root[data-colors="ember"] { --h: 46;  --tint: .022; --accent: 38; }
+:root[data-colors="iris"]  { --h: 298; --tint: .028; --accent: 295; }
+
+:root[data-theme="light"], :root[data-theme="desk"] { color-scheme: light; }
+:root[data-theme="desk"] :is(.bar, .side) { color-scheme: dark; }
+:root:is([data-colors="zinc"], [data-colors="chat"], [data-colors="grove"], [data-colors="ocean"], [data-colors="ember"], [data-colors="iris"]),
+:root[data-theme="desk"]:not([data-colors="desk"]) :is(.bar, .side) {
+  --bg: light-dark(oklch(99% .004 var(--h)), oklch(20% var(--tint) var(--h)));
+  --panel: light-dark(oklch(95% .012 var(--h)), oklch(25% var(--tint) var(--h)));
+  --fg: light-dark(oklch(22% var(--tint) var(--h)), oklch(95% .006 var(--h)));
+  --fg2: light-dark(oklch(36% var(--tint) var(--h)), oklch(82% .016 var(--h)));
+  --fg3: light-dark(oklch(48% var(--tint) var(--h)), oklch(70% .02 var(--h)));
+  --rule: light-dark(oklch(87% .015 var(--h)), oklch(34% var(--tint) var(--h)));
+  --link: light-dark(oklch(45% .15 var(--accent)), oklch(79% .12 var(--accent)));
+  --mid: var(--link);
+  --good: light-dark(oklch(43% .12 153), oklch(78% .15 153));
+  --warn: light-dark(oklch(46% .13 62), oklch(81% .15 75));
+  --gold: light-dark(oklch(45% .11 85), oklch(83% .13 85));
+  --bad: light-dark(oklch(48% .17 25), oklch(76% .15 25));
+  --ink: light-dark(white, black);
+  --on-mid: var(--ink);
+  --nb-s1: light-dark(oklch(48% .16 253), oklch(74% .14 253));
+  --nb-s2: light-dark(oklch(52% .17 42), oklch(76% .16 42));
+  --nb-s3: var(--good);
+  --nb-s4: light-dark(oklch(48% .18 307), oklch(77% .15 307));
+  --nb-truth: var(--fg3);
+  --q0: var(--nb-s1); --q1: var(--nb-s2); --q2: var(--good); --q3: var(--nb-s4);
+  --q4: light-dark(#a8336f, #ea82b8); --q5: light-dark(#0f6f6d, #45c4c4); --q6: var(--gold); --q7: var(--fg3);
+}
+
+:root[data-contrast="high"][data-theme], :root[data-contrast="high"][data-theme] :is(.bar, .side) {
+  --fg: light-dark(black, white);
+  --fg2: var(--fg); --fg3: var(--fg);
+  --rule: light-dark(#555, #aaa);
+  --nb-fg: var(--fg); --nb-fg2: var(--fg); --nb-grid: var(--rule);
+}
+:root, body > .bar, .frame > .side {
+  --pop-bg: var(--panel); --pop-fg: var(--fg); --pop-fg2: var(--fg2);
+  --pop-rule: var(--rule); --pop-edge: var(--fg3); --pop-face: var(--bg);
+  --pop-hover: color-mix(in oklch, var(--link) 14%, var(--panel));
+}
+
+/* The narrow-screen strip still uses the app's --strip and the same panel toggles. */
+:root { --bar-height: 42px; --side: 252px; --display: var(--body); --face-size: 22px; }
+:root[data-cast-style="portraits"] { --face-size: 32px; }
+html { scroll-padding-top: var(--bar-height); }
+body { background: color-mix(in oklch, var(--bg) 95%, var(--fg)); }
+body > .bar {
+  --r: 16px; height: var(--bar-height); gap: 5px; padding-inline: 10px;
+  font-variant-numeric: tabular-nums;
+}
+.bar .brand { font-size: 14px; }
+.bar .proj { font-size: 13px; }
+.bar .sep { height: 22px; }
+.bar :is(.pp, .quest, .pb) { font-size: 12px; line-height: 1.15; gap: 6px; padding: 3px 6px; min-height: 32px; }
+.bar .pp-t small, .bar .pp.adv.wants .pp-t small { font: 500 11px/1.2 var(--body); }
+.bar .pp.adv.wants .pp-t small { color: var(--fg2); }
+html[data-cast-style] body > .bar :is(.pp, .quest) img {
+  width: var(--face-size); height: var(--face-size); border-width: 1px;
+}
+html[data-cast-style="monogram"] body > .bar .pp[data-initials] img { display: none; }
+html[data-cast-style="monogram"] .bar .pp[data-initials]::before {
+  content: attr(data-initials); display: grid; place-items: center;
+  width: var(--face-size); height: var(--face-size); border-radius: 6px;
+  background: color-mix(in oklch, var(--c, var(--link)) 24%, var(--panel));
+  color: var(--fg); border: 1px solid var(--c, var(--rule)); font: 650 11px/1 var(--body);
+}
+html[data-cast-style="monogram"] .bar .pp.busy::before { outline: 2px solid var(--mid); }
+.bar .quest .mark, .bar .pp.adv.wants .count, .prop button.adopt { color: #18181b; }
+html[data-cast-style] .bar :is(.pp, .quest) :is(.count, .badge, .shield, .mark) {
+  left: calc(var(--face-size) - 4px); top: -1px; min-width: 15px; height: 15px;
+  font-size: 10px; line-height: 15px; padding: 0 3px;
+}
+html[data-cast-style] .bar .pp:not(.wants) .count { top: auto; bottom: -1px; }
+.bar .quest .mark { width: 15px; animation: none; }
+.side, .drawer, .toc { top: var(--bar-height); }
+.toc { max-height: calc(100vh - var(--bar-height)); }
+.drawer :is(.owl, .adv-cols), .dw-full .arch-layout > nav { height: calc(100vh - var(--bar-height) - 5.5rem); }
+.side, .side .foot-set { --r: 16px; font-size: 13px; }
+.side :is(.r, .lh) { min-height: 30px; }
+.main {
+  margin: 10px -10px; padding: calc(2.2rem - 10px) 10px 5rem;
+  border-radius: 10px; background: var(--bg);
+  box-shadow: 0 0 0 1px var(--rule);
+}
+.prose { font: 15px/1.62 var(--body); }
+[data-since], time { font-variant-numeric: tabular-nums; }
+#lab-appearance:not(:where([data-agent], [data-agent] *)) { display: flex; flex-wrap: wrap; align-items: end; gap: .8rem 1rem; margin-block: 1rem; }
+#lab-appearance:not(:where([data-agent], [data-agent] *)) label { display: grid; gap: .3rem; font: 500 13px var(--body); color: var(--fg2); }
+#lab-appearance:not(:where([data-agent], [data-agent] *)) label:last-child { display: flex; align-items: center; min-height: 36px; }
+#lab-appearance:not(:where([data-agent], [data-agent] *)) select { padding: .5rem; border: 1px solid var(--rule); border-radius: 7px; background: var(--panel); color: var(--fg); font: inherit; }
+#lab-appearance:not(:where([data-agent], [data-agent] *)) input { accent-color: var(--link); }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+}
