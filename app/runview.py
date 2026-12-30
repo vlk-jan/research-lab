@@ -11,7 +11,7 @@ The page holds nothing of the run: its script asks GET /api/run/<id>?at=<mark of
 session, and again every 2 s while the run goes (app.js).
 
 A job's events are kept in state/jobs/<id>.jsonl (the newest 60 ended jobs). A rule run's are in state/rules/<id>.jsonl
-while it goes and in <id>.failed.jsonl when it failed; those of one that ended well are removed (rule_close in server.py).
+while it goes and for the newest 60 successful runs, or in <id>.failed.jsonl for the newest 20 failures.
 The steps the Lab refused in an ended rule run or job are shown under its state as long as the queue has the run (refused_keep there).
 Those of a turn of the Archmage or of an advisor are in state/runs/<turn>.jsonl (the newest 60 that
 ended; turn_log in server.py), and are shown while a chat holds the turn.
@@ -199,8 +199,8 @@ def draw(rows, live=False):
     return "".join(out)
 
 
-def turn(rid):
-    """What was asked and how it ended stand in the chat; a turn that goes has no reply there yet."""
+def turn_chats():
+    """The live turns and the chats that hold the replies."""
     import server as S
     main, runs = dict(S.ARCH_RUN), {k: dict(v) for k, v in list(S.ADV_RUNS.items())}   # before the chats: a reply is saved before its run counts as ended, so a turn is found in one of the two
     try:
@@ -208,7 +208,13 @@ def turn(rid):
     except ValueError:   # a broken chat file: the chat page says so
         chats = []
     chats += [(cid, t["id"], runs.get(t["id"]) or {}, t["title"], t["chat"]) for cid in S.talkers() for t in S.adv_state(cid)["threads"]]
-    for who, thread, run, name, chat in chats:
+    return chats
+
+
+def turn(rid):
+    """What was asked and how it ended stand in the chat; a turn that goes has no reply there yet."""
+    import server as S
+    for who, thread, run, name, chat in turn_chats():
         n = next((i for i, m in enumerate(chat) if m.get("turn") == rid), None)
         live = n is None and run.get("busy") and run.get("log") == rid
         if n is None and not live:
@@ -223,6 +229,38 @@ def turn(rid):
                     started=run.get("since") if live else ended - S.rules.num(m.get("seconds")), ended=ended, note=m["text"] if m.get("error") else None,
                     status="running" if live else "failed" if m.get("error") else "stopped" if m.get("stopped") else "done")
     return None   # also when its events are still on disk: a chat that was cleared is not shown by another way
+
+
+def history_id(record, known=None):
+    """The first readable stream that still has a page. Share the reviewer and turn lookups across a History page."""
+    import server as S
+    if known is None:
+        known = {}
+    via = record.get("via")
+    if record.get("job") or isinstance(via, str) and via.startswith("job:"):
+        jid = record.get("job") or via[4:]
+        if isinstance(jid, str) and S.joblib.given(jid) and S.joblib.find(jid) and S.read_inside(os.path.join(S.joblib.DIR, jid + ".jsonl"), S.STATE, 1):
+            return jid
+        return None   # a job's parent turn is a different stream
+    for key, folder in (("rule_run", S.RULE_DIR), ("turn", S.RUN_DIR), ("run", S.RUN_DIR)):
+        rid = record.get(key)
+        if not isinstance(rid, str) or not S.rules.ID.fullmatch(rid):
+            continue
+        suffixes = (".jsonl", ".failed.jsonl") if key == "rule_run" else (".jsonl",)
+        if not any(S.read_inside(os.path.join(folder, rid + end), S.STATE, 1) for end in suffixes):
+            continue
+        if key == "rule_run":
+            if "rules" not in known:
+                known["rules"] = {i["id"] for i in S.rules.load() if i.get("kind") != "job" and isinstance(i.get("id"), str)}
+            if rid in known["rules"]:
+                return rid
+        else:
+            if "turns" not in known:   # a cleared chat leaves a file but no page
+                chats = turn_chats()
+                known["turns"] = {m["turn"] for *_, chat in chats for m in chat if isinstance(m.get("turn"), str)}
+                known["turns"].update(run.get("log") for _, _, run, _, _ in chats if run.get("busy"))
+            if rid in known["turns"]:
+                return rid
 
 
 def parts(rid, at=""):
@@ -258,7 +296,7 @@ def parts(rid, at=""):
         st, mark = now, new
         break
     log = None
-    if at != mark if st else at == "" or at == "0" and not live:   # the events of a rule run that ended well are gone: what the reader has stays
+    if at != mark if st else at == "" or at == "0" and not live:   # a pruned stream: what the reader already has stays
         lines = raw.decode("utf-8", "replace").split("\n")   # not splitlines, which also cuts at a U+2028 inside a string
         log = f'<p class="muted">Only the newest steps are shown: the first {skip >> 20} MB of the events stand in {E(os.path.relpath(f, S.ROOT))}.</p>' if skip else ""
         log += draw(timeline(lines[1:] if skip else lines), live)

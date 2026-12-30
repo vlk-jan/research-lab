@@ -2364,10 +2364,12 @@ def prune_streams(folder, keep, end=".jsonl"):
     from a version that let other accounts read them are closed to them."""
     with STREAM_LOCK:
         try:
-            live = {str(i.get("id")) for i in rules.load() if i.get("status") in joblib.LIVE} | set(JOB_LIVE) | {r.get("log") for r in [ARCH_RUN, *ADV_RUNS.values()] if r.get("busy")}
-            if os.path.islink(folder):
+            if os.path.islink(folder) or os.path.islink(STATE) or not inside(folder, STATE):
                 return
-            old = [e.path for e in os.scandir(folder) if e.name.endswith(end) and e.name[:-len(end)] not in live and e.is_file(follow_symlinks=False)]
+            # A run started after the listing cannot be pruned. A failed rule has a separate suffix and count.
+            files = {e.name[:-len(end)]: e.path for e in os.scandir(folder) if e.name.endswith(end) and rules.ID.fullmatch(e.name[:-len(end)]) and e.is_file(follow_symlinks=False)}
+            live = {str(i.get("id")) for i in rules.load() if i.get("status") in joblib.LIVE} | set(JOB_LIVE) | {r.get("log") for r in [ARCH_RUN, *ADV_RUNS.values()] if r.get("busy")}
+            old = [path for rid, path in files.items() if rid not in live]
         except (OSError, RuntimeError):   # RuntimeError: a run came or went while they were listed
             return
         old.sort(key=_mt)
@@ -4173,7 +4175,10 @@ def pill(status):
     return f'<span class="pill {cls}">{E(status or "")}</span>'
 
 
-def run_html(c, r):
+def run_html(c, r, known=None):
+    import runview
+    stream = runview.history_id(r, known) if c["id"] != "main" else None
+    steps = f' · <a href="/run/{stream}">steps</a>' if stream else ""
     asked = r.get("asked")
     if c["id"] == "owl":
         ask_h = '<p class="run-a muted">A question. Her chats are not saved, so only the time and the tokens are kept.</p>'
@@ -4187,7 +4192,7 @@ def run_html(c, r):
     tried = f'<p class="run-r small">{pill_raw("warn", ("tried to do the work himself: " if c["id"] == "main" else "steps off the list: ") + str(nb) + (" time" if nb == 1 else " times"))} The Lab refused each of these steps.{shown}</p>' if nb else ""
     lesson = f"About the run of {f_when(r.get('started'))}" + (f' ("{" ".join(str(asked).split())[:70]}")' if asked and c["id"] != "owl" else "") + ": "
     return (f'<li class="run" id="run-{E(r.get("run") or "")}" data-run="{E(r.get("run") or "")}"><div class="run-h"><span class="num muted">{f_when(r.get("started"))}</span><b>{E(r.get("name") or "")}</b>{pill(r.get("status"))}'
-            f'<span class="muted small num run-n">{f_dur(r.get("seconds"))} · {tokens_of(r)}{" · " + E(str(r["model"])) if r.get("model") else ""}{" · " + E(str(r["handoff"])) if r.get("handoff") else ""}</span></div>{ask_h}{f"<p class=\'run-r small\'>{res}</p>" if res else ""}{tried}'
+            f'<span class="muted small num run-n">{f_dur(r.get("seconds"))} · {tokens_of(r)}{" · " + E(str(r["model"])) if r.get("model") else ""}{" · " + E(str(r["handoff"])) if r.get("handoff") else ""}{steps}</span></div>{ask_h}{f"<p class=\'run-r small\'>{res}</p>" if res else ""}{tried}'
             + verdict_html(r.get("verdict"), r.get("verdict_note"), lesson) + "</li>")
 
 
@@ -4385,8 +4390,8 @@ def cast_page(cid, page=0, lesson=None, mark=None):
         intro = '<p class="muted small">Every message she judged, newest first: what was reported, what she wrote, and what she did with it, including those she left out.</p>'
         empty = "She has judged nothing yet."
     else:
-        rs = recs[::-1]
-        rows, total = [run_html(c, r) for r in rs[page * PER_PAGE:(page + 1) * PER_PAGE]], len(rs)
+        rs, known = recs[::-1], {}
+        rows, total = [run_html(c, r, known) for r in rs[page * PER_PAGE:(page + 1) * PER_PAGE]], len(rs)
         intro, empty = "", "No run has been recorded yet."
     pager = "".join([f'<a href="/cast/{cid}?p={page - 1}#history">newer</a>' if page > 0 else "", f'<a href="/cast/{cid}?p={page + 1}#history">older</a>' if (page + 1) * PER_PAGE < total else ""])
     hist = (f'<section><h2 id="history">History</h2>{intro}' + (f'<ul class="runs">{"".join(rows)}</ul>' if rows else f'<p class="muted">{empty}</p>')
@@ -4899,7 +4904,7 @@ def rule_notes(item, c):
 # state/jobs/<id>.jsonl; the current step shown in the chat is read from them while it runs. When it ends, its final
 # report is kept in state/jobs/<id>.md and the entry is marked wake="pending"; arch_inbox() then starts a turn of the
 # Archmage with the reports of all jobs that ended, as soon as he is not in a turn (after the owner's waiting messages).
-JOB_KEEP = 60        # the event files of this many ended jobs are kept, and of as many turns
+JOB_KEEP = 60        # the event files of this many ended jobs, turns and successful rule runs are kept per kind
 JOB_LIVE = {}        # id of a running job or rule run: {step, step_t, pos} read from its events
 JOB_STOP = {}        # id of a job: who stopped it ("the owner")
 RULE_JOB_END = "a job he sent ended"
@@ -5292,11 +5297,13 @@ def rule_close(item, c, out, timeout, err):
         if not os.path.exists(f) or os.environ.get("LAB_RULE_KEEP"):
             continue
         if status == "done":
-            os.remove(f)
+            if f != out:
+                os.remove(f)
         else:   # kept, to read why it failed: <id>.failed.jsonl and <id>.failed.jsonl.err, the newest few
             os.replace(f, f.replace(".jsonl", ".failed.jsonl"))
     JOB_LIVE.pop(rid, None)
     prune_streams(RULE_DIR, RULE_KEEP_FAILED, ".failed.jsonl")
+    prune_streams(RULE_DIR, JOB_KEEP)   # a failed stream has a separate suffix and retention limit
 
 
 def rules_tick():

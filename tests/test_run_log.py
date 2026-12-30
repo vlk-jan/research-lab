@@ -84,6 +84,24 @@ class OfflineWork(unittest.TestCase):
             self.assertEqual(bool(result.get("ok")), who == "worker")
             self.assertEqual(bool(cast.log_read(who)[0].get("ended")), who == "worker")
 
+    def test_worker_closure_keeps_the_opening_run_and_its_attribution(self):
+        import logbook
+        closer = dict(kind="job", id="jbbbbbbb", who="worker", sent_by="archmage", turn="other", because="finishing", t=time.time())
+        for origin in (dict(via="turn:old", turn="old"), dict(via="job:jaaaaaaa", turn="old", job="jaaaaaaa"),
+                       dict(via="rule:r-old", rule_run="r-old"), dict(via="unvouched"), {}):
+            with self.subTest(origin=origin):
+                row = dict(run=cast.new_run(), name="Work", who="worker", started=123, status="running", **origin)
+                cast.log_put(dict(row, sent_by="rule", because="start", task="code"))
+                finish = dict(run=row["run"], name="Other", who="worker", started=456, status="done", task="search", result="Finished")
+                with mock.patch.object(logbook, "caller", return_value=closer):
+                    self.assertEqual(logbook.post(dict(state=project.STATE, row=finish), "key"), dict(ok=True))
+                saved = cast.log_read("worker")[-1]
+                for key in ("via", "turn", "job", "rule_run"):
+                    self.assertEqual(saved.get(key), origin.get(key), key)
+                self.assertEqual((saved["name"], saved["started"], saved["sent_by"], saved["because"], saved["task"]), ("Work", 123, "rule", "start", "code"))
+                self.assertEqual((saved["result"], saved["status"]), ("Finished", "done"))
+                self.assertTrue(saved["ended"])
+
 
 class RunLog(unittest.TestCase):
     def setUp(self):
@@ -146,6 +164,20 @@ class RunLog(unittest.TestCase):
         for env in (dict(LAB_CALLER="r1.guess"), dict(LAB_CALLER=going), dict(LAB_CALLER=going + ".guess")):   # what a caller says of itself counts for nothing
             self.refused(self.tool("work.py", *RULE, **env), "no run of referee")
         self.assertEqual((cast.log_read("referee"), work.load()), ([], []))
+
+    def test_a_job_links_to_its_own_stream_not_the_one_claimed_by_work(self):
+        jid = "j01122ff"
+        env = self.give(kind="job", who="worker", rid=jid, sent_by="archmage", turn="parent")
+        result = self.tool("work.py", "done", "Read", "--who", "worker", LAB_SENT_BY="archmage", LAB_JOB="jaaaaaaa", **env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        rec, = cast.log_read("worker")
+        self.assertEqual((rec["job"], rec["turn"]), (jid, "parent"))
+        with tempfile.TemporaryDirectory(dir=project.STATE) as d, mock.patch.object(server.joblib, "DIR", d), \
+                mock.patch.object(server.joblib, "find", return_value=dict(id=jid, status="done")):
+            with open(server.joblib.log_file(jid), "w") as file:
+                file.write("{}\n")
+            self.assertIn(f'href="/run/{jid}">steps</a>', server.run_html(cast.registry()["worker"], rec))
+        self.assertIn("error", self.post(self.row(job=jid), env["LAB_CALLER"])[1])
 
     def test_a_rule_run_is_recorded(self):
         env = self.give(sent_by="rule", because="before a launch", rule_run="r-known")

@@ -108,7 +108,8 @@ def origin(me, who):
         return dict(via="unvouched")
     you = who and me.get("summon") == who
     return {k: v for k, v in dict(via=f"{me['kind']}:{me['id']}", sent_by="you" if you else me.get("sent_by") if me.get("sent_by") in server.castlib.SENT_BY else None,
-                                 because="asked for from its page" if you else me.get("because"), turn=me.get("turn"), rule_run=me.get("rule_run")).items() if v}
+                                 because="asked for from its page" if you else me.get("because"), turn=me.get("turn"), rule_run=me.get("rule_run"),
+                                 job=me["id"] if me["kind"] == "job" else None).items() if v}
 
 
 def outside_path(page, who, before):
@@ -211,7 +212,12 @@ def post(q, key):
             return old
         old = old if not r.get("ruling") or old and old.get("via") == via else None   # a ruling takes nothing over from a row another run wrote
         page = r.get("page") or (old or {}).get("page")
-        row = S.log_merge(old, dict(r, **(X.marks_of(page) if r.get("ruling") and X.name_of(page) else {})))
+        update = dict(r, **(X.marks_of(page) if r.get("ruling") and X.name_of(page) else {}))
+        if old and r["ended"] and old.get("via") != via and S.registry()[who].get("kind") == "worker":
+            # A different run can report the outcome. History and its steps still belong to the run that started the work.
+            for field in ("via", "turn", "job", "rule_run", "sent_by", "because", "started", "name", "task", "asked"):
+                update.pop(field, None)
+        row = S.log_merge(old, update)
         recorded.append(row)
         return row
     S.log_change(who, r["run"], change, add=True)

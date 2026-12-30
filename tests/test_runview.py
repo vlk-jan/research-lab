@@ -259,6 +259,7 @@ class Page(unittest.TestCase):
         failed = os.path.join(server.RULE_DIR, rid + ".failed.jsonl")
         self.addCleanup(lambda: os.path.exists(failed) and os.remove(failed))
         os.replace(log, failed)
+        self.assertEqual(runview.history_id(dict(rule_run=rid)), rid)
         page = self.shown(rid)
         self.assertIn("I count the pears first.", page); self.assertIn("no &lt;ruling&gt;", page)
         os.remove(failed)
@@ -273,6 +274,44 @@ class Page(unittest.TestCase):
             self.assertEqual(r.returncode, 2, r.stderr)
         return notes
 
+    def test_successful_rules_have_their_own_limit_and_only_this_account_can_read_them(self):
+        with tempfile.TemporaryDirectory(dir=server.STATE) as d, mock.patch.object(server, "RULE_DIR", d):
+            self.queue(id="stillrunning", status="running")
+            for n, name in enumerate(["stillrunning.jsonl", "failure.failed.jsonl"] + [f"ok{i}.jsonl" for i in range(61)]):
+                path = os.path.join(d, name)
+                with open(path, "w") as file:
+                    file.write(STREAM)
+                os.chmod(path, 0o644)
+                os.utime(path, (n + 1, n + 1))
+            server.prune_streams(d, server.JOB_KEEP)
+            self.assertEqual(set(os.listdir(d)), {"stillrunning.jsonl", "failure.failed.jsonl"} | {f"ok{i}.jsonl" for i in range(1, 61)})
+            self.assertEqual(os.stat(os.path.join(d, "ok1.jsonl")).st_mode & 0o777, 0o600)
+
+    def test_history_uses_the_advisors_run_and_skips_a_cleared_turn(self):
+        rid = cast.new_run()
+        t = server.adv_new("writer", "History")
+        self.addCleanup(server.adv_change, "writer", lambda d: d["threads"].remove(server.adv_thread(d, t["id"])))
+        def chat(d):
+            return server.adv_thread(d, t["id"])["chat"]
+        server.adv_change("writer", lambda d: chat(d).append(dict(turn=rid, text="Here", role="advisor", t=time.time())))
+        rec = cast.record(run=rid, who="writer", name="History", status="done")
+        reg = cast.registry()
+        self.assertNotIn(">steps</a>", server.run_html(reg["writer"], rec))
+        self.put(os.path.join(server.RUN_DIR, rid + ".jsonl"), STREAM)
+        self.assertIn(f'href="/run/{rid}">steps</a>', server.run_html(reg["writer"], rec))
+        self.assertEqual(runview.history_id(dict(turn=rid, run="other")), rid)
+        jid = "j0123abe"
+        self.queue(id=jid, kind="job", who="worker", status="done", ended=time.time())
+        records = [dict(job=jid, turn=rid), dict(via="job:" + jid, turn=rid)]
+        for row in records:
+            self.assertIsNone(runview.history_id(row))
+        self.put(os.path.join(server.joblib.DIR, jid + ".jsonl"), STREAM)
+        for row in records:
+            self.assertEqual(runview.history_id(row), jid)
+        self.assertNotIn(">steps</a>", server.run_html(reg["main"], rec))
+        server.adv_change("writer", lambda d: chat(d).clear())
+        self.assertNotIn(">steps</a>", server.run_html(reg["writer"], rec))
+
     def test_the_refused_steps_of_a_rule_run_that_ended_well_are_kept(self):
         rid, run = "0a1b2c3d4e60", cast.new_run()
         self.queue(id=rid, status="running")
@@ -280,13 +319,16 @@ class Page(unittest.TestCase):
         self.addCleanup(lambda: cast.write_atomic(cast.log_path("maintainability"), "".join(json.dumps(r) + "\n" for r in kept)))
         cast.log_put(cast.record(run=run, who="maintainability", name="Look", started=time.time() - 8, ended=time.time(), status="done", rule_run=rid))
         out = os.path.join(server.RULE_DIR, rid + ".jsonl"); self.put(out, STREAM)
+        self.put(out + ".err", "diagnostic")
         long = "git push # <b>" + "x" * 3000
         notes = self.refuse(rid, ("Bash", dict(command=long)), ("Bash", dict(command=f"echo hello > {server.LABREL}/pages/guide/briefs/hand.md")), *[("Bash", dict(command="git push"))] * 20)
         item = rules.load()[0]
         with mock.patch.dict(os.environ):
             os.environ.pop("LAB_RULE_STUB", None); os.environ.pop("LAB_RULE_KEEP", None)
             server.rule_close(item, cast.registry()["maintainability"], out, False, None)
-        self.assertFalse(os.path.exists(out)); self.assertFalse(os.path.exists(notes))
+        self.assertTrue(os.path.exists(out)); self.assertFalse(os.path.exists(out + ".err")); self.assertFalse(os.path.exists(notes))
+        self.assertEqual(os.stat(out).st_mode & 0o777, 0o600)
+        self.assertIn("three pears", self.shown(rid))
         n, steps = server.refused_of(rid)
         self.assertEqual((n, len(steps)), (22, 20))
         self.assertEqual(steps[0]["what"], long[:2000]); self.assertIn("git", steps[0]["why"])
@@ -298,7 +340,7 @@ class Page(unittest.TestCase):
         rec = next(r for r in cast.log_read("maintainability") if r["run"] == run)
         self.assertEqual(rec["blocked"], 22)
         self.assertNotIn("echo hello", json.dumps(rec))   # the log lies in the project; what was refused does not
-        self.assertIn(f'href="/run/{rid}"', server.run_html(cast.registry()["maintainability"], rec))
+        self.assertIn(f'href="/run/{rid}">steps</a>', server.run_html(cast.registry()["maintainability"], rec))
         self.assertEqual(self.get("/api/run/" + rid)[0], 403)
         self.queue(id="0a1b2c3d4e61", status="running")   # the queue no longer has the first run
         server.refused_keep("0a1b2c3d4e61", None)
@@ -496,7 +538,7 @@ class Page(unittest.TestCase):
             self.assertNotIn(log, [c.args[0] for c in read.call_args_list])
             self.ask(rid)
             self.assertIn(log, [c.args[0] for c in read.call_args_list])
-        os.remove(log); self.queue(id=rid, status="done", ended=time.time())   # a rule run that ended well: its events are gone
+        os.remove(log); self.queue(id=rid, status="done", ended=time.time())   # the stream was pruned
         d = self.ask(rid, at)
         self.assertEqual((d["log"], d["live"]), (None, False))   # the page keeps what it shows
         self.assertIn("No events are kept", self.ask(rid, none["at"])["log"])

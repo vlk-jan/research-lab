@@ -208,7 +208,7 @@ def main(argv=None, keep=None):
             items = fresh
         else:
             try:
-                keep(dict(new, **{k: cur.get(k) for k in ("ended", "blocked", "bars_hash", "setup_hash", "turn", "rule_run", "usage_scope", "session")}))
+                keep(dict(new, **{k: cur.get(k) for k in ("ended", "blocked", "bars_hash", "setup_hash", "turn", "rule_run", "job", "usage_scope", "session")}))
             except Exception as e:  # noqa: BLE001  the list of work must not fail because the log could not be written
                 print(f"(log not written: {e!r})")
     save(items)
