@@ -81,6 +81,18 @@ class GitCheck(J.Base):
         self.assertNotIn("not pushed", h)
         self.assertIn(">Approve anyway: it may launch</button>", self.box(argv=()))
 
+    def test_only_bars_and_setup_typeset_math_in_approval(self):
+        h = self.box(setup=SETUP + r" (precision \(x^2\))")
+        box = h.split('<div class="exp-ask">', 1)[1]
+        self.assertIn('<h4>Bars</h4><div class="exp-shown" data-math>', box)
+        self.assertIn('<h4>Setup</h4><div class="exp-shown" data-math>', box)
+        self.assertIn(r"\(x^2\)", box)
+        self.assertIn('<pre class="exp-cmd">echo run</pre>', box)
+        visible = box.split('<details class="small">', 1)[0]
+        self.assertEqual(visible.count("data-math"), 2)
+        for text in ('id="exp-approve"', "up to three relaunches", "Imported files and shell expansions"):
+            self.assertIn(text, visible)
+
     def test_a_clean_tree_shows_nothing(self):
         h = self.box()
         self.assertNotIn("exp-git", h)

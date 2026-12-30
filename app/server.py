@@ -7507,8 +7507,8 @@ def exp_header(name, out=None):
         import mdsafe   # the Bars and the Setup are written by agents: their raw HTML is shown as text
         md = lambda t: with_math(t, lambda x: mdsafe.markdown(x, ["tables", "fenced_code"]))  # noqa: E731  formulas kept for KaTeX, as in the page
         if st["differs"] is None:
-            shown = ('<p>' + (gone or 'This is a new experiment, and you have not seen its bars.') + ' The Judge ruled “may launch”; a launch waits for you.</p><h4>Bars</h4><div class="exp-shown">' + md(st["bars_text"]) + "</div>"
-                     + cost_h + '<h4>Setup</h4><div class="exp-shown">' + (md(st["setup_text"]) if st["setup"] else '<p class="muted">The page has no Setup section yet.</p>') + "</div>")
+            shown = ('<p>' + (gone or 'This is a new experiment, and you have not seen its bars.') + ' The Judge ruled “may launch”; a launch waits for you.</p><h4>Bars</h4><div class="exp-shown" data-math>' + md(st["bars_text"]) + "</div>"
+                     + cost_h + '<h4>Setup</h4><div class="exp-shown" data-math>' + (md(st["setup_text"]) if st["setup"] else '<p class="muted">The page has no Setup section yet.</p>') + "</div>")
         else:
             ls = st["last_seen"]
             lead = (f'It repeats <a href="/experiments/{E(path_url(ls["of"]))}/index.md">{E(ls["of"])}</a>, which you approved on {E(experiment.day(ls["t"]))}, with these changes'
@@ -7548,9 +7548,10 @@ def exp_header(name, out=None):
         snapshot = shown_mark(st)
         ask = (f'<div class="exp-ask"><h3>Needs your approval</h3>{shown}<div class="cform-f">{first}<button type="button" id="exp-approve" data-name="{E(name)}" data-bars="{E(st["marks"]["bars_hash"] or "")}" '
                f'data-cost="{E(st["marks"]["cost_hash"] or "")}" data-cmd="{E(cmd)}" data-shown="{E(snapshot)}" data-token="{E(approve_token(name + (":" + cmd if cmd else "") + "|" + snapshot))}">{label}</button><span class="form-msg muted small"></span></div>'
-               '<p class="muted small">Your click covers this command and up to three relaunches after it ends. The bars, machine and command files must stay the same. '
-               'A lower cost is allowed. A corrected Setup needs a fresh ruling from the Lab’s Judge. Repeats and restarts need a new click. '
-               'Only files named directly in the command are checked. Imported files and shell expansions are outside this check.</p></div>')
+               '<p class="small">Your click covers this command and up to three relaunches after it ends. The bars, machine and command files must stay the same.</p>'
+               '<p class="small">Only files named directly in the command are checked. Imported files and shell expansions are outside this check.</p>'
+               '<details class="small"><summary>When a fresh check is needed</summary>'
+               '<p>A lower cost is allowed. A corrected Setup needs a fresh ruling from the Lab’s Judge. Repeats and restarts need a new click.</p></details></div>')
     elif st["needs_approval"] and st["differs"] and st["last_seen"] and st["last_seen"]["of"] == name and pending:
         ls = st["last_seen"]
         ask = (f'<div class="exp-judge block"><h3>Your approval of {E(experiment.day(ls["t"]))} was cancelled</h3><p>A bar or the cost changed since. Old value, then new value:</p>'
@@ -9518,8 +9519,9 @@ def commit_page():
                + (f'<p class="small cm-warn-t">{bad} entr{"ies" if bad != 1 else "y"} of the waiting list cannot be read, so {"they are" if bad != 1 else "it is"} left out.</p>' if bad else "")
                + (f'<p class="small cm-warn-t">{E(commit_queue.over_text(over))}</p>' if over else "") + "</section>")
     body = (f'<h1>Commit</h1>{head}{warn}{prop}{builder_html(p)}{legend}{nothing}{"".join(groups)}{form}{nxt}{push}'
-            f'<p class="muted small">Only you commit and push, with these buttons. Agents prepare a proposal with <code>python3 {E(LABREL)}/tools/commit.py propose</code>; the Lab refuses '
-            '<code>git commit</code>, <code>git push</code> and <code>git add</code> in every run it starts.</p>')
+            '<details class="muted small"><summary>Only you commit and push. How do agents propose changes?</summary>'
+            f'<p>Agents prepare a proposal with <code>python3 {E(LABREL)}/tools/commit.py propose</code>. The Lab refuses '
+            '<code>git commit</code>, <code>git push</code> and <code>git add</code> in every run it starts.</p></details>')
     return shell("Commit", "/commit", f'<article class="commit">{body}</article>')
 
 

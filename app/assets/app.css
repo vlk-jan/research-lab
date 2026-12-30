@@ -309,6 +309,11 @@ details.rv pre.chk-t { max-height: 32rem; overflow: auto; }
 .exp-ask { border: 1px solid var(--warn); border-radius: 10px; background: var(--panel); padding: .8rem 1rem; max-width: 46rem; font-size: .9rem; }
 .exp-ask h3 { margin: 0 0 .3rem; color: var(--warn); font-size: 1rem; } .exp-ask h4 { margin: .6rem 0 .2rem; font: 600 .72rem var(--body); letter-spacing: .06em; text-transform: uppercase; color: var(--fg3); }
 .exp-ask p { margin: .2rem 0 .5rem; } .exp-ask ul { margin: .2rem 0 .6rem; padding-left: 1.1rem; } .exp-diff li { font-family: var(--mono); font-size: .8rem; }
+.exp-shown { overflow: auto; overflow-wrap: anywhere; max-width: 100%; padding: .5rem .75rem; background: var(--bg); border: 1px solid var(--rule); border-radius: 6px; font-size: .88rem; line-height: 1.5; }
+.exp-shown > :first-child { margin-top: 0; } .exp-shown > :last-child { margin-bottom: 0; }
+.exp-shown .katex-display, .exp-shown pre { margin: .35rem 0; overflow-x: auto; }
+.exp-shown table { border-collapse: collapse; } .exp-shown :is(td, th) { padding: .18rem .45rem; border: 1px solid var(--rule); text-align: left; }
+.exp-ask > details.small summary, .commit > details.small summary { cursor: pointer; color: var(--fg2); }
 .exp-ask button { background: var(--warn); color: var(--ink); border-color: var(--warn); font-weight: 600; } .exp-ask .cform-f { margin: .5rem 0 .3rem; } .exp-git li { overflow-wrap: anywhere; }
 /* an experiment page: the stored start command, flags that apply, a returned run; the audit mark after a link to an experiment; the tables of a card */
 .exp-note code, .exp-cmd { font: 500 .76rem var(--mono); color: var(--fg); } .exp-note.cmd code { background: var(--panel); border-radius: 5px; padding: .1rem .35rem; overflow-wrap: anywhere; }
@@ -362,6 +367,9 @@ details.rv pre.chk-t { max-height: 32rem; overflow: auto; }
 .cm-f:hover { background: var(--panel); } .cm-f label { display: inline-flex; align-items: center; gap: .45rem; cursor: pointer; min-width: 0; } .cm-p { overflow-wrap: anywhere; }
 .cm-f.amber { border-left-color: var(--warn); background: color-mix(in srgb, var(--warnbg) 45%, transparent); }
 .cm-folder > details { flex-basis: 100%; margin-left: 1.4rem; } .cm-folder > details > summary, .cm-diff > summary { cursor: pointer; color: var(--fg3); font-size: .8rem; }
+.cm-diff .add { color: var(--good); background: var(--goodbg); }
+.cm-diff .remove { color: var(--bad); background: var(--badbg); }
+.cm-diff .hunk { color: var(--mid); background: var(--midbg); }
 .cm-diff[open] { flex-basis: 100%; margin-left: 1.4rem; } .cm-diff pre { max-height: 28rem; overflow: auto; font-size: .74rem; line-height: 1.45; white-space: pre; margin: .3rem 0; }
 .cm-warn { border: 1px solid var(--warn); border-radius: 10px; padding: .6rem .9rem; margin: .8rem 0; max-width: 52rem; font-size: .9rem; } .cm-warn ul { margin: .2rem 0 .5rem; } .cm-warn label { margin-right: 1rem; }
 .cm-warn-t { color: var(--warn); }

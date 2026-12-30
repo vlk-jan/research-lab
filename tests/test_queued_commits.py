@@ -39,6 +39,25 @@ QB = C.queue_builder   # the real one, before a test replaces it
 
 class MessageControls(unittest.TestCase):
     @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_diff_lines_keep_the_original_text(self):
+        with open(os.path.join(APP, "app/assets/app.js")) as f:
+            js = f.read()
+        script = js[js.index("function commitDiff("):js.index('if ($("cm-form") || $("cm-push"))')] + r"""
+const assert = require("node:assert/strict");
+const document = {createElement: tag => { assert.equal(tag,"span"); return Object.seal({className:"", textContent:""}); }};
+const items = [], pre = {append(x) { items.push(x); }};
+const text = "@@ -1 +1 @@\n-<old>\n+<img src=x onerror=alert(1)>\n context\n\n+last";
+commitDiff(pre, {text, more:2});
+assert.equal(items.map(x=>x.textContent ?? x).join(""), text + "\n… 2 more lines not shown");
+assert.deepEqual(items.filter(x=>x.className).map(x=>x.className), ["hunk","remove","add","add"]);
+items.length = 0;
+commitDiff(pre, {error:"-file not found"});
+assert.equal(pre.textContent, "-file not found");
+assert.equal(items.length, 0);
+"""
+        subprocess.run(["node", "-e", script], check=True)
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
     def test_returning_to_the_original_selection_cannot_reuse_a_series_token(self):
         with open(os.path.join(APP, "app/assets/app.js")) as f:
             js = f.read()

@@ -165,8 +165,8 @@ addEventListener("keydown", e => {
   if (e.key === "Escape" && OPEN && !PAGE_CHAT) { if (sizeOf(OPEN) === "full") setSize(OPEN, PREV_SIZE.all && PREV_SIZE.all !== "full" ? PREV_SIZE.all : "half"); else openDrawer(null); }
 });
 // Formulas are typeset only where they are meant to be: in the boxes of what agents wrote, the chats and what the server marks data-math
-// (the proof and notation pages); never in the places where the owner decides (an approval, a forced launch, the commit page), where
-// agent text is shown as plain text. Sizes are capped and trust stays off, so \href, \includegraphics and \html... are not rendered.
+// (proof, notation and approval Bars and Setup). Commands, diffs, costs and warnings stay plain text.
+// Sizes are capped and trust stays off, so \href, \includegraphics and \html... are not rendered.
 const MATH_D = {delimiters: [{left: "\\(", right: "\\)", display: false}, {left: "\\[", right: "\\]", display: true}], maxSize: 10, maxExpand: 500, trust: false};
 addEventListener("load", () => { if (typeof window.renderMathInElement === "function") document.querySelectorAll("[data-agent], [data-math]").forEach(x => { if (!x.parentElement.closest("[data-agent], [data-math]")) renderMathInElement(x, MATH_D); }); });
 
@@ -2006,6 +2006,19 @@ all(".sr").forEach(sr => {
   if (q && [...sr.querySelectorAll(".sr-f")].some(f => f.dataset.k === q)) show(q);
 });
 // ---- the commit page: tick files, edit the message, press Commit; then, as its own step, Push
+function commitDiff(pre, result) {
+  pre.textContent = result.error || "";
+  if (result.error) return;
+  for (const line of (result.text || "(no difference)").split(/(?<=\n)/)) {
+    const kind = line.startsWith("@@") ? "hunk" : line.startsWith("+") ? "add" : line.startsWith("-") ? "remove" : "";
+    if (!kind) { pre.append(line); continue; }
+    const span = document.createElement("span");
+    span.className = kind;
+    span.textContent = line;
+    pre.append(span);
+  }
+  if (result.more) pre.append('\n… ' + result.more + ' more line' + (result.more > 1 ? 's' : '') + ' not shown');
+}
 if ($("cm-form") || $("cm-push")) {
   const ticks = () => all(".cm-tick");
   const count = () => { const n = ticks().filter(t => t.checked).length; if ($("cm-count")) $("cm-count").textContent = n ? `${n} file${n > 1 ? "s" : ""} ticked` : "nothing ticked"; };
@@ -2016,7 +2029,7 @@ if ($("cm-form") || $("cm-push")) {
   all(".cm-all").forEach(a => a.addEventListener("change", () => { a.closest(".cm-g").querySelectorAll(".cm-tick").forEach(t => { t.checked = a.checked; }); sync(); }));
   ticks().forEach(t => t.addEventListener("change", sync)); sync();
   all(".cm-diff").forEach(d => d.addEventListener("toggle", async () => { if (!d.open || d.dataset.done) return; d.dataset.done = 1; const pre = d.querySelector("pre");
-    try { const r = await (await fetch("/api/commit/diff?path=" + encodeURIComponent(d.dataset.path) + (d.dataset.staged ? "&staged=1" : ""))).json(); pre.textContent = r.error || (r.text || "(no difference)") + (r.more ? `\n… ${r.more} more line${r.more > 1 ? "s" : ""} not shown` : ""); }
+    try { const r = await (await fetch("/api/commit/diff?path=" + encodeURIComponent(d.dataset.path) + (d.dataset.staged ? "&staged=1" : ""))).json(); commitDiff(pre, r); }
     catch (e) { pre.textContent = "The Lab's server did not answer."; } }));
   const say = (b, text, bad) => { const m = b.parentNode.querySelector(".form-msg"); m.textContent = text; m.classList.toggle("bad", !!bad); };
   all(".commit [data-revision] button[data-change]").forEach(b => b.addEventListener("click", () => {
