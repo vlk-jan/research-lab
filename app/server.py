@@ -763,7 +763,7 @@ def open_points(revs):
         else:
             n = int(r["ruling"] != "fine" and (ownernote.of(r, STATE) or {}).get("level") not in ("fine", "next"))
         if n:
-            out[who] = max(n, out.get(who, 0))
+            out[who] = out.get(who, 0) + n
     return out
 
 
@@ -774,7 +774,7 @@ def point_controls(name, revs, reg):
         if not run or who == "viewer" or r["ruling"] == "fine" or str(r.get("link") or "").startswith("/look/"):
             continue
         note = ownernote.of(r, STATE) or {}
-        title = E((reg.get(who) or {}).get("name") or who)
+        title = E((reg.get(who) or {}).get("name") or who) + (" · Consultation" if r.get("thread") else "")
         if note.get("level") in ("fine", "next"):
             if r.get("level_via") == "owner" and r.get("level_time"):
                 rows.append(f'<p class="muted">{title} · Settled by you on {E(exp_time(r["level_time"]))} · {ownernote.LEVELS[note["level"]]}</p>')
@@ -6960,10 +6960,13 @@ def sr_shown(mine):
         mine = sorted((x for x in mine if x.get("ended")), key=lambda x: x["ended"])
     r = mine[-1] if mine else None
     ruled = next((x for x in reversed(mine) if x.get("ruling")), r) if r and r.get("ended") and not r.get("ruling") else r
-    if ruled and ruled.get("thread") and ruled.get("ruling") in ("fine", "flag"):
+    if ruled and ruled.get("thread") and ruled.get("ruling") in ("fine", "flag", "return"):
         rv = next((x for x in reversed(mine) if x.get("ruling") and not x.get("thread")), None)
-        if rv and (ruled["ruling"] == "fine" or rv["ruling"] == "return" and (ownernote.of(rv, STATE) or {}).get("level") not in ("fine", "next")):   # a return the owner settled does not hide an open flag
+        if rv and ruled["ruling"] == "fine":
             return rv
+        if rv and open_points([rv]):
+            if not open_points([ruled]) or (rv["ruling"] == "return" and ruled["ruling"] == "flag"):
+                return rv
         if ruled["ruling"] == "fine" and not r.get("thread"):
             return r
     return ruled

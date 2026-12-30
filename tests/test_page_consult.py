@@ -278,6 +278,23 @@ class ConsultRow(unittest.TestCase):
         self.review(None, who, status="failed")
         self.assertIn("An unplaced finding.", [t["finding"] for t in server.sr_reviews(NAME, experiment.status(NAME), cast.registry())])
 
+    def test_review_and_consultation_points_are_counted_and_settled_separately(self):
+        self.page()
+        self.review("flag")
+        consultation = self.consult("Ruling: flag\nReason: Another issue.")
+        self.assertEqual(self.points(), {"skeptic": 2})
+        with mock.patch.object(server.REQ, "browser", True, create=True):
+            controls = server.point_controls(NAME, experiment.reviews(PAGE), cast.registry())
+            self.assertEqual(controls.count('class="sr-settle"'), 2)
+            self.assertIn(" · Consultation · Another issue.", controls)
+            server.ownernote.set_level(consultation["run"], "next", by="owner", review=consultation)
+            self.assertEqual(self.points(), {"skeptic": 1})
+            controls = server.point_controls(NAME, experiment.reviews(PAGE), cast.registry())
+            self.assertEqual(controls.count('class="sr-settle"'), 1)
+            self.assertIn(" · Consultation · Settled by you", controls)
+            self.assertIn("From a review.", controls)
+            self.assertEqual(self.tag("Second opinion")["finding"], "From a review.")
+
     def test_a_consultations_flag_does_not_soften_an_open_return(self):
         self.page()
         self.review("return")
