@@ -1558,6 +1558,18 @@ def marks_popup(marks):
         section("page", "Review marks", "".join(
             f'<li><span class="sr-t {cls}" aria-hidden="true"><i class="sr-m"></i></span>{E(word)}</li>'
             for cls, word in sr_review_marks().items()))
+    if "commit" in marks:
+        section("page", "Commit files",
+                f'<li>{pill_raw("warn", "amber")}Files that need a look include {commit_cautions()}.</li>'
+                f'<li>{pill_raw("warn", "new folder")}A proposal can already tick named files inside it. Check the individual ticks.</li>'
+                f'<li>{pill_raw("warn", "already staged")}Choose whether to include the staged copies or leave them staged.</li>')
+    if "builder" in marks:
+        sizes = " ".join(pill_raw("mid", size) for size in commitlib.SIZES.values())
+        section("page", "Builder findings",
+                f'<li><span>Estimated time to fix<br>{sizes}</span></li>'
+                f'<li>{builder_result(True)}The fix could affect results.</li>'
+                f'<li>{builder_result(False)}The Builder expects results to stay the same.</li>'
+                f'<li>{pill_raw("mid", "copies")}The same code appears in several places.</li>')
     if not sections:
         return "", ""
     return ('<button type="button" class="nav-tool" popovertarget="mk-key" title="Marks" aria-label="Marks" hidden>?</button>',
@@ -9419,6 +9431,15 @@ def f_size(n):
 COMMIT_KIND_CLS = {"code": "k-code", "pages": "k-pages", "settings": "k-set", "report": "k-rep", "other": "k-oth"}
 
 
+def commit_cautions():
+    return (f"files larger than {commitlib.large_mb():g} MB, files in new folders, results, data, models, "
+            "symbolic links and files git would ignore")
+
+
+def builder_result(results):
+    return pill_raw("warn" if results else "good", "could change results: " + ("yes" if results else "no"))
+
+
 def builder_html(p):
     """The Builder's part of the page: his findings for this proposal, or that he is still reading."""
     c = castlib.registry().get("maintainability") or {}
@@ -9442,7 +9463,7 @@ def builder_html(p):
                 + (f' <a href="{E(link)}">His report</a>.' if link else "") + (f' {E(rec["reason"])}' if rec and rec.get("reason") else ""))
     else:
         head = pill_raw("warn", st) + " " + E((item or {}).get("note") or "His run did not finish, so there are no findings for this proposal.")
-    rows = "".join(f'<li><div><b>{E(f["title"])}</b> <span class="pill {"warn" if f.get("results") else "good"}">could change results: {"yes" if f.get("results") else "no"}</span> '
+    rows = "".join(f'<li><div><b>{E(f["title"])}</b> {builder_result(f.get("results"))} '
                    f'<span class="pill mid">{E(commitlib.SIZES.get(f.get("size"), f.get("size") or ""))}</span>' + (' <span class="pill mid">copies</span>' if f.get("copies") else "")
                    + f'</div><div class="mono small">{E(f.get("where") or "")}</div><div class="small">{E(f.get("what") or "")}</div>'
                    + (f'<div class="small muted">Suggested: {E(f["fix"])}</div>' if f.get("fix") else "") + "</li>" for f in fs)
@@ -9547,8 +9568,7 @@ def commit_page():
     nothing = '<p class="muted">Nothing is changed: there is nothing to commit.</p>' if not ch["files"] else ""
     marked = sum(1 for f in ch["files"] if (f["marks"] or f["folder"]) and not f["tick"])
     legend = (f'<p class="small">{len(ch["files"])} changed or new file{"s" if len(ch["files"]) != 1 else ""}. '
-              + (f'{pill_raw("warn", "amber")} {marked} of them {"are" if marked != 1 else "is"} unticked because {"they need" if marked != 1 else "it needs"} a look: larger than {commitlib.large_mb():g} MB, '
-                 'in a new folder, a result, data or model file, a symbolic link, or a file git would ignore.' if marked else "") + "</p>") if ch["files"] else ""
+              + (f'{pill_raw("warn", "amber")} {marked} of them {"are" if marked != 1 else "is"} unticked because {"they need" if marked != 1 else "it needs"} a look: {commit_cautions()}.' if marked else "") + "</p>") if ch["files"] else ""
     last = d.get("last_commit")
     ps = commitlib.push_state() if last else None
     push = ""
@@ -9599,7 +9619,10 @@ def commit_page():
             '<details class="muted small"><summary>Only you commit and push. How do agents propose changes?</summary>'
             f'<p>Agents prepare a proposal with <code>python3 {E(LABREL)}/tools/commit.py propose</code>. The Lab refuses '
             '<code>git commit</code>, <code>git push</code> and <code>git add</code> in every run it starts.</p></details>')
-    return shell("Commit", "/commit", f'<article class="commit">{body}</article>')
+    marks = {"commit"} if ch["files"] else set()
+    if (p or {}).get("builder_files"):   # findings can arrive while the page is open
+        marks.add("builder")
+    return shell("Commit", "/commit", f'<article class="commit">{body}</article>', page_marks=marks)
 
 
 def commit_all_post(handler, q):

@@ -62,6 +62,22 @@ class ProposalInclude(unittest.TestCase):
         C.apply_include(ch, include)
         return {f["path"]: f["tick"] for f in ch["files"] if f["path"] in NEW}
 
+    def test_marks_explain_file_warnings_and_builder_findings(self):
+        C.propose("Review files", include=["incl/a.py"])
+        with mock.patch.object(C, "large_mb", return_value=17), mock.patch.dict(C.SIZES, {"hour": "short <fix>"}):
+            page = server.commit_page()
+            if isinstance(page, bytes):
+                page = page.decode()
+            key = page.split('id="mk-key" popover', 1)[1].split("</div>", 1)[0]
+            self.assertIn('data-marks="page" hidden><strong>Commit files', key)
+            self.assertIn("larger than 17 MB", key)
+            self.assertIn("new folder", key)
+            for size in C.SIZES.values():
+                self.assertIn(server.pill_raw("mid", size), key)
+            for answer, cls in (("yes", "warn"), ("no", "good")):
+                self.assertIn(server.pill_raw(cls, "could change results: " + answer), key)
+            self.assertNotIn("Builder findings", server.marks_popup({"commit"})[1])
+
     def test_include_ticks_files_in_a_new_folder(self):
         # the list as one quoted "$(cat list)", as a Hand passes it
         p, _ = C.propose("Add incl\n\nWhy.", include=["incl/a.py\nincl/sub/\nincl/w.npz\n"])
