@@ -247,7 +247,7 @@ const faceOf = w => w.who === "worker" ? `hand_${HAND[w.task] || "white"}` : CAS
 const helperName = r => r.who === "worker" ? "A Hand" : CAST[r.who] ? CAST[r.who].name : "A helper of the type " + (r.sub || "?");
 const shortName = c => c.name.replace(/^The /, ""), isAdvisor = id => !!(CAST[id] && CAST[id].tier === "advisor"), isTalker = id => isAdvisor(id) || (id === "writer" && !!CAST.writer);
 const sayKey = w => w.key || (w.name + "|" + Math.trunc((w.started || 0) * 1000));
-let SAYING = null, TYPER = null;
+let SAYING = null;
 function seen() { return store("nb-said"); }
 const SHOT = new URLSearchParams(location.search).has("shot");   // a picture taken by the Lab for the Painter: no passing message over the page
 // a link an agent supplied is followed only to a page of this site, and not to /api/ or /owner/, whose GET does work:
@@ -273,14 +273,14 @@ function say(w, rest = []) {   // rest: the keys of what waits beside it, never 
   const c = CAST[w.who]; if (!c || !w.say || SHOT) return;
   SAYING = sayKey(w); store("nb-said", [...new Set(seen().concat(rest, SAYING))]);
   let b = $("say"); if (!b) { b = document.createElement("aside"); b.id = "say"; b.className = "say-box"; document.body.appendChild(b); }
-  b.style.setProperty("--who", c.col); b.classList.toggle("gpt", !!c.gpt); b.hidden = false; b.classList.remove("in"); void b.offsetWidth; b.classList.add("in");
+  b.style.setProperty("--who", c.col); b.classList.toggle("gpt", !!c.gpt); b.hidden = false;
   const src = w.source && w.source !== "herald" ? CAST[w.source] : null;
-  b.innerHTML = `${pic(c.img, 128, `alt="${esc(c.name)}"`)}${src ? pic(src.img, 44, `class="say-src" alt="${esc(src.name)}" title="Reported by ${esc(src.name)}"`) : ""}<div class="say-m"><div class="say-h"><b>${esc(w.headline || c.name)}</b><span>${w.headline ? esc(c.name) + (src ? " · from " + esc(src.name) : "") : esc(c.job) + (c.plain ? "" : " review")}${/fail/.test(w.status || "") ? " · did not finish" : ""}</span></div>
-    <p id="say-t"></p><div class="say-f">${rest.length ? `<a href="#" data-goto="news">and ${rest.length} more in the inbox</a>` : ""}${onSite(w.link) ? `<a href="${esc(w.link)}">Read the report</a>` : ""}<button type="button" id="say-x">Close</button></div></div>`;
-  const t = $("say-t"), full = w.say; clearInterval(TYPER);
-  if (matchMedia("(prefers-reduced-motion: reduce)").matches) t.textContent = full;
-  else { let k = 0; TYPER = setInterval(() => { k += 2; t.textContent = full.slice(0, k); if (k >= full.length) clearInterval(TYPER); }, 18); t.addEventListener("click", () => { clearInterval(TYPER); t.textContent = full; }); }
-  $("say-x").addEventListener("click", () => { clearInterval(TYPER); b.hidden = true; SAYING = null; newMessages(); });
+  const byline = w.headline ? c.name : c.job + (c.plain ? "" : " review");
+  b.innerHTML = `${pic(c.img, 28, 'alt=""')}<div class="say-h"><b>${esc(w.headline || c.name)}</b><span>${esc(byline)}${src ? " · from " + esc(src.name) : ""}${/fail/.test(w.status || "") ? " · did not finish" : ""}</span></div>
+    <button type="button" id="say-x">Close</button><p id="say-t" role="status"></p>
+    <div class="say-f">${rest.length ? `<a href="#" data-goto="news">and ${rest.length} more in the inbox</a>` : ""}${onSite(w.link) ? `<a href="${esc(w.link)}">Read the report</a>` : ""}</div>`;
+  $("say-t").textContent = w.say;
+  $("say-x").addEventListener("click", () => { b.hidden = true; SAYING = null; newMessages(); });
 }
 // What rises in the message box: what the Herald judged "now" and needs the owner, and long replies of the Archmage. It never queues:
 // the newest is shown, and the others count as seen with it and wait in the inbox.

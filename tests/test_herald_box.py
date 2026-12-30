@@ -18,7 +18,8 @@ class HeraldBox(unittest.TestCase):
         code = """
 const data = {}, localStorage = {getItem: k => data[k], setItem: (k,v) => data[k] = v};
 const CAST = {herald: {}}, SHOT = false, OPEN = "", mine = () => true, render = () => {};
-const esc = s => s, pic = () => "", onSite = () => false, matchMedia = () => ({matches:true});
+const esc = s => s, pic = (_, size) => { if (size > 32) throw Error("oversized portrait"); return ""; };
+const setInterval = () => { throw Error("toast must display the whole message immediately"); };
 const box = {style:{setProperty(){}}, classList:{toggle(){},remove(){},add(){}},
              addEventListener(_, fn){this.close = fn}}, $ = () => box;
 const document = {addEventListener(_, fn){this.markAll = fn}};
@@ -26,6 +27,7 @@ const item = i => ({key:"k"+i, importance:"now", needs_you:i>0, text:"message "+
 const S = {digest:[item(0)]};
 """
         code += part("const sayKey =", "const SHOT =")
+        code += part("const onSite =", "function say(w")
         code += part("function say(w", "// Who started")
         code += part("const store =", "// What needs you")
         code += part("function inbox()", "// The Herald")
@@ -34,8 +36,10 @@ const S = {digest:[item(0)]};
 newMessages();
 const quiet = SAYING;
 S.digest = Array.from({length:250}, (_,i) => item(249-i));
+S.digest[0].link = "/report";
 newMessages();
 const first = SAYING, more = box.innerHTML.includes("248 more in the inbox");
+if (box.textContent !== "message 249" || !box.innerHTML.includes('href="/report"')) throw Error("missing text or report");
 // This one arrives while the previous box is still open. Reading it must prevent a later pop-up.
 S.digest.unshift(item(250));
 newMessages();
@@ -45,8 +49,9 @@ newMessages();
 const closed = SAYING;
 const unread = () => inbox().filter(m => !store("nb-read").includes(m.key)).length;
 const left = unread();
-S.digest.unshift(item(251));
+S.digest.unshift({...item(251), link:"/api/run/x"});
 newMessages();
+if (box.innerHTML.includes("Read the report")) throw Error("unsafe report link");
 console.log(JSON.stringify({quiet, first, more, closed, left, next:SAYING, unread:unread()}));
 """
         got = json.loads(subprocess.check_output(["node", "-e", code], text=True))
