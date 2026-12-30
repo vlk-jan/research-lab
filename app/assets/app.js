@@ -800,6 +800,12 @@ function advListHtml(id) {
 }
 function advLog(id, sent) {
   const a = advSt(id), T = a.thread, l = $("adv-log"), c = CAST[id]; if (!l || !T) return;
+  if ($("adv-once") && T.gemini && id !== "writer") {
+    const g = T.gemini;
+    $("adv-once").hidden = !!g.why && !g.failure;
+    $("adv-gemini").disabled = T.busy || !!g.why;
+    $("adv-scope").textContent = ["Shares the brief, earlier chat" + (g.page ? " and " + g.page : "") + ". Requests a read-only reply without consultations or searches.", g.why, g.failure].filter(Boolean).join(" ");
+  }
   const sig = T.chat.length + "|" + JSON.stringify(T.chat[T.chat.length - 1] || 0) + "|" + T.busy + "|" + T.activity + "|" + (T.partial || "").length + "|" + JSON.stringify(T.trace || []) + "|" + l.querySelectorAll(".prop .pill.good").length + "|" + T.title + "|" + T.chat.map(m => (m.html || "").length).join(",") + "|" + T.run_model + "|" + JSON.stringify(T.model) + "|" + T.discuss + "|" + JSON.stringify(T.pick) + "|" + T.turn;
   if (l.dataset.n === sig) { const w = $("arch-since"); if (w && T.busy) w.textContent = mins(T.since); return; }
   const follow = sent || logEnd(l); l.dataset.n = sig;
@@ -824,24 +830,43 @@ function advLog(id, sent) {
   if ($("adv-arch")) $("adv-arch").textContent = T.archived ? "Restore" : "Archive";
   if ($("adv-done")) $("adv-done").hidden = !T.discuss;
 }
+// Gemini accepts a request before it has an answer. Keep the draft until this exact turn succeeds.
+function settleGeminiDraft(id, tid, a, thread) {
+  const sent = a.geminiPending?.[tid];
+  if (!sent) return;
+  if (!thread.chat.some(m => m.role === "advisor" && m.family === "gemini" && m.turn === sent.turn && !m.error && !m.stopped)) {
+    if (!thread.busy && thread.turn === sent.turn && thread.gemini?.failure) delete a.geminiPending[tid];
+    return;
+  }
+  delete a.geminiPending[tid];
+  const box = $("adv-in");
+  if (a.draft[tid] !== sent.typed || (box && box.value !== sent.typed)) return;
+  a.draft[tid] = draftDrop(advKey(id, tid), sent.typed);
+  if (box) box.value = "";
+}
 async function advLoad(id) {
   const a = advSt(id), tid = a.tid; clearTimeout(a.t); if (advOf() !== id) return;
   try {
-    if (tid) { const d = await (await fetch(`/api/advisor/${id}/thread/${tid}`)).json(); if (!advHere(id, tid)) return; if (d.error) { a.draft[tid] = draftSet(advKey(id, tid), ""); return advOpen(id, null); } a.thread = d; advLog(id); }
+    if (tid) { const d = await (await fetch(`/api/advisor/${id}/thread/${tid}`)).json(); if (!advHere(id, tid)) return; if (d.error) { a.draft[tid] = draftSet(advKey(id, tid), ""); return advOpen(id, null); } settleGeminiDraft(id, tid, a, d); a.thread = d; advLog(id); }
     if (!tid || advFull()) { const L = await (await fetch(`/api/advisor/${id}`)).json(); if (!advHere(id, tid)) return; a.list = L; const b = $("adv-list"); if (b && !(document.activeElement && document.activeElement.id === "adv-new-in" && $("adv-new-in").value)) { b.innerHTML = advListHtml(id); const on = a.tid && b.querySelector(`[data-thread="${a.tid}"]`); if (on) on.classList.add("on"); } }
   } catch (e) {}
   if (advHere(id, tid)) a.t = setTimeout(() => advLoad(id), a.thread && a.tid && a.thread.busy ? 1500 : 8000);
 }
 const PICKING = {};   // per thread: the picks on their way to the server, one after the other; a message waits for them, and is not sent when the last was refused
-async function advSend(id) {
+async function advSend(id, gemini = false) {
   const a = advSt(id), tid = a.tid, th = a.thread, t = $("adv-in"), typed = t.value, text = typed.trim(); if (!text || !a.thread || a.thread.busy) return;
   const shown = {pick: th.pick || null, family: (CAST[id].now || {}).family};   // what the menu says at this press: the server sends the message nowhere else
-  t.value = ""; a.draft[tid] = draftDrop(advKey(id, tid), typed); a.thread.chat.push(Object.assign({role: "you", text}, a.thread.pending || {})); a.thread.pending = null; a.thread.busy = true; a.thread.since = Date.now() / 1000; a.thread.activity = ""; a.thread.partial = ""; a.thread.trace = []; advLog(id, true);
+  if (gemini) {
+    if (!th.gemini || th.gemini.why) return;
+    Object.assign(shown, {gemini: true, page: th.gemini.page});
+  }
+  if (!gemini) { t.value = ""; a.draft[tid] = draftDrop(advKey(id, tid), typed); }
+  a.thread.chat.push(Object.assign({role: "you", text}, a.thread.pending || {})); a.thread.pending = null; a.thread.busy = true; a.thread.since = Date.now() / 1000; a.thread.activity = ""; a.thread.partial = ""; a.thread.trace = []; advLog(id, true);
   const ag = pressed(), d = await PICKING[advKey(id, tid)] || await advPost(id, "send", {thread: tid, text, ...shown}, ag), here = advHere(id, tid), m = here && own("#adv-form .form-msg"); if (m) { m.textContent = d.error || ""; m.classList.toggle("bad", !!d.error); }   // below Send, where advLoad does not wipe it
   if (d.error) {   // late: the panel may have been built again, the owner may have typed more or left; newer text wins
-    th.busy = false; if (!a.draft[tid]) { a.draft[tid] = typed; if (!draftGet(advKey(id, tid))) draftSet(advKey(id, tid), typed); const n = here && $("adv-in"); if (n && !n.value) n.value = typed; }
+    th.busy = false; if (!gemini && !a.draft[tid]) { a.draft[tid] = typed; if (!draftGet(advKey(id, tid))) draftSet(advKey(id, tid), typed); const n = here && $("adv-in"); if (n && !n.value) n.value = typed; }
     if (here) advLog(id);
-  }
+  } else if (gemini && d.turn) (a.geminiPending ||= Object.create(null))[tid] = {turn: d.turn, typed};
   advLoad(id);
 }
 function advBuild(id) {
@@ -849,9 +874,11 @@ function advBuild(id) {
   if (!a.tid) { $("drawer-b").innerHTML = full ? `<div class="adv-cols">${list}<div class="adv-none">Choose a thread, or start one.</div></div>` : list; advLoad(id); return; }
   const conv = `<div class="owl adv" data-adv-panel="${id}"><div class="adv-head">${full ? "" : '<button type="button" id="adv-back" title="All threads">‹ Threads</button>'}<b id="adv-title"></b><span><button type="button" id="adv-done" class="quiet" hidden>Done</button><button type="button" id="adv-ren" class="quiet">Rename</button><button type="button" id="adv-arch" class="quiet">Archive</button></span></div>
     <div id="adv-log" class="owl-log"></div><div id="adv-quote" class="owl-quote" hidden></div>
-    <form id="adv-form"><textarea id="adv-in" rows="3" placeholder="${id === "writer" ? "Ask what the page says, or name a passage that is unclear…" : id === "skeptic" ? "A conclusion to test, or a question about one…" : id === "proof" ? "Ask about a formula, a symbol, a derivation…" : "Ask what is known, what a work says, whether an idea is new…"}"></textarea><div class="owl-f"><details class="pick"></details><span><button type="button" id="adv-stop" hidden>Stop</button> <button type="submit" id="adv-send">Send</button></span></div><span class="form-msg"></span></form></div>`;
+    <form id="adv-form"><div id="adv-once" hidden><button type="button" id="adv-gemini" disabled>Send once to Gemini</button>
+      <span class="small muted" id="adv-scope"></span></div><textarea id="adv-in" rows="3" placeholder="${id === "writer" ? "Ask what the page says, or name a passage that is unclear…" : id === "skeptic" ? "A conclusion to test, or a question about one…" : id === "proof" ? "Ask about a formula, a symbol, a derivation…" : "Ask what is known, what a work says, whether an idea is new…"}"></textarea><div class="owl-f"><details class="pick"></details><span><button type="button" id="adv-stop" hidden>Stop</button> <button type="submit" id="adv-send">Send</button></span></div><span class="form-msg"></span></form></div>`;
   $("drawer-b").innerHTML = full ? `<div class="adv-cols">${list}${conv}</div>` : conv;
   $("adv-form").dataset.advTid = tid;   // a hidden panel can be reopened on another thread of the same advisor
+  $("adv-gemini").onclick = () => advSend(id, true);
   $("adv-form").addEventListener("submit", e => { e.preventDefault(); advSend(id); });
   $("adv-in").value = a.draft[a.tid] || (a.draft[a.tid] = draftGet(advKey(id, a.tid))); $("adv-in").addEventListener("input", e => { a.draft[a.tid] = draftInput(advKey(id, a.tid), e); });   // a rebuild of the panel keeps what was typed
   chatKeys($("adv-in"), () => advSend(id));

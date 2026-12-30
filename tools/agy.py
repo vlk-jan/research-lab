@@ -77,14 +77,18 @@ def problem():
     return None if shutil.which("agy") else "agy (Gemini) is not installed on this computer."
 
 
-def _run(args, folder, timeout):
+def _run(args, folder, timeout, run=None):
     env = {k: v for k, v in cast.codex_env(None).items() if not k.startswith(("LAB_", "CLAUDE")) and k not in ("PWD", "OLDPWD")}
     env["AGY_CLI_DISABLE_AUTO_UPDATE"] = "1"
     cmd = ["agy", *args]
     deadline = time.monotonic() + timeout
-    with cast.provider_start("gemini", cmd, cwd=folder, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+    with cast.provider_start("gemini", cmd, cwd=folder, env=env, start_new_session=run is not None, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                           stderr=subprocess.DEVNULL) as proc, selectors.DefaultSelector() as selector:
         try:
+            if run is not None:
+                run["proc"] = proc
+                if run["stopped"]:
+                    proc.kill()
             selector.register(proc.stdout, selectors.EVENT_READ)
             data = bytearray()
             while True:
@@ -100,6 +104,8 @@ def _run(args, folder, timeout):
             code = proc.wait(timeout=max(0, deadline - time.monotonic()))
             return subprocess.CompletedProcess(cmd, code, data.decode())
         finally:
+            if run is not None:
+                run["proc"] = None
             if proc.poll() is None:
                 proc.kill()
 
@@ -123,7 +129,7 @@ def unique_keys(pairs):
     return out
 
 
-def agy_json(prompt, schema=None, model=None, files=(), timeout=900, *, effort=None, strict=False):
+def agy_json(prompt, schema=None, model=None, files=(), timeout=900, *, effort=None, strict=False, advisor_run=None):
     """Return the same fields as cast.claude_json. P0-8 still needs to confirm live schema and sandbox behavior."""
     out = dict(answer=None, error=None, model="gemini", tokens_in=None, tokens_out=None)
     try:
@@ -147,7 +153,12 @@ def agy_json(prompt, schema=None, model=None, files=(), timeout=900, *, effort=N
         with bundle(files) as folder:
             if why := cast.forbidden("gemini"):
                 return dict(out, error=why)
-            r = _run(args, folder, timeout)
+            if advisor_run is not None:
+                if advisor_run["stopped"] or not all(Path(folder, name).is_file() for name in files):
+                    return dict(out, error="Stopped or missing advisor input.")
+                r = _run(args, folder, timeout, advisor_run)
+            else:
+                r = _run(args, folder, timeout)
         result = next((e for line in reversed(r.stdout.splitlines()) if line.strip() and (e := json.loads(line, object_pairs_hook=unique_keys)).get("event") == "result"), {})
         usage = result.get("usage") or {}
         if usage:

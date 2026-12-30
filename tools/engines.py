@@ -91,3 +91,19 @@ def off_claude(item, c):
 def rule_cmd(item, c):
     f = cast.family_now(c)[0]   # not a fallback to Claude: engine_run then says why the run's own family cannot run
     return [sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "engine_run.py"), f if f != "claude" else c["family"], c["id"], item["id"]]
+
+
+# Owner chat only. Neither cast settings nor a saved pick can authorize a Gemini turn.
+ADVISOR_BRIEFS = {"citations": "guide/briefs/librarian.md", "proof": "guide/briefs/arithmancer.md",
+                  "skeptic": "reviews/briefs/skeptic.md"}
+ADVISOR_AGY_VERIFIED = False
+
+
+def advisor_problem(cid):
+    if cid not in ADVISOR_BRIEFS:
+        return "Gemini cannot take this role."
+    if why := cast.forbidden("gemini"):
+        return why
+    if not ADVISOR_AGY_VERIFIED:
+        return "P0-8 pending. Gemini's bundle isolation, home access and schema handling are unverified."
+    return cast.family_problem("gemini", gemini_ok=True)

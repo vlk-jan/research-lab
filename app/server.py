@@ -3455,7 +3455,60 @@ class RunPlaces:
         return self.shared - sum(self.used.values())
 
 
-def adv_start(cid, tid, text, by="you", depth=None, consult=False, shown=None, owner_chat=False):
+def advisor_gemini(cid, t, text, run):
+    import agy
+    import chat_pick
+    import engine_run
+    import engines
+    import handoff
+
+    if why := engines.advisor_problem(cid):
+        return why
+    page = t.get("page")
+    if t["kind"] != "owner" or page != run["page"] or page and (not page.endswith(".md") or not agy.allowed(agy.Path(page))):
+        return "The thread or page changed or cannot be shared."
+    files = [f"{LABREL}/pages/{engines.ADVISOR_BRIEFS[cid]}"]
+    if page:
+        files.append(f"{LABREL}/pages/{page}")
+    # The owner shares the conversation, not earlier command arguments and tool output.
+    history, kept, total = handoff.history_text([dict(m, trace=None) for m in t["chat"]], speaker="advisor")
+    prompt = (f"Read only the advisor brief and any page in this bundle: {files}. No consultations, searches or changes. "
+              "Return answer and proposal as text, with an empty proposal if none.\n" + history + "\n" +
+              adv_prompt(cid, dict(t, started=False), text))
+    schema = dict(type="object", additionalProperties=False, required=["answer", "proposal"],
+                  properties=dict(answer=dict(type="string"), proposal=dict(type="string")))
+    castlib.private_notice(cid, "gemini", prompt)
+    if run["stopped"]:
+        return "Stopped."
+    result = agy.agy_json(prompt, schema, files=files, strict=True, timeout=240, advisor_run=run)
+    obj = result["answer"]
+    if result["error"] or engine_run.bad(obj, schema) or not obj["answer"] or any(
+            any(0xd800 <= ord(ch) <= 0xdfff for ch in value) for value in obj.values()):
+        return "Gemini returned no valid answer. Nothing was added."
+    answer = obj["answer"] + ("\n\nProposal\n\n" + obj["proposal"] if obj["proposal"] else "")
+    def save(d):
+        thread = adv_thread(d, t["id"])
+        if run["stopped"] or not thread or thread["chat"] != t["chat"] or thread.get("page") != page:
+            return "Stopped or thread changed."
+        # Remember where Claude left off across consecutive one-off Gemini turns.
+        key = f"{cid}/{t['id']}"
+        if type(chat_pick.mine(key).get("seen")) is not int:
+            chat_pick.put(key, seen=len(thread["chat"]) if thread.get("started") else 0)
+        thread["chat"].extend([dict(role="you", text=text, t=run["since"]),
+                               dict(role="advisor", family="gemini", model=result["model"], text=answer, t=time.time(),
+                                    handoff=f"given {kept} of {total} earlier messages as text", turn=run["turn"])])
+        thread["updated"] = time.time()
+    if why := adv_change(cid, save):
+        return why
+    try:
+        castlib.log_put(castlib.record(run=run["turn"], who=cid, name="Chat", thread=t["id"], asked_by="you",
+                                       started=run["since"], ended=time.time(), status="done", model=result["model"],
+                                       tokens_in=result["tokens_in"], tokens_out=result["tokens_out"]))
+    except OSError:
+        pass   # The conversation is already saved.
+
+
+def adv_start(cid, tid, text, by="you", depth=None, consult=False, shown=None, owner_chat=False, accepted=None):
     """Start one run of an advisor in a thread, in the background. Returns a sentence when it cannot start, else None.
     depth: for this message only, one of ADV_DEPTH (a paper's thread in the Library chooses it per message).
     shown: for a message from the box, what the menu beside it said: {pick, family: that of the default}. It goes nowhere
@@ -3474,6 +3527,15 @@ def adv_start(cid, tid, text, by="you", depth=None, consult=False, shown=None, o
         pick = chat_pick.now(cid, f"{cid}/{tid}")
         if shown and (chat_pick.short(shown.get("pick")) != pick or family in castlib.CODEX_FAMILIES and shown.get("family") != family):   # to Claude instead of the default shown is his fallback
             return chat_pick.CHANGED
+        gemini = shown is not None and "gemini" in shown
+        if shown and shown.get("family") == "gemini" and not gemini:
+            return "Choose Gemini explicitly for this message."
+        if gemini:
+            import engines
+            if shown["gemini"] is not True or not owner_chat or consult or by != "you" or t["kind"] != "owner" or shown.get("page") != t.get("page"):
+                return "Gemini needs an explicit owner request for this page."
+            if why := engines.advisor_problem(cid):
+                return why
         cfg = project.config()
         limits, limit = cfg.get("run_limits"), cfg["run_limit"]
         if not owner_chat and limits:
@@ -3484,7 +3546,11 @@ def adv_start(cid, tid, text, by="you", depth=None, consult=False, shown=None, o
                 return f"{limit} consultations are going at once, which is the most (run_limit in lab.json). Try again when one has ended."
         elif not owner_chat and RunPlaces(cfg, rules.load()).free("advisors") <= 0:
             return f"{limit} runs are going at once, which is the most (run_limit in lab.json). Try again when one has ended."
-        ADV_RUNS[tid] = dict(busy=True, who=cid, activity="", partial="", proc=None, since=time.time(), stopped=False, trace=[], refused=0, consult=consult, owner_chat=owner_chat, pick=pick, family=family)   # pick: a later change of the menu is for the next message; family: of the default as it was accepted here
+        ADV_RUNS[tid] = dict(busy=True, who=cid, activity="", partial="", proc=None, since=time.time(), stopped=False, trace=[], refused=0, consult=consult, owner_chat=owner_chat, pick=pick, family=family, gemini=gemini, page=t.get("page"))   # pick: a later change of the menu is for the next message; family: of the default as it was accepted here
+        if gemini:
+            ADV_RUNS[tid]["turn"] = castlib.new_run()
+            if accepted is not None:
+                accepted["turn"] = ADV_RUNS[tid]["turn"]
     threading.Thread(target=adv_turn, args=(cid, tid, text, by, depth if depth in ADV_DEPTH else None), daemon=True).start()
     return None
 
@@ -3492,6 +3558,15 @@ def adv_start(cid, tid, text, by="you", depth=None, consult=False, shown=None, o
 def adv_turn(cid, tid, *a):
     """adv_run as the target of its thread: a run that dies does not leave the thread busy and holding a place of run_limit."""
     run = ADV_RUNS[tid]
+    if run.get("gemini"):
+        run.update(model="gemini")
+        try:
+            run["failure"] = advisor_gemini(cid, adv_thread(adv_state(cid), tid), a[0], run)
+        except Exception:
+            run["failure"] = "Gemini could not finish this turn."
+        finally:
+            run.update(busy=False, model=None)
+        return
     try:
         adv_run(cid, tid, *a)
     except Exception as e:  # noqa: BLE001
@@ -3511,12 +3586,17 @@ def writer_prompt(t, text, family):
     """What the Writer's provider is told for the newest message of the thread t: (the prompt, what the answer's line says
     of the earlier messages, or None). Claude knows what its session holds and is told only what was said since; Codex
     keeps nothing and is told the whole conversation each time."""
-    import handoff
     before = t["chat"][:-1]
     since = min(t["seen"], len(before)) if family == "claude" and t.get("started") else 0
     prompt = adv_prompt(WRITER, dict(t, started=since > 0, quote=None if any(m["role"] == "you" for m in before) else t.get("quote")), text)   # the passage goes with the first message
-    # ponytail: Linux takes an argument of 128 KB at most, and Claude is given the prompt as one
-    told, kept, total = handoff.history_text(before, since, f"{LABREL}/state/advisors/{WRITER}.json, thread {t['id']}", min(64000, 120000 - len(prompt.encode("utf-8"))))
+    return advisor_history(WRITER, t, prompt, since)
+
+
+def advisor_history(cid, t, prompt, since):
+    import handoff
+    # Linux takes an argument of 128 KB at most, and Claude is given the prompt as one.
+    told, kept, total = handoff.history_text(t["chat"][:-1], since, f"{LABREL}/state/advisors/{cid}.json, thread {t['id']}",
+                                            min(64000, 120000 - len(prompt.encode("utf-8"))), speaker="Writer" if cid == WRITER else "advisor")
     if not total:
         return prompt, None
     n, s = f"{kept} of {total}" if kept < total or not since else str(kept), "" if total == 1 else "s"
@@ -3601,6 +3681,8 @@ def adv_run(cid, tid, text, by, depth=None):
             extra, notes = arch_guard(t["session"], "reader", "reader")
             cmd += extra + ["--safe-mode"]
     else:
+        if type(t.get("seen")) is int:
+            prompt, handoff = advisor_history(cid, t, prompt, t["seen"] if t.get("started") else 0)
         frame = ADV_FRAME.format(name=c["name"], date=eu_date(time.localtime()), can=ADV_CAN.get(cid, "").format(lab=LABREL))
         cmd = ["claude", "-p", prompt_arg(prompt), "--output-format", "stream-json", "--verbose", "--permission-mode", "auto", "--append-system-prompt", frame + with_lessons(cid, brief(cid))]
         pick = (run["pick"] if "pick" in run else chat_pick.now(cid, key)) or {}
@@ -3644,7 +3726,7 @@ def adv_run(cid, tid, text, by, depth=None):
         pass
     kept = dict(trace=trace.rows(), refused=trace.refused(), turn=turn, seconds=round(time.time() - t0, 1), role="advisor", t=time.time(), **(dict(model=got["model"]) if got["model"] else {}))
     handoff = handoff if got["model"] else None   # nothing ran: nothing was given
-    if cid == WRITER and got["model"]:
+    if (cid == WRITER or handoff) and got["model"]:
         kept.update(family=family, **(dict(handoff=handoff) if handoff else {}))
     if stopped:
         kept.update(stopped=True, text="Stopped." + (" Before stopping I had written:\n\n" + run["partial"] if run["partial"] else ""))
@@ -3667,8 +3749,8 @@ def adv_run(cid, tid, text, by, depth=None):
                 th["started"] = th.get("started") or not (err and not got["model"])   # a run that never began leaves no session to resume
         return len(th["chat"]) if th is not None else None
     n = adv_change(cid, end)
-    if cid == WRITER and family == "claude" and n and not (err or stopped):   # only an answer shows that the session holds what it was given; else it is given again
-        chat_pick.put(key, seen=n)
+    if (cid == WRITER or type(t.get("seen")) is int) and family == "claude" and n and not (err or stopped):   # only an answer shows that the session holds what it was given; else it is given again
+        chat_pick.put(key, seen=n if cid == WRITER else None)
     if about:
         origin.update(link=f"/cast/{cid}#consultations")
         if not (stopped or err):
@@ -3773,6 +3855,7 @@ def adv_view(cid):
 
 
 def adv_thread_view(cid, tid):
+    import engines
     import chat_pick
     import discuss
     with ADV_LOCK:
@@ -3782,9 +3865,11 @@ def adv_thread_view(cid, tid):
         return dict(error="There is no such thread.")
     c = castlib.registry()[cid]
     busy = bool(run.get("busy"))
-    chat = [dict({k: v for k, v in m.items() if k != "rewrites"}, html=md_chat(m["text"]) if m["role"] == "you" or m.get("opened") else writer_html(m["text"], i, m.get("rewrites")) if cid == WRITER else adv_html(m["text"], i))
+    chat = [dict({k: v for k, v in m.items() if k != "rewrites"}, html=md_chat(m["text"]) if m["role"] == "you" or m.get("opened") or m.get("family") == "gemini" else writer_html(m["text"], i, m.get("rewrites")) if cid == WRITER else adv_html(m["text"], i))
             for i, m in enumerate(t["chat"])][-80:]
-    return dict(id=tid, advisor=cid, name=c["name"], title=t["title"], kind=t["kind"], by=who_words(t.get("by")) if t["kind"] == "consult" else None, archived=bool(t.get("archived")), chat=chat,
+    return dict(id=tid, advisor=cid, name=c["name"], title=t["title"],
+                gemini=dict(page=t.get("page"), why=engines.advisor_problem(cid) if t["kind"] == "owner" else "No consultations.",
+                            failure=run.get("failure")), kind=t["kind"], by=who_words(t.get("by")) if t["kind"] == "consult" else None, archived=bool(t.get("archived")), chat=chat,
                 # the open item whose conversation this is, by the two marks a click on the item looks for (adv_post, open_it)
                 discuss=next((i["id"] for i in discuss.open_items(cid) if isinstance(i.get("id"), str) and (i.get("thread") == tid or i["id"] == t.get("discuss"))), None),
                 pending=None if t.get("started") or t["chat"] and t["chat"][0]["role"] == "you" else {k: t[k] for k in ("quote", "page") if t.get(k)} or None,
@@ -3815,6 +3900,8 @@ def adv_post(cid, act, q, session=False):
     c = talkers().get(cid)
     if not c:
         return dict(error="There is no such advisor.")
+    if "gemini" in q and act != "send":
+        return dict(error="Gemini is available for one owner message only.")
     tid = str(q.get("thread") or "")
     if act == "new":   # a new thread: from the box in the drawer, from a selected passage, or from an item of the list to discuss
         page = os.path.normpath(str(q.get("page") or "").lstrip("/"))
@@ -3884,8 +3971,9 @@ def adv_post(cid, act, q, session=False):
         text = str(q.get("text") or "").strip()
         if not text:
             return dict(error="The message is empty.")
-        err = adv_start(cid, tid, text[:20000], owner_chat=session, shown=dict(pick=q.get("pick"), family=q.get("family")))
-        return dict(error=err) if err else dict(ok=True, thread=tid)
+        accepted = {}
+        err = adv_start(cid, tid, text[:20000], owner_chat=session, shown=q, accepted=accepted)
+        return dict(error=err) if err else dict(ok=True, thread=tid, **accepted)
     if act == "pick":   # the menu in the box: the provider, model and effort of this thread; null is the default
         import chat_pick
         pick = q.get("pick")
@@ -3915,7 +4003,7 @@ def adv_post(cid, act, q, session=False):
         t = adv_thread(adv_state(cid), tid)
         try:
             m = t["chat"][int(q.get("msg"))]
-            p = proposals(m["text"])[int(q.get("k"))] if m.get("role") == "advisor" and not m.get("opened") else None   # the item's text, written by whoever added it, is not the advisor's
+            p = proposals(m["text"])[int(q.get("k"))] if m.get("role") == "advisor" and not m.get("opened") and m.get("family") != "gemini" else None   # the item's text, written by whoever added it, is not the advisor's
         except (IndexError, TypeError, ValueError):
             p = None
         if not p or not p["ok"]:
