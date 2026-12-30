@@ -49,14 +49,14 @@ class Shown(unittest.TestCase):
         self.assertIn("another", server.model_words(c, []))
         self.assertNotIn("Codex", server.model_words(c, []))
 
-    def test_writer_chat_uses_the_pick_until_the_stream_names_its_model(self):
+    def test_writer_chat_names_only_the_model_reported_by_the_run(self):
         self.member("chatgpt", "writer")
         chat = server.ADV_RUNS["t"] = dict(busy=True, who="writer", turn="turn")
         def shown():
             return next(r for r in runlist.running() if r["id"] == "turn")["model"]
-        self.assertEqual(shown(), "test-x")
-        chat.update(pick=dict(family="claude"))
-        self.assertEqual(shown(), "opus")
+        self.assertIsNone(shown())
+        chat.update(pick=dict(family="claude", model="opus"))
+        self.assertIsNone(shown())
         chat.update(model="actual")
         self.assertEqual(shown(), "actual")
 

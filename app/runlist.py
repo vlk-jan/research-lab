@@ -83,18 +83,13 @@ def fill(out):
         if r.get("busy"):
             c = reg.get(r.get("who")) or {}
             t = S.adv_thread(S.adv_state(r["who"]), tid) or {}
-            picked = r.get("pick") or {}
-            current = r.get("model") or picked.get("model")
-            if not current and r["who"] == S.WRITER:
-                if picked:
-                    import chat_pick
-                    current = chat_pick.settings(c, picked).get("model") or ("opus" if picked["family"] == "claude" else None)
-                else:
-                    current = S.model_now(c, chat=True)["model"]
+            current = r.get("model")
+            if not current and r["who"] != S.WRITER:
+                current = (r.get("pick") or {}).get("model") or model(S, c)
             turn = r.get("turn") or r.get("log")
             out.append(row("advisor", turn, r["who"], t.get("title"), r.get("since"), state="stopping" if r.get("stopped") else "running",
                            stop=None if r.get("stopped") else stop_for("advisor", turn, r["who"], tid),
-                           step=r.get("activity") or None, model=current or (None if r["who"] == S.WRITER else model(S, c)), children=helpers(r.get("trace"))))
+                           step=r.get("activity") or None, model=current, children=helpers(r.get("trace"))))
     for i in S.rules.load():
         if isinstance(i, dict) and i.get("status") in ("waiting", "running"):
             job = i.get("kind") == "job"
