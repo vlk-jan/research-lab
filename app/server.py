@@ -3540,9 +3540,12 @@ def arch_view(tid="main"):
         activity, act_t = f"waiting for {who}" + (f": {r['desc']}" if r.get("desc") else "") + (f" ({r['doing']})" if r.get("doing") else ""), r.get("t") or act_t
     import jobwake
     saved = chat_pick.read()
+    manual = jobwake.manual(threads, saved)
+    if choices and manual:
+        choices[0]["review_count"] = len(manual)   # Main keeps the links, even after a rename or archive.
     return dict(thread=tid, threads=choices, chat=chat, busy=busy,
                 fresh=bool(d["chat"] and not saved.get("session/" + arch_key(tid), {}).get("started") and not busy),
-                review_jobs=jobwake.manual(threads, saved) if tid == "main" else [], turn=(run.get("turn") or run.get("log")) if busy else None,
+                review_jobs=manual if tid == "main" else [], turn=(run.get("turn") or run.get("log")) if busy else None,
                 activity=activity if busy else "", activity_t=act_t if busy else 0, since=run["since"] if busy else 0, trace=trace,
                 partial=md_chat(run["partial"]) if busy and run["partial"] else "", waiting=[dict(w, verified=w in pending.get(tid, []), html=md_chat(w["text"]) if not w.get("via") else None) for w in d.get("waiting") or []], jobs=jobs_view(tid, saved), now=time.time(),
                 run_model=run.get("model") if busy else None, model=model_now(castlib.registry().get("main") or {}), pick=chat_pick.now("main", arch_key(tid)))

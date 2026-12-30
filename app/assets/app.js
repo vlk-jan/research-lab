@@ -997,15 +997,18 @@ function archChoices(list, threads) {
   $("arch-archive").disabled = !current.archived && !!(current.busy || current.waiting);
   $("arch-rename").disabled = false;
   const focus = list.contains(document.activeElement) && document.activeElement.dataset.chatId;
+  const main = threads.find(t => t.id === "main");
+  const review = main?.review_count ? ` · <span class="pill warn">${plural(main.review_count, "job")} to review</span>` : "";
   const row = t => {
+    const notices = t.id === "main" ? (t.title === "Main" ? "" : "Main · ") + "Lab notices" + review + " · " : "";
     const status = t.busy ? '<i class="ring on"></i> working · ' : t.waiting ? t.waiting + " waiting · " : "";
     const selected = t.id === ARCH_ID;
-    return `<li><button type="button" class="th${selected ? " on" : ""}" data-chat-id="${esc(t.id)}"${selected ? ' aria-current="true"' : ""}><b>${esc(t.title)}</b><span class="muted small">${status}${t.updated ? dayOf(t.updated) + " · " : ""}${plural(t.n, "message")}</span></button></li>`;
+    return `<li><button type="button" class="th${selected ? " on" : ""}" data-chat-id="${esc(t.id)}"${selected ? ' aria-current="true"' : ""}><b>${esc(t.title)}</b><span class="muted small">${notices}${status}${t.updated ? dayOf(t.updated) + " · " : ""}${plural(t.n, "message")}</span></button></li>`;
   };
   const open = list.querySelector("details")?.open ?? current.archived;
   const live = threads.filter(t => !t.archived), old = threads.filter(t => t.archived);
   list.innerHTML = `<h3>Threads</h3><ul class="adv-threads">${live.map(row).join("")}</ul>
-    ${old.length ? `<details${open ? " open" : ""}><summary>${plural(old.length, "archived thread")}</summary><ul class="adv-threads">${old.map(row).join("")}</ul></details>` : ""}`;
+    ${old.length ? `<details${open ? " open" : ""}><summary>${plural(old.length, "archived thread")}${main?.archived ? " · Main" + review : ""}</summary><ul class="adv-threads">${old.map(row).join("")}</ul></details>` : ""}`;
   if (initial) list.querySelector(".on")?.scrollIntoView({block:"nearest"});
   if (focus) list.querySelector(`[data-chat-id="${focus}"]`)?.focus({preventScroll:true});
 }

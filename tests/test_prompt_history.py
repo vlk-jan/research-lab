@@ -132,6 +132,16 @@ archChoices(list,threads);
 assert.match(list.innerHTML,/<details open>/);
 assert.equal(controls["arch-archive"].textContent,"Restore");
 assert.equal(controls["arch-title"].textContent,"<img>");
+Object.assign(threads[0], {title:"General", archived:true, review_count:1});
+Object.assign(threads[1], {title:"Main", archived:false});
+archChoices(list,threads);
+assert.match(list.innerHTML, /<summary>.*Main.*1 job to review.*<\/summary>/);
+assert.match(list.innerHTML, /<b>General<\/b>.*Main · Lab notices/);
+assert.equal(list.innerHTML.match(/Lab notices/g).length,1);
+assert.equal(controls["arch-title"].textContent,"Main");
+delete threads[0].review_count;
+archChoices(list,threads);
+assert(!list.innerHTML.includes("to review"));
 """
         subprocess.run(["node", "-e", script], check=True)
 

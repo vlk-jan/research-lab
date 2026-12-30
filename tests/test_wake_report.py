@@ -341,6 +341,20 @@ class WakeReport(unittest.TestCase):
         self.assertCountEqual(server.arch_view()["review_jobs"], ["j0000e01", "j0000e02", "j0000e03"])
         self.assertTrue(chat_pick.mine("report/j0000e01")["closed"])
 
+    def test_manual_job_notice_stays_with_renamed_archived_main(self):
+        tid = server.arch_new("Main")
+        server.arch_edit("main", "rename", {"was": "Main", "title": "General"})
+        server.arch_edit("main", "archive", {"archived": True})
+        self.job("j0000e01", tid="missing")
+        self.job("j0000e02", tid=tid)
+        other = server.arch_view(tid)
+        self.assertEqual(other["review_jobs"], [])
+        main, selected = other["threads"]
+        self.assertEqual((main["id"], main["title"], main["archived"], main["review_count"]), ("main", "General", True, 1))
+        self.assertNotIn("review_count", selected)
+        self.assertEqual(server.arch_view()["review_jobs"], ["j0000e01"])
+        self.assertFalse(self.started)
+
     def test_start_or_save_failure_keeps_waiting_message_verified(self):
         with mock.patch.dict(server.ARCH_RUN, busy=True):
             server.arch_message("keep me")
