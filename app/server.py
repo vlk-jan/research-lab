@@ -11389,8 +11389,6 @@ def look_region(region, size):
     return (x0, y0, x1 - x0, y1 - y0) if x1 - x0 >= 2 and y1 - y0 >= 2 else None
 
 
-LOOK_AGREED = ("Agreed makes one open item asking an agent to fix it; no Hand is started. On a finding a Hand already fixed it is only kept on this check as your word; "
-               "on the Lab's screens it gives a note to copy.")
 LOOK_NOTPROBLEM = ("Not a problem needs one line of why; that line goes into the figure guide under \u201cLearned from reviews\u201d and into the Painter's lessons, "
                    "which she reads before every run, so she should not raise it again.")
 LOOK_NOTPROBLEM_TOUR = ("Not a problem needs one line of why; on the Lab's screens it goes only into the Painter's lessons (when cast.json names her lessons file), "
@@ -11438,10 +11436,22 @@ def look_page(cid):
     words = {"right": "one right answer", "judgment": "your judgment"}
     data_f = []
     o.append(f'<h2 id="findings">Findings</h2>' + ("" if fs else '<p class="muted">None.</p>'))
+    tour = c.get("look") == "tour"
+    not_problem = LOOK_NOTPROBLEM_TOUR if tour else LOOK_NOTPROBLEM
+
+    def agreement(f):
+        if tour:
+            return "Agreed: give me a note to copy", "Agreed gives you a note to copy. No project task is created."
+        if f.get("status") == "fixed":
+            return "Agreed", "On a fixed finding, Agreed records your answer on this check only."
+        return "Agreed: make an open item", "Agreed makes one open item asking an agent to fix it. No Hand is started."
+
     if fs:
+        agreed = " ".join(dict.fromkeys(agreement(f)[1] for f in fs))
         o.append('<p class="muted small">Each finding shows the part of the picture it is about, outlined. Click it to see the whole picture.</p>'
-                 f'<p class="muted small">{LOOK_AGREED} {LOOK_NOTPROBLEM_TOUR if c.get("look") == "tour" else LOOK_NOTPROBLEM}</p>'
-                 + ('<p class="muted small">A finding with one right answer on a figure made by a script went to a Hand once before you saw it; the Painter then looked a second time.</p>' if any(f.get("sent") for f in fs) else "")
+                 f'<p class="muted small">{E(agreed)} {E(not_problem)}</p>'
+                 + ('<p class="muted small">A finding with one right answer on a figure made by a script went to a Hand once before you saw it. The status shows the outcome of the second look.</p>'
+                    if any(f.get("sent") and f.get("status") for f in fs) else "")
                  + '<div class="lk-list">')
     for i, f in enumerate(fs):
         n = f.get("picture") or ""
@@ -11466,13 +11476,14 @@ def look_page(cid):
         own = f.get("owner")
         oi = f.get("owner_item") if re.fullmatch(r"oi-\d+", str(f.get("owner_item") or "")) else None
         done = (f'Open item <a href="/open-items.md#{oi}">{oi}</a> asks an agent to fix it.' if oi else "Recorded on this check only; nothing was started." if own == "agreed" else "Added to the Painter's lessons, marked as about the Lab's own screens (when cast.json names her lessons file)." if c.get("look") == "tour" else "Added to the figure guide and to the Painter's lessons (when cast.json names her lessons file).")
+        label, hint = agreement(f)
         btn = (f'<span class="pill {"good" if own == "agreed" else "warn"}">{E(own)}</span>' + (f' <span class="small">{E(f.get("owner_why") or "")}</span>' if f.get("owner_why") else "")
                + f' <span class="small muted">{E(eu_when(f["owner_t"]) + ". " if isinstance(f.get("owner_t"), (int, float)) else "")}{done if oi else E(done)}</span>' if own else
                f'<p class="small muted"><a href="#finding-{E(str(f["of"]))}">see finding #{E(str(f["of"]))}</a></p>' if f.get("of") else
-               f'<span class="look-v" data-token="{E(approve_token("look:%s:%s" % (cid, f.get("k"))))}"><button type="button" class="chk-act" data-act="agreed" title="{E(LOOK_AGREED)}" data-k="{E(str(f.get("k")))}">'
-               + ("Agreed: make an open item" if c.get("look") != "tour" and f.get("status") != "fixed" else "Agreed: give me a note to copy" if c.get("look") == "tour" else "Agreed") + f'</button><input class="look-why" type="text" placeholder="why it is not a problem (one line)" aria-label="Why it is not a problem"><button type="button" class="chk-act quiet" data-act="notproblem" title="{E(LOOK_NOTPROBLEM)}" data-k="{E(str(f.get("k")))}">Not a problem</button></span>')
+               f'<span class="look-v" data-token="{E(approve_token("look:%s:%s" % (cid, f.get("k"))))}"><button type="button" class="chk-act" data-act="agreed" title="{E(hint)}" data-k="{E(str(f.get("k")))}">'
+               f'{E(label)}</button><input class="look-why" type="text" placeholder="why it is not a problem (one line)" aria-label="Why it is not a problem"><button type="button" class="chk-act quiet" data-act="notproblem" title="{E(not_problem)}" data-k="{E(str(f.get("k")))}">Not a problem</button></span>')
         note = ""   # a tour's agreed finding: plain text that one click selects whole, for whoever keeps the Lab
-        if c.get("look") == "tour" and own == "agreed":
+        if tour and own == "agreed":
             note = ('<pre class="lk-note">' + E("\n".join([f"Research Lab, check of its own screens {cid} of {eu_when(c.get('created'), year=True) if c.get('created') else 'a date not recorded'}",
                     f"Screen: {p.get('what') or ''} {p.get('url') or ''}".rstrip(), f"Kind: {kind}", f"Finding: {f.get('what') or ''}",
                     "Region in the picture: " + (f"x {r[0]}, y {r[1]}, {r[2]} x {r[3]} pixels" if r else "none marked"), f"Picture: checks/{cid}/{n} in the Lab's state"])) + "</pre>")

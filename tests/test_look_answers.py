@@ -45,6 +45,21 @@ class LookAnswers(unittest.TestCase):
         self.assertIn("went to a Hand once", page)
         self.assertNotIn("went to a Hand once", server.look_page(self.check([dict(k=1, kind="judgment", round=1, what="the colours")])))
 
+    def test_answer_hints_describe_only_the_action_on_that_finding(self):
+        def hint(card, action):
+            return html.unescape(re.search(rf'data-act="{action}" title="([^"]+)"', card).group(1))
+
+        report = server.look_page(self.tour())
+        tour = self.card(report, 1)
+        self.assertNotIn("makes one open item", report)
+        self.assertIn("note to copy", hint(tour, "agreed"))
+        self.assertIn("only into the Painter's lessons", hint(tour, "notproblem"))
+        self.assertNotIn("figure guide", hint(tour, "notproblem"))
+        mixed = server.look_page(self.check([dict(k=1, kind="right", sent=True, status="fixed"), dict(k=2, kind="judgment")]))
+        self.assertNotIn("makes one open item", hint(self.card(mixed, 1), "agreed"))
+        self.assertIn("makes one open item", hint(self.card(mixed, 2), "agreed"))
+        self.assertIn("figure guide", hint(self.card(mixed, 2), "notproblem"))
+
     def test_an_agreed_finding_says_what_happened(self):   # a finding a Hand fixed: only the word is kept
         cid = self.check([dict(k=1, kind="right", round=1, what="the axis has no unit", sent=True, status="fixed")])
         self.assertNotIn("Recorded on this check only", server.look_page(cid))
@@ -156,7 +171,9 @@ class LookAnswers(unittest.TestCase):
 
     def test_a_sent_finding_without_a_status_says_so(self):
         cid = self.check([dict(k=2, kind="right", round=1, what="the legend is cut", sent=True)])
-        self.assertIn("the Hand did not run, or the second look did not finish", self.card(server.look_page(cid), 2))
+        page = server.look_page(cid)
+        self.assertIn("the Hand did not run, or the second look did not finish", self.card(page, 2))
+        self.assertNotIn("the Painter then looked a second time", page)
 
     def test_a_finding_is_shown_as_text(self):
         cid = self.check([dict(k=1, kind="right", round=1, what="<img src=x onerror=1>")])
