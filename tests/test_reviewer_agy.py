@@ -43,6 +43,11 @@ class Reviewer(Base):
         self.addCleanup(entries.stop)
         self.item = dict(id=sm.cast.new_run(), who="skeptic", page="synthetic-review.md", request="Read this. `unrelated.md`",
                          because="test", status="running", started=time.time(), file="synthetic-review.py")
+        self.page = Path(sm.project.PAGES, self.item["page"])
+        self.watched = Path(sm.project.ROOT, self.item["file"])
+        for path in (self.page, self.watched, Path(sm.project.ROOT, "unrelated.md")):
+            path.write_text("Test")
+            self.addCleanup(path.unlink, missing_ok=True)
         self.answer = answer(ruling="fine", blocking=[], report_file="", report="")
         agy_answer(self.answer)
         folder = tempfile.TemporaryDirectory(dir=sm.project.STATE)
@@ -76,10 +81,6 @@ class Reviewer(Base):
         self.assertEqual(sm.calls(), [])
 
     def test_skeptic(self):
-        for file in (Path(sm.project.PAGES, self.item["page"]), Path(sm.project.ROOT, self.item["file"]), Path(sm.project.ROOT, "unrelated.md")):
-            file.write_text("Test")
-            self.addCleanup(file.unlink)
-
         def work(argv, env):
             self.assertEqual((Path(argv[0]).name, argv[1]), ("work.py", "done"))
             sm.cast.log_put(sm.cast.record(run=sm.cast.new_run(), rule_run=env["LAB_RULE_RUN"], who="skeptic", status="done", ended=time.time()))
@@ -110,6 +111,27 @@ class Reviewer(Base):
             self.assertEqual(engine_run.bundle_files(self.c, dict(file=f, page="../" + f), body="`" + f + "`"), [])
         self.assertFalse(agy.allowed(Path("notes/.GIT/config")))
         self.assertFalse(agy.allowed(Path("lab/pages/Secrets.md")))
+
+    def test_missing_or_unapproved_evidence_stops_the_review(self):
+        with mock.patch.object(engine_run, "record", return_value=None) as record:
+            self.page.unlink()
+            self.invoke(1)
+            self.page.write_text("Review")
+            self.watched.unlink()
+            self.invoke(1)
+            rules.change(lambda items: items[0].update(file="unrelated.md"))
+            self.invoke(1)
+            record.assert_not_called()
+        self.assertFalse([c for c in sm.calls() if c["args"] != ["--version"]])
+
+    def test_missing_input_during_staging_stops_the_review(self):
+        # The file names passed the watch checks, but a linked file cannot be staged.
+        self.page.unlink()
+        os.link(self.watched, self.page)
+        with mock.patch.object(engine_run, "record", return_value=None) as record:
+            self.invoke(1)
+            record.assert_not_called()
+        self.assertFalse([c for c in sm.calls() if c["args"] != ["--version"]])
 
     def test_limits(self):
         with mock.patch.object(agy, "MAX_BUNDLE", 8):

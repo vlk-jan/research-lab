@@ -172,20 +172,27 @@ def bundle_files(c, item, body=None):
     pages = Path(PAGES).relative_to(ROOT)
     paths = [Path(p) for p in re.findall(r"`([^`\n]+\.md)`", body) if Path(p).is_relative_to(pages)]
     page = item.get("page")
-    if isinstance(page, str) and page:
+    if page not in (None, ""):
+        if not isinstance(page, str) or not agy.allowed(Path(page)):
+            return []
         if re.fullmatch(r"experiments/[^/]+/?", page):
             page = page.rstrip("/") + "/index.md"
-        if not os.path.isabs(page) and page.endswith(".md"):
-            paths.append(pages / page)
+        if not page.endswith(".md"):
+            return []
+        paths.append(pages / page)
     # A queue entry alone cannot authorize an arbitrary project file. Check the owner's watch for this reviewer.
     file = item.get("file")
-    if isinstance(file, str) and agy.allowed(Path(file)) and not Path(file).is_relative_to(pages):
+    if file not in (None, ""):
+        if not isinstance(file, str) or not agy.allowed(Path(file)) or Path(file).is_relative_to(pages):
+            return []
         for watch in project.config()["watch"]:
             if c["id"] in cast.resolve(watch["who"]) and file in glob.iglob(watch["glob"], root_dir=ROOT, recursive=True):
                 paths.append(Path(file))
                 break
-    return [str(path) for path in dict.fromkeys(paths) if agy.allowed(path) and (Path(ROOT) / path).is_file()
-            and not (Path(ROOT) / path).is_symlink()]
+        else:
+            return []
+    # The bundle reader checks every path component at staging time. A partial review must not count.
+    return list(map(str, dict.fromkeys(paths)))
 
 
 def main(argv):
@@ -215,10 +222,14 @@ def main(argv):
         prompt = "\n\n".join([body, item["request"], NO_TOOLS])
     if not why and gemini:
         import agy
-        cast.private_notice(cid, "gemini", prompt)
-        result = agy.agy_json(prompt, REVIEW_SCHEMA, s.get("model") or None, files=bundle_files(c, item, body), effort=s.get("effort"), strict=True)
-        tin, tout = result["tokens_in"], result["tokens_out"]
-        why = result["error"] or record(cid, item, result["answer"])
+        files = bundle_files(c, item, body)
+        if not files:
+            why = "The review inputs are missing or outside the allowed bundle. Nothing was recorded."
+        else:
+            cast.private_notice(cid, "gemini", prompt)
+            result = agy.agy_json(prompt, REVIEW_SCHEMA, s.get("model") or None, files=files, effort=s.get("effort"), strict=True)
+            tin, tout = result["tokens_in"], result["tokens_out"]
+            why = result["error"] or record(cid, item, result["answer"])
     elif not why:
         d = tempfile.mkdtemp(prefix="lab-review-")
         sch, out = os.path.join(d, "schema.json"), os.path.join(d, "answer.json")

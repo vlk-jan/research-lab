@@ -153,12 +153,11 @@ def agy_json(prompt, schema=None, model=None, files=(), timeout=900, *, effort=N
         with bundle(files) as folder:
             if why := cast.forbidden("gemini"):
                 return dict(out, error=why)
-            if advisor_run is not None:
-                if advisor_run["stopped"] or not all(Path(folder, name).is_file() for name in files):
-                    return dict(out, error="Stopped or missing advisor input.")
-                r = _run(args, folder, timeout, advisor_run)
-            else:
-                r = _run(args, folder, timeout)
+            if (strict or advisor_run is not None) and any(not allowed(Path(name)) or not Path(folder, name).is_file() for name in files):
+                return dict(out, error="A required Gemini input could not be staged. Nothing was sent.")
+            if advisor_run is not None and advisor_run["stopped"]:
+                return dict(out, error="Stopped.")
+            r = _run(args, folder, timeout, advisor_run)
         result = next((e for line in reversed(r.stdout.splitlines()) if line.strip() and (e := json.loads(line, object_pairs_hook=unique_keys)).get("event") == "result"), {})
         usage = result.get("usage") or {}
         if usage:
