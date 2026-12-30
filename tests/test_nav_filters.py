@@ -125,7 +125,9 @@ const assert = require("node:assert/strict"), store = {}, objGet = k => store[k]
 let FILTER_WAS = null, bar, button;
 const LAB = {projectId:"one"}, marker = {title:"Experiments", setAttribute(){}, toggleAttribute(k,v){this.active=v;}};
 const query = {value:""}, $ = id => id === "nav-q" ? query : marker;
-function navMarks() {}
+let onSeen, markRead;
+function addEventListener(event, fn) { if (event === "storage") onSeen = fn; }
+function navMarks() { markRead?.(); }
 function Option(text, value) { this.value = value; }
 const document = {createElement: tag => ({tag, children: [], append(...xs){ this.children.push(...xs); },
   setAttribute(){}, addEventListener(k,fn){ this[k] = fn; }, add(o){ this.value ??= o.value; this.children.push(o); }})};
@@ -180,8 +182,18 @@ const notes = panel("library",[{topic:["A","B"],use:["Paper"],depth:"Full text",
 set("depth","Fetch summary"); assert(notes.rows[0].out && !notes.rows[1].out); set("depth","");
 set("topic","=B"); set("use","Paper"); set("sort","year");
 assert(!notes.rows[0].out && notes.rows[1].out); assert.equal(notes.section.items[0],notes.rows[1]);
-const findings = panel("findings",[{line:[],state:"Confirmed",unread:true},{line:[],state:"Confirmed"}]);
+const first = {line:[],state:"Confirmed",unread:true};
+const findings = panel("findings",[first,{line:[],state:"Confirmed"}]);
 set("unread","Unread"); assert(!findings.rows[0].out && findings.rows[1].out);
+const saved = store["nb-filter:two:findings"];
+markRead = () => { first.unread = false; };
+onSeen({key:"nb-shortcuts"}); assert(first.unread);
+onSeen({key:"nb-seen"});
+assert(findings.rows.every(r=>r.out));
+assert.equal(bar.children.at(-2).textContent,"No matches");
+assert.equal(field("unread").value,"Unread");
+assert.equal(store["nb-filter:two:findings"], saved);
+set("unread",""); assert(findings.rows.every(r=>!r.out));
 const questions = panel("questions",[{state:"Suggested"},{state:"Concluded",filed:"Closed"},{state:"Concluded"},{state:"Suggested",filed:"Suggested"}]);
 set("state","Suggested"); assert.deepEqual(questions.rows.map(r=>r.out),[false,true,true,false]);
 set("state","Closed"); assert.deepEqual(questions.rows.map(r=>r.out),[true,false,true,true]);

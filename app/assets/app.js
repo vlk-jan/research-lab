@@ -2580,6 +2580,14 @@ function navOptions(section, lines) {
   }
   reset.addEventListener("click", () => { controls.forEach(c => { c.value = ""; }); apply(true); });
   bar.addEventListener("change", () => apply(true));
+  if (tab === "findings") addEventListener("storage", e => {
+    if (e.key !== "nb-seen") return;
+    navMarks();
+    if (controls.some(c => c.name === "unread" && c.value)) {
+      apply(false);
+      if (FILTER_WAS) navFilter($("nav-q").value);
+    }
+  });
   apply(false);
 }
 if (SIDE) {
