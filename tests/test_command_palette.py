@@ -58,6 +58,58 @@ class Palette(unittest.TestCase):
         type("Štěstí & /"); key("Enter"); assert.equal(location.href, "/search?q=" + encodeURIComponent(q.value));
         """)
 
+    def test_custom_keys_avoid_collisions_and_never_steal_typing(self):
+        self.run_js("""
+        let saved, hits = [];
+        globalThis.localStorage = {getItem: () => saved, setItem: (k,v) => { saved = v; }, removeItem: () => { saved = null; }};
+        function toggleSide() { hits.push("side"); }
+        function showChat() { hits.push("chat"); }
+        function reading() { hits.push("reading"); }
+        function stepSize() { hits.push("size"); }
+        function sideMarks() {}
+        function applySize() {}
+        function own() {}
+        q.closest = () => null;
+        assert.match(changeShortcuts("chat", "f"), /Search pages/);
+        assert.equal(shortcuts.chat, "]");
+        assert.match(changeShortcuts("chat", "Escape"), /listed/);
+        assert.equal(changeShortcuts("chat", "c"), "");
+        assert.equal(changeShortcuts("side", "s"), "");
+        assert.equal(changeShortcuts("reading", "r"), "");
+        assert.equal(changeShortcuts("size", "z"), "");
+        assert.equal(changeShortcuts("search", "x"), "");
+        assert.equal(changeShortcuts("alternate", ""), "");
+        assert.equal(changeShortcuts("commands", "k"), "");
+        assert.deepEqual(readShortcuts(), shortcuts);
+        OPEN = "work";
+        for (const k of ["f", "/", "[", "]"]) key(k);
+        key("w", {altKey:true,code:"KeyW"});
+        for (const k of ["s","c","r","z"]) key(k);
+        assert.deepEqual(hits, ["side","chat","reading","size"]);
+        for (const mod of ["metaKey", "ctrlKey", "altKey", "isComposing", "defaultPrevented", "repeat"]) key("c", {[mod]:true});
+        key("c", {keyCode:229}); key("c", {target:element("TEXTAREA")});
+        key("c", {getModifierState: () => true});
+        PAGE_CHAT = "archmage";
+        for (const k of ["c","r","z"]) key(k);
+        assert.equal(hits.length, 4);
+        key("x"); assert.equal(document.activeElement,q);
+        key("s"); key("c"); key("r"); key("z"); key("k"); assert.equal(q.value,"");
+        assert.equal(hits.length,4);
+        type("kept search"); body.focus(); key("k"); assert.equal(document.activeElement,q);
+        assert.equal(q.value, ">"); assert(!list.hidden);
+        key("Escape"); assert.equal(document.activeElement,body); assert.equal(q.value, "kept search");
+        saved = JSON.stringify({...shortcuts, side:"c"}); assert.deepEqual(readShortcuts(), KEY_DEFAULTS);
+        saved = "broken"; assert.deepEqual(readShortcuts(), KEY_DEFAULTS);
+        localStorage.setItem = () => { throw Error("blocked"); };
+        assert.match(changeShortcuts("chat","j"),/could not save/);
+        assert.equal(shortcuts.chat, "c");
+        assert.equal(changeShortcuts(), ""); assert.deepEqual(shortcuts,KEY_DEFAULTS);
+        assert.equal(saved, null);
+        PAGE_CHAT = null; key("w", {altKey:true,code:"KeyW"});
+        assert.equal(hits.length,5);
+        q.focus(); key("w", {altKey:true,code:"KeyW"}); assert.equal(hits.length,5);
+        """)
+
     def test_comparisons_and_escaped_prefix_are_searches(self):
         self.run_js("""
         key("f"); type(">");

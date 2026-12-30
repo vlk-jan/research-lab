@@ -25,6 +25,13 @@ def editor():
       <label><input type="radio" name="bar-mode" value="pics"> Pictures only</label>
       <label><input type="radio" name="bar-mode" value="auto"> Text when it fits</label>
       <button type="button" class="quiet" data-bar-reset aria-label="Reset top bar to pictures only">Reset</button>
+    </fieldset>
+    <fieldset id="prefs-shortcuts" class="prefs-row" data-local>
+      <legend>Keyboard shortcuts</legend>
+      <span class="muted small">Changes apply immediately in this browser. Choose Off to release a key. Shortcuts pause while you type.</span>
+      <div data-keys></div>
+      <button type="button" class="quiet" data-reset-keys>Reset all shortcuts</button>
+      <span role="status" class="small"></span>
     </fieldset>"""
     groups = "".join(f'<section aria-labelledby="prefs-{name.lower()}"><h2 id="prefs-{name.lower()}">{name}</h2>'
                      f'<div data-group="{name}"></div>{bar if name == "Appearance" else ""}</section>' for name in sections)

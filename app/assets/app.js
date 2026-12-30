@@ -49,18 +49,120 @@ function pic(name, px, attrs) {
 
 // Keys: "/" and "f" the search of the left panel, "[" the left panel, "]" the chat, "\\" both (reading), Alt+W the size of the drawer (narrow, half, full), Escape: from full back to the size before, else the drawer closes.
 const marks = $("mk-key");
+// Global navigation only. Browser commands, text editing and the palette's own keys are never rebound.
+const SHORTCUTS = {
+  search: ["Search pages", "f"], alternate: ["Alternate search", "/"], commands: ["Open commands", ""],
+  side: ["Toggle left panel", "["], chat: ["Toggle chat", "]"], reading: ["Toggle reading mode", "\\"], size: ["Cycle drawer size", "Alt+W"]
+};
+const KEY_OPTIONS = ["", ..."abcdefghijklmnopqrstuvwxyz0123456789/[]\\", "Alt+W"];
+const KEY_DEFAULTS = Object.fromEntries(Object.entries(SHORTCUTS).map(([id, entry]) => [id, entry[1]]));
+function readShortcuts() {
+  try {
+    const saved = JSON.parse(localStorage.getItem("nb-shortcuts")), used = new Set();
+    if (saved && Object.keys(KEY_DEFAULTS).every(id => {
+      const key = saved[id];
+      if (!KEY_OPTIONS.includes(key) || key && used.has(key)) return false;
+      used.add(key);
+      return true;
+    })) return Object.fromEntries(Object.keys(KEY_DEFAULTS).map(id => [id, saved[id]]));
+  } catch (e) {}
+  return {...KEY_DEFAULTS};
+}
+let shortcuts = readShortcuts();
+function shortcutAction(e) {
+  if (e.ctrlKey || e.metaKey || e.repeat || e.getModifierState?.("AltGraph")) return;
+  const key = e.altKey ? (!e.shiftKey && (e.code === "KeyW" || e.key === "w" || e.key === "W") ? "Alt+W" : "") : e.key;
+  return key && Object.keys(shortcuts).find(id => shortcuts[id] === key);
+}
+function shortcutTitle(el, title, ...ids) {
+  const keys = ids.map(id => shortcuts[id]).filter(Boolean);
+  el.title = title + (keys.length ? " (" + keys.join(" or ") + ")" : "");
+  if (keys.length) el.setAttribute("aria-keyshortcuts", keys.join(" "));
+  else el.removeAttribute("aria-keyshortcuts");
+}
+function shortcutHints() {
+  sideMarks(); applySize();
+  const field = $("nav-q"), label = field?.closest(".flt"), hint = label?.querySelector("kbd");
+  if (label && hint) {
+    shortcutTitle(label, "Search page titles. Enter searches inside all pages. Type > for commands or >> to search for a leading >.", "search", "alternate");
+    hint.textContent = shortcuts.search || shortcuts.alternate;
+    hint.hidden = !hint.textContent;
+  }
+  const button = own("[data-strip=nav-q]");
+  if (button) shortcutTitle(button, "Search pages", "search", "alternate");
+}
+function changeShortcuts(id, key) {
+  const next = id ? {...shortcuts, [id]: key} : {...KEY_DEFAULTS};
+  const conflict = key && Object.keys(shortcuts).find(k => k !== id && shortcuts[k] === key);
+  if (conflict) return key + " is assigned to “" + SHORTCUTS[conflict][0] + "”. Change that shortcut first.";
+  if (id && (!Object.hasOwn(SHORTCUTS, id) || !KEY_OPTIONS.includes(key))) return "Choose a listed key.";
+  try {
+    if (id) localStorage.setItem("nb-shortcuts", JSON.stringify(next));
+    else localStorage.removeItem("nb-shortcuts");
+  } catch (e) { return "This browser could not save the shortcut. Its previous value is still active."; }
+  shortcuts = next;
+  shortcutHints();
+  return "";
+}
+function shortcutControls() {
+  const box = $("prefs-shortcuts");
+  if (!box) return;
+  const keys = box.querySelector("[data-keys]"), note = box.querySelector("[role=status]");
+  if (keys.childElementCount) {
+    for (const select of keys.querySelectorAll("select")) select.value = shortcuts[select.dataset.binding];
+    return;
+  }
+  for (const [id, [label, original]] of Object.entries(SHORTCUTS)) {
+    const row = document.createElement("div"), name = document.createElement("label");
+    const select = document.createElement("select"), reset = document.createElement("button");
+    name.textContent = label;
+    select.dataset.binding = id;
+    for (const key of KEY_OPTIONS) select.add(new Option(key || "Off", key));
+    select.value = shortcuts[id];
+    select.setAttribute("aria-label", label);
+    name.append(select);
+    reset.type = "button"; reset.className = "quiet"; reset.textContent = "Reset";
+    reset.setAttribute("aria-label", "Reset " + label);
+    const set = key => {
+      note.textContent = changeShortcuts(id, key) || label + " saved.";
+      select.value = shortcuts[id];
+    };
+    select.onchange = () => set(select.value);
+    reset.onclick = () => set(original);
+    row.append(name, reset); keys.append(row);
+  }
+  box.querySelector("[data-reset-keys]").onclick = () => {
+    note.textContent = changeShortcuts() || "Default shortcuts restored.";
+    shortcutControls();
+  };
+}
+addEventListener("storage", e => {
+  if (e.key === "nb-shortcuts" || e.key === null) {
+    shortcuts = readShortcuts(); shortcutHints(); shortcutControls();
+  }
+});
 if (marks) marks.addEventListener("toggle", e => {
   if (e.newState === "closed") own(".bar [popovertarget=mk-key]").focus({preventScroll: true});
 });
 addEventListener("keydown", e => {
-  if (e.defaultPrevented || e.isComposing) return;
+  if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
   if (e.key === "Escape" && marks?.matches(":popover-open")) return;   // leave the drawer as it is
-  const typing = /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName) || document.activeElement.isContentEditable;
-  if ((e.key === "/" || e.key === "f") && !typing && !e.ctrlKey && !e.altKey && !e.metaKey && $("nav-q")) { e.preventDefault(); openFind(); }
-  if (e.altKey && !e.ctrlKey && (e.code === "KeyW" || e.key === "w" || e.key === "W") && OPEN) { e.preventDefault(); stepSize(); }
+  const editing = el => el && (/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) || el.isContentEditable);
+  const action = !editing(e.target) && !editing(document.activeElement) && shortcutAction(e);
+  if ((action === "search" || action === "alternate" || action === "commands") && $("nav-q")) {
+    e.preventDefault(); openFind();
+    if (action === "commands" && $("nav-commands")?.hidden !== false) {
+      PREVIOUS_QUERY = $("nav-q").value;
+      $("nav-q").value = ">"; navFilter(">");
+    }
+    return;
+  }
+  if (action === "size" && OPEN && !PAGE_CHAT) { e.preventDefault(); stepSize(); return; }
   if (document.activeElement === $("nav-q") && commandKey(e)) return;
   if (e.key === "Enter" && document.activeElement === $("nav-q") && $("nav-q").value.trim()) { e.preventDefault(); location.href = "/search?q=" + encodeURIComponent(searchText($("nav-q").value).trim()); }
-  if (!typing && !e.ctrlKey && !e.altKey && !e.metaKey && (!PAGE_CHAT || e.key === "[") && (e.key === "[" || e.key === "]" || e.key === "\\")) { e.preventDefault(); if (e.key === "[") toggleSide(); else if (e.key === "]") showChat(!OPEN); else reading(); return; }
+  if (action === "side") { e.preventDefault(); toggleSide(); return; }
+  if (action === "chat" && !PAGE_CHAT) { e.preventDefault(); showChat(!OPEN); return; }
+  if (action === "reading" && !PAGE_CHAT) { e.preventDefault(); reading(); return; }
   if (e.key === "Escape" && OPEN && !PAGE_CHAT) { if (sizeOf(OPEN) === "full") setSize(OPEN, PREV_SIZE.all && PREV_SIZE.all !== "full" ? PREV_SIZE.all : "half"); else openDrawer(null); }
 });
 // Formulas are typeset only where they are meant to be: in the boxes of what agents wrote, the chats and what the server marks data-math
@@ -695,10 +797,10 @@ const chatUrl = k => k === "archmage" || k === "owl" ? "/chat/" + k : k && k.sta
 function applySize() {
   const s = OPEN ? sizeOf(OPEN) : null, b = document.body;
   SIZES.forEach(x => b.classList.toggle("dw-" + x, s === x));
-  const sb = $("drawer-size"); if (sb) { sb.hidden = !!PAGE_CHAT; sb.title = "Alt+W steps through narrow, half and full; Escape leaves full."; sb.querySelectorAll("[data-size]").forEach(x => x.setAttribute("aria-pressed", String(x.dataset.size === s))); }
+  const sb = $("drawer-size"); if (sb) { sb.hidden = !!PAGE_CHAT; shortcutTitle(sb, "Cycle narrow, half and full. Escape leaves full.", "size"); sb.querySelectorAll("[data-size]").forEach(x => x.setAttribute("aria-pressed", String(x.dataset.size === s))); }
   const tb = $("drawer-tab"), u = chatUrl(OPEN); if (tb) { tb.hidden = !u || !!PAGE_CHAT; if (u) tb.href = u; }
   const nt = $("drawer-note"); if (nt) nt.hidden = OPEN !== "adv:proof";   // the notation page is the Arithmancer's
-  const ct = $("chat-tog"); if (ct) { ct.hidden = !!PAGE_CHAT; ct.title = OPEN ? "Hide the chat (])" : "Show the chat (])"; ct.setAttribute("aria-label", OPEN ? "Hide the chat" : "Show the chat"); ct.setAttribute("aria-expanded", OPEN ? "true" : "false"); }
+  const ct = $("chat-tog"); if (ct) { ct.hidden = !!PAGE_CHAT; shortcutTitle(ct, OPEN ? "Hide the chat" : "Show the chat", "chat"); ct.setAttribute("aria-label", OPEN ? "Hide the chat" : "Show the chat"); ct.setAttribute("aria-expanded", OPEN ? "true" : "false"); }
 }
 function openDrawer(what) {
   if (PAGE_CHAT && what !== PAGE_CHAT) { if (what) window.open(chatUrl(what) || "/#" + encodeURIComponent(what), "_blank"); return; }   // the chat of this page stays; another opens in its own tab
@@ -721,7 +823,7 @@ let KEPT = null, KEPT_SCROLL = null;   // the drawer last hidden, kept as it was
 const sideClosed = () => document.documentElement.getAttribute("data-side") === "closed";
 const wideScreen = () => !matchMedia("(max-width: 760px)").matches;
 function togAnim(chat) { const d = document.documentElement; d.classList.add("tog-anim"); if (chat) d.classList.add("tog-chat"); clearTimeout(togAnim.t); togAnim.t = setTimeout(() => d.classList.remove("tog-anim", "tog-chat"), 260); }
-function sideMarks() { const c = sideClosed(); all("[data-side-tog]").forEach(b => { b.title = c ? "Show the panel ([)" : "Hide the panel ([)"; b.setAttribute("aria-label", c ? "Show the panel" : "Hide the panel"); b.setAttribute("aria-expanded", c ? "false" : "true"); }); }
+function sideMarks() { const c = sideClosed(); all("[data-side-tog]").forEach(b => { shortcutTitle(b, c ? "Show the panel" : "Hide the panel", "side"); b.setAttribute("aria-label", c ? "Show the panel" : "Hide the panel"); b.setAttribute("aria-expanded", c ? "false" : "true"); }); }
 function setSide(open) {
   const side = $("side"); if (!side || open === !sideClosed()) return;
   const inside = side.contains(document.activeElement);
@@ -747,7 +849,7 @@ function reading() {
 }
 document.addEventListener("click", e => { const t = e.target.closest("[data-side-tog]"); if (t && mine(t)) { e.preventDefault(); setSide(sideClosed()); } });
 if ($("chat-tog")) $("chat-tog").addEventListener("click", () => showChat(!OPEN));
-sideMarks();
+shortcutHints();
 // ---- the party bar: who needs you, who is working, when the next job ends, news, the Archmage, the owl
 const hms = s => { if (!s) return 0; let d = 0; if (s.includes("-")) { d = +s.split("-")[0]; s = s.split("-")[1]; } const p = s.split(":").map(Number); while (p.length < 3) p.unshift(0); return d * 86400 + p[0] * 3600 + p[1] * 60 + p[2]; };
 const span = s => s < 90 ? Math.max(1, Math.round(s)) + " s" : s < 5400 ? Math.round(s / 60) + " min" : (s / 3600).toFixed(1) + " h";
@@ -1058,6 +1160,7 @@ function prefsPatch(rows, marks, read) {
       r.saved = JSON.stringify(read(r, i));
     });
     for (const radio of editor.querySelectorAll("[name=bar-mode]")) radio.checked = radio.value === (document.documentElement.dataset.bar || "pics");
+    shortcutControls();
     $("prefs-query").value = query;
     filter();
   }
@@ -1119,7 +1222,7 @@ function prefsPatch(rows, marks, read) {
   editor.addEventListener("input", e => {
     if (!mine(e.target) || busy) return;
     if (e.target.id === "prefs-query") filter();
-    else if (e.target.name !== "bar-mode") {
+    else if (!e.target.closest("[data-local]")) {
       if (rows[e.target.closest(".prefs-row")?.dataset.index]?.key === "run_limits") switchLimits(e.target);
       changed();
     }
@@ -1322,7 +1425,7 @@ if ($("cm-form") || $("cm-push")) {
 }
 // ---- the left panel: the one search, the tabs, folds remembered in this browser, the marks of what you have not seen, the strip
 const SIDE = $("side");
-let FILTER_WAS = null, FIND_BACK = null, COMMANDS = [], CHOSEN = -1;
+let FILTER_WAS = null, PREVIOUS_QUERY = "", FIND_BACK = null, COMMANDS = [], CHOSEN = -1;
 function seenBase() { try { let b = +localStorage.getItem("nb-seen-base"); if (!b) { b = Math.floor(Date.now() / 1000); localStorage.setItem("nb-seen-base", b); } return b; } catch (e) { return 0; } }
 function navMarks() {
   if (!SIDE) return;
@@ -1377,7 +1480,14 @@ function openFind() {
   if (document.activeElement !== q) FIND_BACK = document.activeElement;
   peekSide(true); q.focus();
 }
-function closeFind() { if ($("nav-q") && $("nav-q").value) { $("nav-q").value = ""; navFilter(""); } }
+function closeFind() {
+  const q = $("nav-q");
+  if (q && q.value) {
+    q.value = PREVIOUS_QUERY;
+    PREVIOUS_QUERY = "";
+    navFilter(q.value);
+  }
+}
 // the last row of the results: the same words searched inside every page
 function findAll(text) {
   const a = $("nav-all"); if (!a) return; const t = text.trim(), s = a.querySelector(".t");
@@ -1450,7 +1560,8 @@ function showCommands(text) {
   return on;
 }
 function navFilter(text) {
-  text = showCommands(text) ? "" : searchText(text);
+  if (showCommands(text)) text = "";
+  else { PREVIOUS_QUERY = ""; text = searchText(text); }
   findAll(text);
   const q = text.trim().toLowerCase(), full = SIDE.querySelector(".side-full"), dets = [...full.querySelectorAll("details")];
   if (q && !FILTER_WAS) FILTER_WAS = new Map(dets.map(d => [d, d.open]));

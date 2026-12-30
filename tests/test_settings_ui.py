@@ -80,7 +80,10 @@ assert.throws(() => prefsMachineValue(machine({ignore_gpus:"bad"})));
         with mock.patch.object(server, "shell", side_effect=lambda title, path, body: body):
             page = settings_ui.page()
         mock_data = json.dumps(dict(DATA, editor=settings_ui.editor()))
+        keys = JS[JS.index("const SHORTCUTS ="):JS.index("if (marks) marks.addEventListener")]
         setup = """
+const own = () => null, sideMarks = () => {}, applySize = () => {};
+const localStorage = {getItem: () => null, setItem: (k,v) => localStorage[k] = v, removeItem: k => delete localStorage[k]};
 const $ = id => document.getElementById(id), mine = () => true, signOut = () => {}, confirm = () => discard;
 let discard = true;
 const tick = () => new Promise(resolve => setTimeout(resolve, 10)), calls = [];
@@ -92,6 +95,24 @@ await tick();
 const assert = (ok, what) => { if (!ok) throw Error(what); };
 const input = (el, v) => { el.value = v; el.dispatchEvent(new Event("input", {bubbles:true})); };
 const q = $("prefs-query");
+input(q, "keyboard shortcuts");
+const bindings = $("prefs-shortcuts"), select = bindings.querySelector("select");
+const bind = key => { select.value = key; select.dispatchEvent(new Event("change",{bubbles:true})); };
+assert(!bindings.hidden && select.value === "f", "shortcut defaults");
+select.focus();
+dispatchEvent(new StorageEvent("storage", {key:"nb-shortcuts"}));
+assert(document.activeElement === select, "cross-tab updates keep focus");
+bind("]");
+assert(select.value === "f" && bindings.querySelector("[role=status]").textContent.includes("assigned"), "collision");
+bind("p");
+assert(JSON.parse(localStorage["nb-shortcuts"]).search === "p" && $("prefs-save").disabled, "local edit");
+bindings.querySelector("[data-keys] button").click();
+assert(select.value === "f", "single shortcut reset");
+bind("");
+assert(JSON.parse(localStorage["nb-shortcuts"]).search === "", "disable shortcut");
+bindings.querySelector("[data-reset-keys]").click();
+assert(!localStorage["nb-shortcuts"] && bindings.querySelector("select").value === "f", "reset shortcuts");
+input(q, "");
 const byLabel = text => [...document.querySelectorAll("label[for]")].find(el => el.textContent === text).control;
 const toggle = byLabel("Separate run limits"), shared = byLabel("Shared run limit"), hands = byLabel("Hand run limit");
 assert(hands.disabled && !shared.disabled && !toggle.checked, "shared mode");
@@ -135,7 +156,7 @@ $("prefs-retry").click(); await tick();
 assert(!$("prefs-form") && $("prefs-error").textContent.includes("owner"), "refusal");
 document.body.textContent = "passed";
 """
-        script = "(async function(location){const data=" + mock_data + ";\nconst " + ESC + setup + CODE + drive + """
+        script = "(async function(location){const data=" + mock_data + ";\nconst " + ESC + setup + keys + CODE + drive + """
 })({pathname:"/settings", hash:""}).catch(e => document.body.textContent = "failed " + e.stack);
 """
         with tempfile.TemporaryDirectory(prefix="lab-settings-ui-") as tmp:
