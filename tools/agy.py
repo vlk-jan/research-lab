@@ -26,6 +26,28 @@ def allowed(path):
         for p in path.parts) and path.suffix.casefold() not in (".key", ".pem", ".p12", ".pfx", ".jks", ".kdbx"))
 
 
+def project_bytes(path, limit):
+    """Read at most limit + 1 bytes for a bundle or owner preview, refusing links at every step."""
+    if not allowed(path):
+        return None
+    with ExitStack() as stack:
+        try:
+            parent = os.open(ROOT, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            stack.callback(os.close, parent)
+            for part in path.parts[:-1]:
+                parent = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+                stack.callback(os.close, parent)
+            fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+            stack.callback(os.close, fd)
+        except OSError:
+            return None
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            return None
+        with os.fdopen(fd, "rb", closefd=False) as src:
+            return src.read(limit + 1)
+
+
 @contextmanager
 def bundle(files):
     """Stage selected regular files at project-relative paths. Never follow a link."""
@@ -39,30 +61,15 @@ def bundle(files):
                 if not path.is_relative_to(ROOT):
                     continue
                 path = path.relative_to(ROOT)
-            if not allowed(path):
+            data = project_bytes(path, remaining)
+            if data is None:
                 continue
-            with ExitStack() as stack:
-                try:
-                    parent = os.open(ROOT, os.O_RDONLY | os.O_DIRECTORY)
-                    stack.callback(os.close, parent)
-                    for part in path.parts[:-1]:
-                        parent = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
-                        stack.callback(os.close, parent)
-                    fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
-                    stack.callback(os.close, fd)
-                except OSError:
-                    continue
-                info = os.fstat(fd)
-                if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-                    continue
-                target = Path(folder, path)
-                target.parent.mkdir(parents=True, exist_ok=True)
-                with os.fdopen(fd, "rb", closefd=False) as src, target.open("wb") as dst:
-                    data = src.read(remaining + 1)
-                    if len(data) > remaining:
-                        raise ValueError("agy bundle exceeds its byte limit")
-                    dst.write(data)
-                    remaining -= len(data)
+            if len(data) > remaining:
+                raise ValueError("agy bundle exceeds its byte limit")
+            target = Path(folder, path)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+            remaining -= len(data)
         yield folder
 
 

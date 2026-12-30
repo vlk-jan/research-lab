@@ -42,6 +42,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 
 import cast
 import experiment
@@ -170,6 +171,15 @@ def denied(path, deny):
             g = re.sub(r"^\.?/", "", g)
             gs = [(top, "/**/" + g) for top in (ROOT, os.path.realpath(ROOT))]
         rx += [re.escape(top) + glob_rx(os.path.normpath(y)) for top, x in gs for y in braces(x)]   # the folder above the rule is a path, not a glob
+    # A Mac volume can resolve both spellings to the same file. Keep original
+    # glob matches too, including character classes written with combining marks.
+    names |= {unicodedata.normalize(form, p) for form in ("NFC", "NFD") for p in names}
+    # Normalize the rule as well as the name. A composed folder can precede
+    # a wildcard that matches the combining mark of a decomposed filename.
+    # Normalizing a range such as [À-ž] would change its endpoints.
+    rx = set(rx) | {"".join(part if i % 2 else unicodedata.normalize(form, part)
+                           for i, part in enumerate(re.split(r"(\[[^\]]+\])", pattern)))
+                    for form in ("NFC", "NFD") for pattern in rx}
     for p in names:
         while True:
             if any(re.fullmatch(x, p, re.I) for x in rx):

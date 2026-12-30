@@ -420,7 +420,7 @@ function owlBuild() {
   $("drawer-b").innerHTML = `<div class="owl"><div id="owl-log" class="owl-log"></div><div id="owl-quote" class="owl-quote" hidden></div>
     <form id="owl-form"><textarea id="owl-in" rows="3" placeholder="Ask about this page…"></textarea><div class="owl-f"><button type="button" id="owl-forget">Forget</button><details class="pick"></details><button type="submit">Ask</button></div></form></div>`;
   $("owl-form").addEventListener("submit", e => { e.preventDefault(); owlAsk(); });
-  $("owl-in").value = OWL_DRAFT || (OWL_DRAFT = draftGet("owl")); $("owl-in").addEventListener("input", e => { OWL_DRAFT = draftSet("owl", e.target.value); });
+  $("owl-in").value = OWL_DRAFT || (OWL_DRAFT = draftGet("owl")); $("owl-in").addEventListener("input", e => { OWL_DRAFT = draftInput("owl", e); });
   chatKeys($("owl-in"), owlAsk);
   histKeys($("owl-in"), () => OWL.filter(m => m.role === "you" && m.text && !(m.quote && m.text === "Explain this passage.")).map(m => m.text));   // the owl stores that text for a quote sent alone
   const unpick = pickMenu($("owl-form").querySelector(".pick"), "owl", () => OWL_PICK, p => { OWL_PICK = p; owlKeep(); });
@@ -569,7 +569,7 @@ function archBuild() {
     <div id="arch-jobs" class="arch-jobs" hidden></div>
     <form id="arch-form"><textarea id="arch-in" rows="3" placeholder="Tell the Archmage what to do, or ask him…"></textarea><div class="owl-f"><button type="button" id="arch-new">New conversation</button><details class="pick"></details><span><button type="button" id="arch-stop" hidden>Stop</button> <button type="submit" id="arch-send">Send</button></span></div></form></div>`;
   $("arch-form").addEventListener("submit", e => { e.preventDefault(); archSend(); });
-  $("arch-in").value = ARCH_DRAFT || (ARCH_DRAFT = draftGet("arch")); $("arch-in").addEventListener("input", e => { ARCH_DRAFT = draftSet("arch", e.target.value); });
+  $("arch-in").value = ARCH_DRAFT || (ARCH_DRAFT = draftGet("arch")); $("arch-in").addEventListener("input", e => { ARCH_DRAFT = draftInput("arch", e); });
   chatKeys($("arch-in"), archSend);
   histKeys($("arch-in"), () => (ARCH ? ARCH.chat.filter(m => m.role === "you" && !m.rule && !m.via && m.text) : []).map(m => m.text));   // ponytail: messages still in ARCH.waiting are stepped once delivered
   ARCH_SHOW = pickMenu($("arch-form").querySelector(".pick"), "main", () => ARCH && ARCH.pick, p => {   // kept by the server; as in a thread of an advisor (advBuild)
@@ -680,7 +680,7 @@ function advBuild(id) {
     <form id="adv-form"><textarea id="adv-in" rows="3" placeholder="${id === "writer" ? "Ask what the page says, or name a passage that is unclear…" : id === "skeptic" ? "A conclusion to test, or a question about one…" : id === "proof" ? "Ask about a formula, a symbol, a derivation…" : "Ask what is known, what a work says, whether an idea is new…"}"></textarea><div class="owl-f"><details class="pick"></details><span><button type="button" id="adv-stop" hidden>Stop</button> <button type="submit" id="adv-send">Send</button></span></div><span class="form-msg"></span></form></div>`;
   $("drawer-b").innerHTML = full ? `<div class="adv-cols">${list}${conv}</div>` : conv;
   $("adv-form").addEventListener("submit", e => { e.preventDefault(); advSend(id); });
-  $("adv-in").value = a.draft[a.tid] || (a.draft[a.tid] = draftGet(advKey(id, a.tid))); $("adv-in").addEventListener("input", e => { a.draft[a.tid] = draftSet(advKey(id, a.tid), e.target.value); });   // a rebuild of the panel keeps what was typed
+  $("adv-in").value = a.draft[a.tid] || (a.draft[a.tid] = draftGet(advKey(id, a.tid))); $("adv-in").addEventListener("input", e => { a.draft[a.tid] = draftInput(advKey(id, a.tid), e); });   // a rebuild of the panel keeps what was typed
   chatKeys($("adv-in"), () => advSend(id));
   histKeys($("adv-in"), () => (advSt(id).thread ? advSt(id).thread.chat : []).filter(m => m.role === "you" && !m.by && m.text).map(m => m.text));
   a.pickShow = pickMenu($("adv-form").querySelector(".pick"), id, () => a.thread && a.thread.pick, p => {   // kept on the thread by the server
@@ -755,8 +755,11 @@ const DKEY = typeof LAB.project === "string" ? "nb-drafts:" + LAB.project : null
 const draftGet = k => { const v = DKEY && objGet(DKEY)[k]; return typeof v === "string" ? v : ""; };
 const draftSet = (k, text) => { if (DKEY) { const o = objGet(DKEY); delete o[k]; if (text.trim()) o[k] = text.slice(0, 20000); for (const x of Object.keys(o).slice(0, -30)) delete o[x]; objPut(DKEY, o); } return text; };
 const draftDrop = (k, sent) => { if (draftGet(k) === sent.slice(0, 20000)) draftSet(k, ""); return ""; };   // a send removes the kept text only when it is still what was sent: another tab may have kept newer text   // the oldest of more than 30 go
+// Consuming a command, like sending, removes only the text this tab saw.
+const draftInput = (k, e) => e.detail?.consumedSlash ? draftDrop(k, e.detail.consumedSlash) : draftSet(k, e.target.value);
 // Enter sends in the drawers. In the paper discussion only Ctrl/Cmd+Enter sends.
 function chatKeys(box, send, paper = false) {
+  slashCommands(box);
   box.addEventListener("keydown", e => {
     if (e.key !== "Enter" || e.isComposing || e.keyCode === 229 || e.defaultPrevented) return;
     if (paper ? e.ctrlKey || e.metaKey : !e.shiftKey) { e.preventDefault(); send(); return; }
@@ -779,6 +782,79 @@ function chatKeys(box, send, paper = false) {
     if (body.trim()) box.setRangeText("\n" + indent + next + gap + (task ? "[ ]" + task : ""), end, end, "end");
     else box.setRangeText("", start, end, "end");   // an empty item ends the list
     box.dispatchEvent(new Event("input", {bubbles: true}));   // update the existing draft
+  });
+}
+// A slash typed in an empty composer offers the same navigation as the page search.
+// There is deliberately no initial selection. Enter alone still sends literal text.
+function slashCommands(box) {
+  let active = false, menu, list, status, choices, selected, shown;
+  const close = () => {
+    active = false;
+    if (!menu) return;
+    menu.remove(); menu = null;
+    box.removeAttribute("aria-controls"); box.removeAttribute("aria-activedescendant");
+  };
+  const atEnd = () => box.selectionStart === box.value.length && box.selectionEnd === box.selectionStart;
+  function run(i) {
+    if (!menu || box.value !== shown || !atEnd() || !box.isConnected || box.disabled) return close();
+    const action = choices[i];
+    close();
+    box.value = "";
+    box.dispatchEvent(new CustomEvent("input", {bubbles: true, detail: {consumedSlash: shown}}));   // also invalidate any pending file preview
+    action.run();
+  }
+  function show() {
+    shown = box.value;
+    choices = commandChoices(shown.slice(1)).slice(0, 12);
+    if (!choices.length) { close(); return; }
+    if (!menu) {
+      menu = document.createElement("div"); menu.className = "slash-menu";
+      status = document.createElement("div"); status.setAttribute("role", "status");
+      list = document.createElement("div"); list.id = "slash-list-" + (box.id || "paper");
+      list.setAttribute("role", "listbox"); list.setAttribute("aria-label", "Commands");
+      menu.append(status, list); box.before(menu);
+      box.setAttribute("aria-controls", list.id);
+      menu.onmousedown = e => e.preventDefault();   // clicking a choice keeps the text box focused
+    }
+    selected = -1;
+    list.replaceChildren(); box.removeAttribute("aria-activedescendant");
+    status.textContent = "Commands · ↑ ↓ to select, Esc for literal text";
+    choices.forEach((choice, i) => {
+      const row = document.createElement("div");
+      row.id = list.id + "-" + i; row.textContent = choice.title;
+      row.setAttribute("role", "option"); row.setAttribute("aria-selected", "false");
+      row.onclick = e => { e.stopPropagation(); if (row.isConnected && !e.defaultPrevented) run(i); };
+      list.append(row);
+    });
+  }
+  box.addEventListener("beforeinput", e => {
+    if (!box.value) active = !e.isComposing && e.inputType === "insertText" && e.data === "/";
+  });
+  box.addEventListener("input", e => {
+    if (!active) return;
+    if (e.isComposing || !["insertText", "deleteContentBackward"].includes(e.inputType) || !atEnd()
+        || !/^\/[\p{L}\p{N} -]{0,80}$/u.test(box.value)) return close();
+    show();
+  });
+  for (const event of ["blur", "compositionstart", "pointerdown", "paste", "drop"]) box.addEventListener(event, close);
+  box.addEventListener("keydown", e => {
+    if (!menu || e.defaultPrevented) return;
+    if (!atEnd() || box.value !== shown || e.isComposing || e.keyCode === 229) return close();
+    if (e.key === "Escape") { e.preventDefault(); close(); return; }
+    if (e.key === "Shift") return;
+    if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey && e.key.length > 1 || ["Tab", "ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) return close();
+    if (e.key === "Enter") {
+      if (selected < 0) return close();
+      e.preventDefault(); run(selected);
+    } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      if (selected >= 0) list.children[selected].setAttribute("aria-selected", "false");
+      const n = choices.length, down = e.key === "ArrowDown";
+      selected = selected < 0 ? (down ? 0 : n - 1) : (selected + (down ? 1 : -1) + n) % n;
+      const row = list.children[selected];
+      row.setAttribute("aria-selected", "true"); box.setAttribute("aria-activedescendant", row.id);
+      row.scrollIntoView({block: "nearest"});
+    }
   });
 }
 // Up on the first line steps back through the messages the owner sent (texts(): oldest first), Down on the last line forward and ends on what he had typed; .value fires no input event, so the kept draft stays until he edits
@@ -1680,11 +1756,12 @@ document.addEventListener("click", async e => {
   const poll = async () => { const tid = box.dataset.thread; if (!tid) return;
     try { const d = await (await fetch(`/api/advisor/citations/thread/${tid}`)).json(); if (d.error) return; const was = T && T.busy; T = d; draw(d); if (d.busy) setTimeout(poll, 1500); else if (was) msg.textContent = ""; }
     catch (e) { setTimeout(poll, 5000); } };
-  form.addEventListener("submit", async e => { e.preventDefault(); const ta = form.querySelector("textarea"), text = ta.value.trim(); if (!text || send.disabled) return;
+  form.addEventListener("submit", async e => { e.preventDefault(); const ta = form.querySelector("textarea"), typed = ta.value, text = typed.trim(); if (!text || send.disabled) return;
     send.disabled = true; msg.textContent = "Sending…";
     const d = await advPost("citations", "paper", {page: box.dataset.paper, text, depth: form.querySelector("select").value});
     if (d.error) { msg.textContent = d.error; send.disabled = false; return; }
-    ta.value = ""; msg.textContent = ""; box.dataset.thread = d.thread; poll(); });
+    if (ta.value === typed) ta.value = "";
+    msg.textContent = ""; box.dataset.thread = d.thread; poll(); });
   chatKeys(form.querySelector("textarea"), () => form.requestSubmit(), true);
   if (box.dataset.busy === "1") setTimeout(poll, 1500);
 })();
@@ -2042,4 +2119,107 @@ document.addEventListener("click", async e => {
     if (!d || d.live) setTimeout(tick, 2000);
   };
   tick();
+})();
+
+// A file enters the message only through Preview, then Insert. No parsing on send or on restored drafts.
+(function chatFilePreview() {
+  const active = new WeakMap();
+  const composer = box => box instanceof HTMLTextAreaElement && mine(box) &&
+    box.matches("#owl-form #owl-in, #arch-form #arch-in, #adv-form #adv-in, .paper-disc .pd-form textarea");
+  function reset(box) {
+    active.get(box)?.remove();
+    active.delete(box);
+  }
+  function offer(box, open) {
+    reset(box);
+    const value = box.value, end = box.selectionStart;
+    if (box.disabled || end !== box.selectionEnd || (end < value.length && !/\s/.test(value[end]))) return;
+    const token = /(?:^|\s)@(?:"([^"\r\n]{1,512})"|([^\s"]{1,512}))$/.exec(value.slice(0, end));
+    if (!token && !/(?:^|\s)@$/.test(value.slice(0, end))) return;
+    const panel = document.createElement("div"), note = document.createElement("span");
+    panel.className = "chat-file-preview";
+    note.setAttribute("role", "status");
+    panel.append(note);
+    box.after(panel);
+    active.set(box, panel);
+    if (!token) {
+      note.textContent = 'Type a project path, e.g. @README.md or @"my notes.txt", then choose Preview.';
+      return;
+    }
+    const path = token[1] || token[2], start = end - path.length - (token[1] ? 3 : 1);
+    const current = () => panel.isConnected && active.get(box) === panel && box.value === value && composer(box) && !box.disabled;
+    function button(label, fn) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.textContent = label;
+      b.addEventListener("click", e => { if (e.isTrusted && !pressed() && current()) fn(); });
+      panel.append(b);
+      return b;
+    }
+    const show = button("Preview " + path, preview);
+    const cancel = button("Cancel", () => { reset(box); box.focus(); });
+    async function preview() {
+      if (!current() || show.disabled) return;
+      if (document.activeElement === show) cancel.focus();
+      show.disabled = true;
+      note.textContent = "Reading…";
+      try {
+        const response = await fetch("/api/chat-file", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({path})});
+        const data = await response.json();
+        if (!current()) return;
+        if (!response.ok || data.error || data.path !== path || typeof data.text !== "string") {
+          note.textContent = data.error || "Could not preview this file.";
+          return;
+        }
+        const pre = document.createElement("pre");
+        pre.textContent = data.text;
+        note.textContent = path + " · Review before inserting. The text becomes part of your draft and goes to the chosen provider when you send.";
+        note.after(pre);
+        show.remove();
+        const fence = "~".repeat(Math.max(3, ...[...data.text.matchAll(/^ *~+/gm)].map(m => m[0].length + 1)));
+        const insert = "\n\n" + fence + "\nFile " + path + "\n" + data.text + (data.text.endsWith("\n") ? "" : "\n") + fence + "\n\n";
+        if (value.length - (end - start) + insert.length > 20000) {
+          note.textContent = "This file would make the message longer than 20,000 characters.";
+          return;
+        }
+        button("Insert text", () => {
+          reset(box);
+          box.setRangeText(insert, start, end, "end");
+          box.dispatchEvent(new Event("input", {bubbles:true}));
+          box.focus();
+        });
+      } catch {
+        if (current()) note.textContent = "Could not preview this file.";
+      } finally {
+        show.disabled = false;
+      }
+    }
+    if (open) preview();
+  }
+  document.addEventListener("input", e => {
+    if (!composer(e.target)) return;
+    reset(e.target);
+    if (e.isTrusted && !pressed() && !e.isComposing && e.inputType === "insertText") offer(e.target, false);
+  });
+  document.addEventListener("keydown", e => {
+    if (!e.isTrusted || pressed() || e.isComposing || e.defaultPrevented) return;
+    if (e.key === "Escape") {
+      const panel = e.target.closest?.(".chat-file-preview");
+      const box = panel ? panel.previousElementSibling : e.target;
+      if (composer(box) && active.has(box) && (!panel || panel === active.get(box))) {
+        e.preventDefault();
+        e.stopPropagation();
+        reset(box);
+        box.focus();
+      }
+      return;
+    }
+    if (!composer(e.target)) return;
+    if (e.key === "Enter") reset(e.target);
+    if (e.ctrlKey && e.code === "Space" && !e.repeat) { e.preventDefault(); offer(e.target, true); }
+  });
+  document.addEventListener("submit", e => {
+    const box = e.target.querySelector?.("textarea");
+    if (box && composer(box)) reset(box);
+  }, true);
 })();

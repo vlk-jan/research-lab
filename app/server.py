@@ -11111,9 +11111,12 @@ class H(BaseHTTPRequestHandler):
         n = self.headers.get("Content-Length") or ""
         if not (n.isascii() and n.isdigit()):
             return self.send(json.dumps(dict(error="The request does not say its length.")), "application/json", code=400)
-        if len(n) > 12 or int(n) > (4096 if hd else POST_MAX):   # the count of digits first: a very long one is too large without being converted
+        if len(n) > 12 or int(n) > (4096 if hd or path == "/api/chat-file" else POST_MAX):   # the count of digits first: a very long one is too large without being converted
             return self.send(json.dumps(dict(error="The request is too large.")), "application/json", code=413)
         raw = self.rfile.read(int(n)) or b"{}"
+        if path == "/api/chat-file":   # owner session verified above, no file expansion in chat requests
+            import chat_files
+            return self.send(json.dumps(chat_files.preview(raw)), "application/json")
         if path in ("/api/settings/read", "/api/settings/save"):
             import settings_store
             save = path.endswith("/save")
