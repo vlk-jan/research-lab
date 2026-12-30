@@ -133,12 +133,14 @@ class Settings(unittest.TestCase):
     def test_a_missing_file_gives_only_the_guard(self):
         if os.path.exists(self.file):
             os.remove(self.file)
-        self.assertEqual(sorted(self.settings(server.arch_guard("a1b2", "open")[0])), ["disableSkillShellExecution", "hooks"])
+        self.assertEqual(sorted(self.settings(server.arch_guard("a1b2", "open")[0])), ["autoMemoryEnabled", "disableSkillShellExecution", "hooks"])
 
     def test_no_skill_runs_a_command_when_it_is_loaded(self):   # in every run, whatever his own file says
-        self.user(dict(disableSkillShellExecution=False))
+        self.user(dict(autoMemoryEnabled=True, disableSkillShellExecution=False))
         for profile, role in (("archmage", "hand"), ("open", "hand"), ("open", "reader"), ("open", None), ("steward", "reader"), ("reader", "reader"), *((p + c, "reader") for p in server.ADV_PROFILE.values() for c in ("", "-check"))):
-            self.assertIs(self.settings(server.arch_guard("a1b2", profile, role)[0])["disableSkillShellExecution"], True, profile)
+            settings = self.settings(server.arch_guard("a1b2", profile, role)[0])
+            self.assertIs(settings["disableSkillShellExecution"], True, profile)
+            self.assertIs(settings["autoMemoryEnabled"], False, profile)
 
     def test_a_file_that_cannot_be_read_starts_no_agent(self):
         # its rules would be lost: the run is refused, with the file named

@@ -30,6 +30,15 @@ class Launch(unittest.TestCase):
         self.assertIsNone(got["model"])
         start.assert_not_called()
 
+    def test_auto_memory_is_disabled_only_for_the_claude_child(self):
+        env = {"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "0", "LAB_ROLE": "reader"}
+        with mock.patch.object(subprocess, "Popen") as start:
+            cast.provider_start("claude", ["stub"], env=env)
+            self.assertEqual(start.call_args.kwargs["env"], dict(env, CLAUDE_CODE_DISABLE_AUTO_MEMORY="1"))
+            self.assertEqual(env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"], "0")
+            cast.provider_start("chatgpt", ["stub"], env={})
+            self.assertEqual(start.call_args.kwargs["env"], {})
+
     def test_images_or_interrupted_publication_block_every_provider(self):
         with mock.patch.object(subprocess, "Popen") as start:
             for marker in (False, True):

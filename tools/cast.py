@@ -405,6 +405,9 @@ def provider_start(family, cmd, **kwargs):
             project._CACHE["mtime"] = None
             if why := forbidden(family):
                 raise ProviderBlocked(why)
+            if family == "claude":
+                # Includes calls with no settings file. An inherited 0 forces memory on.
+                kwargs["env"] = dict(kwargs["env"] if kwargs.get("env") is not None else os.environ, CLAUDE_CODE_DISABLE_AUTO_MEMORY="1")
             return subprocess.Popen(cmd, **kwargs)
     finally:
         os.close(folder)
@@ -537,7 +540,7 @@ def claude_json(prompt, schema=None, model=None, effort=None, read=False, timeou
             hook = dict(type="command", command=" ".join(shlex.quote(x) for x in (sys.executable, os.path.join(project.APP, "app", "guard.py"), ROOT, project.LABREL, notes, "reader")) + " || exit 2", timeout=30)
             settings = os.path.join(empty, "settings.json")   # in the folder of the owner's own: every account sees a command line (ps)
             with os.fdopen(os.open(settings, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600), "w", encoding="utf-8") as f:
-                json.dump(dict(disableSkillShellExecution=True, hooks=dict(PreToolUse=[dict(matcher="*", hooks=[dict(hook, onFailure="block")])], SessionStart=[dict(hooks=[hook])]), **(dict(permissions=dict(deny=list(deny))) if deny else {})), f)
+                json.dump(dict(autoMemoryEnabled=False, disableSkillShellExecution=True, hooks=dict(PreToolUse=[dict(matcher="*", hooks=[dict(hook, onFailure="block")])], SessionStart=[dict(hooks=[hook])]), **(dict(permissions=dict(deny=list(deny))) if deny else {})), f)
             cmd += ["--settings", settings, "--strict-mcp-config"]
         r = provider_text(cmd, family="claude", prompt=prompt, timeout=timeout, cwd=ROOT if read else empty, env=env)
         armed = not read or os.path.exists(notes) and '{"armed": true' in open(notes, encoding="utf-8").read()

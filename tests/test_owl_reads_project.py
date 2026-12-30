@@ -113,6 +113,7 @@ class Stand(unittest.TestCase):
         self.assertFalse(args[args.index("--settings") + 1].startswith("{"))   # a file, not the command line, which every account can see
         hook = calls()[-1]["settings"]["hooks"]["PreToolUse"][0]["hooks"][0]
         self.assertIs(calls()[-1]["settings"]["disableSkillShellExecution"], True)
+        self.assertIs(calls()[-1]["settings"]["autoMemoryEnabled"], False)
         self.assertIn(GUARD, hook["command"]); self.assertTrue(hook["command"].endswith("reader || exit 2")); self.assertEqual(hook["onFailure"], "block")
         self.arm()
         got = cast.claude_json("Say a word.", read=True, timeout=60)

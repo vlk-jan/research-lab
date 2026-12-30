@@ -1582,6 +1582,11 @@ class Program(unittest.TestCase):
             self.refused(tool, inp, root=vp)
         self.refused("Write", write(".venv/lib/x.pth"), root=vp)
 
+    def test_the_owners_auto_memory_is_not_an_agent_output(self):
+        path = os.path.join(HOME, ".claude", "projects", "demo", "memory", "MEMORY.md")
+        self.assertEqual(run_guard("Write", write(path), "open")[0], 2)
+        self.refused("Bash", {"command": "echo x > ~/.claude/projects/demo/memory/MEMORY.md"})
+
     def test_the_owners_own_claude_settings_from_the_shell(self):
         s = os.path.join(HOME, ".claude", "settings.json")
         for line in ("echo '{}' > ~/.claude/settings.json", "echo '{}' > $HOME/.claude/settings.local.json", "cd ~/.claude && echo x > settings.json", f"cp ok.sh {s}",

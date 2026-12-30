@@ -2676,7 +2676,7 @@ def sandbox_profile(role, root, labrel, app, areas=()):
     guard = guard_module()
     # .venv: the Lab runs its python outside any sandbox (a start command), so what lies in it is the owner's to change
     deny = [os.path.join(root, p) for p in (".git", ".claude", ".mcp.json", ".codex", ".venv", *guard.STANDING_ROOT)]
-    deny.append(guard_root())
+    deny.extend((guard_root(), guard.CLAUDE_PROJECTS))
     deny += [os.path.join(root, labrel, p) for p in ("lab", "tools", os.path.join("state", "lab_home"), os.path.join("state", "log"), *guard.STANDING)]
     code, common, _ = commitlib.git("-C", root, "rev-parse", "--git-common-dir")
     if code == 0:   # in a linked worktree .git is a file, and the repository lies elsewhere
@@ -2761,7 +2761,7 @@ def arch_guard(sid, profile="archmage", role=None, text=""):
         os.remove(path)
     with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600), "w", encoding="utf-8") as f:
         # the commands in a skill's text would run as it is loaded, and PreToolUse is not asked about them
-        json.dump(dict(own, disableSkillShellExecution=True, hooks=dict(PreToolUse=[dict(matcher="*", hooks=[dict(hook, onFailure="block")])], SessionStart=[dict(hooks=[hook])])), f)
+        json.dump(dict(own, autoMemoryEnabled=False, disableSkillShellExecution=True, hooks=dict(PreToolUse=[dict(matcher="*", hooks=[dict(hook, onFailure="block")])], SessionStart=[dict(hooks=[hook])])), f)
     return [*(["--add-dir", top] if top else []), "--setting-sources", "project,local", "--settings", path, "--strict-mcp-config"], notes   # a guarded run loads no MCP server
 
 

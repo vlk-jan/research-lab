@@ -83,6 +83,7 @@ class Base(unittest.TestCase):
         self.assertIs(sb["network"]["allowLocalBinding"], True)
         self.assertIs(sb["filesystem"]["disabled"], False)
         deny = sb["filesystem"]["denyWrite"]
+        self.assertIn(os.path.expanduser("~/.claude/projects"), deny)
         for p in (".git", ".claude", ".mcp.json", ".codex", ".venv", "CLAUDE.md", "CLAUDE.local.md", "AGENTS.md"):
             self.assertIn(os.path.join(ROOT, p), deny)
         for p in ("tools", "lab", "state/lab_home", "state/log", "lab.json", "cast.json", "CLAUDE.block.md", "pages/guide/briefs", "pages/guide/lessons", "pages/guide/writer.md", "pages/reviews/briefs"):

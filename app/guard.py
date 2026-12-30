@@ -2440,7 +2440,8 @@ STANDING_ROOT = ("CLAUDE.md", "CLAUDE.local.md", ".claude/CLAUDE.md", ".claude/r
                  # by name too: after a cd that cannot be followed only the files named inside a folder count (closed, in line_writes)
                  ".claude/agents", ".claude/commands", ".claude/hooks", ".claude/skills", ".claude/output-styles", ".claude/workflows", ".codex/config.toml", ".codex/hooks.json", ".codex/rules",
                  ".codex/agents", ".codex/prompts", ".codex/skills")   # what Claude Code and Codex load as the project's own: agents, commands and hooks too, and the servers they start
-STANDING_HOME = tuple(os.path.join(os.path.expanduser("~"), ".claude", n) for n in ("settings.json", "settings.local.json"))   # the person's own: their hooks and rules reach every session of his
+CLAUDE_PROJECTS = os.path.expanduser("~/.claude/projects")
+STANDING_HOME = (CLAUDE_PROJECTS,) + tuple(os.path.join(os.path.expanduser("~"), ".claude", n) for n in ("settings.json", "settings.local.json"))   # the person's own: their hooks and rules reach every session of his
 STANDING_HOME += tuple(os.path.join(os.path.expanduser("~"), ".ssh", n) for n in ("config", "config.d"))   # ssh reads its config there by default: a ProxyCommand or Match exec in it runs here at every ssh
 
 
