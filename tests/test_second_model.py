@@ -123,6 +123,11 @@ def fallback(cid, family):
 
 class Base(unittest.TestCase):
     def setUp(self):
+        # A briefing in the shared project redirects later dashboard tests.
+        briefings = tempfile.TemporaryDirectory(dir=project.STATE)
+        self.addCleanup(briefings.cleanup)
+        directory = mock.patch.object(chatelaine, "BRIEF_DIR", briefings.name)
+        directory.start(); self.addCleanup(directory.stop)
         self.kept = {p: open(p, encoding="utf-8").read() for p in (project.CONFIG, cast.REGISTRY)}
         shutil.rmtree(BIN, ignore_errors=True); os.makedirs(BIN)
         for name in ("claude", "codex"):
