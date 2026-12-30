@@ -540,6 +540,20 @@ class PaperRows(unittest.TestCase):
         self.assertLess(body.index("Long history."), body.index("<details><summary>The end of main.log"))
         self.assertLess(body.index("<details><summary>The end of main.log"), body.index("! Error &lt;tag&gt;"))
 
+    def test_dashboard_surfaces_remaining_work_and_live_experiment_details(self):
+        self.put("support-maps.md", "# Maps\n\nPaper: ral-support-maps\n\n## Background\n\nOld context.\n\n"
+                 "## Text to address\n\nFix labels.\n\n## Data still needed\n\nAnother sequence.\n\n"
+                 "## Experiments still needed\n\nRun the baseline.\n")
+        stages = [("ready", "stuck: <problem>"), ("ready", "starting"), ("ran", "ended: cancelled"),
+                  ("running", "running until 14:15"), ("audited", "scored")]
+        index = {n: dict(paper="ral-support-maps", title=f"Test {n}", url=f"/experiments/{n}/index.md", state=state, sline=line)
+                 for n, (state, line) in enumerate(stages)}
+        with mock.patch.object(server, "exp_index", return_value=index):
+            body = self.dashboard()
+        self.assertEqual(self.dashboard_toc, ["Text to address", "Data still needed", "Experiments still needed", "Background"])
+        for word in ("stuck: &lt;problem&gt;", "starting", "ended: cancelled", "running until 14:15", server.STATE_WORDS["audited"]):
+            self.assertIn(f"<span>{word}</span>", body)
+
     def test_dashboard_links_only_recorded_research_with_current_status(self):
         from pathlib import Path
         self.put("support-maps.md", "# Maps\n\nPaper: ral-support-maps\n\n[Direct](/line/direct)\n\n"

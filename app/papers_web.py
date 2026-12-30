@@ -232,8 +232,9 @@ def _related(name, notes, body):
             continue
         linked.update((item.get("line"), item.get("also")))   # confirmed links, never a proposed placement
         state = sv.STATE_WORDS[item["state"]]
-        if item.get("sline") == "partial result" or str(item.get("sline")).startswith("withdrawn:"):
-            state = item["sline"]
+        live = item.get("sline") or ""
+        if live == "partial result" or live.startswith(("withdrawn: ", "ended: ", "running until ", "stuck: ")) or (live and item["state"] == "ready"):
+            state = live
         experiments.append((url, item["title"], state))
     for line in sv.lines.load()["lines"]:
         lid = line["id"]
@@ -257,7 +258,7 @@ def _status(body):
     for part in sv.agent_parts(rest):
         if re.match(r"<h2\b", part):
             heading = html.unescape(re.sub("<[^>]+>", "", part)).strip().casefold()
-            dest = first if re.search(r"\b(status|open questions?|checklist|before submission|owner[’']?s? decisions?|text edits?|data needed|experiments needed)\b", heading) else later
+            dest = first if re.search(r"\b(status|open questions?|checklist|before submission|owner[’']?s? decisions?|text edits?|text to address|(?:data|experiments) (?:still )?needed)\b", heading) else later
         dest.append(part)
     return title, sv.agent_box("".join(first)), sv.agent_box("".join(later)) if later else ""
 
