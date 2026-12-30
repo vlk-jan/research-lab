@@ -567,7 +567,7 @@ SHELLS = {"bash", "sh", "zsh", "dash", "ksh", "fish", "busybox"}
 INTERP = {"python", "python3", "python2", "perl", "ruby", "node", "php", "lua", "rscript", "deno", "bun", "pypy3", "ipython", "jshell"}
 WRAPPERS = {"env", "sudo", "doas", "command", "exec", "builtin", "nohup", "time", "nice", "ionice", "timeout", "stdbuf", "xargs", "setsid", "taskset", "flock",
             "watch", "strace", "ltrace", "chronic", "unbuffer", "script", "parallel", "uv", "uvx", "poetry", "pipenv", "conda", "mamba", "pixi", "npx", "pnpm",
-            "srun", "ssh", "chroot", "systemd-run", "firejail", "nsenter", "unshare", "caffeinate", "coproc", "then", "do", "else", "elif", "if", "while", "until", "!"}
+            "srun", "ssh", "su", "chroot", "systemd-run", "firejail", "nsenter", "unshare", "caffeinate", "coproc", "then", "do", "else", "elif", "if", "while", "until", "!"}
 GIT_WORDS = "|".join(re.escape(w) for w in sorted(set(GIT_NEVER) - {"apply"}, key=len, reverse=True))
 # git's options before the verb: an option that takes a value and a value that is no option itself, or any option, each up to its end, so that a text
 # reads in one way only (a pattern that may cut a run of dashes anywhere tries every way); then the verb, also glued to the last of them
@@ -707,6 +707,7 @@ def braced(text):
                 alts = b.group(1).split(",")
             ws = [w[:b.start()] + a + w[b.end():] for a in alts] + ws
         return " ".join(out + ws)
+    text = re.sub(r"<\d*-\d*>", "1", text)   # zsh's <1-9> is a wildcard, no two redirections
     # a match begins only where a word does: tried from each letter of a long word, the search takes minutes
     return re.sub(r"(?<![^\s;&|()<>'\"])[^\s;&|()<>'\"]*(?<!\$)\{[^{}\s'\"]*(?:,|\.\.)[^{}\s'\"]*\}[^\s;&|()<>'\"]*", spread, text)
 
@@ -769,8 +770,11 @@ def syntax_checks_only(cmd):
 
 
 def read_script(path, cwd):
-    """The text of a script file that a command runs, when it exists now (at most 256 KB), else None."""
-    full = os.path.join(cwd, os.path.expanduser(path))
+    """The text of a script file that a command runs, when it exists now (at most 256 KB), else None. $PWD is cwd, and a wildcard gives the texts of all it matches."""
+    full = os.path.join(cwd, os.path.expanduser(re.sub(r"\$\{PWD\}|\$PWD\b", lambda m: cwd, path)))
+    if set("*?[") & set(path) and not os.path.lexists(full):
+        texts = [t for m in sorted(globbing.glob(full))[:50] if os.path.isfile(m) for t in [read_script(m, cwd)] if t is not None]
+        return "\n".join(texts) if texts else None
     try:
         full = os.path.join(full, "__main__.py") if os.path.isdir(full) else full   # python FOLDER
         if os.path.isfile(full) and os.path.getsize(full) <= 256 * 1024:
@@ -778,6 +782,12 @@ def read_script(path, cwd):
     except OSError:
         pass
     return None
+
+
+def script_text(path, cwd):
+    """The text of a script run by its path, or None; also None for a compiled program, which a shell does not run as a script either."""
+    text = read_script(path, cwd)
+    return None if text and text[:2] != "#!" and "\0" in text.split("\n", 1)[0] else text
 
 
 # python's options up to the -m that ends them, with the module's name where it is glued (-Bmpkg.tool)
@@ -937,8 +947,37 @@ def module_files(name, args=()):
 def of_system(word, raw):
     """Whether a program run by its path is one of the system's (/bin/rm), which is no script of the project: in a folder of the
     system, also with its links followed, where this user cannot write it and the line does not name it as written."""
-    real = os.path.realpath(word)
-    return all(re.match(r"/(?:usr/)?s?bin/", p) for p in (os.path.normpath(word), real)) and os.path.isfile(real) and not os.access(real, os.W_OK) and not overwritten(word, raw)
+    real = "\0" not in word and os.path.realpath(word)
+    return real and all(re.match(r"/(?:usr/)?s?bin/", p) for p in (os.path.normpath(word), real)) and os.path.isfile(real) and not os.access(real, os.W_OK) and not overwritten(word, raw)
+
+
+def handed(words, code, raw, cwd):
+    """The texts of the files whose content the line gives this command as its code or its input: those named before it in
+    its pipeline (cat x.sh | bash), and those a substitution in its code names (eval "$(cat x.sh)", bash <(cat x.sh))."""
+    code = code or " ".join(put_texts(raw)[0]) if "<<" in raw else code   # bash <<< "$(cat x.sh)"
+    later = set(re.findall(r"(\w+)=[\"']?(?:\$\(|`)", raw)) & set(re.findall(r"\$\{?([A-Za-z_]\w*)", code))   # X=$(cat x.sh); eval "$X"
+    lines = (substitutions(ticked(raw)) if "$(" in code or code[-1:] == "$" or later else []) + (re.findall(r"<\(([^()]*)\)", raw) if "\0" in code or re.search(r"<\s+<\(", raw) else [])   # also bash < <(cat x.sh)
+    try:
+        toks, names = tokens(heredocs(raw, False)[0]), [t for x in lines for t in tokens(x)]
+    except ValueError:
+        return []
+    before, line, cur, group = [], [], [], False   # the words before the command in its pipeline, on the line, and of the command; whether a pipe led into a group ( | (cd x && bash))
+    for k, t in enumerate(toks + [";"]):
+        if not (t in SPLIT or t and set(t) <= set(";&|()")):
+            cur.append(t)
+            continue
+        whole = segments([";"] + cur)[:1]
+        if before and whole and uv_run(applet(whole[0]))[-len(words):] == words:
+            names += before
+        line += cur
+        before = (line if cur[:1] in ([], ["done"], ["fi"], ["esac"]) else before + cur) if t in ("|", "|&") else before if group or t in "(){}" else []   # after a group all that stands before it
+        group = group or t in ("|", "|&") and toks[k + 1:k + 2] != [] and toks[k + 1] in ("(", "{", "if", "while", "until", "for", "case")
+        cur = []
+    return [x.replace("\0", "") for t in dict.fromkeys(names) if "\0" not in t and not of_system(t, raw) for x in [read_script(t, cwd)] if x is not None]
+
+
+# where a command moves: the folder of cd, and of a wrapper's -C, -D, --chdir, --dir or --directory
+FOLDER = re.compile(r"(?:^| )(?:(?:cd|pushd)(?: -[A-Za-z-]+)* |(?:-[CD]|--(?:chdir|dir(?:ectory)?|cwd|working-directory))[= ]?)([^ ]+)")
 
 
 def runner(words):
@@ -982,6 +1021,8 @@ def uv_run(words):
             continue
         if re.fullmatch(r"python[\d.]*", os.path.basename(a)):   # written out already
             break
+        if "/" in a:   # a script by its path: env runs it as uv does
+            return words[:k] + ["env"] + words[k:]
         if k == words.index("run") + 1 or before[:1] != "-" or before == "--" or "=" in before or UV_PLAIN.fullmatch(before):   # the program: what follows is its own
             break
     return words
@@ -1071,9 +1112,65 @@ def said(raw):   # what of a line may hand a shell a program given by a variable
     return heredocs(raw, False)[0] if "<<" in raw and one_script(CALL[0]) else raw
 
 
+@functools.lru_cache(maxsize=64)
+def folded(text):
+    """Python code with the strings it puts together from plain ones written out ('gi' + 't', f'{g} push', ' '.join([...]),
+    os.path.join('a', 'b'), Path('a') / 'b', a name set once to such a string), or None where it puts none together."""
+    tree = parsed(text)
+    if tree is None:
+        return None
+    held = {}   # ponytail: a name set twice, a list that is appended to, a value from a call and a string over 4096 characters are not followed
+    binds = collections.Counter(n.arg if isinstance(n, ast.arg) else n.id for n in ast.walk(tree) if isinstance(n, ast.arg) or isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load))
+
+    def values(nodes):   # None where one of them is not known
+        out = [value(n) for n in nodes]
+        return None if None in out else out
+
+    def value(n):
+        if isinstance(n, ast.Constant):
+            return n.value if isinstance(n.value, str) else None
+        if isinstance(n, ast.Name):
+            return held.get(n.id) if isinstance(n.ctx, ast.Load) else None
+        if isinstance(n, ast.FormattedValue):
+            return value(n.value) if n.conversion == -1 and not n.format_spec else None
+        make, parts = "".join, None
+        if isinstance(n, ast.JoinedStr):
+            parts = n.values
+        elif isinstance(n, ast.BinOp) and isinstance(n.op, (ast.Add, ast.Div)):
+            make, parts = ("" if isinstance(n.op, ast.Add) else "/").join, [n.left, n.right]
+        elif isinstance(n, ast.BinOp) and isinstance(n.op, ast.Mod):
+            make, parts = lambda x: x[0] % tuple(x[1:]) if re.fullmatch(r"(?:[^%]|%[s%])*", x[0], re.S) else None, [n.left] + (n.right.elts if isinstance(n.right, ast.Tuple) else [n.right])
+        elif isinstance(n, ast.Call) and not n.keywords and n.args:
+            name, on = n.func.attr if isinstance(n.func, ast.Attribute) else getattr(n.func, "id", ""), value(n.func.value) if isinstance(n.func, ast.Attribute) else None
+            if name in ("Path", "PurePath", "str") or name == "join" and ast.unparse(n.func).endswith("path.join"):
+                make, parts = "/".join, n.args
+            elif on is not None and name == "join":
+                make, parts = on.join, getattr(n.args[0], "elts", None)
+            elif on is not None and name in ("format", "joinpath"):
+                make, parts = (lambda x: on.format(*x) if re.fullmatch(r"(?:[^{}]|\{\d?\})*", on, re.S) else None) if name == "format" else (lambda x: "/".join([on] + x)), n.args
+        got = values(parts) if parts else None
+        try:
+            made = got and make(got)
+            return made if made is None or len(made) <= 4096 else None   # names that each hold the last one twice grow without end
+        except (TypeError, ValueError, LookupError, AttributeError):
+            return None
+    try:
+        for n in sorted((n for n in ast.walk(tree) if isinstance(n, ast.Assign) and len(n.targets) == 1 and binds[getattr(n.targets[0], "id", None)] == 1), key=lambda n: n.lineno):
+            held[n.targets[0].id] = value(n.value)
+        plain, put = ast.unparse(tree), ast.NodeTransformer()
+        put.visit = lambda n: put.generic_visit(n) if isinstance(n, (ast.Constant, ast.FormattedValue)) or value(n) is None else ast.Constant(value(n))
+        out = ast.unparse(put.visit(tree))
+    except (ValueError, RecursionError):   # an f-string that this Python cannot write, a sum of hundreds of parts: the code is read as it stands
+        return None
+    return out if out != plain else None
+
+
 def code_refusal(text, handed=None):
     """Code for an interpreter (a -c string, a script): a refused git verb next to the word git, or a git library that commits.
     handed: the part of it that may hand a shell a program given by a variable (said), where that is not all of it."""
+    why = RUNS_CODE.search(text or "") and folded(text) and code_refusal(folded(text), handed)
+    if why:
+        return why
     m = GIT_IN_TEXT.search(text or "")
     if m:
         return f"the code runs git {m.group(1).split()[0].strip(chr(34) + chr(39) + ',')}"
@@ -1086,7 +1183,8 @@ def code_refusal(text, handed=None):
     for m in re.finditer(r"(?<![\w.-])(?i:git)(?![\w-])(?=([^\n;|&)]*))", text or ""):   # each git call of the text under the rules of a git line (an unknown verb may be prose)
         why = git_verb(re.findall(r"[^\s\"',\[\]`]+", m.group(1)), ".")
         computed = re.search(r"(?<!\w)(?i:system|popen|run|(?:check_|get|getstatus)output|check_call|(?<=subprocess\.)call|(?<=\bsp\.)call|exec\w*|shell)\s*\(\s*(?:[fF][rR]?|[rR][fF])[\"']+$", text[max(0, m.start() - 40):m.start()]) and re.match(r"git does not know the verb '\{", why or "")   # os.system(f"git {v}")
-        listed = computed or re.search(r"(?:[(\[{<`]|(?:\bqw|%[wW])\s*\W)$", text[max(0, m.start() - 8):m.start()]) or re.match(r"[\"']\s*,", m.group(1))   # qw(git x), ['git', 'x'], `git x`: a call, not prose
+        called = re.search(r"(?<!\w)(?i:system|popen|run|(?:check_|get|getstatus)output|check_call|(?<=subprocess\.)call|exec(?:Sync)?)\s*\(\s*[rR]?[\"']+$", text[max(0, m.start() - 40):m.start()])   # os.system("git x")
+        listed = computed or called or re.search(r"(?:[(\[{<`]|(?:\bqw|%[wW])\s*\W)$", text[max(0, m.start() - 8):m.start()]) or re.match(r"[\"']\s*,", m.group(1))   # qw(git x), ['git', 'x'], `git x`: a call, not prose
         if why and (listed or not why.startswith("git does not know")):
             word = re.match(r"git does not know the verb '([*$][^']*)'" if not computed else r"git does not know the verb '(\{[^']*)'", why)   # subprocess.run(["git", *a])
             if word:
@@ -1174,6 +1272,13 @@ def written_here(raw):
     return "it runs a script that does not exist yet or that it writes itself, and the line names a refused step of git" if puts_git(raw) or puts_git(CALL[0]) else None
 
 
+def unfilled(word):
+    """Whether a word holds a value the check cannot tell: a substitution, or a variable the line of the call does not set, each time plainly."""
+    names = re.findall(r"\$\{?([A-Za-z_]\w*)", word)
+    sets = [re.findall(r"(?<![\w$])%s\+?=(\S*)|\bfor %s in ([^;\n]*)" % (n, n), CALL[0]) for n in names]
+    return "`" in word or word.count("$") != len(names) or any(not v or any(set("$`(") & set(a + b) for a, b in v) for v in sets)
+
+
 def git_verb(args, cwd):
     """Why the git command with these arguments (the words after `git`) is refused, or None."""
     i, where = 0, cwd
@@ -1222,8 +1327,8 @@ def git_verb(args, cwd):
         return "it writes an object into the repository (only git hash-object without -w is allowed)" if short("w") else None
     if verb == "fetch":   # into remote-tracking branches and FETCH_HEAD only; a refspec of our own (also read from stdin) or a force can move a branch or a tag
         # --prune only drops remote-tracking branches; --prune-tags (any start of it past "--prune-") deletes local tags
-        if short("f") or short("u") or short("P") or has("--force", "--update-head-ok", "--refmap", "--set-upstream", "--stdin") or any(r.split("=", 1)[0].startswith("--prune-") for r in opts) or any(":" in r or r == "tag" for r in plain[1:]):
-            return "it can move a branch or a tag (only git fetch [<remote>] [<branch>] is allowed, without -f, -u, --refmap, --stdin or a refspec holding ':')"
+        if short("f") or short("u") or short("P") or has("--force", "--update-head-ok", "--refmap", "--set-upstream", "--stdin") or any(r.split("=", 1)[0].startswith("--prune-") for r in opts) or any(":" in r or r == "tag" or unfilled(r) for r in plain[1:]):
+            return "it can move a branch or a tag (only git fetch [<remote>] [<branch>] is allowed, without -f, -u, --refmap, --stdin or a refspec holding ':' or a value the line does not show)"
         return None
     if verb == "init":   # a new repository only: in one that is there, --template copies hooks into .git
         branch = ("-b", "--initial-branch", "--object-format", "--ref-format")
@@ -1254,13 +1359,22 @@ def git_verb(args, cwd):
     if verb == "stash":
         return None if plain[:1] in (["list"], ["show"]) else "it makes a stash commit or throws stashed work away (only git stash list and show are allowed)"
     if verb in ("branch", "tag"):   # listing only: a name without --list (or tag --verify) makes one
-        # the key of --sort as a word of its own; read as short options these are a usage error in git, so leaving them out hides no write (-authordate would be -a -u thordate)
-        # so that one is a key only right after the verb and --sort: anywhere else another option may have taken --sort as its value
-        opts = [r for k, r in enumerate(rest) if r.startswith("-") and r not in ("-committerdate", "-creatordate", "-taggerdate", "-refname") and not (r == "-authordate" and rest[:k] == ["--sort"])]
-        listing = ("--contains", "--no-contains", "--merged", "--no-merged", "--points-at", "--sort", "--format")
-        names = [r for k, r in enumerate(rest) if not r.startswith("-") and not (k and rest[k - 1] in listing)]
+        # an option that takes a value takes the next word whatever it is (--sort --sort, --sort -committerdate, --contains HEAD), also cut short (--so)
+        opts, names, odd, k = [], [], [], 0   # odd: such a word with one dash that is no sort key; -authordate is one only right after the verb, as read as options it is -a -u thordate
+        while k < len(rest):
+            a, k = rest[k], k + 1
+            if a == "--":
+                names += rest[k:]; break
+            if len(a) > 3 and a[:2] == "--" and any(o.startswith(a) for o in ("--contains", "--no-contains", "--merged", "--no-merged", "--points-at", "--sort", "--format")):
+                odd += [r for r in rest[k:k + 1] if r[:2] != "--" and r.split(":")[0] not in ("-committerdate", "-creatordate", "-taggerdate", "-refname", "-version", "-v") and (r != "-authordate" or k > 1)]
+                k += 1
+            elif a[:1] == "-":
+                opts.append(a)
+            else:
+                names.append(a)
+        has = lambda *o: any(r.split("=", 1)[0] in [x[:n] for n in range(min(3, len(x)), len(x) + 1)] for r in opts for x in o)  # noqa: E731
         writes = "dDmMcCfut" if verb == "branch" else "asumFfde"
-        if any(short(c) for c in writes) or has("--delete", "--move", "--copy", "--force", "--set-upstream-to", "--unset-upstream", "--edit-description", "--track", "--no-track",
+        if any(set(writes) & set(r[1:]) for r in opts + odd if r[:1] == "-" and r[:2] != "--") or has("--cleanup", "--trailer", "--no-list", "--delete", "--move", "--copy", "--force", "--set-upstream-to", "--unset-upstream", "--edit-description", "--track", "--no-track",
                                                 "--create-reflog", "--set-upstream", "--annotate", "--sign", "--local-user", "--message", "--file", "--edit") \
                 or (names and not (short("l") or has("--list") or (verb == "tag" and (short("v") or has("--verify"))))):
             return f"it makes, moves or deletes a {verb} (only listing them is allowed)" + glued()
@@ -1644,7 +1758,7 @@ def shell_refusal(cmd, cwd, depth=0, read=False):
         if why:
             return why
     if "<<" in raw:   # a heredoc: its text goes to a program; read it as code
-        why = code_refusal(raw, said(raw))
+        why = code_refusal(raw, said(raw)) or next((why for b in heredocs(raw, False)[1] if RUNS_CODE.search(b) and folded(b) for why in [code_refusal(folded(b), "")] if why), None)
         if why:
             return why
     try:   # an interpreter's here-document is its code, read as code above and in words_refusal, not as commands of the line; so is one that cat writes and the line runs (said)
@@ -1660,10 +1774,48 @@ def shell_refusal(cmd, cwd, depth=0, read=False):
         why = next((why for b in bodies for why in [shell_refusal(b, cwd, depth + 1)] if why), None)
         if why:
             return why
-    for words in segments(toks):
-        why = words_refusal(words, cwd, raw, depth)
-        if why:
-            return why
+    seen = set()
+    for t in [raw] + (expansions(heredocs(raw, False)[0])[0] if "<<" in raw else filled):   # then with the variables it sets plainly put in (s=x.sh; bash $s), without the text of a here-document
+        try:
+            toks = toks if t is raw else tokens(t)
+        except ValueError:
+            continue
+        ats = [cwd]   # where the line may stand: a script is looked for in each folder it goes to
+        for words in segments(toks):
+            if os.path.basename(words[0]).lower() in WRAPPERS | {"cd", "pushd"}:
+                to = [os.path.normpath(os.path.join(at, os.path.expanduser(re.sub(r"\$\{PWD\}|\$PWD\b", lambda m: cwd, d)))) for d in FOLDER.findall(" ".join(words)) for at in ats]
+                ats += [d for d in dict.fromkeys(to) if d not in ats and os.path.isdir(d)][:20]
+            for at in ats:
+                key = (tuple(words), at, t if any(os.path.basename(w) in SHELLS | INTERP | {"eval", ".", "source"} for w in words) else "")   # these read more of the line than their own words
+                why = key not in seen and words_refusal(words, at, t, depth)
+                seen.add(key)
+                if why:
+                    return why
+    return None
+
+
+# variables through which a program loads code before what the line gives it to run, with the values that load none
+STARTS = {"BASH_ENV": r"(?:/dev/null)?", "PYTHONSTARTUP": r"(?:/dev/null)?", "ZDOTDIR": "", "ENV": r"[^/]*", "PERL5OPT": r"[\s\-wWtT]*", "RUBYOPT": r"(?:\s*(?:-[wW]\S*|--[\w-]+))*\s*",
+          "NODE_OPTIONS": r"(?!.*(?:^|[\s\"'])(?:-r|--(?:require|import|loader|experimental-loader|env-file))).*"}
+KNOWN = SHELLS | INTERP | WRAPPERS | READ_PROGS | {"rm", "cp", "mv", "ln", "tee", "sed", "dirname", "uname", "date", "pwd", "true", "mkdir"}   # programs whose name this check or the Lab's launcher goes by
+
+
+def starts_code(word, cwd):
+    """Why NAME=value has the programs after it run code of its own at their start, or None: a start-up file, options that
+    load one, a library of the project, or a folder of the project (or a temporary one) before the PATH that holds a program under a name the check knows."""
+    name, _, val = word.partition("=")
+    name, val = name.rstrip("+"), re.sub(r"\$\{PWD\}|\$PWD\b", lambda m: cwd, val)
+    if name in STARTS and not re.fullmatch(STARTS[name], val, re.S) or name == "ENV" and val and os.path.lexists(os.path.join(cwd, val)) and not os.path.isdir(os.path.join(cwd, val)):
+        return f"it sets {name}, through which a program, the Lab's own code among them, runs code at its start that the check does not read; leave it out, or run that code as a script of its own"
+    near = lambda p: any(inside(p, x) or same(p, x) for x in (TOOLS[1], "/tmp", "/var/tmp", os.environ.get("TMPDIR") or "/tmp"))  # noqa: E731
+    parts = [os.path.normpath(os.path.join(cwd, os.path.expanduser(p))) for p in re.split("[: ]" if name != "PATH" else ":", val) if "$" not in p and (p or name == "PATH")]
+    if name in ("LD_PRELOAD", "DYLD_INSERT_LIBRARIES") and any(near(p) for p in parts):
+        return f"it sets {name} to a library of the project, which every program then loads"
+    outer = lambda n, real: snake(n) and snake(os.path.basename(real)) and not near(real)  # noqa: E731  the python of a virtual environment, a link to one outside the project
+    for p in parts if name == "PATH" else ():
+        venv = os.path.join(TOOLS[1], ".venv", "bin")
+        if near(p) and p != venv and (CALL[0].count(os.path.basename(p)) > 1 if not os.path.isdir(p) else any(n.lower() in KNOWN or snake(n) for n in os.listdir(p) for x in [os.path.realpath(os.path.join(p, n))] if os.path.isfile(x) and not outer(n, x))):
+            return f"it puts {p} on the PATH, which holds, or may hold once this line has run, a program under the name of one the check knows"
     return None
 
 
@@ -1702,6 +1854,8 @@ def wrapped(prog, rest, var=True):
         if a in opts:   # an option of the table and its value (env -u git): the value is no program
             j = k + 2; continue
         b = os.path.basename(a.lstrip("\\")).lower()
+        if a in (".", "source") and prog in ("command", "builtin", "if", "elif", "while", "until", "then", "else", "do", "!") and all(x[:1] == "-" for x in rest[:k]):   # elsewhere the . is a folder (nice ls .)
+            return k
         if b in ("git", "gh", "eval", "scp", "sftp", "rsync") or b in NET or b in SHELLS or b in INTERP or re.fullmatch(r"python3(\.\d+)?", b) or b in WRAPPERS - {"time", "then", "do", "else", "elif", "if", "while", "until", "!"} or (var and "$" in a):
             return k
         if b.rstrip("0123456789.-") in RUNS_AS and runner(rest[k:]) and not (prog in RUNS_FIRST | {"env", "sudo", "doas", "if", "elif", "while", "until", "then", "else", "do", "!"} and any(os.path.basename(w).lower() in CODE_READ and not (n and rest[n - 1][:1] == "-") for n, w in enumerate(rest[:k]))):
@@ -1901,17 +2055,45 @@ def proxy_ok(val):   # only the plain forms, ssh ... -W %h:%p HOST or nc ... %h 
 NET = ("nc", "ncat", "netcat", "socat")
 
 
-def net_runs(prog, rest):
-    """The lines that nc -e and -c, ncat --exec, --sh-exec and --lua-exec (a Lua file) and socat's EXEC: and SYSTEM: addresses run here."""
+def sed_bare(script):
+    """A sed script without its regular expressions and what s and y put in (/re/, \\#re#), read in both ways a sed may: with a
+    delimiter inside [...] as a plain character, and as the end of the expression."""
     out = []
+    for one in (r"(?:\\.|(?!\%d).)*", r"(?:\\.|\[\^?\]?[^\]\n]*\]|(?!\%d).)*"):
+        out.append(re.sub(r"[sy](.)" + one % 1 + r"\1(?:\\.|(?!\1).)*\1|\\([^\n])" + one % 2 + r"\2|(/)" + one % 3 + "/", "", script))
+    return out
+
+
+def sed_runs(rest):
+    """The lines a sed command runs: what its e command names, what an s///e puts in, and the lines of its files, which either may run."""
+    e = [m.group(1) or m.group(2) or "".join(rest[k + 1:k + 2]) for k, a in enumerate(rest) for m in [re.fullmatch(r"-[A-Za-z]*e(.*)|--expression(?:=(.*))?", a, re.S)] if m]
+    plain = [a for a in rest if a and a[:1] != "-"]
+    scripts = e or plain[1 if plain and plain[0][:1] == "." and any(a[:2] == "-i" for a in rest) else 0:][:1]   # sed -i .bak SCRIPT
+    puts = [m.group(2) for x in scripts for m in re.finditer(r"s(.)(?:\\.|\[\^?\]?[^\]\n]*\]|(?!\1).)*\1((?:\\.|(?!\1).)*)\1", x)]
+    runs = [m.group(1) for x in scripts for t in sed_bare(x) for m in re.finditer(r"(?:^|[;{}\n\d$,!])[ \t]*[gpiImM]*e([^\n]*)", t)]
+    return puts + runs + ["bash " + shlex.quote(a) for a in plain if a not in scripts] if runs else []
+
+
+def net_runs(prog, rest):
+    """The lines that nc -e and -c, ncat --exec, --sh-exec and --lua-exec (a Lua file) and socat's EXEC: and SYSTEM: addresses run here;
+    also rg --pre, su -c, script -c, flock -c and the commands of a sed script."""
+    out = []
+    if prog in ("sed", "gsed"):
+        return sed_runs(rest)
     for k, a in enumerate(rest):
         nxt = rest[k + 1] if k + 1 < len(rest) else ""
         name, eq, val = a.partition("=")
-        if prog == "socat" and (m := re.match(r"(?i)(?:exec|system):(.*)", a, re.S)):
+        if prog == "rg" and name == "--pre":   # it runs the program on each file it searches
+            val = val if eq else nxt
+            out += [val] + [f"{val} {x}{end}" for x in rest + ["."] if x[:1] != "-" and x != val for end in ("", "/*")] * (os.path.basename(val) in SHELLS | INTERP or snake(os.path.basename(val)))
+        elif prog in ("su", "runuser", "script", "flock"):
+            m = re.fullmatch(r"-[A-Za-z]*c(.*)", a, re.S) if a[:2] != "--" else None
+            out += [m.group(1) or nxt] if m else [val if eq else nxt] if name == "--command" else []
+        elif prog == "socat" and (m := re.match(r"(?i)(?:exec|system):(.*)", a, re.S)):
             out += [m.group(1), m.group(1).split(",")[0]]   # with or without what may be socat's own options after a comma
-        elif prog != "socat" and len(name) > 3 and any(o.startswith(name) for o in ("--exec", "--sh-exec", "--lua-exec")):   # ncat takes a long option cut short
+        elif prog in ("nc", "ncat", "netcat") and len(name) > 3 and any(o.startswith(name) for o in ("--exec", "--sh-exec", "--lua-exec")):   # ncat takes a long option cut short
             out.append(("lua " if "--lua-exec".startswith(name) else "") + (val if eq else nxt))
-        elif prog != "socat" and (m := re.fullmatch(r"-[A-Za-z0-9]*?[ec](.*)", a, re.S)):
+        elif prog in ("nc", "ncat", "netcat") and (m := re.fullmatch(r"-[A-Za-z0-9]*?[ec](.*)", a, re.S)):
             out.append(m.group(1) or nxt)
     return out
 
@@ -2018,6 +2200,11 @@ def words_refusal(words, cwd, raw, depth):
         why = a.startswith("RSYNC_RSH=") and rsh_refusal(a.split("=", 1)[1], cwd, raw, depth)
         if why:
             return why
+    k = next((k for k, w in enumerate(words) if not ASSIGN.fullmatch(w)), len(words))
+    for a in words if words[k:k + 1] and os.path.basename(words[k]).lower() in SETS_ENV else words[:k]:
+        why = ASSIGN.fullmatch(a) and starts_code(a, cwd)
+        if why:
+            return why
     while words and ASSIGN.fullmatch(words[0]):   # NAME=value before the program
         if words[0].replace("+=", "=", 1).upper().startswith(env):
             return "it sets git configuration through the environment"
@@ -2035,6 +2222,16 @@ def words_refusal(words, cwd, raw, depth):
         why = words_refusal(runner(words), cwd, raw, depth + 1)
         if why:
             return why
+    own = "/" in words[0] and not of_system(words[0], raw) and script_text(words[0], cwd) or ""   # a script by its path, also one named as a program the check knows (fake/python3)
+    why = own[:2] == "#!" and (shell_refusal(own, cwd, depth + 1) if "sh" in own.split("\n", 1)[0] else code_refusal(own))
+    if why:
+        return why
+    if prog in ("alias", "hash"):   # what each name stands for, with the words that may follow it; hash -p PATH NAME, and zsh's hash NAME=PATH
+        paths = [m.group(1) or "".join(rest[k + 1:k + 2]) for k, a in enumerate(rest) for m in [prog == "hash" and re.fullmatch(r"-[a-z]*?p(.*)", a, re.S)] if m]
+        return next((why for a in [a.split("=", 1)[1] for a in rest if "=" in a] + paths for why in [shell_refusal(a + ' "$@"', cwd, depth + 1)] if why), None)
+    why = next((why for v in net_runs(prog, rest) for why in [shell_refusal(v, cwd, depth + 1)] if why), None)   # a program they run here is read as a wrapper's
+    if why:
+        return why
     if prog == "git":
         return git_verb(rest, cwd)
     if prog == "gh":
@@ -2047,11 +2244,11 @@ def words_refusal(words, cwd, raw, depth):
                     return why
         return None
     if prog in ("eval", "trap"):
-        return shell_refusal(" ".join(rest) if prog == "eval" else trapped(rest), cwd, depth + 1)
-    if prog in NET:   # a program they run here is read as a wrapper's
-        return next((why for v in net_runs(prog, rest) for why in [shell_refusal(v, cwd, depth + 1)] if why), None)
+        return next((why for t in [" ".join(rest) if prog == "eval" else trapped(rest)] + handed(words, " ".join(rest), raw, cwd) for why in [shell_refusal(t, cwd, depth + 1)] if why), None)
     if prog in SHELLS or prog in INTERP or re.fullmatch(r"python3(\.\d+)?", prog):
         shell = prog in SHELLS
+        if rest[-1:] == ["0"] and re.search(r"(?<![^\s;&|()])0<", raw):   # the 0 of 0<FILE is no script
+            rest = rest[:-1]
         code = (lambda a: re.fullmatch(r"-[a-zA-Z]*c[a-zA-Z]*", a)) if shell else (lambda a: a in ("-c", "-e", "-E", "--eval", "-p", "--print"))
         for k, a in enumerate(rest[:-1]):   # every -c over all words: an option's value taken for a script must not hide one
             if code(a):
@@ -2065,6 +2262,10 @@ def words_refusal(words, cwd, raw, depth):
         why = next((why for v in vals for t in [None if shell else v] + [read_script(f, cwd) for f in loads(prog, v, True)] if t is not None for why in [read(t)] if why), None)
         if why:
             return why
+        if kind == "input" or text in STDIN or text == "\0" or kind == "code" or kind == "module" and text.split(".")[0] in RUNNERS:
+            why = next((why for t in handed(words if kind != "code" else ["\0"], text, raw, cwd) for why in [read(t)] if why), None)
+            if why:
+                return why
         if kind == "code":
             return read(text)
         if kind == "module":
@@ -2128,27 +2329,34 @@ def words_refusal(words, cwd, raw, depth):
         if why:
             return why
         k = wrapped(prog, rest, var=here)
-        if k is None:
-            return None
+        if k is None:   # a script run by its path (nice ./x.sh): the first word that is no option, its value, a number or NAME=value
+            took = WRAP_VALUE.get(prog, ()) + ("-C", "-D", "--chdir", "--dir", "--directory")
+            k = next((k for k, a in enumerate(rest) if not re.fullmatch(r"-.*|[\d.]+[smhd]?|[A-Za-z_]\w*=.*", a, re.S) and not (k and rest[k - 1] in took)), None)
+            return None if k is None or "/" not in rest[k] else words_refusal(rest[k:], cwd, raw, depth + 1)
         j = k   # git may come after more wrappers: xargs env git, xargs timeout 5 git
         while j < len(rest) and os.path.basename(rest[j].lstrip("\\")).lower() != "git" and (os.path.basename(rest[j]).lower() in WRAPPERS or re.fullmatch(r"-.*|[\d.]+[smhd]?|[A-Za-z_]\w*=.*", rest[j])):
             j += 1
         g = prog in ("xargs", "parallel") and j < len(rest) and os.path.basename(rest[j].lstrip("\\")).lower() == "git"
         if g and GIT_VERB_WORD.search(unquoted(raw)):   # xargs adds words from its input that the check cannot see
             return "xargs hands git words the check cannot see, and the line names a refused step of git"
-        if g and {"branch", "tag"} & set(rest[j + 1:]):   # a name or -D from the input
-            return "xargs hands git branch or git tag words the check cannot see, which may make or delete one"
+        if g and {"branch", "tag", "checkout", "switch", "fetch"} & set(rest[j + 1:]):   # a name, a path or -D from the input
+            return "xargs hands git branch, tag, checkout, switch or fetch words the check cannot see, which may make, move or delete one or overwrite files"
         if g and git_verb(rest[j + 1:] + ["commit"], cwd) == GIT_NEVER["commit"]:   # a word put in place of the verb becomes it
             return "xargs hands git its verb from the input, which the check cannot see"
         return words_refusal(rest[k:], cwd, raw, depth + 1)
     if prog in (".", "source") and rest:   # the file's commands run in this shell, the variables they set among them
+        fed = rest[0] in STDIN | {"\0"}
+        toks = tokens(heredocs(raw, False)[0]) if fed else []
+        why = next((why for t in (handed(words, rest[0], raw, cwd) if fed else []) + [read_script(b, cwd) for a, b in zip(toks, toks[1:]) if a == "<"] for why in [t and shell_refusal(t, cwd, depth + 1)] if why), None)
+        if why:
+            return why
         text = read_script(rest[0], cwd)
         if text is not None:
             return shell_refusal(text, cwd, depth + 1) or (overwritten(rest[0], raw) or None) and written_here(raw)
         return written_here(raw) or (names_remote(raw) or None) and \
             "it reads in a file that is not there yet, on a line that runs ssh, scp, sftp, rsync or git, which the file may tell to run a program"
-    if (words[0].endswith((".sh", ".bash")) or words[0].startswith(("./", "/", "~/"))) and not of_system(words[0], raw):   # a script run by its path
-        text = read_script(words[0], cwd)
+    if (words[0].endswith((".sh", ".bash")) or "/" in words[0]) and not of_system(words[0], raw):   # a script run by its path
+        text = own or "/" not in words[0] and read_script(words[0], cwd)
         why = text and (shell_refusal(text, cwd, depth + 1) if not text.startswith("#!") or "sh" in text.split("\n", 1)[0] else code_refusal(text))
         return why or (not os.path.lexists(os.path.join(cwd, os.path.expanduser(words[0]))) or overwritten(words[0], raw) or None) and written_here(raw)
     return None
@@ -2205,13 +2413,13 @@ STANDING_HOME = tuple(os.path.join(os.path.expanduser("~"), ".claude", n) for n 
 STANDING_HOME += tuple(os.path.join(os.path.expanduser("~"), ".ssh", n) for n in ("config", "config.d"))   # ssh reads its config there by default: a ProxyCommand or Match exec in it runs here at every ssh
 
 
-def nested_claude(path, root):
-    """Whether path is a .claude folder of the project or lies in one, at any depth: Claude Code loads the skills and agents of
+def nested_claude(path, root, name=".claude"):
+    """Whether path is a .claude folder of the project (or another name) or lies in one, at any depth: Claude Code loads the skills and agents of
     sub/.claude once a file of sub is read. In any letter case; a wildcard may stand for the letters after the dot. By the
     path as written: the callers ask again with the links followed."""
     parts = os.path.normpath(path).split(os.sep)
     for k, p in enumerate(p.casefold() for p in parts):
-        if p == ".claude" or p[:1] == "." and set("*?[") & set(p) and fnmatch.fnmatchcase(".claude", p):
+        if p == name or p[:1] == "." and set("*?[") & set(p) and fnmatch.fnmatchcase(name, p):
             up = os.sep.join(parts[:k]) or os.sep
             if same(up, root) or inside(up, root):   # not a .claude above the project, which may be a worktree in one
                 return True
@@ -2235,24 +2443,25 @@ def walk_claude(folders, is_=lambda x: os.path.basename(x).casefold() == ".claud
 
 
 def brings_claude(prog, args, bases, root, guess):
-    """Whether a move or a copy of a folder puts a .claude that lies in one of its sources, inside the project or not, into the
+    """Whether a move or a copy of a folder, or a link to it, puts a .claude that lies in one of its sources, inside the project or not, into the
     project. guess: the folders in bases are only where a cd the check cannot follow may have led."""
-    if prog not in ("mv", "rsync", "ditto") and not (prog in ("cp", "scp") and any(re.match(r"-[A-Za-z]*[rRa]|--recursive|--archive", a) for a in args)):
+    if prog not in ("mv", "rsync", "ditto", "ln") and not (prog in ("cp", "scp") and any(re.match(r"-[A-Za-z]*[rRa]|--recursive|--archive", a) for a in args)):
         return False
     args = [os.path.expanduser(os.path.expandvars(a)) for a in args]
     words = [a for a in args if a[:1] != "-"]
+    froms = [*bases, *(d for b in bases for w in words for x in [os.path.join(b, w)] for d in (x, os.path.dirname(x)))] if prog == "ln" else bases   # what a link names is read from the folder of the link
     # the last word is the target, unless it may be an option's value or -t names the target: then every word is read as a source
-    if len(args) > 1 and args[-1][:1] != "-" and args[-2][:1] != "-" and not (prog in ("mv", "cp") and any(re.match(r"-[A-Za-z]*t|--t", a) for a in args)):
+    if len(args) > 1 and args[-1][:1] != "-" and args[-2][:1] != "-" and not (prog in ("mv", "cp", "ln") and any(re.match(r"-[A-Za-z]*t|--t", a) for a in args)):
         to = words.pop()
         if to[:1] in ("$", "`") or prog in ("rsync", "scp") and re.match(r"[^/]*:", to) or not any(same(x, root) or inside(x, root) for b in bases for x in [os.path.join(b, to)]):
             return False   # another machine, a folder outside the project, or one the check cannot tell
-    full = [x for b in bases for w in words for p in [os.path.join(b, w)] if not (guess and same(p, b)) for x in ([p] + globbing.glob(p) if set("*?[") & set(w) else [p])]
+    full = [x for b in froms for w in words for p in [os.path.join(b, w)] if not (guess and same(p, b)) for x in ([p] + globbing.glob(p) if set("*?[") & set(w) else [p])]
     return any(os.path.basename(os.path.normpath(x)).casefold() == ".claude" and os.path.lexists(x) for x in full) or walk_claude(full)
 
 
 def standing_refusal(d, root, labrel):
     """Why a call of an editing tool is refused because it changes a standing instruction, or None. For every profile and
-    helper: the lessons, the briefs, cast.json, lab.json, the Writer's file, the project's block and the files above, any .claude folder below the top (nested_claude), the
+    helper: the lessons, the briefs, cast.json, lab.json, the Writer's file, the project's block and the files above, any .claude or .codex folder, CLAUDE.md, CLAUDE.local.md and AGENTS.md below the top (nested_claude), the
     person's own ~/.claude/settings.json and settings.local.json, ~/.ssh/config and config.d, and this guard; in any letter case, through a link, and before the file exists (may_be). A write through the shell is
     read by line_writes (program_refusal), for these files too. Not covered:
     pages/guide/what-matters.md and writing.md, which agents keep current. The Lab's own code is program_refusal's."""
@@ -2260,7 +2469,7 @@ def standing_refusal(d, root, labrel):
         return None
     guarded = [os.path.join(root, labrel, p) for p in STANDING] + [os.path.join(root, p) for p in STANDING_ROOT] + [os.path.abspath(__file__)] + list(STANDING_HOME)
     for path, full in targets(d, root):
-        if any(may_be(full, g) for g in guarded) or any(nested_claude(x, root) for x in [full, os.path.realpath(full)] + named_as(full)):
+        if any(may_be(full, g) for g in guarded) or any(nested_claude(x, root, n) for x in [full, os.path.realpath(full)] + named_as(full) for n in (".claude", ".codex", "claude.md", "claude.local.md", "agents.md")):
             return f"{path} is a standing instruction of the Lab"
     return None
 
@@ -2673,7 +2882,7 @@ def reads_only(prog, args, cwd):
             return False
     # sed: a w or W command writes a file and e runs one; a word that is no file here may be its script. Its regular expressions
     # are left out (/re/, \#re#, s and y); a label (:x) or a second line may hold a / that no expression opens, so they refuse
-    return prog != "sed" or (cwd is not None and not any("\n" in a or re.search(r"[wWe:]", re.sub(r"[sy](.)(?:\\.|(?!\1).)*\1(?:\\.|(?!\1).)*\1|\\([^\n])(?:\\.|(?!\2).)*\2|/(?:\\.|[^/])*/", "", a)) and not os.path.lexists(os.path.join(cwd, os.path.expanduser(a))) for a in args))
+    return prog != "sed" or (cwd is not None and not any("\n" in a or any(re.search(r"[wWe:]", x) for x in sed_bare(a)) and not os.path.lexists(os.path.join(cwd, os.path.expanduser(a))) for a in args))
 
 
 PIP_VERBS = ("install", "uninstall", "sync", "download", "wheel", "compile", "config", "cache", "list", "show", "freeze", "check", "tree", "hash", "debug", "index", "inspect", "lock", "search", "completion")   # the first three write packages where pip is told to
@@ -2682,6 +2891,52 @@ SPARES = {"--exclude", "--exclude-dir", "--extend-exclude", "--force-exclude", "
 
 VENV_NAME = re.compile(r"(?<![\w.-])\.venv(?:\.git|\.bundle)?(?![\w-]|\.\w|/+(?:\.?\w|\.\.))")   # the folder itself, not a path in it or past it
 REDEFINED = re.compile(r"\b(?:%s)[ \t]*\([ \t]*\)|\b(?:function|alias|hash|autoload)\b[^\n;&|]*?\b(?:%s)|\b(?:functions|aliases|commands)\[" % ((r"rm|rmdir|virtualenv|pip[\d.]*|uv|python[\d.]*|chmod|tar|bsdtar|[gmn]?awk|jq|tr|[ef]grep|git|gh",) * 2))   # a program of the line may be another by that name
+
+
+def renamed(raw):
+    """Whether the line gives the name of a program that only reads to another one: a function, an alias, hash -p, function NAME."""
+    try:
+        toks = tokens(heredocs(raw, False)[0])
+    except ValueError:
+        return False
+    named = CODE_READ - {"[", "[[", "case"} | {"echo", "printf", "git"}
+    return any(t in named and (toks[k + 1:k + 2] == ["()"] or toks[k + 1:k + 3] == ["(", ")"]) for k, t in enumerate(toks)) \
+        or any(b in ("alias", "function", "hash") and any(w.split("=")[0] in named for w in s[k + 1:] if "=" in w or b == "function" or b == "hash" and any(re.match(r"-[a-z]*p", x) for x in s[k + 1:])) for s in segments(toks) for k, b in enumerate(s))
+
+
+def finds(args, guarded, spared, at):
+    """Whether a find that deletes what it finds, or gives it to a program that changes files, may find one of the guarded paths: by
+    where it starts and, where its tests are plain ones, by its -name, -iname, -path and -empty."""
+    runs = [args[k + 1:] for k, a in enumerate(args) if a in ("-exec", "-execdir", "-ok", "-okdir")]
+    heads = [r[wrapped(os.path.basename(r[0]).lower(), r[1:]) or 0:] if r else r for r in runs]
+    if "-delete" not in args and not any(p in CHANGES and not reads_only(p, r[k + 1:], at) for r in heads for k, p in enumerate(map(os.path.basename, r)) if k == 0 or os.path.basename(r[0]).lower() in WRAPPERS):
+        return False
+    first = next((k for k, a in enumerate(args) if a[-1:] in ("(", "!") or a[:1] == "-" and a not in ("-H", "-L", "-P", "-E", "-x", "-s", "-d")), len(args))
+    ways, now = [[]], [a for a in args[first:] if a.lstrip("./") not in ("(", ")")]   # what it finds is what one of the parts around -o finds; in parentheses each of them may be deleted by what stands after
+    grouped = len(now) < len(args) - first
+    for k, a in enumerate(now):
+        if a in ("-o", "-or", ","):
+            ways.append([])
+        elif not (k and now[k - 1] in ("!", "-not") or k > 1 and now[k - 2] in ("!", "-not")):   # a test turned round leaves out less than it says here
+            ways[-1].append(a)
+    if grouped and {"!", "-not"} & set(now):
+        ways = [[]]
+    acts = lambda w: next((k for k, a in enumerate(w) if a in ("-delete", "-exec", "-execdir", "-ok", "-okdir")), None)  # noqa: E731  only a test before it says what it is given
+    ways = [w[:acts(w)] for w in ways if grouped or w == [] or acts(w) is not None]
+    ways = [[(a, b) for a, b in zip(w, w[1:]) if a in ("-name", "-iname", "-path", "-ipath", "-wholename")] for w in ways if "-empty" not in w]
+    for start in [a for a in args[:first] if a[:1] != "-"] or ["."]:
+        top = os.path.realpath(os.path.join(at, os.path.expanduser(start)))
+        for g in (os.path.realpath(g) for g in guarded):
+            if not (inside(g, top) or same(g, top) or inside(top, g)) or any(inside(g, v) or same(g, v) for v in spared):
+                continue
+            for up, ds, fs in itertools.islice(itertools.chain([(os.path.dirname(g), [], [os.path.basename(g)])], os.walk(g)), 2000):   # ponytail: the first 2000 folders of a guarded one
+                for n in ds + fs:
+                    x = os.path.join(start, os.path.relpath(os.path.join(up, n), top))
+                    if inside(os.path.join(up, n), top) and any(all(fnmatch.fnmatch((n if a in ("-name", "-iname") else x).casefold(), b.casefold()) for a, b in tests) for tests in ways):
+                        return True
+    return False
+
+
 CALM = RUNS_FIRST | {"env", "sudo", "doas", "if", "then", "elif", "else", "while", "until", "do", "!"}   # wrappers that neither keep nor run what the program behind them prints
 
 
@@ -3243,6 +3498,8 @@ def line_writes(raw, cwd, guarded, names, tools, root, depth=0, filled=False, pa
     def code_names(text, at, here, shell=False, cut=False, skip=(), loose=(ast.In, ast.NotIn)):   # not where a shell reads the text: making or removing the whole .venv passes there, and line_writes reads what else it does to it
         # the whole line is no Python, though a here-document in it may be: each is read on its own
         parts_ = [head_] + docs if text in (raw, code_) and docs and whole_docs else [text]
+        if not shell and folded(text) and code_names(folded(text), at, here, shell, cut, skip, loose):
+            return True
         return names_in(text, at, here, shell, cut, skip) or not shell and writes(text) and (any(names_venv(x, loose) for x in parts_) or any(in_venv(lit, at) for lit in re.findall(r"""['"]([^'"\s]+)['"]""", text) if ".venv" not in fold(lit)))
 
     def names_in(text, at, here, shell, cut, skip):   # code an interpreter runs: a guarded path in its text, or a literal that is one from here, in code that may write
@@ -3343,7 +3600,7 @@ def line_writes(raw, cwd, guarded, names, tools, root, depth=0, filled=False, pa
     if takes and any(whole_venv(w, cwd) for x in body for w in x.split()):
         return "a here-document gives the project's .venv itself to a program that takes names from its input, which may put another folder in its place"
     vals.update(HOME=os.path.expanduser("~"), VIRTUAL_ENV=os.path.join(root, ".venv"), **({"PWD": cwd} if cwd else {}))   # what the shells of the runs have set: $PWD/.venv/bin is a path too
-    alt = bool(re.search(r"(?<![\w$-])PATH\+?=", raw))   # a PATH the line sets may name another program by the name of one that reads: its words are all read
+    alt = bool(re.search(r"(?<![\w$-])PATH\+?=", raw)) or renamed(raw) or renamed(CALL[0])   # a PATH the line sets may name another program by the name of one that reads: its words are all read
     sub = lambda w: re.sub(r"\$\{?([A-Za-z_]\w*)\}?", lambda m: vals.get(m.group(1), m.group(0)), w) if vals and "$" in w else w  # noqa: E731  $NAME of an assignment earlier on the line, as the shell has it there
     here = hit(at)   # the call stands in a guarded folder: a new file there has no part that exists yet
     for w in parts:   # a word that holds a variable, filled in on its own: read from here and, since a cd may stand before it, from the project
@@ -3400,6 +3657,7 @@ def line_writes(raw, cwd, guarded, names, tools, root, depth=0, filled=False, pa
         owns = owns | ({at} if module else set())   # -m: Python looks first in the folder of the run
         return bool(depth or PYPATH or "$" in raw or any(std(t) for t in toks) or not all(x[0] in TEXT_LINE or runs_(x_(x)) for x in segments(toks))
                     or any(std(n) for o in owns for n in (os.listdir(o) if os.path.isdir(o) else ())))
+    fed_by = lambda ws, code: [x for b in (sorted(gone | {at} if at is not None else bases | gone)) for x in handed(ws, code, raw, b)]  # noqa: E731
     red, hs, ends_ = None, [], 0   # ends_: the words of the command that are the 2 of 2>&1, a number that stands directly before a redirection
     gone = {cwd} - {None}   # the folders the line's cd and pushd name: a cd that cannot be read (cd -, cd "$(pwd)", popd) may go back to one
     for i, t in enumerate(toks):
@@ -3427,6 +3685,10 @@ def line_writes(raw, cwd, guarded, names, tools, root, depth=0, filled=False, pa
             pre.append(sub(s[0])); vals[name.rstrip("+")] = (vals.get(name[:-1], "") if name[-1:] == "+" else "") + sub(val); s = s[1:]
         s = [sub(w) for w in s]
         python_path(pre + s)
+        for p, b in [(p, b) for v in PYPATH for p in v or () for b in ([at] if at is not None else bases | gone)] if s else ():   # what any Python of the line then loads first
+            for x in [x for n in ("sitecustomize.py", "usercustomize.py") for x in [read_script(os.path.join(p, n), b)] if x is not None]:
+                if code_refusal(x) or script_names(x, at, here, True):
+                    return f"PYTHONPATH names {p}, whose start-up file runs a refused step of git or writes the Lab's own code, its check or a standing instruction"
         for v in [a.split("=", 1)[1] for a in pre + s if a.startswith("RSYNC_RSH=")]:   # rsync's remote shell, set before it, alone or by env or export: a line it runs here
             why = line_writes(v, at, guarded, names, tools, root, depth + 1)
             if why:
@@ -3441,13 +3703,13 @@ def line_writes(raw, cwd, guarded, names, tools, root, depth=0, filled=False, pa
                 why = key in SSH_RUNS and line_writes(val, at, guarded, names, tools, root, depth + 1)
                 if why:
                     return why
-            for v in [" ".join(s[1:])] if w0 == "eval" else ["env " + v for v in split_strings(s[1:])] if w0 == "env" else ():   # eval and env -S run their words as a line, also one word with no space ('ev\\il'); env -S's are env's own
+            for v in [" ".join(s[1:])] + fed_by(s, " ".join(s[1:])) if w0 == "eval" else ["env " + v for v in split_strings(s[1:])] if w0 == "env" else net_runs(w0, s[1:]):   # eval and env -S run their words as a line, also one word with no space ('ev\\il'); env -S's are env's own
                 why = line_writes(v, at, guarded, names, tools, root, depth + 1)
                 if why:
                     return why
             k = found = wrapped(w0, s[1:], False)   # not a word that holds a variable: it stays a word to read
             if k is None:   # a program the check does not read as code (mv, cat): the first word that is not the wrapper's option, a number or NAME=value
-                opts, j, mid = WRAP_VALUE.get(w0, ()), 1, []   # mid: the numbers and NAME=value words passed over
+                opts, j, mid = WRAP_VALUE.get(w0, ()) + {"env": ("-C", "--chdir"), "sudo": ("-D", "--chdir")}.get(w0, ()), 1, []   # mid: the numbers and NAME=value words passed over
                 while j < len(s) and k is None:   # an option of the table skips its value too (env -u NAME, timeout -s KILL)
                     if s[j] in opts:
                         j += 2
@@ -3465,6 +3727,7 @@ def line_writes(raw, cwd, guarded, names, tools, root, depth=0, filled=False, pa
             if back is None and dirs and uv_ and at is not None:   # its words are read from both folders
                 back, was = (at, was, here), was or os.path.normpath(os.path.join(at, os.path.expanduser(dirs[0])))
             elif back is None and dirs:
+                gone |= {os.path.normpath(os.path.join(at or cwd or top, os.path.expanduser(d))) for d in dirs if "$" not in d}
                 back, at, was, here = (at, was, here), None, None, False
             if found is not None:
                 pre += s[1:k + 1]; s = applet(s[k + 1:])
@@ -3496,7 +3759,7 @@ def line_writes(raw, cwd, guarded, names, tools, root, depth=0, filled=False, pa
             prog = os.path.basename(s[0].lstrip("\\")).lower()   # as words_refusal: a volume that ignores letter case finds SED as sed
             args, script, code, cw, module = s[1:] if prog not in ("for", "select") else [], None, None, None, None   # for NAME in WORDS: the words are read where $NAME stands (expansions)
             # the lines scp and sftp run here as ssh does (ProxyCommand and the like), rsync's remote shell (-e, --rsh), which may be ssh with such a line, and what nc, ncat and socat run
-            for v in rsync_shells(args)[0] if prog == "rsync" else [val for key, val in map(ssh_option, ssh_words(args, prog)[0]) if key in SSH_RUNS] if prog in ("scp", "sftp") else net_runs(prog, args) if prog in NET else []:
+            for v in rsync_shells(args)[0] if prog == "rsync" else [val for key, val in map(ssh_option, ssh_words(args, prog)[0]) if key in SSH_RUNS] if prog in ("scp", "sftp") else net_runs(prog, args):
                 why = line_writes(v, at, guarded, names, tools, root, depth + 1)
                 if why:
                     return why
@@ -3514,6 +3777,8 @@ def line_writes(raw, cwd, guarded, names, tools, root, depth=0, filled=False, pa
                 why = "sftp is given commands the check cannot read" if line is None else line_writes(line, at, guarded, names, tools, root, depth + 1)
                 if why:
                     return why
+            if fds_ and interp(s[0]) and args[-1:] == ["0"]:   # the 0 of 0<FILE is no script
+                args = args[:-1]
             if interp(s[0]):   # the script it runs is not a path it may write: the first word after its options that is not code
                 kind, k, text, took = runs_what(prog, args)
                 if kind == "unread":
@@ -3522,6 +3787,10 @@ def line_writes(raw, cwd, guarded, names, tools, root, depth=0, filled=False, pa
                     for x in [None if prog in SHELLS else v] + [read_script(f, b) for b in ([at] if at is not None else sorted(bases | gone)) for f in loads(prog, v, True)]:
                         if x is not None and (HELD and prog not in SHELLS and x == v and code_strays(x, at, (), snake(prog)) or line_writes(x, at, guarded, names, tools, root, depth + 1) if prog in SHELLS else code_names(x, at, here)):
                             return f"{prog} is given {v}, which writes the Lab's own code, its check, a standing instruction, or the files that name which copy of it runs"
+                if kind in ("input", "code") or text in STDIN or text == "\0" or kind == "module" and text.split(".")[0] in RUNNERS:
+                    for x in fed_by(s if kind != "code" else ["\0"], text):
+                        if line_writes(x, at, guarded, names, tools, root, depth + 1) if prog in SHELLS else script_names(x, at, here, snake(prog)):
+                            return f"{prog} is given the text of a file as its code, which writes the Lab's own code, its check, a standing instruction, or the files that name which copy of it runs"
                 if kind == "code":   # a shell's is read as a line, below, and any other as code
                     code, cw = text, k
                 elif kind != "input" and text not in STDIN:
@@ -3532,11 +3801,17 @@ def line_writes(raw, cwd, guarded, names, tools, root, depth=0, filled=False, pa
                     fed.add((prog in SHELLS, at, here))   # the code comes from a pipe or a here-document, read from the folder it runs in
                     if src and script is None:
                         args.append(src); script = len(args) - 1   # code given through <: read its file as the script
-            direct = not interp(s[0]) and (s[0].endswith((".sh", ".bash")) or s[0].startswith(("./", "/", "~/"))) and not (of_system(s[0], raw) and of_system(s[0], CALL[0]))   # a script run by its path, as words_refusal reads it
+            launcher = re.fullmatch(r"(?:\./)?" + re.escape(names[0]), s[0]) if at is None or "\0" in s[0] else os.path.realpath(os.path.join(at, s[0])) == os.path.realpath(guarded[0])
+            direct = not interp(s[0]) and (s[0].endswith((".sh", ".bash")) or s[0].startswith(("./", "/", "~/")) or "/" in s[0] and not launcher and any(script_text(s[0], b) for b in ([at] if at is not None else bases | gone))) and not (of_system(s[0], raw) and of_system(s[0], CALL[0]))   # a script run by its path, as words_refusal reads it
             script = 0 if prog in (".", "source") and args else script   # . and source run the file's commands in this shell: it is read below, not written
             run = args[script] if script is not None else s[0] if direct else ""
+            for x in fed_by(s, args[0]) + ([read_script(src, at or cwd)] if src else []) if prog in (".", "source") and args and args[0] in STDIN | {"\0"} else ():
+                if x and line_writes(x, at, guarded, names, tools, root, depth + 1):
+                    return f"{prog} is given the text of a file, which writes the Lab's own code, its check, a standing instruction, or the files that name which copy of it runs"
             # one of the Lab's tools: what it is handed in a sentence is a brief, a note or a question, not a path
             tool = at is not None and lands(at, run)
+            if tool and any(n.split(".")[0] in sys.stdlib_module_names for v in PYPATH for p in v or () if p for d in [os.path.join(at, os.path.expanduser(p))] if os.path.isdir(d) for n in os.listdir(d)):
+                return "PYTHONPATH names a folder with a module under the name of one of Python's own, which the Lab's tool would load in its place"
             said = lambda k, w: tool and (re.search(r"\s", w) or (os.path.basename(run) == "commit.py" and (w.startswith("--include=") or (k and args[k - 1] == "--include"))))  # noqa: E731
             # a name copied into a folder keeps its own name there (cp x/config ~/.ssh/)
             fds = next((k for k in range(len(args), 0, -1) if k <= len(args) - fds_ or not re.fullmatch(r"\d+|\{\w+\}", args[k - 1])), 0)   # the 2 of 2>&1 at the end arrives here as a word: the target may stand before it
@@ -3576,6 +3851,8 @@ def line_writes(raw, cwd, guarded, names, tools, root, depth=0, filled=False, pa
                 return False
             if prog == "find" and not reads_only(prog, args, at) and any(in_venv(w, at) for k, w in enumerate(args) if not (k and re.fullmatch(r"-i?(?:path|name|wholename)", args[k - 1]))):
                 return "find deletes, writes or runs a program on what it finds in the project's .venv"
+            if prog == "find" and at is not None and finds(args, guarded, vbin, at):
+                return "find deletes or changes what it finds, and may find the Lab's own code, its check or a standing instruction there: start it in the folder you mean, or name the files with -name"
             if HELD and not tool and held_strays(prog, args, at, lead and os.path.basename(whole[0]).lower() in ("xargs", "parallel"), code, cw, module, script):
                 return f"{prog} changes a file outside the folders the line is held to"
             spots = unpacks(prog, left_in(prog, args))

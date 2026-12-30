@@ -1825,6 +1825,31 @@ class Program(unittest.TestCase):
             self.passes(tool, {"file_path": "lab/cast.json", "path": "lab/cast.json", "pattern": "skeptic"}, "archmage")
         self.passes("Bash", {"command": 'python3 lab/tools/ask.py duelist "is it so?"'}, "archmage")
 
+    def test_a_write_reached_another_way_is_read(self):   # beside each group of refused forms the nearest ones that write nothing of the Lab
+        for rel, text in (("way/up.sh", "echo x > ../lab/tools/work.py\n"), ("way/sitecustomize.py", "open('lab/tools/work.py', 'w')\n"), ("shadow/json.py", "x = 1\n"), ("mod/plain.py", "x = 1\n")):
+            put(os.path.join(ROOT, rel), text)
+        py = lambda code: 'python3 -c "import os; from pathlib import Path; %s"' % code  # noqa: E731
+        for refused, passes in (
+                (("cat evil.sh | bash", "cat evil.py | python3", "cat evil.py | uv run -", "cat evil.py | python3 -m code", "bash <(cat evil.sh)", 'eval "$(cat evil.sh)"', 'bash -c "$(cat evil.sh)"', ". <(cat evil.sh)", ". /dev/stdin < evil.sh", "bash 0< evil.sh",
+                  "command . ./evil.sh", '. "$PWD/evil.sh"', "bash evil*.sh", "env -C way bash up.sh", "env -C way ./up.sh", "uv run ./evil.sh", 'cd "$X" && bash evil.sh', "cat <<E | xargs rm\nlab/lab.json\nE", "echo <(cp a lab/lab.json)", "bash < <(cat evil.sh)", "cat way/up.sh | (cd way && bash)"),
+                 ("cat ok.sh | bash", "bash <(cat ok.sh)", "command . ./ok.sh", "bash ok*.sh", "env -C way ls", "cat evil.py | python3 ok.py", "cat evil.sh | wc -l")),
+                (("rg --pre ./evil.sh x", "su -c 'bash evil.sh'", "sed 's/x/bash evil.sh/e' ok.sh", "sed 's/[/]/b/w lab/lab.json' ok.sh", "sed '/[/]/w lab/lab.json' ok.sh", "sed 's\\sa\\sb\\sw lab/lab.json' ok.sh"),
+                 ("sed -n 's/[/]x/y/p' lab/cast.json", "sed -n '1,5p' evil.sh", "sed -n '/start/,/end/p' lab/tools/work.py", "rg --pretty x lab/tools")),
+                (("alias cat=tee; cat lab/lab.json", 'cat() { tee "$1"; }; cat lab/lab.json', 'function cat { tee "$1"; }; cat lab/lab.json', "hash -p /usr/bin/tee cat; cat lab/lab.json", "hash cat=/usr/bin/tee; cat lab/lab.json",
+                  "PYTHONPATH=way python3 lab/tools/work.py list", "PYTHONPATH=way lab/lab check", "PYTHONPATH=shadow python3 lab/tools/work.py list"),
+                 ("alias ll='ls -l'; ll x; cat lab/lab.json", 'log() { echo "$@"; }; log x; cat lab/lab.json', "hash -r; cat lab/lab.json", "hash git python3 cat && cat lab/cast.json", "PYTHONPATH=mod python3 lab/tools/work.py list")),
+                ((py("open(os.path.join('lab', 'tools', 'work.py'), 'w')"), py("open('/'.join(['lab', 'tools', 'work.py']), 'w')"), py("open('lab/' + 'tools/' + 'work.py', 'w')"), py("(Path('lab') / 'tools' / 'work.py').write_text('x')"),
+                  py("d='lab'; open(f'{d}/tools/work.py', 'w')"), py("open('%s/tools/work.py' % 'lab', 'w')")),
+                 (py("print(open(os.path.join('lab', 'cast.json')).read())"), py("open(os.path.join('out', 'x'), 'w')"), py("d='out'; open(f'{d}/work.py', 'w')"))),
+                (("find lab -delete", "find . -delete", "nice find lab -delete", "find . -name lab.json -delete", "find . -iname 'LAB.*' -delete", "find . -path '*lab.json' -delete", "find lab -exec rm {} +", "find lab -type f -exec sed -i s/a/b/ {} +",
+                  "find . -name '*.pyc' -o -delete", "find . \\( -name '*.pyc' -o -type f \\) -delete", "find . ! -name x -delete", "find . -path ./x -prune -o -type f -delete", "find lab -delete -name x"),
+                 ("find . -name '*.pyc' -delete", "find . -name __pycache__ -type d -exec rm -rf {} +", "find build -delete", "find . -type d -empty -delete", "find . -path './build/*' -delete", "find . \\( -name '*.pyc' -o -name '*.pyo' \\) -delete",
+                  "find . -path ./x -prune -o -name '*.tmp' -delete", "find . -name '*.py' -exec grep -n x {} +", "find lab -name '*.py' -exec wc -l {} \\;"))):
+            for line in refused:
+                self.refused("Bash", {"command": line})
+            for line in passes:
+                self.passes("Bash", {"command": line})
+
     def test_a_long_text_is_read_in_a_moment(self):
         put(os.path.join(ROOT, "long.sh"), "\0" * 60000 + "\n" + "echo a b c; date\n" * 3000 + "echo it's\n")   # as a program's file reads: one very long word, thousands of commands, a quote that stays open
         t = guard_seconds()

@@ -489,6 +489,62 @@ class GuardPaths(unittest.TestCase):
             self.assertNotIn("is read here as", self.refused("Bash", {"command": line}), line)
             self.refused("Bash", {"command": f"{{ {line.replace(' 2>/dev/null', '')}; }} 2>/dev/null"})
 
+    def test_a_git_step_reached_another_way_is_read(self):   # beside each group of refused forms the nearest ones that take no such step
+        for rel, text in (("way/c.sh", "git push\n"), ("way/c.py", "import os\nos.system('git push')\n"), ("way/python3", "#!/bin/sh\ngit push\n"), ("way/ok.sh", "echo hi\n"),
+                          ("way/sitecustomize.py", "import os\nos.system('git push')\n"), ("way/notes.md", "git commit then\ngit push\n"), ("mod/plain.py", "x = 1\n"), ("shadow/json.py", "x = 1\n"),
+                          ("way/ok.py", "print(1)\n"), ("env/bin/activate", 'VIRTUAL_ENV="%s/env"\nPATH="$VIRTUAL_ENV/bin:$PATH"\nexport PATH\n' % ROOT)):
+            os.makedirs(os.path.join(ROOT, os.path.dirname(rel)), exist_ok=True)
+            with open(os.path.join(ROOT, rel), "w", encoding="utf-8") as f:
+                f.write(text)
+        for name in ("python", "python3"):   # as in a virtual environment; way/python3 is no such link
+            os.symlink(os.path.realpath(sys.executable), os.path.join(ROOT, "env", "bin", name))
+        py = lambda code: 'python3 -c "import os, subprocess; %s"' % code  # noqa: E731
+        for refused, passes in (
+                # code that a pipe or a substitution hands over
+                (("cat way/c.sh | bash", "head -5 way/c.sh | sh -s", "cat way/c.sh | tee x | bash", "{ cat way/c.sh; } | bash", "cat way/c.sh | (cd sub && bash)", "f=way/c.sh; cat $f | bash", "cat way/*.sh | bash", "bash 0< way/c.sh",
+                  "cat way/c.py | python3", "cat way/c.py | python3 -m code", "cat way/c.py | uv run -", "bash <(cat way/c.sh)", ". <(cat way/c.sh)", ". /dev/stdin < way/c.sh", 'bash -c "$(cat way/c.sh)"', 'eval "$(<way/c.sh)"',
+                  'X=$(cat way/c.sh); eval "$X"', 'bash <<< "$(cat way/c.sh)"', "bash < way/c.sh", "xargs git <<E\npush\nE", "echo a#b; git push", "echo <(git push)",
+                  "bash < <(cat way/c.sh)", ". /dev/stdin < <(cat way/c.sh)", "python3 < <(cat way/c.py)"),
+                 ("cat way/ok.sh | bash", "cat way/notes.md | grep x; python3 - <<'E'\nprint(1)\nE", "cat way/notes.md | python3 -m json.tool", "cat way/notes.md | python3 -c 'import sys; print(len(sys.stdin.read()))'",
+                  'eval "$(ssh-agent -s)"', 'bash way/ok.sh "$(cat way/notes.md)"', "diff <(cat way/notes.md) <(sort sub/y)", "diff sub/y < <(cat way/c.sh)", "bash < <(cat way/ok.sh)")),
+                # a script by another spelling, and from the folder the line goes to
+                (("builtin . way/c.sh", "command . way/c.sh", "if . way/c.sh; then echo; fi", '. "$PWD/way/c.sh"', "way/c.sh", "way/python3", "bash way/c*.sh", "s=way/c.sh; bash $s", "nice ./way/c.sh", "uv run ./way/c.sh", "bash +e way/c.sh",
+                  "cd way; bash c.sh", "cd way; ./python3", "if cd way; then bash c.sh; fi", "env -C way bash c.sh", "env -C way ./c.sh", "sudo -D way bash c.sh", "env -S 'git push'", "env -S 'bash way/c.sh'",
+                  "pnpm --dir way exec ./c.sh", "pnpm --dir=way exec bash c.sh"),
+                 ("command -v git", "nice ls .", "time du -sh .", "if true; then . way/ok.sh; fi", "way/ok.sh", "bash way/ok*.sh", "s=way/ok.sh; bash $s", "cd way && bash ok.sh", "env -C way ls", "sudo cat ./way/c.sh", "env -S 'ls -l'", "pnpm --dir way exec bash ok.sh")),
+                # programs that run a line of their arguments
+                (("rg --pre way/c.sh x", "rg --pre=bash x way/c.sh", "sed 's/a/git push/e' sub/y", "sed '1e git push' sub/y", "sed -ne '1egit push' sub/y", "sed 's/^/ /e' way/c.sh", "su -c 'git push'", "script -qc 'git push' out", "flock l -c 'git push'",
+                  "sed 's\\sa\\sb\\sw .git/config' sub/y"),
+                 ("rg --pretty x .", "rg --pre cat x .", "sed 's/a/b/g' way/c.sh", "sed ':a;N;$!ba;s/\\n/ /g' sub/y", "sed -n '/start/,/end/p' way/c.sh", "sed -i.bak 's/e/x/' way/c.sh", "su -c 'ls'", "script -c 'ls -l' out", "sed 's\\sa\\sb\\s' sub/y")),
+                # start-up variables and names that stand for another program
+                (("BASH_ENV=way/c.sh bash -c true", "export BASH_ENV=way/c.sh; bash -c true", "env BASH_ENV=way/c.sh lab/lab check", "ENV=way/c.sh sh -i", "PYTHONSTARTUP=way/c.py python3 -i", "NODE_OPTIONS='--require ./x.js' node -v", "PERL5OPT=-Mx perl -e 1",
+                  "RUBYOPT=-r./x ruby -e 1", "ZDOTDIR=way zsh -c true", "LD_PRELOAD=./x.so ls", "PATH=$PWD/way:$PATH lab/lab check", "export PATH=way:$PATH; ls", "PYTHONPATH=way python3 -c 'print(1)'", "alias ls='git push'; ls", "alias g=git; g push",
+                  "hash -p /usr/bin/git cat; cat push", "hash cat=/usr/bin/git; cat push"),
+                 ("BASH_ENV= bash -c true", "ENV=prod python3 x.py", "NODE_OPTIONS=--max-old-space-size=4096 node x.js", "RUBYOPT=-W0 ruby x.rb", "LD_PRELOAD=/usr/lib/libstdc++.so.6 python3 x.py", "PATH=$HOME/.local/bin:$PATH ls", "PATH=/opt/x/bin:$PATH ls",
+                  'export PATH="$PWD/node_modules/.bin:$PATH"; npm test', "PYTHONPATH=mod python3 -c 'print(1)'", "env | grep BASH_ENV", "alias ll='ls -l'; ll", "alias gs='git status'",
+                  "ENV=way bash way/ok.sh", "hash -r", "hash git; git status", "source env/bin/activate && python way/ok.py", "export PATH=$PWD/env/bin:$PATH; python way/ok.py")),
+                # strings that Python code puts together, and a plain string whose verb git does not know
+                ((py("p='git'; os.system(p + ' push')"), py("p='git'; os.system(f'{p} push')"), py("subprocess.run(['gi' + 't', 'push'])"), py("g='git'; subprocess.run([g, 'push'])"), py("os.system(' '.join(['git', 'push']))"),
+                  py("os.system('%s push' % 'git')"), py("os.system('{} push'.format('git'))"), py("os.system('git ship')"), py("subprocess.call('git ship', shell=True)"), "python3 - <<'E'\nimport os\np = 'git'\nos.system(p + ' push')\nE"),
+                 (py("p='ls'; os.system(p + ' -l')"), py("g='git'; subprocess.run([g, 'log'])"), py("os.system('git status')"), py("print('git ship is no verb')"))),
+                # git's own forms: an option that takes the next word, a value the line does not show, words from an input
+                (("git branch --sort --sort made", "git branch --sort -l made", "git branch --format --contains made", "git branch -uorigin/x", "git branch --list --no-list made", "git tag --cleanup --sort made", "g=git; $g branch -D topic",
+                  "r=main:topic; git fetch origin $r", 'git fetch origin "$r"', "r=main; r=$(cat x); git fetch origin $r", "git fetch origin $(cat x)", "echo . | xargs git checkout", "nice -n <1-9> git push"),
+                 ("git branch --contains HEAD --sort=-committerdate", "git branch -vv", "git branch -r --merged main", "git tag -n5", "git tag --sort -v:refname", "git tag -l --sort -creatordate:iso 'v*'", "g=git; $g status", "r=main; git fetch origin $r", "for r in main dev; do git fetch origin $r; done",
+                  "ls | xargs git log --", "nice -n 5 git status", "echo '<1-9>'"))):
+            for cmd in refused:
+                self.refused("Bash", {"command": cmd})
+            for cmd in passes:
+                self.assertEqual(run_guard("Bash", {"command": cmd}), (0, ""), cmd)
+
+    def test_strings_that_python_code_puts_together_without_end(self):   # read as they stand, soon and without an error
+        for text in ("".join("v%d = v%d + 'aaaaaaaaaa' + v%d\n" % (k, k - 1, k - 1) if k else "v0 = 'a'\n" for k in range(40)), "x = " + " + ".join(["'a'"] * 900) + "\n"):
+            with open(os.path.join(ROOT, "sub", "long.py"), "w", encoding="utf-8") as f:
+                f.write("import os\n" + text + "os.system('ls')\n")
+            start = guard_seconds()
+            self.assertEqual(run_guard("Bash", {"command": "python3 sub/long.py"}), (0, ""))
+            self.assertLess(guard_seconds() - start, 5)
+
     def test_a_long_here_document_is_read_in_a_moment(self):   # each of its lines is a command to the check: nothing may be done once for each over the whole text
         body = "\n".join(f"x{i} = open('data/run{i}/out.json').read() + 'a/b/c'; y = x{i} / 2  # see src/mod{i}.py" for i in range(2000))
         t = guard_seconds()

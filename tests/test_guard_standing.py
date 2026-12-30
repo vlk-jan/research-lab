@@ -125,6 +125,12 @@ class Standing(unittest.TestCase):
         for line in ("cat pkg/deep/.claude/skills/s/SKILL.md", "ls way-in/s", "echo x > pkg/src/a.py", "rm -rf pkg/src", "rm -rf plain/src", "tar xf a.tar -C plain/src", "python3 pkg/deep/.claude/skills/s/run.py", "rm pkg/src/*", "cd \"$X\" && cp a.txt out/", "cd \"$X\" && rm -rf out"):
             self.assertEqual(run_guard("Bash", {"command": line})[0], 0, line)
         self.assertEqual(run_guard("Write", write("pkg/deep/claude/skills/a.md"))[0], 0)
+        for path in ("pkg/CLAUDE.md", "pkg/deep/claude.MD", "new/CLAUDE.local.md", "pkg/AGENTS.md", "pkg/.codex/config.toml", "new/.codex/skills/s/SKILL.md"):   # what else is loaded from the folder an agent works in
+            for tool in ("Write", "Edit"):
+                self.assertIn("standing instruction", self.refused(tool, write(path)))
+            self.refused("Bash", {"command": "echo x > " + path})
+        for path in ("pkg/notes.md", "pkg/README.md", "pkg/codex/config.toml", "pkg/my-agents.md"):
+            self.assertEqual(run_guard("Write", write(path))[0], 0, path)
 
     def test_a_folder_that_holds_one_is_not_brought_in(self):
         far, clean = os.path.join(TMP.name, "far"), os.path.join(TMP.name, "clean")
@@ -132,12 +138,13 @@ class Standing(unittest.TestCase):
         for d in (far, clean, os.path.join(ROOT, "pkg3"), os.path.join(ROOT, "sub")):
             self.addCleanup(shutil.rmtree, d)
         for line in (f"mv {far} sub", f"cp -r {far} sub", f"cp -R {far}/. sub", f"rsync -a {far}/ sub/src/", f"ditto {far} sub", f"scp -r {far} sub", f"mv {far}/in/.claude sub", f"mv {far}/* sub", f"mv -t sub {far}", f"cp -r -tsub {far}",
-                     f"cp -r {far} sub -S {clean}", f"rsync -a {far}/ sub --exclude {clean}", f"cd {far} && mv in {ROOT}/sub/", f"cd \"$X\" && mv {far} sub", f"timeout 9 mv {far} sub", "cp -r pkg3 sub/", f"D={far}; mv $D sub"):
+                     f"cp -r {far} sub -S {clean}", f"rsync -a {far}/ sub --exclude {clean}", f"cd {far} && mv in {ROOT}/sub/", f"cd \"$X\" && mv {far} sub", f"timeout 9 mv {far} sub", "cp -r pkg3 sub/", f"D={far}; mv $D sub",
+                     f"ln -s {far} sub/link", f"ln -sfn {far}/in sub", f"ln -s {far}", f"ln -st sub {far}", "ln -s ../../far sub/link", f"cd sub && ln -s {far} link"):
             self.refused("Bash", {"command": line})
         with mock.patch.dict(os.environ, FAR=far):
             self.refused("Bash", {"command": "mv $FAR/in sub"})
         for line in (f"mv {clean} sub", f"cp -r {clean} sub", f"rsync -a {clean}/ sub/", f"cp -r {far} {clean}", f"mv {far} {clean}/x", f"rm -rf {far}", f"cp {far}/a.txt sub", f"rsync -a {far}/ host:x", "rsync -a ./ host:x", f"cp -r . {clean}/copy", "cp -r . \"$NOT_SET/copy\"",
-                     "cd \"$X\" && cp -r . out/", f"ls {far} sub"):
+                     "cd \"$X\" && cp -r . out/", f"ls {far} sub", f"ln -s {clean} sub/link", "ln -s ../../clean sub/link", f"ln -s {far} {clean}/link", "ln -s src sub/now"):
             self.assertEqual(run_guard("Bash", {"command": line})[0], 0, line)
 
     def test_a_project_that_lies_in_a_claude_folder_is_open(self):   # a worktree of Claude Code: only what lies below its own top counts
