@@ -2341,7 +2341,7 @@ def arch_archive():
         raise OSError("state/archmage.json is a link or cannot be read")
     try:
         d = json.loads(raw)
-        if isinstance(d, dict) and not d.get("chat") and not d.get("waiting") and not d.get("threads"):
+        if isinstance(d, dict) and not any(t.get("chat") or t.get("waiting") for t in arch_threads(d).values()):
             return   # empty backups would push real chats out of the 20
     except ValueError:
         pass   # unreadable: copied as it is

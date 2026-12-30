@@ -64,6 +64,25 @@ class KeepChat(unittest.TestCase):
             server.arch_archive()
         self.assertEqual(self.copies(), [])
 
+    def test_empty_threads_do_not_evict_old_conversations(self):
+        self.put(b'{"chat":[{"role":"you","text":"old"}]}')
+        server.arch_archive()
+        saved = self.copies()
+        self.put(b'{"chat":[],"waiting":[]}')
+        for _ in range(22):
+            server.arch_new()
+        self.assertEqual(self.copies(), saved)
+        self.assertEqual(len(server.arch_state()["threads"]), 22)
+
+    def test_a_secondary_thread_with_messages_is_backed_up(self):
+        for field in ("chat", "waiting"):
+            thread = dict(id="af" * 8, chat=[], waiting=[])
+            thread[field].append(dict(role="you", text="keep"))
+            raw = json.dumps(dict(chat=[], threads=[thread])).encode()
+            self.put(raw)
+            server.arch_new()
+            self.assertEqual(open(os.path.join(self.dir, self.copies()[-1]), "rb").read(), raw)
+
     def test_twenty_newest_are_kept(self):
         self.put(b'{"chat": [{"role": "owner", "text": "x"}]}')
         for _ in range(21):
