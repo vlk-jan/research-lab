@@ -38,6 +38,16 @@ class Partial(J.Base):
         self.assertIn("42: 1 failed (42_7)", h)
         self.assertNotIn('id="exp-partial"', h)
 
+    def test_earlier_attempt_keeps_partial_warning_and_task_ids(self):
+        old = dict(self.ln, t=self.t - 600, exit_t=self.t - 590, job_ended=self.t - 580,
+                   missing_tasks={"42": {"failed": ["42_7"]}})
+        history = [dict(launch=old, ended=self.t - 580, scored=self.t - 570, partial="One <case> failed")]
+        X.change(lambda d: d[NAME].update(history=history))
+        page = "".join(server.exp_header(NAME))
+        self.assertIn('<p class="exp-note warn">Attempt 1:', page)
+        self.assertIn("partial result: One &lt;case&gt; failed (42: 1 failed (42_7))", page)
+        self.assertIn("partial result: One <case> failed (42: 1 failed (42_7))", X.say(X.status(NAME)))
+
     def test_cli_requires_the_running_labs_authorization(self):
         import logbook
         import runlog

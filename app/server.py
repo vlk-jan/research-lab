@@ -7524,11 +7524,11 @@ def exp_header(name, out=None):
         record.append(("warn", E("Looking for flags by reading the script: " + st["reading"] + ". Flags were looked for in the code only.")))
     for i, h in enumerate(st.get("earlier") or [], 1):   # the earlier attempts of the same page, each with its outcome
         hl = h["launch"]
-        bad = hl.get("exit") not in (0, None) or h.get("stopped")
+        bad = hl.get("exit") not in (0, None) or h.get("stopped") or h.get("partial")
         record.append(("warn" if bad else "", E(f"Attempt {i}: launched {eu_when(hl['t'])}" + (f" on {hl['where']}" if hl.get("where") else "")
                                                + (f", ended {eu_when(h['ended'])}, after {f_dur(h['ended'] - hl['t'])}" if h.get("ended") else ", end not recorded")
                                                + (f"; the start command ended with code {hl['exit']}" if hl.get("exit") not in (0, None) else "") + (f"; {h['stopped']}" if h.get("stopped") else "")
-                                               + ("; partial result: " + E(h["partial"]) if h.get("partial") else "; scored" if h.get("scored") else "; not scored") + ".")))
+                                               + "; " + experiment.attempt_outcome(h) + ".")))
     at = st.get("attempts") or {}
     if at.get("open"):
         record.append(("warn", E(f"Further attempts were declared possible on {eu_when(at['t'])}: the end of a run is not scored until the last attempt is named "

@@ -1344,6 +1344,13 @@ def incomplete(ln):
     return ", ".join(missing)
 
 
+def attempt_outcome(h):
+    if h.get("partial"):
+        missing = incomplete(h["launch"])
+        return "partial result: " + h["partial"] + (f" ({missing})" if missing else "")
+    return "scored" if h.get("scored") else "not scored"
+
+
 def partial_problem(rec, reason):
     ln = rec.get("launch") or {}
     if not isinstance(reason, str) or not reason.strip() or len(reason) > 500:
@@ -1872,7 +1879,7 @@ def say(st):
         hl = h["launch"]
         out.append(f"  attempt {i}:     launched {when(hl['t'])}" + (f" on {hl['where']}" if hl.get("where") else "") + f", ended {when(h.get('ended'))}"
                    + (f", start command ended with code {hl['exit']}" if hl.get("exit") not in (0, None) else "") + (f"; {h['stopped']}" if h.get("stopped") else "")
-                   + ("; scored" if h.get("scored") else "; not scored") + (f"; the current run is attempt {st['attempt']}" if i == len(st["earlier"]) else ""))
+                   + "; " + attempt_outcome(h) + (f"; the current run is attempt {st['attempt']}" if i == len(st["earlier"]) else ""))
     at = st["attempts"]
     if at:
         out.append("  attempts:      " + (f"further attempts declared possible since {when(at['t'])}; the end of a run queues no scoring. After the last:  python3 {LABREL}/tools/experiment.py complete {st['name']}"
