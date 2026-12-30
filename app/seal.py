@@ -44,6 +44,12 @@ def copy(x):
     return json.loads(json.dumps(x))
 
 
+def mark(*parts):
+    """Bind the contents and purpose of a link to this server session."""
+    if KEY:
+        return hmac.new(KEY, json.dumps(parts, sort_keys=True).encode("utf-8"), hashlib.sha256).hexdigest()
+
+
 def sign(name, ap, rd=None):
     if not KEY:
         return None

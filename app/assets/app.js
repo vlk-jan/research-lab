@@ -879,7 +879,7 @@ if (CP) {
   CP.addEventListener("change", e => { const n = e.target.closest(".v-note"); if (n && mine(n)) { const f = n.closest(".run-f"); if (f.dataset.verdict !== "none") verdict(f, f.dataset.verdict); } });
   CP.addEventListener("submit", async e => {
     if (!mine(e.target)) return; e.preventDefault(); const f = e.target;
-    if (f.id === "lesson-form") { if (tell(f, await post("lesson", {add: $("lesson-in").value}), "Added.")) location.reload(); }
+    if (f.id === "lesson-form") { if (tell(f, await post("lesson", {add: $("lesson-in").value}), "Added.")) { history.replaceState(null, "", location.pathname + "#lessons"); location.reload(); } }
     else if (f.classList.contains("instr-form")) { if (tell(f, await post("instruction", {which: +f.dataset.which, text: f.querySelector("textarea").value}), "Saved at " + new Date().toTimeString().slice(0, 5) + ". Used from the next run.")) location.reload(); }
     else if (f.id === "settings-form") { const b = {was: f.dataset.was}; f.querySelectorAll("[name]").forEach(i => {   // only what was changed here: another tab may have saved the rest since this page was built
       const was = i.options ? ([...i.options].find(o => o.defaultSelected) || i.options[0]).value : i.defaultValue; if (i.type === "checkbox" ? i.checked !== i.defaultChecked : i.value !== was) b[i.name] = i.type === "checkbox" ? i.checked : i.value.trim(); }); if (tell(f, await post("settings", b), "Saved.")) setTimeout(() => location.reload(), 600); }

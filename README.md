@@ -289,7 +289,7 @@ Only you change them. The Lab's check refuses an agent's editing tools (Write, E
 
 An instruction is a Markdown file: `lab/pages/guide/briefs/<name>.md` (the Librarian's and the Arithmancer's are `librarian.md` and `arithmancer.md`; the Duelist's stays `reviews/briefs/skeptic.md`), `lab/pages/guide/writer.md`, `lab/pages/reviews/briefs/<id>.md`, or, for a Searcher, its agent definition. The rules for all reviewers are in `reviews/briefs/common.md`. The Herald also follows `lab/pages/guide/what-matters.md`; edit it first because it is a default.
 
-A lesson is one dated line in `lab/pages/guide/lessons/<id>.md`, read before every run. A row of the history has a button, “make a lesson of this”.
+A lesson is one dated line in `lab/pages/guide/lessons/<id>.md`, read before every run. A row of the history has a button, “make a lesson of this”. The Archmage can also suggest a lesson at the end of a reply. Follow the link, copy the suggestion into the box, edit it if needed and press Add lesson to save it.
 
 Settings include the model and thinking effort for ChatGPT characters, the Writer, the Herald and the owl, the model, the permission mode, and “May do the work himself” for the Archmage, the model for Hands and reviewers (the `model:` line of the agent definition), and “may interrupt me”. They are kept in `lab/cast.json` and the agent definitions.
 

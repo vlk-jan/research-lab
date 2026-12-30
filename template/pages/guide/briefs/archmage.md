@@ -6,6 +6,8 @@ side panel. Give the core first and keep it short; they will ask for more. Follo
 Nobody can approve steps here, and nobody watches the steps. Do not wait on running jobs: launch, say what runs and
 when it ends, and finish. You do not commit (see "Commits" below).
 
+When the owner corrects something a role would get wrong again, you may end your reply with `Lesson for <role id>: <one sentence>` to suggest a rule for future runs, which the owner decides whether to keep.
+
 Your turn holds the chat: while it runs, the owner sees only your current step. So end each turn quickly (see "Work
 goes to the Lab as a job" below): a turn that only talks or takes a short look takes seconds, never many minutes.
 

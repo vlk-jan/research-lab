@@ -3011,13 +3011,15 @@ def stop_turn(run, q):
 
 def arch_view():
     import chat_pick
+    import lessons_web
     with ARCH_LOCK:
         run = dict(ARCH_RUN)
         try:
             d = arch_state()
         except ValueError as e:   # the page still gets a chat: the reason stands in it
             d = dict(chat=[dict(role="archmage", text=str(e), error=True, t=time.time())])
-    chat = [dict(m, html=md_chat(m["text"]) if m["role"] != "you" else None) for m in d["chat"][-60:]]
+    chat = [dict(m, html=md_chat(lessons_web.lesson_links(m["text"]) if m["role"] == "archmage" and not m.get("error") and not m.get("stopped") else m["text"])
+                 if m["role"] != "you" else None) for m in d["chat"][-60:]]
     busy, trace = run["busy"], run.get("trace") or [] if run["busy"] else []
     activity, act_t = run["activity"], run.get("activity_t") or run["since"]
     held = [r for r in trace if r.get("k") == "sent" and r.get("status") == "running"]
@@ -4367,7 +4369,8 @@ def settings_html(c, recs=()):
     return f'<form id="settings-form" class="cform" data-was="{E(was)}">{"".join(o)}<div class="cform-f"><button type="submit">Save settings</button><span class="form-msg muted small"></span></div></form><p class="muted small">{note}</p>'
 
 
-def cast_page(cid, page=0):
+def cast_page(cid, page=0, lesson=None, mark=None):
+    import lessons_web
     reg = castlib.registry(); c = reg[cid]
     recs = castlib.log_read(cid)
     gpt = c.get("family") in castlib.CODEX_FAMILIES
@@ -4391,6 +4394,7 @@ def cast_page(cid, page=0):
     ls = castlib.lessons(cid)
     lessons = ('<section><h2 id="lessons">Lessons</h2><p class="muted small">Read before every run. One lesson per line, with its date.</p>'
                + (f'<ul class="lessons">{"".join(f"<li><span>{E(x)}</span><button type=button data-del-lesson=\"{E(x)}\" title=\"Delete this lesson\">Delete</button></li>" for x in ls)}</ul>' if ls else '<p class="muted">No lessons yet.</p>')
+               + lessons_web.suggestion(cid, lesson, mark)
                + '<form id="lesson-form" class="cform"><textarea id="lesson-in" rows="2" placeholder="A lesson for the next run, in one or two sentences"></textarea><div class="cform-f"><button type="submit">Add lesson</button><span class="form-msg muted small"></span></div></form>'
                + f'<p class="muted small">File: <code>{E(c["lessons"])}</code></p></section>')
     instr = ['<section><h2 id="instruction">Instruction</h2>']
@@ -11315,7 +11319,7 @@ class H(BaseHTTPRequestHandler):
                 if cid not in castlib.registry():
                     return self.send(shell("Not found", "/cast", "<h1>Not found</h1><p>No such character. <a href=\"/cast\">The cast</a>.</p>"), code=404)
                 pg = qs.get("p", ["0"])[0]
-                return self.send(cast_page(cid, int(pg) if pg.isdigit() else 0))
+                return self.send(cast_page(cid, int(pg) if pg.isdigit() else 0, qs.get("lesson", [None])[0], qs.get("mark", [None])[0]))
             if path == "/search":
                 q = qs.get("q", [""])[0]; res = search(q)
                 items = "".join(f'<li><a href="/{urllib.parse.quote(r)}">{html.escape(t)}</a><span class="muted">{html.escape(r)}</span>' + "".join(f"<p>… {s} …</p>" for s in sn) + "</li>" for _, r, t, sn in res)

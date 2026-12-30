@@ -25,7 +25,6 @@ put to the owner on the page `/open-items/old`.
 - The log pages of the last fourteen days, and the first page (`{{LAB}}/pages/index.md`).
 - The Archmage's conversation: `{{LAB}}/state/archmage.json`, and for earlier conversations the newest files in
   `{{LAB}}/state/archmage/` (what was asked of him and what he said he would do).
-- The rules page (`{{LAB}}/pages/guide/rules.md`): rules marked "Agreed, not built".
 - Findings nobody acted on: the latest report of every reviewer, and the open flags on the cards
   (`python3 {{LAB}}/tools/experiment.py flag list`).
 - Experiments that stopped halfway: pages with bars and no Scored section, runs that ended and were not scored, runs
