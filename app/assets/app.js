@@ -53,12 +53,13 @@ if (marks) marks.addEventListener("toggle", e => {
   if (e.newState === "closed") own(".bar [popovertarget=mk-key]").focus({preventScroll: true});
 });
 addEventListener("keydown", e => {
+  if (e.defaultPrevented || e.isComposing) return;
   if (e.key === "Escape" && marks?.matches(":popover-open")) return;   // leave the drawer as it is
   const typing = /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName) || document.activeElement.isContentEditable;
   if ((e.key === "/" || e.key === "f") && !typing && !e.ctrlKey && !e.altKey && !e.metaKey && $("nav-q")) { e.preventDefault(); openFind(); }
   if (e.altKey && !e.ctrlKey && (e.code === "KeyW" || e.key === "w" || e.key === "W") && OPEN) { e.preventDefault(); stepSize(); }
-  if (e.key === "Escape" && document.activeElement === $("nav-q")) { $("nav-q").value = ""; navFilter(""); $("nav-q").blur(); closeFind(); return; }
-  if (e.key === "Enter" && document.activeElement === $("nav-q") && $("nav-q").value.trim()) { e.preventDefault(); location.href = "/search?q=" + encodeURIComponent($("nav-q").value.trim()); }
+  if (document.activeElement === $("nav-q") && commandKey(e)) return;
+  if (e.key === "Enter" && document.activeElement === $("nav-q") && $("nav-q").value.trim()) { e.preventDefault(); location.href = "/search?q=" + encodeURIComponent(searchText($("nav-q").value).trim()); }
   if (!typing && !e.ctrlKey && !e.altKey && !e.metaKey && (!PAGE_CHAT || e.key === "[") && (e.key === "[" || e.key === "]" || e.key === "\\")) { e.preventDefault(); if (e.key === "[") toggleSide(); else if (e.key === "]") showChat(!OPEN); else reading(); return; }
   if (e.key === "Escape" && OPEN && !PAGE_CHAT) { if (sizeOf(OPEN) === "full") setSize(OPEN, PREV_SIZE.all && PREV_SIZE.all !== "full" ? PREV_SIZE.all : "half"); else openDrawer(null); }
 });
@@ -1036,7 +1037,7 @@ if ($("cm-form") || $("cm-push")) {
 }
 // ---- the left panel: the one search, the tabs, folds remembered in this browser, the marks of what you have not seen, the strip
 const SIDE = $("side");
-let FILTER_WAS = null;
+let FILTER_WAS = null, FIND_BACK = null, COMMANDS = [], CHOSEN = -1;
 function seenBase() { try { let b = +localStorage.getItem("nb-seen-base"); if (!b) { b = Math.floor(Date.now() / 1000); localStorage.setItem("nb-seen-base", b); } return b; } catch (e) { return 0; } }
 function navMarks() {
   if (!SIDE) return;
@@ -1071,7 +1072,11 @@ if (SIDE) {
     e.preventDefault(); const t = all[(j + all.length) % all.length]; window.nbTab(t.dataset.tab, true); t.focus(); showCur();
   });
   SIDE.addEventListener("click", e => { const b = e.target.closest("[data-strip]"); if (!b) return; if (sideClosed() && wideScreen() && b.dataset.strip !== "nav-q") setSide(true); else peekSide(true); const t = $(b.dataset.strip); if (t && t.dataset.sec && typeof window.nbTab === "function") window.nbTab(t.dataset.sec, true); if (b.dataset.strip === "nav-q") openFind(); else if (t) { SIDE.querySelector(".side-full").scrollTop = 0; showCur(); } });
-  document.addEventListener("click", e => { if (!e.target.closest("#side")) peekSide(false); });
+  document.addEventListener("click", e => {
+    if (e.target.closest("#side")) return;
+    if (SIDE.classList.contains("commands")) closeFind();
+    peekSide(false);
+  });
   const hook = new URLSearchParams(location.search).get("filter"); if (hook && q) { q.value = hook; navFilter(hook); }   // ?filter=<text>: the filter as typed (also a test hook)
   const find = new URLSearchParams(location.search).get("find"); if (find !== null && q) { openFind(); q.value = find; navFilter(find); }   // ?find=<text>: the search opened and typed into (also a test hook)
 }
@@ -1082,7 +1087,11 @@ function showCur() {
 }
 function peekSide(on) { if (SIDE) SIDE.classList.toggle("peek", !!on && (sideClosed() || matchMedia("(max-width: 760px)").matches)); }
 // the one search: opened by the keys / and f and by the magnifier of the strip; Escape or a chosen tab clears it
-function openFind() { if (!SIDE || !$("nav-q")) return; peekSide(true); $("nav-q").focus(); }
+function openFind() {
+  const q = $("nav-q"); if (!SIDE || !q) return;
+  if (document.activeElement !== q) FIND_BACK = document.activeElement;
+  peekSide(true); q.focus();
+}
 function closeFind() { if ($("nav-q") && $("nav-q").value) { $("nav-q").value = ""; navFilter(""); } }
 // the last row of the results: the same words searched inside every page
 function findAll(text) {
@@ -1090,7 +1099,72 @@ function findAll(text) {
   a.href = t ? "/search?q=" + encodeURIComponent(t) : "/search";
   s.textContent = t ? `Search inside all pages for “${t}”` : "Type to filter the titles; Enter searches inside all pages";
 }
+// A leading > in the same box offers navigation only. Page titles are text, never commands or HTML.
+function commandChoices(filter) {
+  const rows = [], seen = new Set(), words = filter.trim().toLowerCase().split(/\s+/);
+  const add = (title, run) => { if (words.every(w => title.toLowerCase().includes(w))) rows.push({title, run}); };
+  if (!PAGE_CHAT) for (const [key, title] of [["work", "Background work"], ["needs", "Needs you"], ["news", "Herald · News"]]) {
+    add(title, () => { if (OPEN !== key) openDrawer(key); $("chat-tog").focus(); });
+  }
+  add("Home", () => { location.href = "/"; });
+  add("Settings and manual", () => { location.href = "/settings"; });
+  for (const b of SIDE.querySelectorAll(".pv-tabs [data-tab]")) {
+    if (mine(b)) add("Tab · " + b.title, () => { peekSide(true); b.click(); b.focus(); });
+  }
+  for (const a of SIDE.querySelectorAll(".ng a.r[href]")) {
+    const path = a.getAttribute("href"), title = a.querySelector(".t")?.textContent.trim();
+    if (!title || !mine(a) || seen.has(path) || !onSite(path)) continue;
+    seen.add(path); add("Page · " + title, () => { location.href = path; });
+  }
+  return rows;
+}
+function chooseCommand(i) {
+  const q = $("nav-q"), list = $("nav-commands");
+  if (CHOSEN >= 0) list.children[CHOSEN].setAttribute("aria-selected", "false");
+  CHOSEN = i;
+  if (i < 0) { q.removeAttribute("aria-activedescendant"); return; }
+  const row = list.children[i];
+  row.setAttribute("aria-selected", "true"); q.setAttribute("aria-activedescendant", row.id);
+  row.scrollIntoView({block: "nearest"});
+}
+function endFind(choice) {
+  closeFind(); peekSide(false); $("nav-q").blur();
+  if (choice) choice.run(); else FIND_BACK?.focus({preventScroll: true});
+  FIND_BACK = null;
+}
+// A second > quotes the first. Keep common numeric comparisons literal without quoting.
+function searchText(text) { return text.startsWith(">>") ? text.slice(1) : text; }
+function commandKey(e) {
+  if (e.key === "Escape") { e.preventDefault(); endFind(); return true; }
+  if ($("nav-commands")?.hidden !== false) return false;
+  if (e.key === "Tab") { closeFind(); return true; }
+  if (e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return true;
+  if (["ArrowDown", "ArrowUp", "Enter"].includes(e.key)) {
+    e.preventDefault();
+    const n = COMMANDS.length;
+    if (n && e.key === "Enter") endFind(COMMANDS[CHOSEN]);
+    else if (n) chooseCommand((CHOSEN + (e.key === "ArrowDown" ? 1 : -1) + n) % n);
+  }
+  return true;
+}
+function showCommands(text) {
+  const list = $("nav-commands"), on = text.startsWith(">") && !/^>(?:>|\s*(?:=|[+-]?(?:\d|\.\d)))/.test(text);
+  if (!list || (!on && list.hidden)) return false;
+  chooseCommand(-1); list.replaceChildren(); list.hidden = !on;
+  SIDE.classList.toggle("commands", on); $("nav-q").setAttribute("aria-expanded", String(on));
+  COMMANDS = on ? commandChoices(text.slice(1)) : [];
+  COMMANDS.forEach((choice, i) => {
+    const row = document.createElement("div");
+    row.id = "nav-command-" + i; row.textContent = choice.title;
+    row.setAttribute("role", "option"); row.setAttribute("aria-selected", "false");
+    row.onclick = () => endFind(choice); list.append(row);
+  });
+  if (COMMANDS.length) chooseCommand(0);
+  $("nav-command-status").textContent = on && !COMMANDS.length ? "No matching commands or pages." : "";
+  return on;
+}
 function navFilter(text) {
+  text = showCommands(text) ? "" : searchText(text);
   findAll(text);
   const q = text.trim().toLowerCase(), full = SIDE.querySelector(".side-full"), dets = [...full.querySelectorAll("details")];
   if (q && !FILTER_WAS) FILTER_WAS = new Map(dets.map(d => [d, d.open]));

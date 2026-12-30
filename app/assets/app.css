@@ -651,6 +651,11 @@ details.exp-run > *:not(summary) { margin-left: .8rem !important; margin-right: 
 .side.filtering .pv-tabs button[aria-selected="true"] .tb-n { background: color-mix(in srgb, var(--fg) 16%, var(--bg)); color: var(--fg); }
 /* the search box, and the last row of its results: the same words searched inside every page */
 .side .flt { margin: 0 0 calc(.55 * var(--r)); }
+.side.commands .side-full > :not(.flt, #nav-commands, #nav-command-status) { display: none; }
+#nav-commands, #nav-command-status { overflow-y: auto; min-height: 0; scrollbar-width: thin; color: var(--fg2); font-size: calc(.84 * var(--r)); }
+#nav-commands [role=option] { cursor: pointer; padding: calc(.5 * var(--r)); border-radius: 6px; overflow-wrap: anywhere; }
+#nav-commands [role=option]:hover { color: var(--fg); background: var(--panel); }
+#nav-commands [aria-selected=true] { color: var(--fg); background: var(--card); outline: 1px solid var(--fg3); outline-offset: -1px; }
 .side.filtering .pv-all { display: flex; }
 .side .pv-all { align-items: center; gap: calc(.5 * var(--r)); margin-top: calc(.55 * var(--r)); padding: calc(.5 * var(--r)) calc(.6 * var(--r)); border: 1px dashed var(--cardline); border-radius: 8px; color: var(--fg2); }
 .side .pv-all:hover { color: var(--fg); border-color: var(--fg3); background: color-mix(in srgb, var(--fg) 5%, transparent); }

@@ -1019,7 +1019,10 @@ def nav_html(cur, X=None):
             main_of.setdefault(m, []).append(n)
         if a in L and a != m:
             also_of.setdefault(a, []).append(n)
-    o = [f'<label class="flt" title="Search the titles of the panel; Enter searches inside all pages (keys: / or f)">{mark("srch")}<input id="nav-q" type="search" placeholder="Search pages" autocomplete="off" aria-label="Search pages"><kbd>f</kbd></label>']
+    o = [f'<label class="flt" title="Search page titles with / or f. Enter searches inside all pages. Type &gt; for commands or &gt;&gt; to search for a leading &gt;.">{mark("srch")}<input id="nav-q" type="search" placeholder="Search or &gt; commands" autocomplete="off" '
+         'role="combobox" aria-controls="nav-commands" aria-expanded="false" aria-autocomplete="list" aria-label="Search pages or type &gt; for commands"><kbd>f</kbd></label>'
+         '<div id="nav-commands" role="listbox" aria-label="Commands and pages" hidden></div>'
+         '<div id="nav-command-status" role="status" aria-live="polite"></div>']
     # Now: what is in flight today, as places to go to; the bar holds what needs you
     rank = {"running": 0, "approval": 1, "ready": 2, "scored": 3, "problems": 3}
     live = [e for e in X.values() if e["state"] in ("approval", "ready", "running") or (e["state"] in ("scored", "problems") and e["scored_today"])]

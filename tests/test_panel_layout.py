@@ -117,6 +117,15 @@ class PanelLayout(unittest.TestCase):
             if r["chat"] == "dw-half" and not r["closed"]:
                 self.assertAlmostEqual(r["width"], 456, delta=1, msg=r)
 
+    def test_search_owns_the_palette_and_reserves_its_option_ids(self):
+        import scrub
+        panel = server.nav_html("/")
+        self.assertIn('role="combobox" aria-controls="nav-commands" aria-expanded="false"', panel)
+        self.assertIn('id="nav-commands" role="listbox" aria-label="Commands and pages" hidden', panel)
+        self.assertIn('hidden></div><div id="nav-command-status" role="status" aria-live="polite"></div>', panel)
+        for key in ("nav-commands", "nav-command-1", "nav-command-status"):
+            self.assertNotEqual(scrub.safe_id(key), key)
+
     def test_the_search_mark_opens_the_search_over_the_page_and_does_not_show_the_panel(self):
         with open(os.path.join(HERE, "..", "app", "assets", "app.js"), encoding="utf-8") as f:
             js = f.read()
