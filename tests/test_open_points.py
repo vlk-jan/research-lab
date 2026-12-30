@@ -305,6 +305,24 @@ class OpenPoints(unittest.TestCase):
             self.assertNotIn("Discuss with the Tracker", server.exp_header(NAME)[0])
             self.assertIsNone(server.audit_topic(NAME, run))
 
+    def test_tracker_discussion_cannot_start_a_fix_or_rerun(self):
+        import owner
+        run = self.tracker()
+        self.enterContext(mock.patch.object(server.REQ, "browser", True, create=True))
+        self.enterContext(mock.patch.object(owner, "SESSIONS", ["test"]))
+        queue = self.enterContext(mock.patch.object(server.rules, "put"))
+        before = experiment.load()
+        for action in ("fix", "fix-point/0", "review/audit", "partial"):
+            token = re.search(r'data-point-token="([^"]+)"', server.exp_header(NAME)[0])[1]
+            body = json.dumps(dict(token=token, who="audit", run=run, reason="Check units")).encode()
+            h = mock.Mock(path=f"/api/experiment/{NAME}/{action}", rfile=io.BytesIO(body),
+                          headers={"Content-Length": str(len(body)), "X-Lab-Owner": "test", "Sec-Fetch-Site": "same-origin"})
+            server.H.do_POST(h)
+            self.assertEqual(h.send.call_args.kwargs.get("code"), 403, action)
+        queue.assert_not_called()
+        self.assertEqual(experiment.load(), before)
+        self.assertEqual(server.open_points(experiment.reviews(PAGE)), {"audit": 1})
+
     def test_tracker_open_and_send_are_bound_to_the_shown_note_and_score(self):
         import owner
         run = self.tracker()

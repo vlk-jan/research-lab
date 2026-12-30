@@ -11185,9 +11185,11 @@ def painter_fix(cid, c, f):
     """Offer one separate fix only for the page's own figure script and a kept picture."""
     import hashlib
     import standing
+    import struct
     page, name = c.get("page"), f.get("picture")
-    if (c.get("id") != cid or c.get("kind") != "look" or c.get("state") != "closed" or c.get("look") not in ("page", "figure")
+    if (c.get("id") != cid or c.get("kind") != "look" or c.get("who") != "viewer" or c.get("state") != "closed" or c.get("look") not in ("page", "figure")
             or f.get("owner") or f.get("of") or f.get("status") == "fixed" or not look_owner(f) or type(f.get("k")) is not int
+            or not 1 <= f["k"] <= 9007199254740991 or sum(x.get("k") == f["k"] for x in c["findings"]) != 1
             or not isinstance(page, str) or not re.fullmatch(r"(?:experiments|findings)/(?:[a-zA-Z0-9_-]+/)*[a-zA-Z0-9_-]+\.md", page)
             or not isinstance(name, str) or not re.fullmatch(r"r[12]-[0-9]+\.png", name) or not f.get("what") or project.config()["private_images"]):
         return None
@@ -11203,7 +11205,8 @@ def painter_fix(cid, c, f):
     report = {key: f.get(key) for key in ("what", "rule", "region")}
     region = f.get("region")
     if (not isinstance(region, list) or len(region) != 4 or not all(type(v) is int for v in region)
-            or not isinstance(f["what"], str) or not isinstance(f.get("rule", ""), str)
+            or not look_region(region, struct.unpack(">II", image[16:24]))
+            or not isinstance(f["what"], str) or not f["what"].strip() or not isinstance(f.get("rule", ""), str)
             or standing.hidden(f["what"] + f.get("rule", ""))):
         return None
     req = figure_request(page, script, json.dumps(report) + " Picture: " + picture, owner=True)

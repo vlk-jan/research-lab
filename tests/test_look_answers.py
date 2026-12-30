@@ -186,6 +186,17 @@ class LookAnswers(unittest.TestCase):
         self.assertEqual(self.items(), [])
         self.assertEqual(C.load(cid)["state"], "closed")
 
+    def test_fix_requires_a_unique_painter_finding_visible_in_the_picture(self):
+        cid, _ = self.scripted()
+        c = C.load(cid)
+        f = c["findings"][0]
+        self.assertIsNotNone(server.painter_fix(cid, c, f))
+        self.assertIsNone(server.painter_fix(cid, dict(c, who="editor"), f))
+        self.assertIsNone(server.painter_fix(cid, dict(c, findings=[f, f]), f))
+        for change in (dict(k=0), dict(what=" "), dict(region=[20, 20, 4, 4])):
+            invalid = dict(f, **change)
+            self.assertIsNone(server.painter_fix(cid, dict(c, findings=[invalid]), invalid))
+
     def test_fix_requires_an_eligible_script_and_public_picture(self):
         cid, path = self.scripted()
         with mock.patch.dict(server.project.config(), private_images=True):
