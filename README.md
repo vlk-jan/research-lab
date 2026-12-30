@@ -103,6 +103,8 @@ Right-click a thread in an Archmage, advisor or Writer chat to rename, archive o
 
 Right-click a machine job to refresh the machines or use its Stop action. Stopping still requires confirmation.
 
+Right-click an investigation to open its rename, close or reopen controls in a new tab. Suggested investigations open at the confirmation step. The menu itself makes no changes.
+
 Right-click an experiment in the Experiments tab to open the Move form with that experiment selected. This is available when its main investigation and at least one other investigation are open. Choose the destination and press Move to confirm.
 
 Right-click a Library note to copy its citation or open the paper’s discussion with the Librarian in a new tab. Opening the discussion sends no message.

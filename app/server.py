@@ -8902,7 +8902,7 @@ def inv_end_html(x, inv, names, X, rel, left=None):
     o = []
     if x["state"] == "proposed":
         n = sum(1 for m in names if m in X)
-        o.append('<div class="inv-sugg no-words" id="to-confirm"><p class="inv-sugg-t"><b>This is still a suggested investigation.</b> '
+        o.append('<div class="inv-sugg no-words" id="to-confirm"><p class="inv-sugg-t" id="inv-state"><b>This is still a suggested investigation.</b> '
                  '<span>Nothing on it can be closed before you confirm it. Declining removes it' + (f", and its {n} page{'s go' if n != 1 else ' goes'} back to “not in an investigation yet”" if n else "") + ".</span></p>"
                  '<div class="cform-f"><button type="button" class="la inv-btn go" data-act="confirm">Confirm</button><button type="button" class="la inv-btn" data-act="decline">Decline</button>'
                  '<span class="form-msg muted small"></span></div></div>')
@@ -8936,8 +8936,9 @@ def inv_end_html(x, inv, names, X, rel, left=None):
     also = []
     if x.get("close_proposal"):
         cp = x["close_proposal"]
+        anchor = ' id="inv-state"' if x["state"] == "open" else ""
         who = {"archmage": "The Archmage", "you": "You", "worker": "A Hand"}.get(cp.get("by"), "The Archmage")
-        also.append(f'<li class="inv-w"><span class="inv-w-t">{E(who)} suggests closing this investigation: {E(cp.get("reason") or "")}</span>'
+        also.append(f'<li class="inv-w"{anchor}><span class="inv-w-t">{E(who)} suggests closing this investigation: {E(cp.get("reason") or "")}</span>'
                     f'<span class="inv-w-a cform-f"><button type="button" class="la inv-btn" data-act="close" data-token="{E(approve_token(f"line:{lid}:close"))}">Close it</button>'
                     '<button type="button" class="la inv-btn" data-act="keep">Keep it open</button><span class="form-msg muted small"></span></span></li>')
     also += inv_waiting(x, names, X, inv)
@@ -9254,14 +9255,15 @@ def line_page(lid):
     meta_h = '<p class="line-meta">' + " · ".join(m for m in meta if m) + "</p>"
     if x["state"] == "proposed":
         pages = [n for n in names if n in X]
-        o.append(f'<div class="line-ask"><h3>To confirm</h3><p>A new investigation, suggested by {who(x.get("proposed_by"))}'
+        o.append(f'<div class="line-ask" id="inv-state"><h3>To confirm</h3><p>A new investigation, suggested by {who(x.get("proposed_by"))}'
                  + (f", with {len(pages)} page{'s' if len(pages) != 1 else ''} put under it" if pages else "") + ". When you confirm it, it moves to the open investigations and the Lab writes the "
                  "<code>Line:</code> row into each of its pages. When you decline it, it disappears and its pages go back to “not in an investigation yet”.</p>"
                  + (f'<p class="muted small">{E(x["why"])}</p>' if x.get("why") else "")
                  + '<div class="cform-f"><button type="button" class="la go" data-act="confirm">Confirm</button><button type="button" class="la" data-act="decline">Decline</button><span class="form-msg muted small"></span></div></div>')
     if x.get("close_proposal"):
         cp = x["close_proposal"]
-        o.append(f'<div class="line-ask"><h3>{who(cp.get("by")).capitalize()} suggests closing this investigation</h3><p>{E(cp.get("reason") or "")}</p>'
+        anchor = ' id="inv-state"' if x["state"] == "open" else ""
+        o.append(f'<div class="line-ask"{anchor}><h3>{who(cp.get("by")).capitalize()} suggests closing this investigation</h3><p>{E(cp.get("reason") or "")}</p>'
                  f'<div class="cform-f"><button type="button" class="la go" data-act="close" data-token="{E(approve_token(f"line:{lid}:close"))}">Close this investigation</button><button type="button" class="la" data-act="keep">Keep it open</button><span class="form-msg muted small"></span></div></div>')
     asks, o = o, []
     o.append(f'<h2>The main question</h2><p class="line-q">{E(x["question"])}</p>')
@@ -9360,10 +9362,10 @@ def line_page(lid):
             f'<div class="one-b"><p>{E(i["question"])}</p><p class="small">Bar: {E(i["bar"])} · about {i["minutes"]:g} min</p></div></details>' for i in pr) + '<p class="muted small">All proposals are on <a href="/proposals">Proposals</a>. A proposal becomes an experiment only through a page, the Judge and your approval.</p>')
     # what the owner can change here
     if x["state"] != "proposed":
-        o.append('<h2>Change this investigation</h2><form class="cform line-ren"><label class="small muted">Title</label><input type="text" name="title" value="' + E(x["title"]) + '">'
+        o.append('<h2 id="inv-edit">Change this investigation</h2><form class="cform line-ren"><label class="small muted">Title</label><input type="text" name="title" value="' + E(x["title"]) + '">'
                  '<label class="small muted">Its question</label><textarea name="question" rows="2">' + E(x["question"]) + '</textarea>'
-                 '<div class="cform-f"><button type="submit">Save</button>' + (f'<button type="button" class="la" data-act="close" data-token="{E(approve_token(f"line:{lid}:close"))}">Close this investigation</button>' if x["state"] == "open" and not x.get("close_proposal") else "")
-                 + (f'<button type="button" class="la" data-act="open" data-token="{E(approve_token(f"line:{lid}:open"))}">Open it again</button>' if x["state"] == "closed" else "") + '<span class="form-msg muted small"></span></div></form>')
+                 '<div class="cform-f"><button type="submit">Save</button>' + (f'<button type="button" id="inv-state" class="la" data-act="close" data-token="{E(approve_token(f"line:{lid}:close"))}">Close this investigation</button>' if x["state"] == "open" and not x.get("close_proposal") else "")
+                 + (f'<button type="button" id="inv-state" class="la" data-act="open" data-token="{E(approve_token(f"line:{lid}:open"))}">Open it again</button>' if x["state"] == "closed" else "") + '<span class="form-msg muted small"></span></div></form>')
         own = [n for n in mine if X[n]["line"] == lid]
         others = [y for y in d["lines"] if y["state"] == "open" and y["id"] != lid]
         if x["state"] == "open" and own and others:

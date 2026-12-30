@@ -70,6 +70,36 @@ class ContextMenu(unittest.TestCase):
         p = subprocess.run(["node", "-e", HARNESS + CODE + actions], text=True, capture_output=True)
         self.assertEqual(p.returncode, 0, p.stderr)
 
+    def test_investigation_actions_only_open_the_existing_controls(self):
+        self.run_js(r"""
+        const line = item("/line/q-1");
+        line.matches = s => s.startsWith("#side a.r") || s === "#nav-lines > a.r.iv";
+        let state = "open";
+        line.classList = {contains: c => state === c};
+        const urls = (...labels) => {
+          assert(key(line, "F10", {shiftKey:true}));
+          assert(choose("Copy link"));
+          for (const label of labels) {
+            assert(fire("contextmenu", line));
+            click(choose(label));
+          }
+          return tabs.splice(0).map(t=>t[0]);
+        };
+        const target = "https://lab.test/line/q-1";
+        assert.deepEqual(urls("Rename investigation…", "Close investigation…"), [target+"#inv-edit", target+"#inv-state"]);
+        state = "closed";
+        assert.deepEqual(urls("Reopen investigation…"), [target+"#inv-state"]);
+        assert(!contextActions(line).some(a => a.label.startsWith("Close")));
+        state = "proposed";
+        assert.deepEqual(urls("Review suggestion…"), [target+"#inv-state"]);
+        assert(!contextActions(line).some(a => a.label.startsWith("Rename")));
+        line.href = "/line/#not-in-one";
+        assert(!contextActions(line).some(a => a.url?.endsWith("#inv-state")));
+        line.href = "/line/q-1";
+        line.agent = true;
+        assert.deepEqual(contextActions(line), []);
+        """)
+
     def test_move_opens_the_existing_form_without_submitting(self):
         prepare = JS[JS.index("  const move = new URLSearchParams"):JS.index("  const post = async", JS.index("  const move = new URLSearchParams"))]
         self.run_js("""

@@ -411,6 +411,11 @@ function contextActions(target, selection) {
       const page = link && href.match(/^\/experiments\/([A-Za-z0-9][A-Za-z0-9_-]*)\/index\.md$/);
       if (page && a.matches("#nav-exps a.r[data-move-from]") && /^[a-z0-9-]+$/.test(a.dataset.moveFrom || "") && (!selection || selection.isCollapsed))
         actions.push({label: "Move to investigation…", url: contextURL("/line/" + a.dataset.moveFrom + "?move=" + page[1])});
+      if (link && a.matches("#nav-lines > a.r.iv") && /^\/line\/[a-z0-9-]+$/.test(href) && (!selection || selection.isCollapsed)) {
+        const proposed = a.classList.contains("proposed"), closed = a.classList.contains("closed");
+        if (!proposed) actions.push({label: "Rename investigation…", url: link + "#inv-edit"});
+        actions.push({label: proposed ? "Review suggestion…" : closed ? "Reopen investigation…" : "Close investigation…", url: link + "#inv-state"});
+      }
       if (link && a.matches("#nav-lib a.r[data-facets]") && a.dataset.facets && (!selection || selection.isCollapsed)) {
         if (a.dataset.citation) actions.push({label: "Copy citation", text: a.dataset.citation});
         if (isTalker("citations") && /^\/library\/[^/?#]+\.md$/.test(href) && href !== "/library/index.md")

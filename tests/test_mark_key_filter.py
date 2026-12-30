@@ -92,6 +92,25 @@ class MarkKeyFilter(unittest.TestCase):
             server.research_tabs({"run": exp}, lines, {"q": 0}, "/", None, marks)
             self.assertEqual(server.marks_popup(marks)[1].count('class="square"'), 1)
 
+    def test_investigation_menu_targets_reach_the_decision_in_each_layout(self):
+        for state, proposal, act in (("open", False, "close"), ("closed", False, "open"), ("proposed", False, "confirm"), ("open", True, "close")):
+            x = dict(id="l1", title="Test", state=state, question="Why?")
+            if proposal:
+                x["close_proposal"] = dict(reason="Done")
+            for layout in ("plain", "old", "new"):
+                inv = dict(rel="investigations/l1.md", main_q="", secs=[], revised=None,
+                           sec=lambda k: "Summary" if layout == "new" and k == "how to close" else None)
+                with self.subTest(state=state, proposal=proposal, layout=layout), \
+                        mock.patch.object(server.lines, "load", return_value={"lines": [x]}), \
+                        mock.patch.object(server, "exp_index", return_value={}), \
+                        mock.patch.object(server, "inv_read", return_value=None if layout == "plain" else inv):
+                    page = server.line_page("l1")
+                    self.assertEqual(page.count('id="inv-edit"'), int(state != "proposed"))
+                    self.assertEqual(page.count('id="inv-state"'), 1)
+                    self.assertIn(f'data-act="{act}"', page.split('id="inv-state"', 1)[1][:700])
+                    if act != "confirm":
+                        self.assertRegex(page, f'data-act="{act}" data-token=')
+
     def test_map_key_uses_chip_renderer_and_descriptions(self):
         self.assertEqual(server.marks_popup(set()), ("", ""))
         m = server.inv_map_parse("1. Which route?\nlane open: First")
