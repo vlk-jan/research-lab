@@ -275,6 +275,88 @@ class OpenPoints(unittest.TestCase):
         self.assertIn("error", post(stale))
         start.assert_not_called()
 
+    def tracker(self):
+        run = cast.new_run()
+        cast.log_put(dict(who="audit", run=run, page=PAGE, started=self.t + 1, ended=self.t + 2, via="rule:" + cast.new_run(),
+                          status="done", ruling="flag", reason="Check the units.", owner_note=NOTE))
+        return run
+
+    def test_only_a_current_unique_open_tracker_ruling_can_be_discussed(self):
+        run = self.tracker()
+        st = experiment.status(NAME)
+        r = st["audit"]
+        self.assertIn("Tracker", server.audit_topic(NAME, run)[1])
+        with mock.patch.object(cast, "log_read", return_value=[r, dict(r, outside=True)]):
+            self.assertIsNone(server.audit_topic(NAME, run, st))
+        for change in (dict(outside=True), dict(via="unvouched"), dict(via=None), dict(status="failed"),
+                       dict(ended=self.t - 1), dict(thread="t"), dict(owner_note=dict(NOTE, level="next")),
+                       dict(reason="hidden\u200b"), dict(ruling="fine"), dict(page="experiments/else/index.md")):
+            row = dict(r, **change)
+            self.assertIsNone(server.audit_topic(NAME, run, dict(st, audit=row, reviews=[row])), change)
+        for change in (dict(scored=None), dict(exists=False), dict(audit=None), dict(reviews=[r, r])):
+            self.assertIsNone(server.audit_topic(NAME, run, dict(st, **change)))
+        with mock.patch.object(server.project, "config", return_value={"private_images": True}):
+            self.assertIsNone(server.audit_topic(NAME, run))
+        with mock.patch.object(server.REQ, "browser", True, create=True):
+            self.assertIn("Discuss with the Tracker", server.exp_header(NAME)[0])
+            cast.log_change("audit", run, lambda old: dict(old, ruling="return"))
+            self.assertIn("Discuss with the Tracker", server.exp_header(NAME)[0])
+            self.rule("audit", "fine")
+            self.assertNotIn("Discuss with the Tracker", server.exp_header(NAME)[0])
+            self.assertIsNone(server.audit_topic(NAME, run))
+
+    def test_tracker_open_and_send_are_bound_to_the_shown_note_and_score(self):
+        import owner
+        run = self.tracker()
+        tmp = self.enterContext(tempfile.TemporaryDirectory(dir=server.STATE))
+        self.enterContext(mock.patch.object(server, "ADV_DIR", tmp))
+        self.enterContext(mock.patch.object(server, "ADV_RUNS", {}))
+        self.enterContext(mock.patch.object(server.REQ, "browser", True, create=True))
+        self.enterContext(mock.patch.object(owner, "SESSIONS", ["test"]))
+        worker = self.enterContext(mock.patch.object(server.threading, "Thread"))
+
+        def token():
+            return re.search(r'data-point-token="([^"]+)"', server.exp_header(NAME)[0])[1]
+
+        def post(tok, act="point", session="test", site="same-origin", **kw):
+            body = json.dumps(dict(dict(name=NAME, run=run, token=tok, quote="made up"), **kw)).encode()
+            h = mock.Mock(path=f"/api/advisor/audit/{act}", rfile=io.BytesIO(body))
+            h.headers = {"Content-Length": str(len(body)), "X-Lab-Owner": session, "Sec-Fetch-Site": site}
+            server.H.do_POST(h)
+            return json.loads(h.send.call_args.args[0])
+
+        for kw in (dict(session=""), dict(site="cross-site"), dict(name="../invalid"), dict(run="missing"),
+                   dict(act="new"), dict(act="ask"), dict(gemini=True)):
+            self.assertIn("error", post(token(), **kw))
+        self.assertFalse(server.adv_state("audit")["threads"])
+        tok = token()
+        first = post(tok)
+        tid = first["thread"]
+        self.assertIn("error", post(tok))
+        self.assertEqual(post(first["token"])["thread"], tid)
+        t = server.adv_thread(server.adv_state("audit"), tid)
+        self.assertEqual(t["chat"], [])
+        self.assertIn(NOTE["verdict"], t["quote"])
+        self.assertIn("Check the units.", t["quote"])
+        self.assertNotIn("made up", t["quote"])
+        send = server.adv_thread_view("audit", tid, clicks=True)["send_token"]
+        stale = token()
+        cast.log_change("audit", run, lambda old: dict(old, owner_note=dict(NOTE, todo="Compare raw samples.")))
+        self.assertIn("error", post(stale))
+        self.assertIn("error", post(send, "send", thread=tid, text="Why?"))
+        self.assertNotIn("send_token", server.adv_thread_view("audit", tid, clicks=True))
+        tid2 = post(token())["thread"]
+        self.assertNotEqual(tid, tid2)
+        send = server.adv_thread_view("audit", tid2, clicks=True)["send_token"]
+        experiment.save({NAME: dict(scored=self.t + 0.1)})
+        self.assertIn("error", post(send, "send", thread=tid2, text="Why?"))
+        worker.assert_not_called()
+        tid3 = post(token())["thread"]
+        send = server.adv_thread_view("audit", tid3, clicks=True)["send_token"]
+        self.assertTrue(post(send, "send", thread=tid3, text="Why?")["ok"])
+        worker.return_value.start.assert_called_once()
+        self.assertEqual(server.open_points(experiment.reviews(PAGE)), {"audit": 1})
+
     def test_settlement_is_bound_to_the_owner_page_and_current_ruling(self):
         run = self.rule("referee", "flag", dict(level="result"))
         tok = self.point_token(run)

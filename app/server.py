@@ -806,7 +806,36 @@ def point_topic(name, r, note):
     return f"point:{version}"
 
 
-def point_controls(name, revs, reg):
+def audit_topic(name, run, st=None, note=None):
+    """One current, open Tracker ruling, tied to the scoring and the owner's note."""
+    import standing
+    if (not isinstance(name, str) or not experiment.NAME.fullmatch(name) or not isinstance(run, str)
+            or not re.fullmatch(r"[a-f0-9]{12}", run) or "audit" not in talkers() or project.config()["private_images"]):
+        return None
+    st = st if st is not None else experiment.status(name)
+    r, scored = st.get("audit"), rules.num(st.get("scored"))
+    if (not st.get("exists") or not r or r.get("run") != run or r.get("who") != "audit" or r.get("thread")
+            or r.get("page") != f"experiments/{name}/index.md" or not castlib.lab_review(r)
+            or not re.fullmatch(r"(?:rule|job|turn|thread):[A-Za-z0-9_-]{1,64}", str(r.get("via")))
+            or r.get("status") != "done" or not 0 < scored <= rules.num(r.get("ended"))
+            or r.get("ruling") not in ("flag", "return") or str(r.get("link") or "").startswith("/look/")
+            or [x for x in st["reviews"] if x.get("run") == run] != [r]
+            or [x for x in castlib.log_read("audit") if isinstance(x, dict) and x.get("run") == run] != [r]):
+        return None
+    if note is None:
+        note = ownernote.of(r, STATE) or {}
+    fields = (r.get("reason"), note.get("verdict"), note.get("effect"), note.get("todo"))
+    if note.get("level") in ("fine", "next") or any(not isinstance(x, str) for x in fields if x is not None):
+        return None
+    text = "\n".join(x for x in fields if x and x.strip())
+    quote = f"/{r['page']} · Tracker’s audit · {r['ruling']}\n{text}"
+    if not text or len(quote) > 6000 or standing.hidden(text):
+        return None
+    key = f"audit:{name}:{run}:" + point_topic([name, scored], r, note)
+    return key, quote
+
+
+def point_controls(name, revs, reg, st=None):
     rows = []
     for r in latest_points(revs):
         run, who = r.get("run"), r.get("who")
@@ -820,8 +849,14 @@ def point_controls(name, revs, reg):
         elif tok := approve_token(f"settle:{name}:{who}:{run}"):
             what = E(note.get("verdict") or r.get("reason") or r["ruling"])
             discuss = ""
-            if who in castlib.ADVISORS.values() and castlib.tier(reg.get(who) or {}) == "advisor":
-                discuss = (f' <button type="button" class="quiet" data-point-token="{approve_token(point_topic(name, r, note))}">'
+            key = None
+            if who == "audit" and reg.get(who):
+                topic = audit_topic(name, run, st, note)
+                key = topic and topic[0]
+            elif who in castlib.ADVISORS.values() and castlib.tier(reg.get(who) or {}) == "advisor":
+                key = point_topic(name, r, note)
+            if key:
+                discuss = (f' <button type="button" class="quiet" data-point-token="{approve_token(key)}">'
                            f'Discuss with {E(sr_the(reg[who]["name"]))}</button>')
             rows.append(f'<div class="sr-settle" data-who="{E(who)}" data-name="{E(name)}" data-run="{E(run)}" data-token="{tok}">'
                         f'{title} · {what} <select aria-label="Settlement for {title}"><option value="fine">Fine</option>'
@@ -4187,6 +4222,12 @@ def adv_post(cid, act, q, session=False):
         if not got or time.time() - got[1] > 86400 or not (topic := builder_topic(n)) or got[0] != topic[0]:
             return dict(error="Reload the commit page and choose a current finding.")
         return finding_thread(cid, f"Builder · finding {n}", *topic)
+    if cid == "audit" and session and act == "point" and "gemini" not in q:
+        got = token_take(q.get("token"))
+        topic = audit_topic(q.get("name"), q.get("run"))
+        if not got or time.time() - got[1] > 86400 or not topic or got[0] != topic[0]:
+            return dict(error="Reload the experiment and choose a current audit point.")
+        return finding_thread(cid, f"{q['name']} · Tracker’s audit", *topic)
     if cid == "referee" and session and act == "blocking":
         name, point = q.get("name"), q.get("point")
         got = token_take(q.get("token"))
@@ -4348,7 +4389,7 @@ def adv_post(cid, act, q, session=False):
 # shows it as a card, and only the owner's click on "Place on the page" changes the file. The Lab, not the model,
 # replaces the passage, after the guards of rw_refusal().
 WRITER = "writer"
-FINDING_CHATS = {"viewer": "the Painter", "referee": "the Judge", "maintainability": "the Builder", "editor": "the Scribe"}
+FINDING_CHATS = {"viewer": "the Painter", "referee": "the Judge", "maintainability": "the Builder", "audit": "the Tracker", "editor": "the Scribe"}
 WRITER_BRIEF = os.path.join(PAGES, "guide", "briefs", "writer_chat.md")
 WRITER_FRAME = """You are run by the Research Lab, a local web app, as the Writer, in a chat with the owner of the project. Today is {date}.
 Your reply is read as Markdown in a narrow side panel. Formulas are written as \\( ... \\). You can read and search the
@@ -7855,7 +7896,7 @@ def exp_header(name, out=None):
     block = (f'<div class="sr"><div class="sr-cap">Steps and reviews</div><div class="sr-grid{"" if tags else " bare"}">{"".join(cells)}</div>'
              + ("".join(find_h(t) for t in tags) if tags else '<p class="sr-none">' + ("No reviews: this page is older than the reviews and the record of runs." if older
                                                                                      else "No reviews yet: they start when the bars are written.") + "</p>")
-             + point_controls(name, st["reviews"], reg) + "</div>")
+             + point_controls(name, st["reviews"], reg, st) + "</div>")
 
     # ---- the parts put together
     when_t = (ln or {}).get("t") or rd.get("t")
@@ -11656,6 +11697,9 @@ def finding_send_key(cid, t, *, check_files=True):
     elif cid == "referee":
         m = re.fullmatch(r"judge:([^:]+):([0-9]{1,16}):fix-point:[a-f0-9]{64}", key)
         topic = m and judge_topic(m[1], int(m[2]))
+    elif cid == "audit":
+        m = re.fullmatch(r"audit:([^:]+):([a-f0-9]{12}):point:[a-f0-9]{64}", key)
+        topic = m and audit_topic(m[1], m[2])
     elif cid in ("editor", "viewer"):
         kind, topics = ("text", scribe_topics) if cid == "editor" else ("look", painter_topics)
         m = re.fullmatch(kind + r":([a-z0-9]+):discuss:([1-9][0-9]{0,15}):[a-f0-9]{64}", key)

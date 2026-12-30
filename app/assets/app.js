@@ -15,7 +15,7 @@ const pressed = (() => {
     if (a && t === "click" && !led) { led = true; setTimeout(() => { led = false; }); } }, true));
   window.fetch = (u, o) => { if ((o && o.agent !== undefined ? o.agent : agent) && o && /^post$/i.test(o.method || "")) return Promise.resolve(new Response(JSON.stringify({error: "Not sent: the click came from text an agent wrote on this page, not from one of the Lab's own buttons."}), {status: 403, headers: {"Content-Type": "application/json"}}));
     let k = typeof window.LAB_OWNER === "string" ? window.LAB_OWNER : null; if (!k) try { k = localStorage.getItem("lab-owner"); } catch (e) {}
-    return f(u, k && (o && /^post$/i.test(o.method || "") || u === "/api/commit/builder" || /^\/api\/run\//.test(u) || /^\/api\/advisor\/(?:writer|viewer|referee|editor|maintainability)\/thread\/[a-z0-9]+$/.test(u)) ? Object.assign({}, o, {headers: Object.assign({}, o && o.headers, {"X-Lab-Owner": k})}) : o); };
+    return f(u, k && (o && /^post$/i.test(o.method || "") || u === "/api/commit/builder" || /^\/api\/run\//.test(u) || /^\/api\/advisor\/(?:writer|viewer|referee|editor|audit|maintainability)\/thread\/[a-z0-9]+$/.test(u)) ? Object.assign({}, o, {headers: Object.assign({}, o && o.headers, {"X-Lab-Owner": k})}) : o); };
   return () => agent;   // the verdict of the event being handled now
 })();
 // The Lab's own controls, never an element of agent-written content that repeats their id or class.
@@ -1162,7 +1162,7 @@ function advListHtml(id) {
   const live = L.threads.filter(t => !t.archived), old = L.threads.filter(t => t.archived);
   return `${c.finding ? "" : `<form id="adv-new" class="adv-new"><input type="text" id="adv-new-in" placeholder="Topic of a new thread" autocomplete="off"><button type="submit">New thread</button></form>`}
     ${L.discuss.length ? `<h3>${plural(L.discuss.length, "thing")} to discuss</h3><ul class="adv-disc">${L.discuss.map(i => `<li><button type="button" class="th" data-discuss="${esc(i.id)}"><b>${esc(i.title)}</b><span class="muted small">${esc(i.when)}${i.page ? " · " + esc(i.page) : ""}</span></button></li>`).join("")}</ul>` : ""}
-    <h3>Threads</h3>${live.length ? `<ul class="adv-threads">${live.map(row).join("")}</ul>` : id === "editor" ? "Choose a finding on an edit review." : id === "maintainability" ? "Choose a finding on the commit page." : id === "referee" ? "Choose a blocking point on an experiment." : id === "viewer" ? "Choose a finding on a look check." : `<p class="muted small">No thread yet. Name a topic above, or select a passage on a page and choose ${esc(c.name.replace(/^T/, "t"))} under it.</p>`}
+    <h3>Threads</h3>${live.length ? `<ul class="adv-threads">${live.map(row).join("")}</ul>` : id === "editor" ? "Choose a finding on an edit review." : id === "audit" ? "Choose an open audit point on an experiment." : id === "maintainability" ? "Choose a finding on the commit page." : id === "referee" ? "Choose a blocking point on an experiment." : id === "viewer" ? "Choose a finding on a look check." : `<p class="muted small">No thread yet. Name a topic above, or select a passage on a page and choose ${esc(c.name.replace(/^T/, "t"))} under it.</p>`}
     ${old.length ? `<details><summary>${plural(old.length, "archived thread")}</summary><ul class="adv-threads">${old.map(row).join("")}</ul></details>` : ""}
     <p class="muted small adv-foot"><a href="/cast/${id}">${esc(c.name)}'s page</a>: questions others asked, lessons, instruction, settings.</p>`;
 }
