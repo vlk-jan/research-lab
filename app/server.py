@@ -997,10 +997,12 @@ def library_data(note, topics, investigations):
                     year=note["year"], created=created)
 
 
-def research_tabs(X, L, hue, cur, cur_name):
+def research_tabs(X, L, hue, cur, cur_name, marks=None):
     """The sections of the tabs Experiments, Findings and Library."""
-    def qsq(qid):
+    def qsq(qid, tab):
         x = L.get(qid)
+        if x and marks is not None:
+            marks.add(tab + "-square")
         return f'<i class="qsq" style="--qh: var(--q{hue[qid]})" title="Investigation: {E(x["title"])}"></i>' if x else ""
     out = []
     # Experiments: by day, newest first; a day's diary linked from its header
@@ -1019,7 +1021,7 @@ def research_tabs(X, L, hue, cur, cur_name):
             e = X[n]
             q = placed(e)[0]
             facets = nav_data(state=e["state"], changed=max(e["changed"], e.get("edited", 0)), line=[lid for lid in placed(e)[:2] if lid in L])
-            rows.append(nav_row(e, cur, "sub" if depth else "", qsq(q), facets=facets, tip=f' · investigation: {L[q]["title"]}' if q in L else " · not in an investigation yet"))
+            rows.append(nav_row(e, cur, "sub" if depth else "", qsq(q, "experiments"), facets=facets, tip=f' · investigation: {L[q]["title"]}' if q in L else " · not in an investigation yet"))
         label = day_words(d) if d else "Undated"
         di = diaries.get(d)
         dl = (f'<a class="dy{" on" if di == cur else ""}" href="{E(path_url(di))}" title="The diary of {E(label)}" aria-label="The diary of {E(label)}">diary</a>') if di else ""
@@ -1050,8 +1052,15 @@ def research_tabs(X, L, hue, cur, cur_name):
         tip = (" · investigation: " + "; ".join(L[q]["title"] for q in qs)) if qs else ""
         sub = (E(L[qs[0]]["title"]) + (f" +{len(qs) - 1}" if len(qs) > 1 else "")) if qs else ""
         rows.append(f'<a class="r fdr{" on" if u == cur else ""}{" two" if qs else ""}" href="{E(path_url(u))}" title="{E(t)}{E(tip)}" {nav_data(line=qs, state="Unknown")} data-t="{E(t.lower())} {E(sub.lower())}" data-ch="{_mt(os.path.join(PAGES, u.lstrip("/"))):.0f}">'
-                    f'{mark("belief")}<span class="t">{E(t)}</span><span class="x">{"".join(qsq(q) for q in qs)}<i class="u" hidden></i></span>'
+                    f'{mark("belief")}<span class="t">{E(t)}</span><span class="x">{"".join(qsq(q, "findings") for q in qs)}<i class="u" hidden></i></span>'
                     + (f'<span class="d">{sub}</span>' if qs else "") + "</a>")
+    if marks is not None:
+        if L:
+            marks.add("questions")
+        if rows:
+            marks.add("findings")
+        if findings:
+            marks.add("levels")
     out.append(f'<section class="ng" id="nav-finds" data-sec="findings"><div class="gh">{mark("bulb")}<span><a href="/findings/index.md">Findings</a></span><i>{len(rows)}</i></div>'
                + ("".join(rows) or '<p class="nav-none">No findings page yet.</p>') + "</section>")
     # Library: the Librarian's notes, by first author then year
@@ -1083,7 +1092,7 @@ def research_tabs(X, L, hue, cur, cur_name):
     return out
 
 
-def nav_html(cur, X=None):
+def nav_html(cur, X=None, marks=None):
     """The left panel. From the top: the one search, the row of tabs (Now when something is in flight, Questions,
     Experiments, Findings, Library) over the card of the chosen tab, and at the bottom the link to /settings, where the
     Lab's own pages are. Which groups are folded is remembered in the browser."""
@@ -1148,7 +1157,7 @@ def nav_html(cur, X=None):
                  f'{mark("doc")}<span class="t">Not in an investigation yet</span><span class="x"><span class="cnt">{len(free)}</span></span></a>')
     o.append(f'<section class="ng" id="nav-lines" data-sec="questions"><div class="gh">{mark("inv")}<span><a href="/line/">Investigations</a></span><i>{len(d["lines"])}</i></div>{rows}</section>')
     # the tabs Experiments, Findings and Library; the Lab's own pages are behind the link to /manual at the bottom
-    o.extend(research_tabs(X, L, hue, cur, cur_name))
+    o.extend(research_tabs(X, L, hue, cur, cur_name, marks))
     # (key, icon, tooltip, badge, section): the badge is the number of suggested questions
     tabs = ([("now", "now", "Now", len(live), "nav-now")] if live else []) + [
         ("questions", "inv", f"Investigations ({len(props)} to confirm)" if props else "Investigations", len(props), "nav-lines"),
@@ -1457,14 +1466,70 @@ if(o){document.body.classList.add("drawer-open","dw-"+s);}}catch(e){}
 var sf=document.querySelector("#side .side-full");if(sf){window.nbTab=function(k,keep){var bs=sf.querySelectorAll(".pv-tabs [data-tab]"),ok=false,i;for(i=0;i<bs.length;i++)if(bs[i].getAttribute("data-tab")===k)ok=true;if(!ok)return false;
 for(i=0;i<bs.length;i++){var on=bs[i].getAttribute("data-tab")===k;bs[i].setAttribute("aria-selected",on?"true":"false");bs[i].tabIndex=on?0:-1;if(on)sf.setAttribute("data-tab-i",i);}
 var ss=sf.querySelectorAll(".ng[data-sec]");for(i=0;i<ss.length;i++)ss[i].classList.toggle("tab-on",ss[i].getAttribute("data-sec")===k);sf.setAttribute("data-tab",k);
-var key=document.querySelector(".bar [popovertarget=mk-key]");if(key)key.hidden=k!=="experiments"&&k!=="now";
+var key=document.querySelector(".bar [popovertarget=mk-key]"),box=document.getElementById("mk-key");
+if(key&&box){
+  var names=[];
+  for(var section of box.children){
+    var tab=section.dataset.marks;
+    section.hidden=tab!=="page"&&tab!==(k==="now"?"experiments":k);
+    if(tab==="experiments"){
+      var square=section.querySelector(".square");
+      if(square)square.hidden=k==="now";
+    }
+    if(!section.hidden)names.push(section.querySelector("strong").textContent);
+  }
+  key.hidden=!names.length;
+  if(key.hidden){if(box.hidePopover&&box.matches(":popover-open"))box.hidePopover();}
+  else{key.title=names.join(", ");key.setAttribute("aria-label",key.title);box.setAttribute("aria-label",key.title);}
+}
 if(keep){try{localStorage.setItem("nb-tab",k);if(k==="questions"||k==="experiments")localStorage.setItem("nb-tab-qe",k);}catch(e){}}return true;};
 var k=sf.getAttribute("data-cur-sec"),has=function(x){return !!x&&!!sf.querySelector('.pv-tabs [data-tab="'+x+'"]');},p=null,keep=false;try{p=new URLSearchParams(location.search).get("tab");}catch(e){}
 if(has(p)){k=p;keep=true;}else if(k==="@qe"){try{k=localStorage.getItem("nb-tab-qe");}catch(e){k=null;}if(!has(k))k="questions";}else if(!has(k)){try{k=localStorage.getItem("nb-tab");}catch(e){k=null;}}
 if(!has(k))k="questions";window.nbTab(k,keep);}})();</script>"""
 
 
-def shell(title, cur, body, toc=(), extra="", chat=None):
+def marks_popup(marks):
+    """The chosen panel tab and the page share one key, built from the same tables as the marks."""
+    sections = []
+
+    def section(tab, title, rows):
+        sections.append(f'<section data-marks="{tab}" hidden><strong>{title}</strong><ul>{rows}</ul></section>')
+
+    changed = '<li><i class="u"></i>Changed since you last opened this page.</li>'
+    square = ('<li class="square"><i class="qsq" style="--qh:var(--q0)"></i>Matching squares link pages to an investigation. '
+              'Colours repeat after eight investigations.</li>')
+    if "experiments" in marks:
+        section("experiments", "Experiment marks", "".join(f"<li>{mark(k)}{E(w)}</li>" for k, w in STATE_WORDS.items())
+                + (square if "experiments-square" in marks else "") + changed + '<li><i class="u p"></i>A reviewer ruled flag or return since your last visit.</li>')
+    if "findings" in marks:
+        levels = (findings_web.level_key() + '<li>Established reads “suggested” until the owner confirms it.</li>') if "levels" in marks else ""
+        section("findings", "Finding marks", levels + f'<li>{mark("belief")}All findings or an earlier belief page.</li>'
+                + (square if "findings-square" in marks else "") + changed)
+    if "questions" in marks:
+        meaning = {"part": "Some parts have answers.", "done": "An answer is recorded.", "open": "Still under investigation.",
+                   "sug": "Waiting for your decision.", "closed": "No longer active."}
+        section("questions", "Investigation marks", "".join(
+            f'<li><em class="iv-st {cls}">{E(st)}</em>{meaning[cls]}</li>' for st, cls in INV_STATUS_CLS.items())
+            + square + '<li>The tab badge counts suggested investigations.</li>')
+    if "map" in marks:
+        struck = '<span class="chip-s dead">struck</span>'
+        section("page", "Investigation map", "".join(f'<li>{inv_mark(st) or struck}{E(w)}</li>' for st, w in INV_MARK_TXT.items())
+                + '<li>A chip with a number opens its experiments.</li>')
+    if "steps" in marks:
+        section("page", "Experiment steps", "".join(
+            f'<li><span class="sr-h {cls}" aria-hidden="true"><i class="sr-dot"></i></span>{E(word)}</li>'
+            for cls, word in SR_STEP_WORDS.items()))
+    if "reviews" in marks:
+        section("page", "Review marks", "".join(
+            f'<li><span class="sr-t {cls}" aria-hidden="true"><i class="sr-m"></i></span>{E(word)}</li>'
+            for cls, word in sr_review_marks().items()))
+    if not sections:
+        return "", ""
+    return ('<button type="button" class="pb" popovertarget="mk-key" title="Marks" aria-label="Marks" hidden>?</button>',
+            '<div id="mk-key" popover role="region" aria-label="Marks">' + "".join(sections) + '</div>')
+
+
+def shell(title, cur, body, toc=(), extra="", chat=None, page_marks=()):
     """The frame of every page: the bar, the drawer, the left panel, the page. chat: the id of the chat that this page
     shows by itself (/chat/<id>), which then fills the window."""
     import websec   # the server's own scripts carry the nonce of the request; body never does
@@ -1496,11 +1561,9 @@ def shell(title, cur, body, toc=(), extra="", chat=None):
                 f'{pic(reg[WRITER]["portrait"], 22, FACE18)}Talk with the Writer about this page</button></div>') + body
     tocs = (f'<nav class="toc" aria-label="On this page"><div class="toc-h">On this page</div>' + "".join(f'<a href="#{E(i)}">{html.escape(toc_name(n))}</a>' for i, n in toc) + "</nav>") if toc else ""
     experiments = exp_index()
-    key_button = key = ""
-    if experiments:
-        key_button = '<button type="button" class="pb" popovertarget="mk-key" title="Experiment marks" aria-label="Experiment marks" hidden>?</button>'
-        key = ('<div id="mk-key" popover role="region" aria-label="Experiment marks"><strong>Experiment marks</strong><ul>'
-               + "".join(f"<li>{mark(k)}{E(w)}</li>" for k, w in STATE_WORDS.items()) + "</ul></div>")
+    marks = {"experiments"} if experiments else set()
+    side = nav_html(cur, experiments, marks)
+    key_button, key = marks_popup(marks.union(page_marks))
     return f"""<!doctype html><html lang="en" data-theme="dark" data-colors="{E(project.config()["colors"])}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <script nonce="{n}">try {{ if (localStorage.getItem("nb-bar") === "auto") document.documentElement.dataset.bar = "auto"; }} catch (e) {{}}</script>
 <script nonce="{n}">(() => {{ const m = /^#owner=([A-Za-z0-9_-]+)$/.exec(location.hash); if (!m) return; window.LAB_OWNER = m[1]; try {{ localStorage.setItem("lab-owner", m[1]); }} catch (e) {{}} history.replaceState(null, "", location.pathname + location.search); }})();</script>
@@ -1519,7 +1582,7 @@ def shell(title, cur, body, toc=(), extra="", chat=None):
 <button class="bar-mt" id="bar-mt" type="button" aria-expanded="false" aria-controls="bar-more" title="The advisors and the owl" aria-label="More: the advisors and the owl" hidden><span aria-hidden="true">•••</span></button><span class="bar-more" id="bar-more">{advisors_bar}<button class="pp round" data-open="owl" type="button" title="Ask the owl to explain something">{pic(face_of("owl", "owl"), 44)}<span class="pp-t">Owl<small>ask</small></span></button></span><button type="button" id="chat-tog" class="chat-tog" title="Show the chat (])" aria-label="Show the chat" aria-expanded="false" aria-controls="drawer">{mark("pane-r")}</button></header>{key}
 <aside id="drawer" class="drawer" hidden><header><h2 id="drawer-t"></h2><span class="dw-b"><a id="drawer-note" href="/guide/notation.md" target="_blank" rel="noopener" hidden>Notation</a><a id="drawer-tab" target="_blank" rel="opener" hidden title="Open this chat in a tab of its own, for a second window or monitor"><span class="w">Own tab </span>↗</a><span id="drawer-size" class="nc-view" role="group" aria-label="Chat size"><button type="button" data-size="full">Full</button><button type="button" data-size="half">Half</button><button type="button" data-size="narrow">Narrow</button></span></span></header><div id="drawer-b"></div></aside>
 <div id="owl-sel" class="sel-menu" hidden><button type="button" data-sel="owl">{pic(face_of("owl", "owl"), 18, 'class="round" alt=""')}Ask the owl</button>{sel_more}</div>
-<div class="frame"><aside class="side" id="side">{nav_html(cur, experiments)}</aside>{nc(PANEL_JS)}<main class="main{' wide' if not toc else ''}">{body}</main>{tocs}</div>
+<div class="frame"><aside class="side" id="side">{side}</aside>{nc(PANEL_JS)}<main class="main{' wide' if not toc else ''}">{body}</main>{tocs}</div>
 <script nonce="{n}" defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
 <script nonce="{n}" defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"></script>
 <script nonce="{n}">window.NB_CAST = {json.dumps(cast_client()).replace("<", "\\u003c")}; window.NB_LAB = {json.dumps(lab).replace("<", "\\u003c")};</script>
@@ -6673,6 +6736,24 @@ def sr_key(name):
 SR_LEVEL_MARK = {"fine": "good", "next": "next", "result": "warn"}   # the level of an owner note: the color of its tag
 
 
+SR_STEP_WORDS = {"todo": "Not reached yet", "now": "Current step, including waits for approval",
+                 "good": "Ready or complete", "warn": "Needs attention", "bad": "Returned or audit failed",
+                 "na": "No check or record available"}
+
+
+def sr_review_marks():
+    """A review tag shows the ruling or the impact of its note for the owner."""
+    labels = {}
+    for level, cls in SR_LEVEL_MARK.items():
+        labels.setdefault(cls, []).append(ownernote.LEVELS[level])
+    for ruling, cls in RULING_CLS.items():
+        if ruling not in labels.setdefault(cls, []):
+            labels[cls].append(ruling)
+    return {cls: " / ".join(words) for cls, words in labels.items()} | {
+        "notyet": "Not due yet, queued or running", "never": "Never checked",
+        "failed": "Review failed", "info": "Report or consultation without a ruling"}
+
+
 def sr_level(r, on, word):
     """(mark, tag text) of a review that has a note for the owner: by its level; a return, or the Judge's "not yet",
     keeps its strong color and its word."""
@@ -7058,7 +7139,7 @@ def partition_hint(st):
     return ""
 
 
-def exp_header(name):
+def exp_header(name, out=None):
     """The top of an experiment page: (the header under the title, the run record for the end of the page)."""
     if not experiment.NAME.fullmatch(name):   # the tools and the timer leave such a folder alone
         return f'<section class="exp-head xt" data-exp="{E(name)}"><p class="exp-note warn">{E(experiment.BADNAME)}</p></section>', ""
@@ -7400,10 +7481,11 @@ def exp_header(name):
         mine = "".join(tag_h(t) for t in tags if t["stage"] == k and not t.get("note"))
         cells.append(f'<div class="sr-st"><div class="sr-h {cls}"' + (f' title="{E(title)}"' if title else "") + f'><div class="sr-hr"><i class="sr-dot" aria-hidden="true"></i>'
                      f'<span class="sr-n">{E(label)}</span></div>{note_h}</div>' + (f'<div class="sr-b">{mine or "<span class=sr-empty>–</span>"}</div>' if tags else "") + "</div>")
-    legend = ('<p class="sr-lg" aria-hidden="true"><span><i class="good"></i>fine</span><span><i class="next"></i>for next time</span>'
-              '<span><i class="warn"></i>touches the result</span><span><i class="notyet"></i>not yet</span>'
-              '<span><i class="never"></i>never checked</span><span><i class="failed"></i>review failed</span></p>') if tags else ""
-    block = (f'<div class="sr"><div class="sr-cap">Steps and reviews</div><div class="sr-grid{"" if tags else " bare"}">{"".join(cells)}</div>{legend}'
+    if out is not None:
+        out["marks"] = {"steps"}
+        if any(not t.get("note") for t in tags):
+            out["marks"].add("reviews")
+    block = (f'<div class="sr"><div class="sr-cap">Steps and reviews</div><div class="sr-grid{"" if tags else " bare"}">{"".join(cells)}</div>'
              + ("".join(find_h(t) for t in tags) if tags else '<p class="sr-none">' + ("No reviews: this page is older than the reviews and the record of runs." if older
                                                                                      else "No reviews yet: they start when the bars are written.") + "</p>")
              + point_controls(name, st["reviews"], reg) + "</div>")
@@ -7483,7 +7565,7 @@ def exp_parts(rel, body, out=None):
     name = experiment.name_of(rel.replace(os.sep, "/"))
     if not name:
         return None
-    head, rec = exp_header(name)
+    head, rec = exp_header(name, out)
     ps = agent_parts(body)
     t = next((k for k, p in enumerate(ps) if p.startswith(("<h1", "<h2"))), None)
     pre, title, ps = (ps[:t], ps[t:t + 1], ps[t + 1:]) if t is not None and ps[t].startswith("<h1") else ([], [], ps)   # what stands before the title goes under the header
@@ -7544,12 +7626,12 @@ def short_of(rel):
     return s if os.path.isfile(os.path.join(PAGES, s)) and inside(os.path.join(PAGES, s), PAGES) else None
 
 
-def exp_combined(rel, srel):
+def exp_combined(rel, srel, out=None):
     """The page at an experiment's address when it has a short page: (title, body, list "On this page"), or None
     when the full record has no header to put on top."""
     import scrub
     fbody, _, ftitle = render_md(rel)
-    got = exp_parts(rel, fbody, {})   # the full record in its parts, as exp_page puts them together without a short page
+    got = exp_parts(rel, fbody, out)   # the full record in its parts, as exp_page puts them together without a short page
     if not got or not got[2]:
         return None
     path, fh1, head, record = (audit_links(rel, x) for x in got)   # the line above the title goes above the short page's title
@@ -8180,6 +8262,17 @@ def inv_md(text, rel, left=None):
     return agent_box(scrub.scrub(with_math(src, lambda t: markdown.markdown(t, extensions=["tables", "md_in_html", "attr_list"])), base=rel))
 
 
+def inv_mark(st):
+    if st == "dead":
+        return ""   # the chip text itself is struck through
+    symbol = {"win": "✓", "open": "?", "plan": "→", "part": ""}[st]
+    return f'<span class="mk {st}" aria-hidden="true">{symbol}</span>'
+
+
+def inv_map_marks(m):
+    return {"map"} if any(r["chips"] for r in m["rows"] + m["lanes"]) else ()
+
+
 def inv_map_html(m, X):
     """The map as HTML: a row per round with its chips; a chip that rests on experiments opens a panel under its row."""
     k = [0]
@@ -8188,8 +8281,7 @@ def inv_map_html(m, X):
         bs, ps = [], []
         for c in cs:
             k[0] += 1
-            mk = {"win": "✓", "open": "?", "plan": "→", "part": "", "dead": ""}[c["st"]]
-            inner = (f'<span class="mk {c["st"]}" aria-hidden="true">{mk}</span>' if c["st"] not in ("dead",) else "") + f'<span class="ct"><span class="cl">{E(c["label"])}</span>' + (f' <small>{E(c["note"])}</small>' if c["note"] else "") + "</span>"
+            inner = inv_mark(c["st"]) + f'<span class="ct"><span class="cl">{E(c["label"])}</span>' + (f' <small>{E(c["note"])}</small>' if c["note"] else "") + "</span>"
             sr = f'<span class="vh">{INV_MARK_TXT[c["st"]]}: </span>'
             if c["exps"]:
                 pid = f"inv-p{k[0]}"
@@ -8218,10 +8310,7 @@ def inv_map_html(m, X):
         o.append(f'<div class="down">↓' + (f' <span>{E(sp.get("ask", ""))}</span>' if sp.get("ask") else "") + (f' <small>{E(sp["when"])}</small>' if sp.get("when") else "") + "</div>")
         o.append('<div class="split">' + "".join(
             f'<div class="lane {L["kind"]}" id="lane-{i}"><h3>{E(L["name"])}' + (f' <small>{"solved" if L["kind"] == "solved" else "open"}</small>' if L["kind"] else "") + f'</h3><div class="lvl">{chips(L["chips"])}</div></div>' for i, L in enumerate(m["lanes"], 1)) + "</div>")
-    legend = ('<p class="inv-legend"><span><span class="chip-s win"><span class="mk win">✓</span></span> survived</span><span><span class="chip-s dead">struck</span> crossed out</span>'
-              '<span><span class="mk part"></span> helps in part</span><span><span class="mk open">?</span> not settled</span><span><span class="mk plan">→</span> next, or not looked at yet</span>'
-              '<span class="muted">A chip with a number opens its experiments.</span></p>')
-    return legend + f'<div class="inv-map">{"".join(o)}</div>'
+    return f'<div class="inv-map">{"".join(o)}</div>'
 
 
 def inv_map_of(inv):
@@ -8717,7 +8806,7 @@ def inv_page(x, inv, names, X, d, meta_h, asks, record):
         o.append(w_h)
     o.append("</div></article>")
     toc = [("short-status", "Short status")] + story + [("narrowing-down", "Narrowing down")] + end_toc + [("all-experiments", "All experiments and flags")]
-    return shell(x["title"], f"/line/{lid}", "".join(o), toc)
+    return shell(x["title"], f"/line/{lid}", "".join(o), toc, page_marks=inv_map_marks(m))
 
 
 def inv_words(text):
@@ -12091,9 +12180,10 @@ class H(BaseHTTPRequestHandler):
                 if not inside(full, PAGES):   # the folder was checked, not its index.md, which may be a link out
                     return self.send("not found", code=404)
             srel = short_of(rel) if rel.lower().endswith(".md") and os.path.isfile(full) else None   # a file: a pipe or a folder named like a page is no page
-            got = exp_combined(rel, srel) if srel else None
+            out = {}
+            got = exp_combined(rel, srel, out) if srel else None
             if got:
-                return self.send(shell(got[0], "/" + rel, f'<article class="prose xs">{got[1]}</article>', got[2]))
+                return self.send(shell(got[0], "/" + rel, f'<article class="prose xs">{got[1]}</article>', got[2], page_marks=out.get("marks", ())))
             if rel.lower().endswith(".md") and os.path.isfile(full):
                 try:
                     body, toc, title = render_md(rel)
@@ -12103,7 +12193,7 @@ class H(BaseHTTPRequestHandler):
                 body, toc = library_extras(rel, body, toc)
                 out = {}
                 body = page_extras(rel, body, out)
-                return self.send(shell(title, "/" + rel, f'<article class="prose">{body}</article>', list(toc) + out.get("toc", [])))
+                return self.send(shell(title, "/" + rel, f'<article class="prose">{body}</article>', list(toc) + out.get("toc", []), page_marks=out.get("marks", ())))
             if os.path.isfile(full):
                 ctype = mimetypes.guess_type(full)[0] or "application/octet-stream"
                 b = read_inside(full, ASSETS if full.startswith(ASSETS + os.sep) else PAGES)

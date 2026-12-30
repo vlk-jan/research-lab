@@ -51,6 +51,94 @@ DRIVE = """<script>(async () => {
 
 
 class MarkKeyFilter(unittest.TestCase):
+    def test_key_uses_existing_tab_data_and_level_definitions(self):
+        lines = {"lines": [dict(id="q", state="proposed", title="Question")]}
+        findings = {"s": dict(gone=False, rests=[], rel="findings/s.md")}
+        with mock.patch.object(server.lines, "load", return_value=lines), \
+                mock.patch.object(server, "inv_wait_n", return_value=1), \
+                mock.patch.object(server.findings_web, "all_findings", return_value=findings) as load, \
+                mock.patch.object(server.findings_web, "nav_rows", return_value=["row"]), \
+                mock.patch.object(server, "exp_index", return_value={}):
+            page = server.shell("Test", "/", "")
+        load.assert_called_once()
+        key = re.search(r'<div id="mk-key" popover.*?</div>', page, re.S).group(0)
+        self.assertIn('data-marks="questions"', key)
+        self.assertIn('data-marks="findings"', key)
+        self.assertNotIn('data-marks="page"', key)
+        self.assertNotIn('data-marks="experiments"', key)
+        self.assertIn(server.mark("belief"), key)
+        findings_key = key.split('data-marks="findings"', 1)[1].split("</section>", 1)[0]
+        self.assertNotIn('class="square"', findings_key)
+        for word, cls in server.INV_STATUS_CLS.items():
+            self.assertIn(f'class="iv-st {cls}">{word}</em>', key)
+        for level, definition in server.findings_web.LEVEL_DEF.items():
+            self.assertIn(server.findings_web.SHAPES[level], key)
+            self.assertIn(server.E(definition), key)
+
+    def test_only_rows_with_an_investigation_square_add_it_to_the_key(self):
+        lines = {"q": dict(id="q", title="Question", findings="findings/early.md")}
+        exp = dict(url="/experiments/run/index.md", date="", state="running", changed=1, line="q", also=None, palso=None, repeats=None)
+        marks = {"experiments"}
+        with mock.patch.object(server.findings_web, "all_findings", return_value={}), \
+                mock.patch.object(server, "nav_row", return_value="row"), \
+                mock.patch.object(server, "exp_order", side_effect=lambda names, x: names), \
+                mock.patch.object(server, "section_pages", side_effect=lambda kind, *a: [("/findings/early.md", "Earlier")] if kind == "findings" else []):
+            server.research_tabs({"run": exp}, lines, {"q": 0}, "/", None, marks)
+            self.assertTrue({"experiments-square", "findings-square"} <= marks)
+            self.assertEqual(server.marks_popup(marks)[1].count('class="square"'), 3)
+            exp.update(line=None, pline=None)
+            lines["q"].pop("findings")
+            marks = {"experiments"}
+            server.research_tabs({"run": exp}, lines, {"q": 0}, "/", None, marks)
+            self.assertEqual(server.marks_popup(marks)[1].count('class="square"'), 1)
+
+    def test_map_key_uses_chip_renderer_and_descriptions(self):
+        self.assertEqual(server.marks_popup(set()), ("", ""))
+        m = server.inv_map_parse("1. Which route?\nlane open: First")
+        self.assertFalse(server.inv_map_marks(m))
+        m["lanes"][0]["chips"].append(dict(st="dead"))
+        button, key = server.marks_popup(server.inv_map_marks(m))
+        self.assertIn('popovertarget="mk-key"', button)
+        self.assertIn('data-marks="page"', key)
+        chips = [dict(st=st, label=st, note="", exps=[]) for st in server.INV_MARK_TXT]
+        page = server.inv_map_html(dict(rows=[dict(n="1", ask="Why?", when="", chips=chips)], lanes=[]), {})
+        self.assertNotIn("inv-legend", page)
+        self.assertIn('class="chip-s dead"', key)
+        for state, description in server.INV_MARK_TXT.items():
+            self.assertIn(f'class="chip {state}"', page)
+            if state != "dead":
+                self.assertIn(server.inv_mark(state), page)
+                self.assertIn(server.inv_mark(state), key)
+            self.assertIn(server.E(description), key)
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_only_the_active_tab_and_current_map_are_explained(self):
+        update = server.PANEL_JS.split("var key=document", 1)[1].split("if(keep)", 1)[0]
+        script = """
+        const assert = require("node:assert/strict");
+        const button = {setAttribute(){}}, box = {setAttribute(){}, matches(){return true}, hidePopover(){this.closed=true}};
+        const document = {querySelector:()=>button, getElementById:()=>box};
+        const square = {};
+        function section(marks){return {dataset:{marks},querySelector:s=>s===".square"?square:{textContent:marks}};}
+        box.children = ["experiments","questions","findings"].map(section);
+        function update(k){var key=document""" + update + """
+          return box.children.filter(s=>!s.hidden).map(s=>s.dataset.marks);
+        }
+        assert.deepEqual(update("questions"),["questions"]);
+        assert.deepEqual(update("now"),["experiments"]);
+        assert(square.hidden);
+        assert.deepEqual(update("experiments"),["experiments"]);
+        assert(!square.hidden);
+        assert.deepEqual(update("library"),[]);
+        assert(button.hidden && box.closed);
+        box.children.push(section("page"));
+        assert.deepEqual(update("library"),["page"]);
+        assert(!button.hidden);
+        assert.deepEqual(update("findings"),["findings","page"]);
+        assert.equal(button.title,"findings, page");
+        """
+        subprocess.run(["node", "-e", script], check=True)
+
     def test_a_search_with_no_match_hides_the_section(self):
         exe = os.environ.get("LAB_CHROMIUM")
         if not exe or not os.path.isfile(exe):

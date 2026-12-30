@@ -347,6 +347,44 @@ class OpenPoints(unittest.TestCase):
         self.assertIn("&lt;img", row)
         self.assertNotIn("<img", row)
 
+    def test_steps_key_on_the_full_and_short_page(self):
+        self.rule("audit", "flag", dict(level="result"))
+        short = os.path.dirname(PAGE) + "/short.md"
+        with open(os.path.join(server.PAGES, short), "w", encoding="utf-8") as f:
+            f.write("# Short page\n")
+        for combined in (False, True):
+            out = {}
+            body = server.exp_combined(PAGE, short, out)[1] if combined else server.exp_page(PAGE, server.render_md(PAGE)[0], out)
+            self.assertIn('class="sr-t warn', body)
+            self.assertNotIn("sr-lg", body)
+            self.assertEqual(out["marks"], {"steps", "reviews"})
+            page = server.shell("Test", "/" + PAGE, body, page_marks=out["marks"])
+            key = re.search(r'<div id="mk-key" popover.*?</div>', page, re.S).group(0)
+            for cls in server.SR_STEP_WORDS:
+                self.assertIn(f'class="sr-h {cls}"', key)
+            for cls in ("good", "warn", "next", "bad", "failed", "never", "notyet", "info"):
+                self.assertIn(f'class="sr-t {cls}"', key)
+            labels = server.sr_review_marks()
+            for level, cls in server.SR_LEVEL_MARK.items():
+                self.assertIn(ownernote.LEVELS[level], labels[cls])
+            for ruling, cls in server.RULING_CLS.items():
+                self.assertIn(ruling, labels[cls])
+                self.assertIn(server.E(labels[cls]), key)
+
+    def test_only_real_review_tags_enable_the_review_key(self):
+        out = {}
+        with mock.patch.object(server, "sr_reviews", return_value=[]):
+            server.exp_page(PAGE, server.render_md(PAGE)[0], out)
+        self.assertEqual(out["marks"], {"steps"})
+        key = server.marks_popup(out["marks"])[1]
+        self.assertIn("Experiment steps", key)
+        self.assertNotIn("Review marks", key)
+        out = {}
+        server.exp_page("elsewhere.md", '<div class="sr-t warn"></div>', out)
+        self.assertNotIn("marks", out)
+        server.exp_header("bad name!", out)
+        self.assertNotIn("marks", out)
+
     def test_the_marks_have_a_key_made_from_the_same_table(self):
         page = server.shell("Test", "/" + PAGE, "")
         self.assertNotIn('<details class="mk-key"', page)

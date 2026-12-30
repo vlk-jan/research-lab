@@ -362,10 +362,19 @@ def level_word(d, conf=None):
 
 def mark(d, word=True, cls="", conf=None):
     k = "gone" if d["gone"] else d["level"] if d["level"] in LEVELS else "tentative"
-    w = level_word(d, conf)
+    return level_mark(k, level_word(d, conf), word, cls)
+
+
+def level_mark(k, w, word=True, cls=""):
     svg = f'<svg viewBox="0 0 14 14" aria-hidden="true">{SHAPES[k]}</svg>'
     label = (f'<span class="fd-lw">{E(w.replace(" (suggested)", ""))}' + ('<small> (suggested)</small>' if w.endswith("(suggested)") else "") + "</span>") if word else f'<span class="vh">{E(w)}</span>'
     return f'<span class="fd-lv fd-{CLS[k]}{" " + cls if cls else ""}" title="{E(w)}">{svg}{label}</span>'
+
+
+def level_key():
+    rows = [f'<li>{level_mark(k, label, cls="fd-key")}<span>{E(LEVEL_DEF[k])}</span></li>' for k, label in LEVELS.items()]
+    rows.append(f'<li>{level_mark("gone", GONE["withdrawn"], cls="fd-key")}<span>Taken back and kept with what took it back.</span></li>')
+    return "".join(rows)
 
 
 def num(n, gone=False):
@@ -638,8 +647,7 @@ def list_page():
            '<h1 class="inv-q">What we believe, and what the paper could say</h1>',
            f'<p class="fd-lead">{live} findings, grouped by their use in the paper; each row opens its page. Levels confirmed by the owner: {n_conf} of {live}'
            + (". An established level reads “suggested” until the owner confirms it." if n_est and n_conf < live else ".") + "</p>"
-           + '<ul class="fd-legend">' + "".join(f'<li>{mark(dict(gone=False, level=k, slug="", statement="", status=""), cls="fd-key")}<span>{E(LEVEL_DEF[k])}</span></li>' for k in LEVELS)
-           + f'<li>{mark(dict(gone=True, level="", slug="", statement="", status="withdrawn"), cls="fd-key")}<span>Taken back: kept, with what took it back.</span></li></ul>']
+           + '<ul class="fd-legend">' + level_key() + '</ul>']
     body, toc = list_html(F, o)
     out.append(body)
     old = sv.render_md(f"{DIR}/index.md")[0] if os.path.isfile(os.path.join(sv.PAGES, DIR, "index.md")) else ""

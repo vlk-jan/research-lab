@@ -592,7 +592,7 @@ details.exp-run > *:not(summary) { margin-left: .8rem !important; margin-right: 
 .side details.lg[data-q] > summary > .m { grid-column: 1; grid-row: 1; }
 .side details.lg[data-q] > summary > .t { grid-column: 3; grid-row: 1; }
 .side details.lg[data-q] > summary > .x { grid-column: 4; grid-row: 1; }
-.side .qsq { display: inline-block; width: 8px; height: 8px; border-radius: 2px; background: var(--qh); flex: none; }
+:is(.side, :where(#mk-key)) .qsq { display: inline-block; width: 8px; height: 8px; border-radius: 2px; background: var(--qh); flex: none; }
 .exp-note a.qlink::before { content: ""; display: inline-block; width: .7em; height: .7em; border-radius: 2px; background: var(--qh); margin: 0 .38em 0 .1em; vertical-align: .02em; }
 /* a suggested question: its square hollow and its title quieter; a closed one: the square grey and the title dim */
 .side details.lg.proposed > summary { color: var(--fg2); }
@@ -606,7 +606,7 @@ details.exp-run > *:not(summary) { margin-left: .8rem !important; margin-right: 
 .side .r.iv .t { grid-column: 2; grid-row: 1; white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; font-weight: 600; line-height: 1.3; }
 .side .r.iv .d { grid-column: 2; grid-row: 2; display: block; white-space: normal; overflow: visible; font-size: calc(.68 * var(--r)); line-height: 1.35; color: var(--fg3); }
 .side .r.iv.on .t { font-weight: 600; }
-.side .iv-st { font-style: normal; font-weight: 600; } .side .iv-st.part { color: var(--warn); } .side .iv-st.open { color: var(--mid); } .side .iv-st.done { color: var(--good); } .side .iv-st.sug, .side .iv-st.closed { color: var(--fg3); }
+:is(.side, :where(#mk-key)) .iv-st { font-style: normal; font-weight: 600; } :is(.side, :where(#mk-key)) .iv-st.part { color: var(--warn); } :is(.side, :where(#mk-key)) .iv-st.open { color: var(--mid); } :is(.side, :where(#mk-key)) .iv-st.done { color: var(--good); } :is(.side, :where(#mk-key)) .iv-st.sug, :is(.side, :where(#mk-key)) .iv-st.closed { color: var(--fg3); }
 .side .iv-w { display: block; color: var(--fg2); }
 .side .r.iv.proposed .sq { background: none; box-shadow: inset 0 0 0 1.5px var(--qh); }
 .side .r.iv.closed .t { color: var(--fg3); font-weight: 500; } .side .r.iv.closed .sq { background: var(--fg3); opacity: .55; }
@@ -871,15 +871,12 @@ button.sr-t:hover, button.sr-t[aria-expanded="true"] { background: var(--panel);
 /* the mark of a review: its level told apart by shape and color, never by filled or hollow; hollow is "not reviewed" only */
 .sr-m { flex: none; display: inline-grid; place-items: center; width: .95rem; height: .95rem; border-radius: 3px; font: 700 .72rem/1 var(--body); font-style: normal; color: var(--k); }
 .sr-m::before { content: "•"; }
-.sr-t.good .sr-m::before, .sr-lg .good::before { content: "✓"; }
-.sr-t.next .sr-m::before, .sr-lg .next::before { content: "→"; }
-.sr-t.warn .sr-m, .sr-t.bad .sr-m, .sr-lg .warn { background: var(--k); color: var(--bg); }
-.sr-t.warn .sr-m::before, .sr-t.bad .sr-m::before, .sr-lg .warn::before { content: "!"; }
+.sr-t.good .sr-m::before { content: "✓"; }
+.sr-t.next .sr-m::before { content: "→"; }
+.sr-t.warn .sr-m, .sr-t.bad .sr-m { background: var(--k); color: var(--bg); }
+.sr-t.warn .sr-m::before, .sr-t.bad .sr-m::before { content: "!"; }
 .sr-t.now .sr-m::before { content: "●"; font-size: .6rem; }
 
-.sr-lg { margin: -.3rem 0 0; font-size: .72rem; line-height: 1.3; color: var(--fg3); }
-.sr-lg i { --k: var(--fg3); display: inline-grid; place-items: center; width: .85rem; height: .85rem; margin-right: .2rem; border-radius: 3px; font: 700 .66rem/1 var(--body); font-style: normal; color: var(--k); vertical-align: -.1rem; }
-.sr-lg .good { --k: var(--good); } .sr-lg .warn { --k: var(--warn); } .sr-lg .next { --k: var(--mid); }
 .sr-t.good, .sr-f.good { --k: var(--good); } .sr-t.warn, .sr-f.warn { --k: var(--warn); } .sr-t.bad, .sr-f.bad { --k: var(--bad); } .sr-t.now, .sr-f.now { --k: var(--mid); }
 /* level "for next time": quiet, a faint amber; level "touches the result" (warn) draws the eye */
 .sr-t.next, .sr-f.next { --k: var(--mid); }
@@ -1063,17 +1060,15 @@ dialog.lb[open] { display: flex; flex-direction: column; } dialog.lb::backdrop {
 @media (prefers-reduced-motion: no-preference) { .lb-stage { scroll-behavior: smooth; } }
 /* the check and the arrow are drawn larger than "!", so that the three shapes read at the same weight */
 .sr-t.good .sr-m, .sr-t.next .sr-m { font-size: 1rem; font-weight: 800; }
-.sr-lg .good, .sr-lg .next { font-size: .9rem; font-weight: 800; }
-.sr-lg { display: flex; flex-wrap: wrap; align-items: center; gap: .15rem .6rem; } .sr-lg span { display: inline-flex; align-items: center; white-space: nowrap; }
 /* the three ways a check can be missing: not yet (hollow), never checked (dashed), review failed (red cross) */
 .sr-t.notyet, .sr-f.notyet, .sr-t.never, .sr-f.never { --k: var(--fg3); }
-.sr-t.failed, .sr-f.failed, .sr-lg .failed { --k: var(--bad); }
+.sr-t.failed, .sr-f.failed { --k: var(--bad); }
 button.sr-t.notyet, button.sr-t.never { color: var(--fg3); font-weight: 500; }
 .sr-t.notyet .sr-m::before, .sr-t.never .sr-m::before { content: ""; }
-.sr-t.notyet .sr-m, .sr-lg .notyet { width: .7rem; height: .7rem; margin: 0 .3rem 0 .125rem; border: 1.5px solid var(--fg3); border-radius: 50%; }
-.sr-t.never .sr-m, .sr-lg .never { width: .7rem; height: .7rem; margin: 0 .3rem 0 .125rem; border: 1.5px dashed var(--fg3); border-radius: 2px; }
-.sr-t.failed .sr-m::before, .sr-lg .failed::before { content: "✕"; }
-.sr-t.failed .sr-m, .sr-lg .failed { font-size: .85rem; font-weight: 800; }
+.sr-t.notyet .sr-m { width: .7rem; height: .7rem; margin: 0 .3rem 0 .125rem; border: 1.5px solid var(--fg3); border-radius: 50%; }
+.sr-t.never .sr-m { width: .7rem; height: .7rem; margin: 0 .3rem 0 .125rem; border: 1.5px dashed var(--fg3); border-radius: 2px; }
+.sr-t.failed .sr-m::before { content: "✕"; }
+.sr-t.failed .sr-m { font-size: .85rem; font-weight: 800; }
 button.sr-t.failed { color: var(--fg); }
 .sr-go { display: flex; align-items: center; gap: .6rem; margin-top: .25rem; }
 .sr-go button { font-size: .8rem; padding: .25rem .7rem; }
@@ -1145,11 +1140,10 @@ a.xt-badge.need { text-decoration: none; cursor: pointer; } a.xt-badge.need:hove
 .inv-bg p { color: var(--fg2); }
 .prose h2.inv-lbl { font: 600 .74rem/1.4 var(--body); letter-spacing: .09em; text-transform: uppercase; color: var(--fg3); margin: 0 0 .45rem; border: 0; padding: 0; }   /* "Short status": a label over the block, not a section heading */
 .inv-story figure.nb-fig { margin: 1rem 0 1.3rem; }
-.inv-legend { display: flex; flex-wrap: wrap; gap: .3rem 1.1rem; align-items: center; font-size: .84rem; color: var(--fg3); margin: 0 0 1rem; } .inv-legend > span { display: inline-flex; gap: .35rem; align-items: center; }
-.inv .mk { width: 1.3rem; height: 1.3rem; border-radius: 50%; display: inline-grid; place-items: center; font: 700 .74rem/1 var(--body); flex: none; border: 2px solid; box-sizing: border-box; text-decoration: none; }
-.inv .mk.win { border-color: var(--good); background: var(--goodbg); color: var(--good); } .inv .mk.open { border-color: var(--warn); background: var(--warnbg); color: var(--warn); }
-.inv .mk.plan { border-color: var(--fg3); border-style: dashed; color: var(--fg3); } .inv .mk.part { border-color: var(--mid); background: linear-gradient(90deg, var(--mid) 50%, transparent 50%); }
-.chip-s { border: 1px solid var(--rule); border-radius: 6px; padding: .05rem .4rem; } .chip-s.win { border: 0; padding: 0; } .chip-s.dead { text-decoration: line-through; text-decoration-color: var(--fg3); }
+:is(.inv, :where(#mk-key)) .mk { width: 1.3rem; height: 1.3rem; border-radius: 50%; display: inline-grid; place-items: center; font: 700 .74rem/1 var(--body); flex: none; border: 2px solid; box-sizing: border-box; text-decoration: none; }
+:is(.inv, :where(#mk-key)) .mk.win { border-color: var(--good); background: var(--goodbg); color: var(--good); } :is(.inv, :where(#mk-key)) .mk.open { border-color: var(--warn); background: var(--warnbg); color: var(--warn); }
+:is(.inv, :where(#mk-key)) .mk.plan { border-color: var(--fg3); border-style: dashed; color: var(--fg3); } :is(.inv, :where(#mk-key)) .mk.part { border-color: var(--mid); background: linear-gradient(90deg, var(--mid) 50%, transparent 50%); }
+.chip-s { border: 1px solid var(--rule); border-radius: 6px; padding: .05rem .4rem; } .chip-s.dead { text-decoration: line-through; text-decoration-color: var(--fg3); }
 .inv-map { margin: 0 0 1.6rem; }
 .inv-map .lvl { margin-top: 1.1rem; } .inv-map .lvl:first-child { margin-top: 0; }
 .inv-map .ask { font: 600 1rem/1.35 var(--display); display: flex; gap: .2rem .6rem; align-items: baseline; flex-wrap: wrap; margin: 0; }
@@ -1325,6 +1319,10 @@ a.xt-badge.need { text-decoration: none; cursor: pointer; } a.xt-badge.need:hove
 .exp-judge.block { --k: var(--warn); } .exp-judge.notes { --k: var(--fg3); }
 .exp-judge h3 { margin: 0 0 .35rem; font-size: 1rem; } .exp-judge ul { margin: .2rem 0 .2rem 1.1rem; padding: 0; } .exp-judge li { margin: .2rem 0; } .exp-judge p { margin: .3rem 0 0; }
 #mk-key { box-sizing: border-box; width: min(25rem, 100vw - 2rem); max-height: calc(100dvh - 2rem); overflow: auto; padding: 1rem; border: 1px solid var(--rule); border-radius: 12px; box-shadow: 0 10px 28px var(--shadow); background: var(--bg); color: var(--fg); font-size: .9rem; }
+#mk-key section:not([hidden]) ~ section:not([hidden]) { margin-top: .9rem; padding-top: .9rem; border-top: 1px solid var(--rule); }
+#mk-key .iv-st, #mk-key .fd-lv { flex: 0 0 7rem; white-space: normal; }
+#mk-key .sr-h, #mk-key .sr-t { display: grid; place-items: center; width: 1.25rem; flex: none; padding: 0; border: 0; background: none; }
+#mk-key .sr-t.info { --k: var(--fg3); }
 #mk-key ul { list-style: none; margin: .7rem 0 0; padding: 0; } #mk-key li { display: flex; gap: .6rem; align-items: center; margin: .35rem 0; color: var(--fg2); }
 .bar [popovertarget=mk-key] { width: 32px; height: 32px; justify-content: center; border: 1px solid var(--rule); border-radius: 50%; }
 .bar.fit-tiny:has([popovertarget=mk-key]:not([hidden])) .brand { font-size: 0; } .bar.fit-tiny .brand span { font-size: .85rem; }
