@@ -1379,7 +1379,10 @@ def shell(title, cur, body, toc=(), extra="", chat=None):
     shows by itself (/chat/<id>), which then fills the window."""
     import websec   # the server's own scripts carry the nonce of the request; body never does
     nc, n = websec.nonced, websec.nonce()
-    pname = project.config()["project"]
+    cfg = project.config()
+    pname = cfg["project"]
+    if cur != "/" and cfg.get("config_error"):
+        body = f'<div role="alert" class="admonition warning"><p>{E(cfg["config_error"])}</p></div>' + body
     import scrub   # the Lab's own ids, its controls among them and the pages it makes itself, for app.js's check of a report link: the one rule, scrub's
     lab = dict(project=pname, opened=time.time(), machines=machines_client(), poll=POLL_S, portraits=portraits()[0], ids=sorted(scrub.RESERVED), id_pre=list(scrub.PREFIXES),
                ctl=sorted(scrub.CONTROLS), ctl_pre=list(scrub.CONTROL_PREFIXES), own=sorted(scrub.GENERATED))
@@ -2417,7 +2420,7 @@ def claude_follow(cmd, env, run, trace, notes, unarmed):
     answer, err, checked = "", None, False
     dump = None
     model, tin, tout, cost, tasks = None, None, None, None, {}
-    if project.config()["private_images"]: return dict(answer="", err=project.IMAGES, model=None, tin=None, tout=None, cost=None)   # a turn of the Archmage or an advisor: nothing starts
+    if project.config()["private_images"]: return dict(answer="", err=project.image_refusal(), model=None, tin=None, tout=None, cost=None)   # a turn of the Archmage or an advisor: nothing starts
     try:
         if not shutil.which("claude"):
             raise FileNotFoundError("claude")
@@ -4340,7 +4343,7 @@ def settings_html(c, recs=()):
             note = "Used from the next call. The models are those that Codex lists on this machine."
         o.append("<label>Thinking effort" + sel("effort", s.get("effort") or "medium", [(e, e) for e in castlib.EFFORTS]) + "</label>")
         if castlib.forbidden(c["family"]):
-            note = project.IMAGES if project.config()["private_images"] else "The privacy settings in lab.json allow only Claude, so this character " + ("is not called while it is on this provider." if c.get("kind") == "reviewer" else "runs on Claude with its default model, and the model and effort above are not used.")
+            note = project.image_refusal() if project.config()["private_images"] else "The privacy settings in lab.json allow only Claude, so this character " + ("is not called while it is on this provider." if c.get("kind") == "reviewer" else "runs on Claude with its default model, and the model and effort above are not used.")
         if castlib.tier(c) == "advisor":   # the Duelist: only her rule runs leave Claude
             note += " This holds for the runs that a rule starts; the chat, the consultations and the jobs sent to this character run on Claude, with the model line of the agent file."
     elif c.get("family") == "gemini" and "gemini" in engines.families(c):
@@ -5161,7 +5164,7 @@ def rule_follow(item, adopt=False):
         if not adopt:
             if not c.get("subagent"):
                 err = "there is no such reviewer in cast.json"
-            elif project.config()["private_images"]: err = project.IMAGES
+            elif project.config()["private_images"]: err = project.image_refusal()
             elif engines.off_claude(item, c) and c["family"] not in engines.families(c):   # false, 0 or a typo is not Claude
                 err = castlib.family_problem(c["family"])
             elif not os.environ.get("LAB_RULE_STUB") and not engines.off_claude(item, c) and not shutil.which("claude"):
@@ -9958,7 +9961,7 @@ def page_height(url, width):
 def take_pictures(cid, rnd):
     """The pictures of one round of a look check, taken by the Lab: pages at the owner's screen width (cut into pieces
     of 1100 pixels), single screens, image files, and the pages of a PDF. Each is listed in the check."""
-    if project.config()["private_images"]: return [], [project.IMAGES]   # asked here too: a check file need not come from look_start; no picture, so the check fails and says why
+    if project.config()["private_images"]: return [], [project.image_refusal()]   # asked here too: a check file need not come from look_start; no picture, so the check fails and says why
     c = checklib.load(cid)
     d = os.path.join(checklib.DIR, cid)
     if os.path.islink(d) or not inside(d, checklib.DIR):   # the pictures are written into it

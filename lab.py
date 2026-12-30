@@ -9,6 +9,7 @@
     lab serve <Lab folder> [--port N] [--dev]    the web app, on this computer only (--dev: the app's files are read at each request)
     lab open <Lab folder>                the running server prints a fresh owner address in its own terminal
     lab check <Lab folder>               render every page, report broken links and missing pictures
+    lab repair <Lab folder>              edit a copy of lab.json in $EDITOR and check it before replacing the original
     lab doctor [<Lab folder>]            which optional tools are present, and whether each machine answers
     lab portraits <Lab folder> <folder of pictures> [--quality 80]
     lab portraits --app <folder of pictures>
@@ -332,6 +333,17 @@ def cmd_open(a):
     print("Asked the running Lab for a new address; it appears in the terminal where `lab serve` runs.")
 
 
+def cmd_repair(a):
+    if os.environ.get("LAB_SENT_BY"):
+        sys.exit("Only the owner can repair lab.json.")
+    use_lab(a.lab)
+    import repair
+    try:
+        repair.run()
+    except (ValueError, RecursionError, OSError) as e:
+        sys.exit(f"lab.json was not replaced. {e}")
+
+
 def cmd_check(a):
     use_lab(a.lab)
     import server
@@ -385,7 +397,7 @@ def cmd_doctor(a):
     has = bool(shutil.which("claude"))
     row(has, "claude (Claude Code)", (version(["claude", "--version"]) + "; whether it is signed in is not checked") if has else "without it: no Archmage chat, no Hands, no reviewers")
     if on is not None and cast.project.config()["private_images"]:
-        row(None, "codex (Codex)", "not used: " + cast.project.IMAGES)
+        row(None, "codex (Codex)", "not used: " + cast.project.image_refusal())
     elif on is not None and cast.project.config()["private"]:   # nothing is asked of Codex, not even whether it is signed in
         row(None, "codex (Codex)", "not used: this project is private (lab.json), so only Claude is used")
     elif on == []:
@@ -468,7 +480,7 @@ if __name__ == "__main__":
     sub.choices["init"].add_argument("--name", default=None, help="the project's name as shown in the bar (default: the folder's name)")
     sub.choices["init"].add_argument("--force", action="store_true", help="replace files that differ from the template")
     sub.choices["update"].add_argument("--take", nargs="+", metavar="FILE", help="template files to copy over the project's, as listed by update")
-    for name, fn, text in (("serve", cmd_serve, "run the web app"), ("open", cmd_open, "ask the running server to print a fresh owner address"), ("check", cmd_check, "render every page and report broken links"), ("doctor", cmd_doctor, "report optional tools and machines")):
+    for name, fn, text in (("serve", cmd_serve, "run the web app"), ("open", cmd_open, "ask the running server to print a fresh owner address"), ("check", cmd_check, "render every page and report broken links"), ("repair", cmd_repair, "edit and check a copy of lab.json"), ("doctor", cmd_doctor, "report optional tools and machines")):
         p = sub.add_parser(name, help=text); p.set_defaults(fn=fn)
         p.add_argument("lab", nargs="?", help="the Lab folder of the project (or set LAB_DIR)")
     sub.choices["serve"].add_argument("--port", type=int, default=None, help="instead of the port in lab.json")

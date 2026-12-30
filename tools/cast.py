@@ -377,7 +377,7 @@ def forbidden(family):
     caller that did something slow after family_problem asks it again right before the call. private_words is no part of it:
     those words are kept out of web searches (app/guard.py, codex_web) and commit messages, not from a provider."""
     cfg = project.config()
-    if cfg["private_images"]: return project.IMAGES   # no family at all: its images may reach neither Claude nor ChatGPT
+    if cfg["private_images"]: return project.image_refusal()   # no family at all: its images may reach neither Claude nor ChatGPT
     if cfg["private"] and family != "claude":
         return "This project is private: only Claude is used."
     return None
@@ -392,7 +392,7 @@ def voice_families(c):
 
 def family_problem(family, gemini_ok=False):
     family = "chatgpt" if family in (None, "") else family   # only a missing or empty family means chatgpt
-    if project.config()["private_images"]: return project.IMAGES
+    if project.config()["private_images"]: return project.image_refusal()
     if not registry():   # a cast.json that cannot be read says nothing of who runs on what: nothing is sent on a guess
         return "The Lab cannot read cast.json, so nothing was sent."
     if why := forbidden(family):
@@ -480,7 +480,7 @@ def claude_json(prompt, schema=None, model=None, effort=None, read=False, timeou
     of settings files, plugins and MCP servers: the call gets the brief it is given and nothing else; the guard's hook,
     given with --settings, must still run, or the answer is dropped. deny: permission deny rules it reads under too."""
     out = dict(answer=None, error=None, model=model or CLAUDE_MODEL, tokens_in=None, tokens_out=None)
-    if project.config()["private_images"]: return dict(out, error=project.IMAGES)   # asked here too, for callers that start Claude without family_problem
+    if project.config()["private_images"]: return dict(out, error=project.image_refusal())   # asked here too, for callers that start Claude without family_problem
     if not re.match(r"[A-Za-z0-9]", str(out["model"])):   # after --model, a name that begins with a dash would be an option
         return dict(out, error=f"{str(out['model'])[:60]!r} is not the name of a model")
     try:   # Claude Code loads the person's files itself and drops one it cannot read, deny rules and all

@@ -27,9 +27,11 @@ project is read from that folder; the app's own folder holds no project data.
                         in the pages folder (tools/cast.py write_atomic refuses the rest)
     inside(path, base)  True when path is base or lies under it, after links are followed (the tools' copy of app/server.py's)
 """
+import errno
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 
@@ -222,6 +224,25 @@ def _once(pairs):
     return dict(pairs)
 
 
+def parse_config(data):
+    """The same checks for the live settings and the owner's edited copy."""
+    def invalid_number(token):
+        raise ValueError(f"{token} is not a JSON number")
+
+    raw = json.loads(data.decode("utf-8"), object_pairs_hook=_once, parse_constant=invalid_number)
+    if not isinstance(raw, dict):
+        raise ValueError("lab.json must hold one object")
+    try:
+        return check_config(raw)
+    except (TypeError, OverflowError) as e:
+        raise ValueError(f"invalid setting ({e})") from e
+
+
+def image_refusal():
+    error = config().get("config_error")
+    return f"lab.json: {error}\n{IMAGES}" if error else IMAGES
+
+
 def config():
     """lab.json, read again when the file has changed. A missing, unreadable or broken file gives an empty project, taken as private."""
     try:
@@ -230,11 +251,17 @@ def config():
         mt = 0
     if _CACHE["mtime"] != mt:
         try:
-            raw = json.load(open(CONFIG, encoding="utf-8"), object_pairs_hook=_once)   # lab init always writes lab.json: a missing one is a fault like any other
-            value, problems = check_config(raw)
-        except (OSError, ValueError) as e:
+            fd = os.open(CONFIG, os.O_RDONLY | os.O_NONBLOCK)
+            with os.fdopen(fd, "rb") as f:
+                if not stat.S_ISREG(os.fstat(fd).st_mode):
+                    raise OSError(errno.EINVAL, "expected a regular file")
+                value, problems = parse_config(f.read())
+        except (OSError, ValueError, RecursionError) as e:
             value, problems = check_config({})
             value["private"] = value["private_images"] = True   # an unreadable file may be a private project's: send nothing out
-            problems = [f"lab.json is not valid JSON: {e}" if isinstance(e, ValueError) else f"lab.json cannot be read ({e.strerror}); the project is taken as private"]
+            problems = [f"lab.json is not valid JSON: {e}" if not isinstance(e, OSError) else f"lab.json cannot be read ({e.strerror}); the project is taken as private"]
+            if not isinstance(e, OSError):
+                problems[0] += ". Run lab repair <Lab folder> to edit a copy."
+            value["config_error"] = problems[0]
         _CACHE.update(mtime=mt, value=dict(value, problems=problems))
     return _CACHE["value"]
