@@ -8801,6 +8801,46 @@ def private_html(message):
     return f'<p class="small cm-warn-t">This cannot be committed as it is: {E(why)}.</p>' if why else ""
 
 
+def editable_proposals(d):
+    return [d["proposal"]] + d["next"] if d["proposal"] and not d["unread"] else []
+
+
+def commit_messages_post(handler, q):
+    """Save only the proposed text. A fresh page issues the separate Commit buttons."""
+    import commit_queue
+    tok = q.get("token") if isinstance(q.get("token"), str) else ""
+    messages = q.get("messages")
+    with COMMIT_LOCK:
+        shown = editable_proposals(commit_queue.read(commitlib.load()))
+        name = "commit-messages:" + tok + ":" + commit_queue.mark(shown)
+        err = approve_refusal(handler, name, q.get("once"))
+        if err:
+            return dict(error=err)
+        if not shown or not tok or commitlib.changes()["token"] != tok:
+            return dict(error="The changes have moved on. Reload the page before saving.")
+        if not isinstance(messages, list) or len(messages) != len(shown):
+            return dict(error="Expected one message per proposal.", once=token_add(name))
+        for e, msg in zip(shown, messages):
+            if (not isinstance(msg, str) or not msg.strip() or re.search(r"[\ud800-\udfff]", msg)
+                    or commit_queue.fit(dict(e, message=msg))["message"] != msg):
+                return dict(error="Each message needs text without control characters.", once=token_add(name))
+            why = commitlib.private_refusal(msg)
+            if why:
+                return dict(error=f"Nothing was saved: {why}.", once=token_add(name))
+
+        def update(d):
+            if editable_proposals(commit_queue.read(d)) != shown:
+                raise ValueError("The proposals changed. Reload the page before saving.")
+            for entry, msg in zip([d["proposal"]] + (d["next"] if len(messages) > 1 else []), messages):
+                entry["message"] = msg
+
+        try:
+            commitlib.change(update)
+        except (ValueError, OSError):
+            return dict(error="Could not save the messages. Reload the page and check the proposals.")
+    return dict(ok=True)
+
+
 def commit_page():
     import commit_queue
     ch = commitlib.changes()
@@ -8860,21 +8900,26 @@ def commit_page():
         push = f'<div class="cm-push" id="cm-push"><h3>Push</h3><p class="small">{E(ps["error"])}</p><div class="cform-f"><button type="button" id="cm-push-b" data-once="{E(approve_token(f'push:{ch["head"] or ""}|{ps.get("branch")}|{ps.get("upstream")}'))}">Push</button><span class="form-msg muted small"></span></div></div>'
     msg = (p or {}).get("message") or ""
     sr = commit_queue.series(d)   # d through the one reader, above
+    editable = editable_proposals(d) if ch["files"] else []
+    save = (f'<button type="button" id="cm-save" data-once="{E(approve_token("commit-messages:" + ch["token"] + ":" + commit_queue.mark(editable)))}" disabled>Save messages</button>'
+            '<span class="muted small">Saving reloads the proposals and resets file selections. Nothing is committed.</span>' if editable else "")
     inside = {x for e in sr for x in commit_queue.ticks(ch, e)}
     allb = (f'<button type="button" id="cm-series" data-once="{E(approve_token("commit-all:" + ch["token"] + ":" + commit_queue.mark(sr)))}">Commit all {len(sr)} in order</button>'
             if len(sr) > 1 and not ch["busy"] and all(x in inside for x in ch["staged"]) else "")   # the files of every one are listed below with their diffs
-    form = (f'<div class="cm-form" id="cm-form" data-token="{E(ch["token"])}" data-once="{E(approve_token("commit:" + ch["token"]))}" data-proposal="{E(str((p or {}).get("t") or ""))}"><h3>Message</h3><textarea id="cm-msg" rows="{max(6, min(18, msg.count(chr(10)) + 3))}" spellcheck="true">{E(msg)}</textarea>'
+    form = (f'<div class="cm-form" id="cm-form" data-token="{E(ch["token"])}" data-once="{E(approve_token("commit:" + ch["token"]))}" data-proposal="{E(str((p or {}).get("t") or ""))}"><h3><label for="cm-msg">Message</label></h3><textarea id="cm-msg" rows="{max(6, min(18, msg.count(chr(10)) + 3))}" spellcheck="true">\n{E(msg)}</textarea>'
             f'<p class="muted small">A short subject line, an empty line, then what and why. No line is added to it; a hook or git\'s own whitespace cleanup may still change it, and then the page shows it as committed.</p>'
-            f'<div class="cform-f"><button type="button" id="cm-commit"{" disabled" if ch["busy"] or not ch["files"] else ""}>Commit the ticked files</button>{allb}<span class="muted small" id="cm-count"></span>'
+            f'<div class="cform-f">{save}<button type="button" id="cm-commit"{" disabled" if ch["busy"] or not ch["files"] else ""}>Commit the ticked files</button>{allb}<span class="muted small" id="cm-count"></span>'
             '<span class="form-msg muted small"></span></div><div id="cm-done"></div></div>') if ch["files"] else ""
     good, bad, over = d["next"], d["unread"], d["over"]
     nxt = ""
-    for e in good:   # each later proposal as it will come up: its message and the files it will tick, never a tick box here
+    for i, e in enumerate(good, 2):   # each later proposal as it will come up: its message and the files it will tick, never a tick box here
         c = dict(ch, files=[dict(f) for f in ch["files"]])
         commitlib.apply_include(c, e["include"])
         rows = "".join(f'<li class="cm-f"><span class="mono cm-p">{E(f["path"])}</span>' + (f'<details class="cm-diff" data-path="{E(f["path"])}"><summary>diff</summary><pre class="mono">loading…</pre></details>' if f["text"] else "")
                        + "</li>" for f in c["files"] if f["tick"])
-        nxt += (f'<details><summary><b>{E(commit_queue.subject(e["message"]))}</b></summary>{private_html(e["message"])}<pre class="mono small">{E(e["message"])}</pre>'
+        editor = (f'<label>Message {i}<textarea rows="6" spellcheck="true">\n{E(e["message"])}</textarea></label>'
+                  if editable else f'<pre class="mono small">{E(e["message"])}</pre>')
+        nxt += (f'<details><summary><b>{E(commit_queue.subject(e["message"]))}</b></summary>{private_html(e["message"])}{editor}'
                 f'<ul class="cm-list">{rows or "<li class=muted>No changed file is under its names.</li>"}</ul></details>')
     if good or bad:
         nxt = (f'<section class="cm-next"><h3>Next in line ({len(good)})</h3><p class="muted small">Each comes up here after the commit before it.</p>{nxt}'
@@ -11259,7 +11304,7 @@ class H(BaseHTTPRequestHandler):
             return self.send(json.dumps(r), "application/json", code=403 if str(r.get("error") or "").startswith("Refused") else 200)
         js = re.fullmatch(r"/api/jobs/(j[0-9a-f]{7})/stop", path)
         rs = re.fullmatch(r"/api/rules/([0-9a-f]{12})/stop", path)
-        if path not in ("/api/ask", "/api/chat-markdown", "/api/archmage", "/api/archmage/new", "/api/archmage/stop", "/api/archmage/unwait", "/api/archmage/pick", "/api/commit", "/api/commit/all", "/api/commit/push", "/api/needs/dismiss", "/api/needs/finish", "/api/open-items") and not m and not x and not v and not lp and not js and not rs:
+        if path not in ("/api/ask", "/api/chat-markdown", "/api/archmage", "/api/archmage/new", "/api/archmage/stop", "/api/archmage/unwait", "/api/archmage/pick", "/api/commit", "/api/commit/messages", "/api/commit/all", "/api/commit/push", "/api/needs/dismiss", "/api/needs/finish", "/api/open-items") and not m and not x and not v and not lp and not js and not rs:
             return self.send("not found", code=404)
         try:
             q = json.loads(raw)
@@ -11280,6 +11325,9 @@ class H(BaseHTTPRequestHandler):
                 if r.get("error"):   # a press that committed nothing gets a new token, so that the page can be used again
                     r["once"] = token_add("commit:" + str(q.get("token")))
                 return self.send(json.dumps(r), "application/json")
+            if path == "/api/commit/messages":
+                r = commit_messages_post(self, q if isinstance(q, dict) else {})
+                return self.send(json.dumps(r), "application/json", code=403 if str(r.get("error") or "").startswith("Refused") else 200)
             if path == "/api/commit/all":   # the owner's one click for the whole series the page showed
                 r = commit_all_post(self, q if isinstance(q, dict) else {})
                 return self.send(json.dumps(r), "application/json", code=403 if str(r.get("error") or "").startswith("Refused") else 200)

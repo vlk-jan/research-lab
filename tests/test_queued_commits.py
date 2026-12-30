@@ -37,6 +37,30 @@ C = server.commitlib
 QB = C.queue_builder   # the real one, before a test replaces it
 
 
+class MessageControls(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_returning_to_the_original_selection_cannot_reuse_a_series_token(self):
+        with open(os.path.join(APP, "app/assets/app.js")) as f:
+            js = f.read()
+        script = """
+const assert = require("node:assert/strict");
+const el = () => ({dataset:{}, addEventListener(k, fn) { this[k] = fn; }});
+const file = el(), box = el(), controls = {"cm-save":el(),"cm-series":el(),"cm-commit":el(),"cm-form":el()};
+const $ = id => controls[id], all = s => s.includes("textarea") ? [box] : [file], ticks = () => [file];
+const window = el(), say = () => {}, fetch = async () => ({json:async () => ({error:"refused", once:"single"})});
+""" + js[js.index('  const save = $("cm-save")'):js.index('  if ($("cm-push-b"))')] + """
+(async () => {
+  assert.equal(series.disabled, false);
+  await series.click({currentTarget:series});
+  file.checked = true; file.change(); file.checked = file.defaultChecked; file.change();
+  window.pageshow();
+  assert.equal(series.disabled, true);
+  assert.equal($("cm-form").dataset.once, "single");
+})();
+"""
+        subprocess.run(["node", "-e", script], check=True)
+
+
 class QueuedCommits(unittest.TestCase):
     @classmethod
     def setUpClass(cls):   # the Lab's server, for the presses a browser sends
@@ -521,6 +545,56 @@ class QueuedCommits(unittest.TestCase):
         html = self.send("/commit", headers={"Sec-Fetch-Site": "none", "Sec-Fetch-Dest": "document", "User-Agent": "Mozilla/5.0"})[1]
         tok = re.search(r'id="cm-form" data-token="([^"]*)"', html).group(1)
         return loc.split("=", 1)[1], dict(token=tok, once=re.search(r'id="cm-series" data-once="([^"]+)"', html).group(1))
+
+    def edit_body(self, messages):
+        html = self.page()
+        return dict(token=re.search(r'id="cm-form" data-token="([^"]*)"', html)[1],
+                    once=re.search(r'id="cm-save" data-once="([^"]+)"', html)[1], messages=messages)
+
+    def test_save_messages_is_separate_from_committing(self):
+        self.two()
+        owner, old = self.pressed()
+        messages = ["Edit a", "Edit x\n\nWhy </textarea>."]
+        body = self.edit_body(messages)
+        path = "/api/commit/messages"
+        self.assertEqual(self.send(path, body)[0], 403)
+        self.assertEqual(self.send(path, dict(body, once=old["once"]), owner)[0], 403)
+        with mock.patch.object(C, "queue_builder") as builder, mock.patch.object(C, "do_commit") as commit:
+            self.assertTrue(json.loads(self.send(path, body, owner)[1])["ok"])
+            builder.assert_not_called()
+            commit.assert_not_called()
+        self.assertEqual(self.send(path, body, owner)[0], 403)
+        self.assertEqual(self.log(), ["one"])
+        self.assertIn("Why &lt;/textarea&gt;.", self.page())
+        self.assertEqual([e["message"] for e in C.commit_queue.series(C.commit_queue.read(C.load()))], messages)
+        self.assertTrue(self.click(self.page()).get("ok"))
+        self.assertEqual(self.log(), ["Edit x", "Edit a", "one"])
+
+    def test_invalid_or_stale_edits_never_save_part_of_the_queue(self):
+        self.two()
+        self.private_words(["Příklad"])
+        owner, _ = self.pressed()
+        path = "/api/commit/messages"
+        before = C.load()
+        body = self.edit_body([])
+        for messages in (["a"], ["a", None], ["a", " "], ["a", "b\0"], ["a", "PRIKLAD"]):
+            result = json.loads(self.send(path, dict(body, messages=messages), owner)[1])
+            self.assertIn("error", result)
+            body["once"] = result["once"]
+            self.assertEqual(C.load(), before)
+        self.assertIn("private_words", result["error"])
+        body["messages"] = ["A", "B"]
+        self.write("a.txt", "changed again")
+        self.assertIn("error", json.loads(self.send(path, body, owner)[1]))
+        self.assertEqual(C.load(), before)
+        stale = self.edit_body(["A", "B"])
+        fresh = self.edit_body(["C", "D"])
+        html = self.page()
+        self.assertTrue(json.loads(self.send(path, fresh, owner)[1])["ok"])
+        self.assertEqual(self.send(path, stale, owner)[0], 403)
+        self.assertIn("Refused", self.click(html)["error"])
+        self.assertEqual(C.load()["proposal"]["message"], "C")
+        self.assertEqual(self.log(), ["one"])
 
     def test_the_button_commits_the_series_through_the_server_once(self):
         self.two()

@@ -1463,28 +1463,62 @@ if ($("cm-form") || $("cm-push")) {
     try { const r = await (await fetch("/api/commit/diff?path=" + encodeURIComponent(d.dataset.path) + (d.dataset.staged ? "&staged=1" : ""))).json(); pre.textContent = r.error || (r.text || "(no difference)") + (r.more ? `\n… ${r.more} more line${r.more > 1 ? "s" : ""} not shown` : ""); }
     catch (e) { pre.textContent = "The Lab's server did not answer."; } }));
   const say = (b, text, bad) => { const m = b.parentNode.querySelector(".form-msg"); m.textContent = text; m.classList.toggle("bad", !!bad); };
+  const save = $("cm-save"), single = $("cm-commit"), series = $("cm-series"), busy = single?.disabled;
+  const boxes = all("#cm-msg, .cm-next textarea");
+  const changed = box => box.value !== box.defaultValue;
+  let pending = false, seriesSpent = false;
+  const refresh = () => {
+    if (pending || !save) return;
+    save.disabled = !boxes.some(changed);
+    single.disabled = busy || boxes.slice(1).some(changed);
+    if (series) series.disabled = seriesSpent || boxes.some(changed) || ticks().some(t => t.checked !== t.defaultChecked);
+  };
+  boxes.forEach(box => box.addEventListener("input", refresh));
+  all(".cm-tick, .cm-fold, .cm-all").forEach(t => t.addEventListener("change", refresh));
+  window.addEventListener("pageshow", refresh); refresh();
+  const lockMessages = locked => {
+    pending = locked;
+    boxes.forEach(box => box.readOnly = locked);
+    if (save) save.disabled = true;
+    if (series) series.disabled = true;
+    single.disabled = locked || busy;
+    refresh();
+  };
   if ($("cm-commit")) $("cm-commit").addEventListener("click", async e => {
     const b = e.currentTarget, files = ticks().filter(t => t.checked).map(t => t.value), staged = (own('input[name="cm-staged"]:checked') || {}).value || null;
     if (!files.length) return say(b, "Nothing is ticked.", true);
     if (!$("cm-msg").value.trim()) return say(b, "The message is empty.", true);
-    b.disabled = true; say(b, "Committing…");
+    lockMessages(true); say(b, "Committing…");
     try { const d = await (await fetch("/api/commit", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({files, message: $("cm-msg").value, staged, token: $("cm-form").dataset.token, once: $("cm-form").dataset.once, proposal: $("cm-form").dataset.proposal})})).json();
       if (d.once) $("cm-form").dataset.once = d.once;   // a press that committed nothing gets a new one-time token
-      if (d.error) { say(b, d.error, true); b.disabled = false; return; }
+      if (d.error) { say(b, d.error, true); lockMessages(false); return; }
       $("cm-done").innerHTML = `<div class="cm-ok"><p><span class="pill good">committed</span> <code>${esc(d.short)}</code> ${esc(d.summary)}</p><pre class="mono small">${esc(d.stat || "")}</pre>${d.message ? `<pre class="mono small">${esc(d.message)}</pre>` : ""}<p class="small">${d.files.length} file${d.files.length > 1 ? "s" : ""} in the commit.${d.message ? " A hook or git's own cleanup changed the message; the commit holds it as below." : ""} The page reloads in a moment to show what is left and the Push step.</p>${d.note ? `<p class="small cm-warn-t">${esc(d.note)}</p>` : ""}</div>`;
       say(b, ""); setTimeout(() => location.reload(), d.message || d.note ? 10000 : 2500);
-    } catch (err) { say(b, "The Lab's server did not answer.", true); b.disabled = false; }
+    } catch (err) { say(b, "The Lab's server did not answer.", true); lockMessages(false); }
   });
-  if ($("cm-series")) {   // the whole series as the page shows it: off once the ticks or the message are changed here
-    const off = () => { $("cm-series").disabled = true; };
-    if ($("cm-msg").value !== $("cm-msg").defaultValue || ticks().some(t => t.checked !== t.defaultChecked)) off();   // a reload or back may put back edits without an event
-    $("cm-msg").addEventListener("input", off); all(".cm-tick, .cm-fold, .cm-all").forEach(t => t.addEventListener("change", off));
+  if (save) {
+    save.addEventListener("click", async () => {
+      lockMessages(true);
+      say(save, "Saving messages…");
+      try {
+        const d = await (await fetch("/api/commit/messages", {method: "POST", headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({token: $("cm-form").dataset.token, once: save.dataset.once, messages: boxes.map(box => box.value)})})).json();
+        if (d.ok) return location.reload();
+        say(save, d.error || "Could not save. Reload the page.", true);
+        if (!d.once) return;
+        save.dataset.once = d.once;
+        lockMessages(false);
+      } catch (err) { say(save, "The Lab's server did not answer. Reload to check the messages.", true); }
+    });
+  }
+  if ($("cm-series")) {
     $("cm-series").addEventListener("click", async e => {
-      const b = e.currentTarget; b.disabled = true; say(b, "Committing…");
+      seriesSpent = true;
+      const b = e.currentTarget; lockMessages(true); say(b, "Committing…");
       try { const d = await (await fetch("/api/commit/all", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({token: $("cm-form").dataset.token, once: b.dataset.once})})).json();
         if (d.once) $("cm-form").dataset.once = d.once;   // nothing was committed: the single Commit button stays usable
         const done = (d.done || []).map(c => `<p><span class="pill good">committed</span> <code>${esc(c.short)}</code> ${esc(c.summary)}</p>${c.message ? `<pre class="mono small">${esc(c.message)}</pre><p class="small">A hook or git's own cleanup changed the message; the commit holds it as above.</p>` : ""}`).join("");
-        if (!done) return say(b, d.error || "Nothing was committed.", true);
+        if (!done) { lockMessages(false); return say(b, d.error || "Nothing was committed.", true); }
         $("cm-done").innerHTML = `<div class="cm-ok">${done}${d.error ? `<p class="small">${esc(d.error)}</p>` : ""}<p class="small">The page reloads in a moment to show what is left and the Push step.</p></div>`;
         say(b, ""); setTimeout(() => location.reload(), d.error || (d.done || []).some(c => c.message) ? 10000 : 2500);
       } catch (err) { say(b, "The Lab's server did not answer.", true); }
