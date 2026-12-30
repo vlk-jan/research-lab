@@ -209,7 +209,7 @@ class PathsInside(unittest.TestCase):
         c = self.check("proof", who="proof", target=self.rel, page=None, scope="file", because="a test", report=True, state="second", symbols=[], second=[],
                        equations=[dict(k=1, label="(1)", written="secret", derived="secret", agrees=True, note="")], rounds=[dict(closed=time.time())])
         sent = []
-        with mock.patch.object(server, "second_json", side_effect=lambda *a: sent.append(a) or (None, 0, 0, "no")), \
+        with mock.patch.object(server, "second_json", side_effect=lambda *a: sent.append(a) or (None, 0, 0, "no", None)), \
                 mock.patch.object(server.castlib, "second_model", return_value=dict(family="claude", model="m")), mock.patch.object(server.castlib, "family_problem", return_value=None):
             server.second_derivation(c["id"])
         self.assertEqual(sent, [])

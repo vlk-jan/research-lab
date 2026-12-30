@@ -42,17 +42,21 @@ DRIVE = """<script>(async () => {
   window.fetch = (u, o) => u === "/api/choices/owl" ? Promise.resolve({ok: true, json: async () => (CHOICES)}) : u === "/api/ask" ? (posts.push(JSON.parse(o.body)), Promise.resolve({ok: true, json: async () => ({text: "t", html: "t", family: "chatgpt", model: "<i>gpt-x"})}))
     : Promise.resolve({ok: true, json: async () => ({})});
   await sleep(300); openDrawer("owl"); await sleep(300);
-  const menu = () => document.querySelector("#owl-form .pick"), sel = i => menu().querySelectorAll("select")[i], sum = () => menu().querySelector("summary").textContent;
-  const put = (i, v) => { sel(i).value = v; sel(i).dispatchEvent(new Event("change", {bubbles: true})); };
+  const menu = () => document.querySelector("#owl-form .pick"), sel = i => menu().querySelectorAll("fieldset")[i], sum = () => menu().querySelector("summary").textContent;
+  const put = (i, v) => { const item = sel(i).querySelector(`input[value="${v}"]`); if (item.checked) item.dispatchEvent(new Event("change", {bubbles:true})); else item.click(); };
   const ask = async t => { $("owl-in").value = t; await owlAsk(); await sleep(50); };
   got.first = sum(); await ask("q0");
   menu().open = true; await sleep(300);
-  got.off = [...sel(0).options].filter(o => o.disabled).map(o => o.textContent); got.at = [sel(0).value, sel(1).value, sel(2).value];
-  put(0, "chatgpt"); got.models = [...sel(1).options].map(o => o.value); put(1, "gpt-x"); put(2, "high"); got.picked = sum();
+  got.off = [...sel(0).querySelectorAll(":disabled")].map(o => o.parentNode.textContent); got.at = [sel(0).querySelector(":checked").value, sel(1).querySelector(":checked").value, sel(2).querySelector(":checked").value];
+  put(0, "chatgpt"); got.models = [...sel(1).querySelectorAll("input[type=radio]")].map(o => o.value); put(1, "gpt-x"); put(2, "high"); got.picked = sum();
   got.kept = JSON.parse(sessionStorage.getItem("nb-owl-pick"));
   await ask("q1"); got.log = [...document.querySelectorAll("#owl-log .owl-a .muted")].map(x => x.textContent); got.markup = !!document.querySelector("#owl-log i");
   put(0, "claude"); put(1, ""); put(2, ""); got.back = sum();
   put(2, "low"); $("owl-forget").click(); got.forgot = [sum(), menu().open, sessionStorage.getItem("nb-owl-pick")];
+  menu().open = true; await sleep(300);
+  const name = sel(1).querySelector("input[type=text]"); name.value = "claude-opus-5-6[1m]"; name.dispatchEvent(new Event("change", {bubbles:true}));
+  sel(1).querySelector(":checked").dispatchEvent(new KeyboardEvent("keydown", {key:"Escape", bubbles:true}));
+  got.custom = [sum(), menu().open, document.activeElement === menu().querySelector("summary")];
   got.posts = posts;
   document.body.insertAdjacentHTML("beforeend", "<pre id=res></pre>"); document.getElementById("res").textContent = JSON.stringify(got);
 })()</script>"""
@@ -90,8 +94,8 @@ WRITER_DRIVE = """<script>(async () => {
     if (o && /advisor.writer.(pick|send)$/.test(u)) { const b = JSON.parse(o.body); if (u.endsWith("pick")) { await sleep(400); if (refuse) return say({error: "No such <i>choice"}); if (b.pick) T.pick = b.pick; else delete T.pick; } else if (JSON.stringify(b.pick) !== JSON.stringify(T.pick || null)) return say({error: "The choice was changed"}); posts.push([u.split("/").pop(), b]); return say({ok: true}); }
     return say(u === "/api/choices/writer" ? CHOICES : /writer.thread/.test(u) ? JSON.parse(JSON.stringify(T)) : u === "/api/advisor/writer" ? {threads: [], discuss: [], consults: []} : {}); };
   await sleep(300); advOpen("writer", "t1"); await sleep(500);
-  const menu = () => document.querySelector("#adv-form .pick"), sel = i => menu().querySelectorAll("select")[i], sum = () => menu().querySelector("summary").textContent;
-  const put = (i, v) => { sel(i).value = v; sel(i).dispatchEvent(new Event("change", {bubbles: true})); };
+  const menu = () => document.querySelector("#adv-form .pick"), sel = i => menu().querySelectorAll("fieldset")[i], sum = () => menu().querySelector("summary").textContent;
+  const put = (i, v) => { const item = sel(i).querySelector(`input[value="${v}"]`); if (item.checked) item.dispatchEvent(new Event("change", {bubbles:true})); else item.click(); };
   got.first = sum(); got.lines = [...document.querySelectorAll("#adv-log .owl-a .small.muted")].map(x => x.textContent); got.markup = !!document.querySelector("#adv-log i");
   menu().open = true; await sleep(300);
   put(0, "chatgpt"); put(1, "gpt-x"); $("adv-in").value = "hello"; advSend("writer"); await sleep(100); got.early = posts.length; await sleep(1500); got.picked = sum(); got.posts = posts.splice(0); got.open = menu().open;
@@ -116,11 +120,11 @@ ARCH_DRIVE = """<script>(async () => {
       posts.push([u.split("/").pop(), b]); return say(A); }
     return say(u === "/api/choices/main" ? CHOICES : u === "/api/archmage" ? A : {}); };
   await sleep(300); openDrawer("archmage"); await sleep(500);
-  const menu = () => document.querySelector("#arch-form .pick"), sel = i => menu().querySelectorAll("select")[i], sum = () => menu().querySelector("summary").textContent;
-  const put = (i, v) => { sel(i).value = v; sel(i).dispatchEvent(new Event("change", {bubbles: true})); };
+  const menu = () => document.querySelector("#arch-form .pick"), sel = i => menu().querySelectorAll("fieldset")[i], sum = () => menu().querySelector("summary").textContent;
+  const put = (i, v) => { const item = sel(i).querySelector(`input[value="${v}"]`); if (item.checked) item.dispatchEvent(new Event("change", {bubbles:true})); else item.click(); };
   const send = t => { $("arch-in").value = t; archSend(); };
   got.first = sum(); menu().open = true; await sleep(300);
-  got.off = [...sel(0).options].filter(o => o.disabled).map(o => o.textContent); got.models = [...sel(1).options].map(o => o.value); got.efforts = [...sel(2).options].map(o => o.value);
+  got.off = [...sel(0).querySelectorAll(":disabled")].map(o => o.parentNode.textContent); got.models = [...sel(1).querySelectorAll("input[type=radio]")].map(o => o.value); got.efforts = [...sel(2).querySelectorAll("input[type=radio]")].map(o => o.value);
   got.link = menu().querySelector("a").getAttribute("href");
   put(1, "sonnet"); put(2, "high"); send("hello"); await sleep(100); got.early = posts.length; await sleep(1500);
   got.picked = sum(); got.posts = posts.splice(0);
@@ -128,10 +132,30 @@ ARCH_DRIVE = """<script>(async () => {
   menu().open = true; await sleep(300); down = true; put(1, "haiku"); await sleep(300); down = false; send("later"); await sleep(300); got.unreached = [posts.length, $("arch-in").value]; await archLoad(); got.unreached.push(sum());
   menu().open = true; await sleep(300); $("arch-new").click(); $("arch-new").click(); await sleep(500); got.fresh = [sum(), menu().open];
   A.pick = {family: "claude", effort: "high"}; await archLoad(); menu().open = true; await sleep(300);   // as the server keeps it: without the empty model
-  got.models2 = [...sel(1).options].map(o => o.value); put(2, "max"); await sleep(600); got.effort = posts.pop();
+  got.models2 = [...sel(1).querySelectorAll("input[type=radio]")].map(o => o.value); put(2, "max"); await sleep(600); got.effort = posts.pop();
   A.pick = {family: "claude", model: "opus"}; A.busy = false; posts.length = 0; send("mine"); await sleep(500); got.stale = [posts, $("arch-in").value, sum()];
   document.body.insertAdjacentHTML("beforeend", "<pre id=res></pre>"); document.getElementById("res").textContent = JSON.stringify(got);
 })()</script>"""
+
+
+class Menu(sm.Base):
+    def test_claude_names_and_role_permissions(self):
+        import engines
+        model = "claude-opus-5-6[1m]"
+        sm.herald("claude", cid="main", model=model)
+        sm.herald("claude", cid="owl", model="--help")
+        with mock.patch.object(cast, "family_problem", return_value=None), mock.patch.object(server, "codex_models", return_value=["gpt-x"]):
+            for cid in ("main", "owl", "writer", *cast.ADVISORS.values()):
+                menu = chat_pick.choices(cid)["families"]
+                self.assertEqual({f["id"] for f in menu if not f["why"]}, set(engines.families(dict(id=cid))))
+                self.assertIn(model, menu[0]["models"])
+                self.assertNotIn("--help", menu[0]["models"])
+                self.assertIsNone(chat_pick.pick_problem(cid, dict(family="claude", model="new-model[1m]")))
+                for name in ("--help", "x" * 61, "a b"):
+                    self.assertTrue(chat_pick.pick_problem(cid, dict(family="claude", model=name)))
+                for f in menu:
+                    if f["why"]:
+                        self.assertTrue(chat_pick.pick_problem(cid, dict(family=f["id"])))
 
 
 class Served(sm.Base):
@@ -200,7 +224,7 @@ class Pick(Served):
         os.environ["METACENTRUM_API_KEY"] = "k"; sm.write("By Codex.")
         for value in (["secret"], "secret"):   # a list that is not one stops web calls only
             words(value)
-            self.assertEqual({f["id"]: f["why"] for f in self.get("/api/choices/owl")["families"]}, dict(claude=None, chatgpt=None, metacentrum=None, gemini="not yet"))
+            self.assertEqual({f["id"]: f["why"] for f in self.get("/api/choices/owl")["families"]}, dict(claude=None, chatgpt=None, metacentrum=None, gemini="not installed"))
             for family in ("chatgpt", "metacentrum"):
                 d = self.ask(pick=dict(family=family))
                 self.assertEqual((d.get("text"), d.get("family")), ("By Codex.", family), d)
@@ -218,8 +242,8 @@ class Pick(Served):
         self.assertEqual(self.ask(pick=dict(family="claude")).get("text"), "It loops.")
 
     def test_a_pick_that_is_not_offered_is_refused(self):
-        for pick, says in ((dict(family="gemini"), "Gemini cannot be chosen"), (dict(family="other"), "cannot be chosen"), ({}, "cannot be chosen"), ("chatgpt", "cannot be read"),
-                           (dict(family=["claude"]), "cannot be read"), (dict(family="claude", model="--help"), "not in the list"), (dict(family="chatgpt", model="gpt-other"), "not in the list"),
+        for pick, says in ((dict(family="gemini"), "agy (Gemini) is not installed"), (dict(family="other"), "cannot be chosen"), ({}, "cannot be chosen"), ("chatgpt", "cannot be read"),
+                           (dict(family=["claude"]), "cannot be read"), (dict(family="claude", model="--help"), "valid Claude model"), (dict(family="chatgpt", model="gpt-other"), "not in the list"),
                            (dict(family="claude", effort="max"), "low, medium or high"), (dict(family="metacentrum"), "METACENTRUM_API_KEY is not set")):
             self.refused(pick, says)
         os.environ["METACENTRUM_API_KEY"] = "k"
@@ -252,9 +276,9 @@ class Pick(Served):
         def why():
             return {f["id"]: f["why"] for f in self.get("/api/choices/owl")["families"]}
         d = self.get("/api/choices/owl")
-        self.assertEqual({f["id"]: f["models"] for f in d["families"]}, dict(claude=["opus", "sonnet", "haiku"], chatgpt=["gpt-x"], metacentrum=[], gemini=[]))
+        self.assertEqual({f["id"]: f["models"] for f in d["families"]}, dict(claude=["opus", "sonnet", "haiku", "claude-own"], chatgpt=["gpt-x"], metacentrum=[], gemini=[]))
         self.assertEqual((d["default"]["family"], d["default"]["model"], d["efforts"]), ("claude", "claude-own", ["low", "medium", "high"]))
-        self.assertEqual(why(), dict(claude=None, chatgpt=None, metacentrum="no key", gemini="not yet"))
+        self.assertEqual(why(), dict(claude=None, chatgpt=None, metacentrum="no key", gemini="not installed"))
         cast._CODEX.update(t=time.time(), problem="Codex is installed but not signed in. Run `codex login` in a terminal.")
         self.assertEqual(why()["chatgpt"], "Codex is not signed in")
         cast._CODEX.update(t=0, problem=None); words(["secret"])
@@ -284,11 +308,13 @@ class Pick(Served):
             before = open(cast.REGISTRY, encoding="utf-8").read()
             self.assertIn(says, self.set_family(cid, family, **more).get("error", ""), (cid, family))
             self.assertEqual(open(cast.REGISTRY, encoding="utf-8").read(), before)
-        refused("owl", "gemini", "Gemini cannot be chosen")
+        refused("owl", "gemini", "agy (Gemini) is not installed")
         refused("owl", ["chatgpt"], "cannot be read")
-        refused("herald", "claude", "cannot be chosen")
+        refused("main", "chatgpt", "cannot be chosen")
+        refused("herald", "gemini", "agy (Gemini) is not installed")
         refused("owl", "chatgpt", "The effort is", effort="max")
         sm.private(True); refused("owl", "chatgpt", "This project is private: only Claude is used.")
+        sm.herald("claude"); refused("herald", "chatgpt", "This project is private: only Claude is used.")
         self.assertTrue(self.set_family("owl", "claude", effort="high").get("ok"))   # the family she has may be saved again
         sm.private(False); words(["secret"]); self.assertTrue(self.set_family("owl", "chatgpt", effort="high").get("ok"))   # private words say nothing of providers
 
@@ -367,16 +393,19 @@ class Pick(Served):
 
     def test_the_select_on_the_pages(self):
         words(["secret"])   # they leave every provider open
-        for cid in ("owl", "writer"):
+        for cid in ("owl", "writer", "herald"):
             sm.private(False)
-            self.assertIn('<option value="chatgpt"%s>ChatGPT through Codex</option>' % (" selected" if cid == "writer" else ""), server.settings_html(cast.registry()[cid]))
+            now = cast.registry()[cid]["family"] == "chatgpt"
+            self.assertIn('<option value="chatgpt"%s>ChatGPT through Codex</option>' % (" selected" if now else ""), server.settings_html(cast.registry()[cid]))
             sm.private(True)
             form = server.settings_html(cast.registry()[cid])
             self.assertIn('<select name="family">', form)
-            self.assertIn('<option value="gemini" disabled>Gemini (%s)</option>' % ("not yet" if cid == "owl" else "not for the Writer"), form)
-            self.assertIn('<option value="chatgpt"%s disabled>ChatGPT through Codex (private project)</option>' % (" selected" if cid == "writer" else ""), form)
+            self.assertIn('<option value="gemini" disabled>Gemini (%s)</option>' % ("not for the Writer" if cid == "writer" else "private project"), form)
+            self.assertIn('<option value="chatgpt"%s disabled>ChatGPT through Codex (private project)</option>' % (" selected" if now else ""), form)
         self.assertIn("tools/write.py", server.settings_html(cast.registry()["writer"]))
-        self.assertNotIn('name="family"', server.settings_html(cast.registry()["herald"]))
+        hers = server.settings_html(cast.registry()["herald"])
+        self.assertIn("briefing", hers); self.assertNotIn("every new conversation", hers)
+        self.assertNotIn('name="family"', server.settings_html(cast.registry()["main"]))
 
     def test_an_answer_after_forget_is_dropped(self):
         got = self.browse(FORGET_DRIVE)
@@ -389,9 +418,10 @@ class Pick(Served):
         got = self.browse(DRIVE.replace("CHOICES", json.dumps(self.get("/api/choices/owl"))))
         default = "The owl's default: Claude · claude-own · effort low"
         self.assertEqual((got["first"], got["back"], got["forgot"]), (default, default, [default, False, None]))
-        self.assertEqual((got["off"], got["at"]), (["MetaCentrum through Codex (no key)", "Gemini (not yet)"], ["claude", "", ""]))
+        self.assertEqual((got["off"], got["at"]), (["MetaCentrum through Codex (no key)", "Gemini (not installed)"], ["claude", "", ""]))
         self.assertEqual((got["models"], got["picked"]), (["", "gpt-x"], "ChatGPT · gpt-x · effort high"))
         self.assertEqual(got["kept"], dict(family="chatgpt", model="gpt-x", effort="high"))
+        self.assertEqual(got["custom"], ["Claude · claude-opus-5-6[1m]", False, True])
         self.assertEqual((got["log"], got["markup"]), (["ChatGPT · <i>gpt-x"] * 2, False))
         self.assertNotIn("pick", got["posts"][0])
         self.assertEqual(got["posts"][1]["pick"], got["kept"])
@@ -698,7 +728,7 @@ class WriterChat(Served):
         with self.assertRaises(urllib.error.HTTPError) as e:
             self.get("/api/advisor/writer/pick", dict(thread=self.tid, pick=dict(family="claude")), **{"Content-Type": "application/json", "Sec-Fetch-Site": "same-origin"})
         self.assertEqual(e.exception.code, 403)
-        for bad, says in (("chatgpt", "cannot be read"), (dict(family="gemini"), "cannot be chosen"), (dict(family="claude", model="--help"), "not in the list")):   # one that may no longer run is refused by the run too
+        for bad, says in (("chatgpt", "cannot be read"), (dict(family="gemini"), "cannot be chosen"), (dict(family="claude", model="--help"), "valid Claude model")):   # one that may no longer run is refused by the run too
             chat_pick.put("writer/" + self.tid, pick=bad)
             sm.write("never"); self.assertTrue(self.send("Q").get("ok")); m = self.wait()
             self.assertIn(says, m["text"])
@@ -745,7 +775,7 @@ class Stop(Exception):
 class ClaudeOnly(Served):
     """The Archmage's chat and an advisor's thread: the model and the effort of Claude for this conversation."""
     BAD = ((dict(family="chatgpt"), "cannot be chosen"), (dict(family="metacentrum"), "cannot be chosen"), (dict(family="gemini"), "cannot be chosen"), ("sonnet", "cannot be read"),
-           (dict(family="claude", model="--help"), "not in the list"), (dict(family="claude", model="claude-own"), "not in the list"), (dict(family="claude", effort="ultra"), "low, medium, high, xhigh or max"))
+           (dict(family="claude", model="--help"), "valid Claude model"), (dict(family="claude", model="bad model"), "valid Claude model"), (dict(family="claude", effort="ultra"), "low, medium, high, xhigh or max"))
 
     def setUp(self):
         super().setUp()
@@ -823,7 +853,7 @@ class ClaudeOnly(Served):
             self.assertEqual((chat_pick.mine("main"), chat_pick.mine("proof/" + t["id"])), ({}, {}))
             chat_pick.put("main", pick=bad); chat_pick.put("proof/" + t["id"], pick=bad)   # one that may no longer run: the default runs, and the menu says so
             self.assertEqual((server.arch_view()["pick"], server.adv_thread_view("proof", t["id"])["pick"]), (None, None))
-            self.assertNotIn("--effort", self.cmd(server.arch_run, "Q")); self.assertNotIn(self.flags(self.cmd(server.arch_run, "Q"), "--model")[0], ("--help", "claude-own"))
+            self.assertNotIn("--effort", self.cmd(server.arch_run, "Q")); self.assertNotIn(self.flags(self.cmd(server.arch_run, "Q"), "--model")[0], ("--help", "bad model"))
             self.assertEqual(self.flags(self.turn("proof", t), "--model", "--effort"), ("opus", None))
             chat_pick.put("main", pick=None); chat_pick.put("proof/" + t["id"], pick=None)
 
@@ -865,7 +895,7 @@ class ClaudeOnly(Served):
         for cid in ("main", *cast.ADVISORS.values()):
             d = self.get("/api/choices/" + cid)
             self.assertEqual({f["id"]: f["why"] for f in d["families"]}, dict({k: "needs the Lab's check of each step on that provider" for k in ("chatgpt", "metacentrum", "gemini")}, claude=None))
-            self.assertEqual((d["families"][0]["models"], d["efforts"], d["default"]["family"]), (["opus", "sonnet", "haiku"], ["low", "medium", "high", "xhigh", "max"], "claude"))
+            self.assertEqual((d["families"][0]["models"], d["efforts"], d["default"]["family"]), (["opus", "sonnet", "haiku", "claude-own"], ["low", "medium", "high", "xhigh", "max"], "claude"))
         with self.assertRaises(urllib.error.HTTPError) as e:
             self.get("/api/choices/herald")
         self.assertEqual(e.exception.code, 404)
@@ -879,7 +909,7 @@ class ClaudeOnly(Served):
         got = self.browse(ARCH_DRIVE.replace("CHOICES", json.dumps(self.get("/api/choices/main"))).replace("VIEW", json.dumps(dict(server.arch_view(), jobs=[]))))
         default, pick = "The Archmage's default: Claude · claude-own", dict(family="claude", model="sonnet", effort="high")
         self.assertEqual((got["first"], got["link"], len(got["off"])), (default, "/cast/main#settings", 3))
-        self.assertEqual((got["models"], got["efforts"]), (["", "opus", "sonnet", "haiku"], ["", "low", "medium", "high", "xhigh", "max"]))
+        self.assertEqual((got["models"], got["efforts"]), (["", "opus", "sonnet", "haiku", "claude-own"], ["", "low", "medium", "high", "xhigh", "max"]))
         self.assertEqual((got["early"], got["picked"]), (0, "Claude · sonnet · effort high"))
         self.assertEqual(got["posts"], [["pick", dict(pick=dict(pick, effort=""))], ["pick", dict(pick=pick)], ["archmage", dict(text="hello", pick=pick)]])
         self.assertEqual((got["refused"], got["alerts"]), ([0, "Claude · sonnet · effort high", "again"], ["No such <i>choice", "The choice was changed"]))

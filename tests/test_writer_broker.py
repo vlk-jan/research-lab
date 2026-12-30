@@ -130,10 +130,14 @@ class Broker(unittest.TestCase):
         return r.status, json.loads(r.read() or b"{}")
 
     def test_agent_writes_through_the_lab(self):
+        import logbook
+        known = logbook.give("123456789abc", "job", "worker", sent_by="archmage", turn="t1")
+        self.addCleanup(logbook.drop, "123456789abc")
+        known["LAB_PORT"] = str(self.port)
         out = os.path.join(project.ROOT, "drafts", "broker.md")
         self.addCleanup(lambda: os.path.exists(out) and os.remove(out))
         r = subprocess.run([sys.executable, WRITE, "--by", "chatgpt", "--quiet", "Write a sentence.", "--out", out], capture_output=True, text=True, cwd=project.ROOT,
-                           env=env(NO_CODEX, LAB_SENT_BY="archmage", LAB_TURN="t1"), timeout=120)
+                           env=env(NO_CODEX, LAB_SENT_BY="archmage", LAB_TURN="t1", **known), timeout=120)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(open(out, encoding="utf-8").read().strip(), "Draft text.")
         self.assertEqual([(c["direct"], c["sent_by"]) for c in calls()], [("1", "archmage")])
@@ -176,12 +180,11 @@ class Broker(unittest.TestCase):
                 pass
         self.assertNotIn("cast.json: writer", out.getvalue())
 
-    def test_only_the_writer_of_the_project_writes(self):
+    def test_an_agent_can_always_ask_for_claude(self):
+        self.limited("chatgpt", "claude", {})
         code, d = self.post(dict(task="Write.", by="opus", quiet=True))   # the project's Writer is on ChatGPT
-        self.assertIn("Not written", d.get("error", ""))
-        code, d = self.post(dict(task="Write.", quiet=True))
-        self.assertEqual((code, d.get("code")), (200, 0), d)
-        self.assertEqual(len(calls()), 1)
+        self.assertEqual((code, d["code"], d["out"].strip()), (200, 0, "Claude text."))
+        self.assertEqual([c["name"] for c in calls()], ["claude"])
 
     def limited(self, family, fallback, says, **config):
         """The Writer on this family with this fallback, both command lines installed, and what each says instead of writing."""
@@ -315,7 +318,7 @@ class Broker(unittest.TestCase):
         self.assertIn("tell the owner", said); self.assertNotIn("Correct the file", said)
         agent = lambda: subprocess.run([sys.executable, WRITE, "--quiet", "Write."], capture_output=True, text=True, cwd=project.ROOT, env=env(BIN + os.pathsep + NO_CODEX, LAB_SENT_BY="archmage", LAB_WRITE_DIRECT="1"), timeout=120).stderr  # noqa: E731
         reg = json.load(open(cast.REGISTRY, encoding="utf-8")); w = next(c for c in reg["cast"] if c["id"] == "writer")
-        for more, words in ((dict(family="gemini"), "The family 'gemini' is not one the Lab knows"), (dict(family="claude", settings=dict(model="--x")), "is not the name of a model")):
+        for more, words in ((dict(family="gemini"), "The family 'gemini' runs only as the second model"), (dict(family="claude", settings=dict(model="--x")), "is not the name of a model")):
             cast.write_atomic(cast.REGISTRY, json.dumps(dict(reg, cast=[dict(c, **more) if c is w else c for c in reg["cast"]])))
             said = agent(); self.assertIn(words, said); self.assertIn("tell the owner", said)
         self.assertEqual(calls(), [])
@@ -582,19 +585,30 @@ class Broker(unittest.TestCase):
         self.assertNotIn("BROKEN LINK", r.stdout)
 
     def test_one_page_check_at_a_time(self):
-        real, going, done = subprocess.run, threading.Event(), threading.Event()
+        import concurrent.futures
+        going, waiting = threading.Event(), threading.Event()
+        lock = server.PAGECHECK
+
+        def acquire(**kwargs):
+            if going.is_set():
+                waiting.set()
+            return lock.acquire(**kwargs)
 
         def slow(cmd, *a, **k):
-            if "check" not in cmd:
-                return real(cmd, *a, **k)
-            going.set(); done.wait(30)
+            going.set()
+            self.assertTrue(waiting.wait(5))
             return subprocess.CompletedProcess(cmd, 0, "0 problems\n", "")
-        with mock.patch.object(server.subprocess, "run", slow):
-            first = threading.Thread(target=self.post, args=({},), kwargs=dict(path="/api/pagecheck")); first.start()
-            self.assertTrue(going.wait(30))
-            code, d = self.post({}, path="/api/pagecheck")
-            done.set(); first.join()
-        self.assertEqual(d.get("error"), "A page check is running; try again in a minute.")
+
+        with mock.patch.object(server, "PAGECHECK", acquire=acquire, release=lock.release), mock.patch.object(server.subprocess, "run", slow), concurrent.futures.ThreadPoolExecutor(2) as pool:
+            first = pool.submit(self.post, {}, path="/api/pagecheck")
+            self.assertTrue(going.wait(5))
+            second = pool.submit(self.post, {}, path="/api/pagecheck")
+            for check in (first, second):
+                self.assertEqual(check.result(), (200, {"code": 0, "out": "0 problems\n"}))
+        with mock.patch.object(server, "PAGECHECK") as busy:
+            busy.acquire.return_value = False
+            self.assertIn("A page check is running", self.post({}, path="/api/pagecheck")[1]["error"])
+            busy.acquire.assert_called_once_with(timeout=50)
 
     def test_page_check_of_another_project_or_not_json_is_refused(self):
         code, d = self.post(dict(state=os.path.join(TMP, "elsewhere", "state")), path="/api/pagecheck")

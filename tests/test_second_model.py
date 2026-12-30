@@ -243,6 +243,24 @@ class Herald(Base):
         self.assertTrue(all(x["unjudged"] for x in d.values()))
         self.assertEqual(calls(), [])
 
+    def test_the_provider_chosen_on_her_page_judges_and_writes_the_briefing(self):
+        herald("chatgpt", model="gpt-x")
+        choose = lambda family: server.cast_post("herald", "settings", dict(was=cast.registry()["herald"]["family"], family=family))  # noqa: E731
+        self.assertTrue(choose("claude").get("ok"))
+        answer(dict(items=[self.item(k) for k in range(3)]))
+        server.herald_once()
+        answer(result="## Today\n\nNothing waits.")
+        with mock.patch.object(chatelaine, "briefing_facts", lambda: {}), mock.patch.object(chatelaine, "change", lambda fn: None):
+            path, by = chatelaine.write_briefing()
+        os.remove(path)
+        self.assertEqual((by, [c["name"] for c in calls()]), ("herald", ["claude", "claude"]))
+        private(True)
+        before = open(cast.REGISTRY, encoding="utf-8").read()
+        self.assertIn("only Claude", choose("chatgpt").get("error", ""))
+        self.assertEqual(open(cast.REGISTRY, encoding="utf-8").read(), before)
+        private(False); private_words(["secret"])   # a list of words refuses no provider
+        self.assertTrue(choose("chatgpt").get("ok"))
+
     def test_family_chatgpt_still_calls_codex(self):
         herald("chatgpt")
         write(json.dumps(dict(items=[self.item(k) for k in range(3)])))
@@ -251,12 +269,21 @@ class Herald(Base):
         self.assertEqual(set(server.herald_load()), set(self.keys))
 
     def test_an_unknown_family_sends_nothing(self):
-        herald("gemini")
+        herald("typo")
         server.herald_once()
         self.assertEqual(calls(), [])
         d = server.herald_load()
         self.assertEqual(set(d), set(self.keys))
         self.assertTrue(all(x["unjudged"] for x in d.values()))
+
+    def test_settings_without_a_provider_use_codex(self):
+        for cid in ("owl", "writer", "herald"):
+            with self.subTest(cid=cid):
+                herald(None, cid=cid)
+                form = server.settings_html(cast.registry()[cid])
+                self.assertIn('value="chatgpt" selected', form)
+                self.assertIn("default of Codex", form)
+                self.assertIn("Codex does not list", server.cast_post(cid, "settings", dict(model="unknown"))["error"])
 
     def test_without_a_family_codex_is_called(self):
         herald(None)
@@ -316,19 +343,6 @@ class Herald(Base):
                 herald(bad, cid=cid)
             self.nothing_starts(repr(bad))
 
-    def test_a_fallback_that_is_not_a_name_is_refused(self):
-        for bad in (False, 0, [], {}):
-            for cid in ("herald", "owl", "writer"):
-                herald("chatgpt", cid=cid); fallback(cid, bad)
-            self.assertEqual(cast.family_now(cast.registry()["owl"])[0], "fallback of owl: " + str(bad))   # refused, as a family that is not one
-
-    def test_a_fallback_that_is_not_a_family_stops_the_writer_even_with_by(self):
-        herald("chatgpt", cid="writer"); fallback("writer", "nonsense")
-        for by in ([], ["--by", "opus"], ["--by", "chatgpt"]):
-            r = subprocess.run([sys.executable, os.path.join(APP, "tools", "write.py"), "Write one line.", "--quiet", *by], capture_output=True, text=True, env=dict(os.environ, LAB_DIR=project.LAB))
-            self.assertNotEqual(r.returncode, 0); self.assertIn("Nothing was written", r.stderr)
-        self.assertEqual(calls(), [])
-
     def test_a_cast_json_that_cannot_be_read_sends_nothing(self):
         write(json.dumps(dict(items=[])))
         cast.write_atomic(cast.REGISTRY, "{ not json")
@@ -383,11 +397,11 @@ class Herald(Base):
         c = cast.registry()["herald"]
         form = server.settings_html(c)
         self.assertIn('value="claude-opus-5-6"', form)
-        self.assertNotIn("Codex", form + server.model_words(c, []))
+        self.assertNotIn("Codex", form[form.index("</select></label>"):] + server.model_words(c, []))   # after the provider, which names every one
         self.assertIn("claude-opus-5-6", server.model_words(c, []))
         self.assertTrue(server.cast_post("herald", "settings", dict(model="claude-haiku-5-5", effort="low")).get("ok"))
         self.assertEqual(cast.registry()["herald"]["settings"]["model"], "claude-haiku-5-5")
-        self.assertEqual(calls(), [])
+        self.assertEqual([c["args"] for c in calls() if c["args"] != ["debug", "models"]], [])   # the list of providers asks for names only
 
     def test_the_figure_of_the_cast_says_who_runs_on_what(self):
         reg = {k: dict(family="claude") for k in ("owl", "writer", "herald")}
@@ -491,7 +505,7 @@ class Herald(Base):
             with self.subTest(words=words, query=query):
                 private_words(words)
                 self.assertEqual(guard.web(dict(query=query), project.ROOT, project.LABREL)[0], got)
-                self.assertEqual([cast.forbidden(f) for f in cast.FAMILIES], [None] * 3)
+                self.assertEqual([cast.forbidden(f) for f in cast.FAMILIES], [None] * len(cast.FAMILIES))
 
     def test_a_forbidden_family_without_a_fallback_runs_on_claude_and_never_on_codex(self):
         raw = json.load(open(project.CONFIG, encoding="utf-8")); os.environ["METACENTRUM_API_KEY"] = "k"
@@ -519,10 +533,10 @@ class Herald(Base):
 
     def test_private_images_and_a_broken_entry_still_refuse(self):
         private(True)
-        for bad in ("gemini", False):
-            self.assertEqual(cast.family_now(dict(id="owl", family="chatgpt", fallback=bad))[0], f"fallback of owl: {bad}")
+        for bad in ("typo", False):
+            self.assertEqual(cast.family_now(dict(id="owl", family="chatgpt", fallback=bad))[0], "claude")
             self.assertEqual(cast.family_now(dict(id="owl", family=bad))[0], bad)
-        self.assertEqual(cast.family_now(dict(id="owl", family="gemini", fallback="claude"))[0], "gemini")   # an unknown family is not one the settings forbid: its fallback does not hide it
+        self.assertEqual(cast.family_now(dict(id="owl", family="typo", fallback="claude"))[0], "typo")   # an unknown family is not one the settings forbid: its fallback does not hide it
         with mock.patch.dict(cast.project.config(), private_images=True):
             self.assertEqual(cast.family_now(dict(id="owl", family="chatgpt"))[0], "chatgpt")
             self.assertEqual(cast.family_problem("claude"), project.IMAGES)
@@ -609,10 +623,10 @@ class Herald(Base):
 
 class Unknown(Base):
     def test_the_owl_refuses(self):
-        herald("gemini", cid="owl")
+        herald("typo", cid="owl")
         text, error = server.ask_owl("", "", "What is this?", [])
         self.assertIsNone(text)
-        self.assertIn("gemini", error)
+        self.assertIn("typo", error)
         self.assertEqual(calls(), [])
 
     def test_the_writer_refuses(self):
@@ -633,15 +647,15 @@ class Unknown(Base):
         self.assertEqual(calls(), [])
 
     def test_lab_check_names_it(self):
-        herald("gemini")
+        herald("typo")
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             bad = server.check()
         self.assertGreaterEqual(bad, 1)
-        self.assertEqual(len([ln for ln in out.getvalue().splitlines() if "herald" in ln and "'gemini'" in ln]), 1)
+        self.assertEqual(len([ln for ln in out.getvalue().splitlines() if "herald" in ln and "'typo'" in ln]), 1)
 
     def test_lab_check_names_a_bad_fallback(self):
-        fallback("herald", "gemini"); fallback("owl", "chatgpt"); herald("chatgpt", cid="owl")
+        fallback("herald", "typo"); fallback("owl", "chatgpt"); herald("chatgpt", cid="owl")
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             server.check()
@@ -684,7 +698,7 @@ class Unknown(Base):
         self.assertNotIn("herald", out.getvalue())
 
 
-class Reading(Base):
+class ReadingCase(Base):
     FLAGS = [dict(id="fam-1", what="a slow loop", recognize="a loop over all cases")]
 
     def setUp(self):
@@ -697,6 +711,8 @@ class Reading(Base):
     def read(self):
         return cards.by_reading("second_model_script.py", self.FLAGS)
 
+
+class Reading(ReadingCase):
     def test_on_claude(self):
         second(dict(family="claude"))
         answer(dict(applies=[dict(id="fam-1", why="line 1  loops"), dict(id="other", why="x"), dict(id="fam-1")]))
@@ -773,7 +789,7 @@ class Reading(Base):
         self.assertTrue(project.config()["private"])
 
 
-class Derivation(Base):
+class DerivationCase(Base):
     def setUp(self):
         super().setUp()
         self.file = os.path.join(project.ROOT, "second_model_report.tex")
@@ -787,6 +803,8 @@ class Derivation(Base):
         server.second_derivation(self.c["id"])
         return server.checklib.load(self.c["id"])
 
+
+class Derivation(DerivationCase):
     def test_on_claude(self):
         second(dict(family="claude", model="claude-some-model"))
         answer(dict(derived="\\[b = 2\\]", agrees=True, reason="a + a"))
@@ -976,8 +994,8 @@ class Engines(Base):
 
     def test_an_unknown_family_calls_nothing(self):
         import engines
-        a = engines.run_json("p", server.SECOND_SCHEMA, "low", dict(family="gemini", model=""))
-        self.assertIsNone(a["answer"]); self.assertIn("gemini", a["error"])
+        a = engines.run_json("p", server.SECOND_SCHEMA, "low", dict(family="typo", model=""))
+        self.assertIsNone(a["answer"]); self.assertIn("typo", a["error"])
         self.assertEqual(calls(), [])
 
     def test_the_second_model_falls_back(self):
@@ -992,6 +1010,87 @@ class Engines(Base):
 
 
 class Voices(Base):
+    def test_agent_writer_explicit_provider(self):
+        q = dict(state=project.STATE, task="Write.", quiet=True)
+        with mock.patch.object(server, "writer_deny", return_value=[]):
+            herald("chatgpt", cid="writer"); fallback("writer", "chatgtp")
+            answer(result="A sentence.")
+            self.assertEqual(server.writer_post(dict(q, by="opus"))["out"].strip(), "A sentence.")
+            self.assertEqual([c["name"] for c in calls()], ["claude"])
+            herald("claude", cid="writer"); fallback("writer", "chatgpt")
+            self.assertIn("leave out --by", server.writer_post(dict(q, by="chatgpt"))["error"])
+            write(json.dumps(dict(type="result", is_error=True, result="Usage limit reached")))
+            self.assertNotEqual(server.writer_post(dict(q, by="opus"))["code"], 0)
+            self.assertEqual([c["name"] for c in calls()], ["claude", "claude"])
+
+    def test_prompt_notice_follows_the_provider_without_naming_the_word(self):
+        state = tempfile.mkdtemp(dir=project.ROOT)
+        self.addCleanup(shutil.rmtree, state)
+        for mod in (server, cast):
+            patch = mock.patch.object(mod, "STATE", state)
+            patch.start(); self.addCleanup(patch.stop)
+        private_words(["Příklad"])
+        herald("claude", cid="owl"); answer(result="Hello.")
+        server.ask_owl("", "", "PRIKLAD", [])
+        self.assertEqual(server.private_notices(), [])
+        herald("chatgpt", cid="owl"); write("Hello.")
+        server.ask_owl("", "", "another question", [])
+        self.assertEqual(server.private_notices(), [])
+        server.ask_owl("", "", "PRIKLAD", [])
+        notice, = server.private_notices()
+        self.assertEqual((notice["who"], notice["provider"]), ("owl", "ChatGPT"))
+        self.assertNotIn("priklad", str(notice).lower())
+        self.assertEqual([c["name"] for c in calls()], ["claude", "codex", "codex"])
+
+    def test_writer_caller_is_known_only_by_the_server(self):
+        import logbook
+        herald("chatgpt", cid="writer")
+        write("One line.")
+        q = dict(state=project.STATE, task="Write one line.", quiet=True, origin={"LAB_SENT_BY": "you"})
+        before = len(cast.log_read("writer"))
+        with mock.patch.object(server, "writer_deny", return_value=[]):
+            self.assertEqual(server.writer_post(q)["out"].strip(), "One line.")
+            env = logbook.give("123456789abc", "job", "worker", sent_by="archmage", turn="t1")
+            self.addCleanup(logbook.drop, "123456789abc")
+            self.assertEqual(server.writer_post(q, env["LAB_CALLER"])["out"].strip(), "One line.")
+        rows = cast.log_read("writer")[before:]
+        self.assertEqual([(r["via"], r.get("sent_by"), r.get("turn")) for r in rows],
+                         [("unvouched", None, None), ("job:123456789abc", "archmage", "t1")])
+
+    def test_terminal_writer_keeps_text_without_the_lab(self):
+        herald("chatgpt", cid="writer")
+        write("One line.")
+        before = cast.log_read("writer")
+        r = subprocess.run([sys.executable, os.path.join(APP, "tools", "write.py"), "Write one line.", "--quiet"], capture_output=True, text=True,
+                           env=dict(os.environ, LAB_DIR=project.LAB, LAB_WRITE_DIRECT="1"))
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "One line."))
+        self.assertIn("log not written", r.stderr)
+        self.assertEqual(cast.log_read("writer"), before)
+
+    def test_briefing_without_a_lab_keeps_the_text(self):
+        herald("chatgpt")
+        write("Briefing text.")
+        with mock.patch.object(chatelaine, "briefing_facts", lambda: {}), mock.patch.object(chatelaine, "change", lambda fn: None), mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            path, by = chatelaine.write_briefing()
+        self.addCleanup(os.remove, path)
+        self.assertEqual(open(path, encoding="utf-8").read().strip(), "Briefing text.")
+        self.assertIn("log not written", err.getvalue())
+        self.assertEqual(cast.log_read("herald"), [])
+
+    def test_agent_briefing_sends_one_row(self):
+        import logbook
+        herald("chatgpt")
+        write("Briefing text.")
+        env = logbook.give("123456789abc", "job", "worker", sent_by="archmage")
+        self.addCleanup(logbook.drop, "123456789abc")
+        def route(path, body, headers, at):
+            self.assertEqual((path, at), ("/api/log", 12345))
+            return logbook.post(body, headers["X-Lab-Caller"])
+        with mock.patch.dict(os.environ, dict(env, LAB_PORT="12345")), mock.patch("ask.call", route), mock.patch.object(chatelaine, "briefing_facts", lambda: {}), mock.patch.object(chatelaine, "change", lambda fn: None):
+            path, by = chatelaine.write_briefing()
+        os.remove(path)
+        self.assertEqual([r["via"] for r in cast.log_read("herald")], ["job:123456789abc"])
+
     def test_claude_never_gets_the_metacentrum_key(self):
         os.environ["METACENTRUM_API_KEY"] = "k"
         self.assertFalse("METACENTRUM_API_KEY" in server.child_env())   # assertNotIn would print the environment
@@ -1008,8 +1107,7 @@ class Voices(Base):
         with mock.patch.object(chatelaine, "briefing_facts", lambda: {}), mock.patch.object(chatelaine, "change", lambda fn: None):
             path, by = chatelaine.write_briefing()
         os.remove(path)
-        r = subprocess.run([sys.executable, os.path.join(APP, "tools", "write.py"), "Write one line.", "--quiet"], capture_output=True, text=True,
-                           env=dict(os.environ, LAB_DIR=project.LAB))
+        r = server.writer_run(["Write one line.", "--quiet"], server.writer_env())
         self.assertEqual((by, r.returncode, r.stdout.strip()), ("herald", 0, "One line."), r.stderr)
         self.assertEqual([(c["name"], 'model_provider="metacentrum"' in c["args"], c["key"]) for c in calls()], [("codex", True, True)] * 3)
         self.assertIn("(written by metacentrum)", r.stderr)   # no model is named: the run is not called ChatGPT's
@@ -1046,7 +1144,7 @@ class Voices(Base):
             write("One line.")
             self.assertEqual(server.ask_owl("", "", "What is this?", []), ("One line.", None))
             with mock.patch.object(chatelaine, "briefing_facts", lambda: {}), mock.patch.object(chatelaine, "change", lambda fn: None):
-                os.remove(chatelaine.write_briefing()[0])
+                os.remove(chatelaine.write_briefing(direct=True)[0])
             with mock.patch.object(server, "news_today", lambda: []), mock.patch.object(server, "work_file", lambda: [dict(name=family, who="worker", started=1, ended=1, status="done", say="m")]):
                 server.herald_once()
             self.assertEqual([(r["name"], r["model"]) for r in cast.log_read("owl")[-1:] + cast.log_read("herald")[-2:]], [("Question", family), ("Morning briefing", family), ("Judging", family)])
@@ -1060,8 +1158,7 @@ class Voices(Base):
         herald("metacentrum", cid="writer", model="meta-x")
         write("One line.")
         for by in ([], ["--by", "chatgpt"]):   # his own family by default; ChatGPT when the command line says so
-            r = subprocess.run([sys.executable, os.path.join(APP, "tools", "write.py"), "Write one line.", "--quiet", *by], capture_output=True, text=True,
-                               env=dict(os.environ, LAB_DIR=project.LAB))
+            r = server.writer_run(["Write one line.", "--quiet", *by], server.writer_env())
             self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual([('model_provider="metacentrum"' in c["args"], "meta-x" in c["args"], c["key"]) for c in calls()], [(True, True, True), (False, False, False)])
         self.assertEqual([x["model"] for x in cast.log_read("writer")[-2:]], ["meta-x", "chatgpt"])
@@ -1126,8 +1223,7 @@ class Voices(Base):
     def test_the_writer_calls_claude_safely(self):
         herald("claude", cid="writer")
         write(json.dumps(dict(type="result", is_error=False, result="One line.", modelUsage={"claude-test": dict(inputTokens=10, outputTokens=7)})))
-        r = subprocess.run([sys.executable, os.path.join(APP, "tools", "write.py"), "Write one line.", "--quiet"], capture_output=True, text=True,
-                           env=dict(os.environ, LAB_DIR=project.LAB))
+        r = server.writer_run(["Write one line.", "--quiet"], server.writer_env())
         self.assertEqual((r.returncode, r.stdout.strip()), (0, "One line."), r.stderr)
         c = calls()[0]; a = c["args"]
         self.assertIn("--safe-mode", a); self.assertEqual(a[a.index("--model") + 1], "opus")
@@ -1158,7 +1254,7 @@ class Config(unittest.TestCase):
 
     def test_a_fallback_is_kept_and_a_bad_one_dropped(self):
         self.assertEqual(self.check(second_model=dict(family="chatgpt", fallback="claude")), (dict(family="chatgpt", model="", fallback="claude"), []))
-        for bad in ("gemini", "chatgpt", 1):
+        for bad in ("typo", "chatgpt", 1):
             got, problems = self.check(second_model=dict(family="chatgpt", fallback=bad))
             self.assertEqual((got, len(problems)), (dict(family="chatgpt", model=""), 1))
 

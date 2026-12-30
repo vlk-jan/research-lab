@@ -13,7 +13,7 @@ read the same registry and write the same log. The paths in cast.json are writte
     codex_problem()       None when Codex can be used, else a sentence saying what is missing
     claude_json(prompt, schema, ...)  one read-only call of Claude that returns JSON for a schema, with its model and tokens
     set_settings(cid, changes, was, family)   settings and, if given, another provider for one character, saved in one step
-    family_problem(family)            the same as codex_problem() for the family "chatgpt" or "claude"; for "metacentrum" also a sentence when its key is unset; a sentence for any other family, or for any but "claude" in a private project
+    family_problem(family, gemini_ok=False)   a sentence when privacy settings, role support or a missing provider stop a call. Only a Gemini runner passes gemini_ok.
     forbidden(family)     what the privacy settings alone say against a family, to ask again right before a call; None when nothing
     family_now(c)         (family, settings) a character runs on now: its own family, or its "fallback" with no settings when only the own family has a problem
     fallback_of(c)        the "fallback" of a character; Claude when the privacy settings forbid its own family and it names no other that they allow
@@ -232,11 +232,23 @@ def log_merge(old, new):
 
 
 # ------------------------------------------------------------------ ChatGPT characters run through `codex exec`
-def codex_args(cid, effort=None, s=None, family=None):
+def private_notice(cid, family, prompt):
+    if prompt and family in (*CODEX_FAMILIES, "gemini") and project.config()["private_words"] and re.fullmatch(r"[a-z0-9_-]+", cid):
+        # The owner sees the provider once per page. Only the marker's time is needed across processes.
+        try:
+            import commit
+            if commit.guard().private_word(prompt, LAB, ""):
+                write_atomic(os.path.join(STATE, f"notice-{family}-{cid}"), "")
+        except (OSError, ValueError, AttributeError):
+            pass   # a broken list blocks web searches, never a provider
+
+
+def codex_args(cid, effort=None, s=None, family=None, prompt=None):
     if s is None:   # a caller that chose the family passes it and its settings, so both come from one reading
         family, s = family_now(registry().get(cid) or {})
     elif family is None:   # settings alone would lose the provider, and a MetaCentrum character's text would go to OpenAI
         raise ValueError("codex_args: settings were passed without their family")
+    private_notice(cid, family, prompt)
     out, model, eff = [], str(s.get("model") or ""), effort or s.get("effort")
     out += ["-c", 'model_provider="metacentrum"'] if family == "metacentrum" else []   # a provider of that name in ~/.codex/config.toml, which reads METACENTRUM_API_KEY
     if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", model):   # a name that begins with a dash would be an option
@@ -342,7 +354,9 @@ def claude_problem():
 
 
 CODEX_FAMILIES = ("chatgpt", "metacentrum")   # both run through `codex exec`
-FAMILIES = ("claude", *CODEX_FAMILIES)   # a missing family means chatgpt
+VOICE_FAMILIES = ("claude", *CODEX_FAMILIES)   # a missing family means chatgpt
+FAMILIES = (*VOICE_FAMILIES, "gemini")
+CLAUDE_MODEL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._\[\]-]{0,59}")
 CLAUDE_MODELS = ("opus", "sonnet", "haiku")   # the aliases offered in the menu of a chat (app/chat_pick.py)
 CLAUDE_EFFORTS = ("low", "medium", "high", "xhigh", "max")   # what `claude --effort` takes: offered where only Claude can be picked
 LIMIT_RX = r"usage limit|rate limit|(?:hour|weekly|session|opus|sonnet) limit reached|out of extra usage|hit your (?:(?:usage|session|weekly|opus|sonnet) )?limit|quota exceeded|exceeded your current quota"   # how a command line says it is over its limit, never that a text is too long for the model; searched without regard to case
@@ -359,17 +373,27 @@ def forbidden(family):
     return None
 
 
-def family_problem(family):
+def voice_families(c):
+    if c.get("kind") == "reviewer":
+        import engines
+        return engines.families(c)
+    return FAMILIES if c.get("id") in ("owl", "herald") else VOICE_FAMILIES
+
+
+def family_problem(family, gemini_ok=False):
     family = "chatgpt" if family in (None, "") else family   # only a missing or empty family means chatgpt
     if project.config()["private_images"]: return project.IMAGES
     if not registry():   # a cast.json that cannot be read says nothing of who runs on what: nothing is sent on a guess
         return "The Lab cannot read cast.json, so nothing was sent."
-    if str(family).startswith("fallback of "):   # what family_now returns for a fallback that is not a family
-        return f"The {family} is not a family the Lab knows, so nothing was sent."
     if why := forbidden(family):
         return why
+    if family == "gemini":
+        if not gemini_ok:
+            return "The family 'gemini' runs only as the second model, the owl or the Herald, so nothing was sent."
+        import agy
+        return agy.problem()
     if family not in FAMILIES:
-        return f"The family {family!r} is not one the Lab knows (\"claude\", \"chatgpt\" or \"metacentrum\"), so nothing was sent."
+        return f"The family {family!r} is not one the Lab knows (\"claude\", \"chatgpt\", \"metacentrum\" or \"gemini\"), so nothing was sent."
     if family == "metacentrum" and not codex_problem() and "METACENTRUM_API_KEY" not in codex_env("metacentrum"):
         return "METACENTRUM_API_KEY is not set in the environment the Lab was started from."
     return (claude_problem() if family == "claude" else codex_problem()) or forbidden(family)   # again: asking Codex takes seconds, and the settings may change meanwhile
@@ -401,34 +425,38 @@ def settings_file(path):
     return d
 
 
-def fallback_of(c):
+def fallback_of(c, *, gemini_ok=False):
     """The "fallback" of a character. Where the privacy settings forbid its own family and it names none, or one they forbid
-    too, it is Claude: the owner forbade the provider, not the character. A family or fallback that is not one stays as it is, and is refused."""
-    codex = (None, "", *CODEX_FAMILIES)
-    return "claude" if c.get("family") in codex and c.get("fallback") in codex and forbidden(c.get("family")) else c.get("fallback")
+    too, it is Claude: the owner forbade the provider, not the character. An unknown fallback is ignored."""
+    allowed = FAMILIES if gemini_ok else voice_families(c)
+    family = "chatgpt" if c.get("family") in (None, "") else c["family"]
+    if family not in allowed:
+        return None
+    fb = c.get("fallback") if c.get("fallback") in allowed else None
+    return "claude" if family != "claude" and forbidden(family) else fb
 
 
-def usable_fallback(c):
+def usable_fallback(c, *, gemini_ok=False):
     """The fallback of a character (fallback_of) when it is another family that has no problem and that the project's privacy
     settings allow, else None. Every switch to another family asks here, whatever the reason for it."""
-    family, fb = c.get("family"), fallback_of(c)
+    gemini_ok = gemini_ok or "gemini" in voice_families(c)
+    family, fb = c.get("family"), fallback_of(c, gemini_ok=gemini_ok)
     family = "chatgpt" if family in (None, "") else family
-    return None if family not in FAMILIES or fb not in FAMILIES or fb == family or family_problem(fb) else fb
+    return None if not fb or fb == family or family_problem(fb, gemini_ok=gemini_ok) else fb
 
 
-def family_now(c):
+def family_now(c, *, gemini_ok=False):
     """A model named for one family is not one the other knows: a fallback runs on its default model. The fallback's
     problem is asked too, so a private project never falls back to ChatGPT or MetaCentrum
     (whether claude can be used depends on the PATH of the caller). A family these settings forbid gives
     way to Claude without a fallback named (fallback_of): the owl, the Herald, the briefing, the Writer and the second
     model all ask here. The rule run of a reviewer does not take it (engines.rule_cmd)."""
-    family, fb = c.get("family"), fallback_of(c)
+    gemini_ok = gemini_ok or "gemini" in voice_families(c)
+    family, fb = c.get("family"), fallback_of(c, gemini_ok=gemini_ok)
     family = "chatgpt" if family in (None, "") else family   # as in family_problem: any other value is refused there
-    if fb not in (None, "") and fb not in FAMILIES:   # not a family: the run is refused as for an unknown family, always, as lab check reports it
-        return f"fallback of {c.get('id')}: {fb}", {}
-    if family in CODEX_FAMILIES and fb == "claude" and forbidden(family) and not forbidden(fb):   # also when claude is missing: family_problem then names that, the real cause
+    if fb == "claude" and family != fb and forbidden(family) and not forbidden(fb):   # also when claude is missing: family_problem then names that, the real cause
         return fb, {}
-    if family in FAMILIES and fb in FAMILIES and fb != family and family_problem(family) and usable_fallback(c):   # its own family is asked first, and only when there is a fallback: asking Codex takes seconds
+    if fb and fb != family and family_problem(family, gemini_ok=gemini_ok) and usable_fallback(c, gemini_ok=gemini_ok):   # its own family is asked first, and only when there is a fallback: asking Codex takes seconds
         return fb, {}
     return family, c.get("settings") or {}
 
@@ -506,16 +534,18 @@ def claude_json(prompt, schema=None, model=None, effort=None, read=False, timeou
 
 # ------------------------------------------------------------------ the second model: the calls that belong to no character
 def second_model():
-    """{"family": "chatgpt" | "claude", "model": name or ""} from lab.json; ChatGPT through Codex when it is not set.
+    """{"family": "chatgpt" | "claude" | "metacentrum" | "gemini", "model": name or ""} from lab.json; ChatGPT through Codex when it is not set.
     Its "fallback", with the default model, when only its own family has a problem (family_now)."""
     s = project.config()["second_model"]
-    family = family_now(s)[0]
+    family = family_now(s, gemini_ok=True)[0]
     return s if family == s["family"] else dict(family=family, model=CLAUDE_MODEL if family == "claude" else "")
 
 
 def second_words(s=None):
     """The second model (s as second_model() gave it, or the setting now) as the subject of a sentence: "the ChatGPT model", or "Claude (claude-opus-5-6)"."""
     s = s or second_model()
+    if s["family"] == "gemini":
+        return "Gemini" + (f" ({s['model']})" if s["model"] else "")
     return f"Claude ({s['model']})" if s["family"] == "claude" else ("the MetaCentrum model" if s["family"] == "metacentrum" else "the ChatGPT model") + (f" ({s['model']})" if s["model"] else "")
 
 

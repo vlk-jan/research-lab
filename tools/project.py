@@ -17,7 +17,7 @@ project is read from that folder; the app's own folder holds no project data.
               chatelaine_morning and chatelaine_evening (when the Chatelaine looks at the open items and when the daily
               log is written; "07:00" and "19:00"), and screen_width (the width in pixels of the owner's screen, at which the
               Painter's pictures of pages are taken; 1500), and second_model (the model of the two calls that belong to no
-              character, the reading check for flags and the second derivation of equations: {"family": "chatgpt" | "claude",
+              character, the reading check for flags and the second derivation of equations: {"family": "chatgpt" | "claude" | "metacentrum" | "gemini",
               "model": "...", "fallback": the other family when its own cannot be used}; without it, ChatGPT through Codex. tools/cast.py second_model() reads it), and run_limit (how many runs
               go at once: advisors, rule runs and jobs together; 4), and private (true: only Claude is used, nothing goes to Codex; false), and skills
               (folders of the owner's own skills, which app/own_skills.py gives to the runs; a machine may have its own; {"path": folder, "read": the sum of its files} for one he has read). In watch, "who" names characters by id or by name
@@ -180,14 +180,14 @@ def check_config(raw):
     if isinstance(width, bool) or not isinstance(width, int) or not 600 <= width <= 4000:
         problems.append(f"screen_width {width!r} is not a whole number of pixels from 600 to 4000; 1500 is used"); width = 1500
     second = raw.get("second_model", {"family": "chatgpt"})
-    if not isinstance(second, dict) or second.get("family") not in ("chatgpt", "claude", "metacentrum"):
-        problems.append(f"second_model {second!r} must be an object with \"family\": \"chatgpt\", \"claude\" or \"metacentrum\"; ChatGPT through Codex is used"); second = {"family": "chatgpt"}
+    if not isinstance(second, dict) or second.get("family") not in ("chatgpt", "claude", "metacentrum", "gemini"):
+        problems.append(f"second_model {second!r} must be an object with \"family\": \"chatgpt\", \"claude\", \"metacentrum\" or \"gemini\"; ChatGPT through Codex is used"); second = {"family": "chatgpt"}
     family, model = second["family"], second.get("model") or ""
-    if not isinstance(model, str) or not re.fullmatch(r"([A-Za-z0-9][A-Za-z0-9._\[\]-]{0,79})?", model):
+    if not isinstance(model, str) or (family == "gemini" and len(model) > 60) or not re.fullmatch(r"([A-Za-z0-9][A-Za-z0-9._\[\]-]{0,79})?", model):
         problems.append(f"second_model: {model!r} is not the name of a model; the default model is used"); model = ""
     fallback = second.get("fallback")
-    if fallback is not None and (fallback not in ("chatgpt", "claude", "metacentrum") or fallback == family):
-        problems.append(f"second_model: fallback {fallback!r} must be another family, \"chatgpt\", \"claude\" or \"metacentrum\"; no fallback is used"); fallback = None
+    if fallback is not None and (fallback not in ("chatgpt", "claude", "metacentrum", "gemini") or fallback == family):
+        problems.append(f"second_model: fallback {fallback!r} must be another family, \"chatgpt\", \"claude\", \"metacentrum\" or \"gemini\"; no fallback is used"); fallback = None
     second = dict(family=family, model=model or (CLAUDE_MODEL if family == "claude" else ""), **({"fallback": fallback} if fallback else {}))
     limit = raw.get("run_limit", 4)
     if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 16:

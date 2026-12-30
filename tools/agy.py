@@ -1,0 +1,186 @@
+"""Gemini read-only adapter for the agy stream. The owl sees only the page in her bundle."""
+from contextlib import contextmanager, ExitStack
+from functools import lru_cache
+import json
+import os
+from pathlib import Path
+import re
+import selectors
+import shutil
+import stat
+import subprocess
+import tempfile
+import time
+
+import cast
+from project import ROOT
+
+MAX_BUNDLE = 4 * 1024 * 1024
+MAX_OUTPUT = 4 * 1024 * 1024
+
+
+def allowed(path):
+    """No hidden paths, repository metadata, key files or credential stores in staged inputs."""
+    return bool(path.name and not path.is_absolute() and not any(
+        p.startswith(".") or re.search(r"(^|[._-])(secrets?|credentials?|passwords?|tokens?|id_rsa|id_ed25519|private_key|api_key)([._-]|$)", p.casefold())
+        for p in path.parts) and path.suffix.casefold() not in (".key", ".pem", ".p12", ".pfx", ".jks", ".kdbx"))
+
+
+@contextmanager
+def bundle(files):
+    """Stage selected regular files at project-relative paths. Never follow a link."""
+    with tempfile.TemporaryDirectory(prefix="lab-agy-") as folder:
+        remaining = MAX_BUNDLE
+        for index, name in enumerate(files):
+            if index >= 128:
+                raise ValueError("too many agy bundle files")
+            path = Path(name)
+            if path.is_absolute():
+                if not path.is_relative_to(ROOT):
+                    continue
+                path = path.relative_to(ROOT)
+            if not allowed(path):
+                continue
+            with ExitStack() as stack:
+                try:
+                    parent = os.open(ROOT, os.O_RDONLY | os.O_DIRECTORY)
+                    stack.callback(os.close, parent)
+                    for part in path.parts[:-1]:
+                        parent = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+                        stack.callback(os.close, parent)
+                    fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+                    stack.callback(os.close, fd)
+                except OSError:
+                    continue
+                info = os.fstat(fd)
+                if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                    continue
+                target = Path(folder, path)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with os.fdopen(fd, "rb", closefd=False) as src, target.open("wb") as dst:
+                    data = src.read(remaining + 1)
+                    if len(data) > remaining:
+                        raise ValueError("agy bundle exceeds its byte limit")
+                    dst.write(data)
+                    remaining -= len(data)
+        yield folder
+
+
+def problem():
+    return None if shutil.which("agy") else "agy (Gemini) is not installed on this computer."
+
+
+def _run(args, folder, timeout):
+    env = {k: v for k, v in cast.codex_env(None).items() if not k.startswith(("LAB_", "CLAUDE")) and k not in ("PWD", "OLDPWD")}
+    env["AGY_CLI_DISABLE_AUTO_UPDATE"] = "1"
+    cmd = ["agy", *args]
+    deadline = time.monotonic() + timeout
+    with subprocess.Popen(cmd, cwd=folder, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL) as proc, selectors.DefaultSelector() as selector:
+        try:
+            selector.register(proc.stdout, selectors.EVENT_READ)
+            data = bytearray()
+            while True:
+                left = deadline - time.monotonic()
+                if left <= 0 or not selector.select(left):
+                    raise subprocess.TimeoutExpired(cmd, timeout)
+                chunk = os.read(proc.stdout.fileno(), 65536)
+                if not chunk:
+                    break
+                if len(data) + len(chunk) > MAX_OUTPUT:
+                    raise ValueError("agy output exceeds its byte limit")
+                data.extend(chunk)
+            code = proc.wait(timeout=max(0, deadline - time.monotonic()))
+            return subprocess.CompletedProcess(cmd, code, data.decode())
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+
+
+@lru_cache(maxsize=1)
+def version():
+    try:
+        with bundle(()) as folder:
+            r = _run(["--version"], folder, 10)
+            if not r.returncode and r.stdout.strip():
+                return r.stdout.strip().splitlines()[0][:80]
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    return "unknown"
+
+
+def unique_keys(pairs):
+    out = dict(pairs)
+    if len(out) != len(pairs):
+        raise ValueError("ambiguous JSON")
+    return out
+
+
+def agy_json(prompt, schema=None, model=None, files=(), timeout=900, *, effort=None, strict=False):
+    """Return the same fields as cast.claude_json. P0-8 still needs to confirm live schema and sandbox behavior."""
+    out = dict(answer=None, error=None, model="gemini", tokens_in=None, tokens_out=None)
+    try:
+        if why := cast.forbidden("gemini") or problem():
+            return dict(out, error=why)
+        out["model"] = f"gemini (agy {version()})"
+        deny = ["command(*)", "write_file(*)", "read_url(*)", "execute_url(*)", "mcp(*)"]
+        if not files:
+            deny.append("read_file(*)")
+        settings = dict(toolPermission="request-review" if files else "strict", permissions=dict(deny=deny))
+        args = ["-p", prompt, "--mode", "plan", "--sandbox", "--no-server", "--disable-slash-commands",
+                "--settings", json.dumps(settings), "--output-format", "stream-json"]
+        if effort in cast.EFFORTS:
+            args += ["--effort", effort]
+        if model:
+            if not cast.CLAUDE_MODEL_NAME.fullmatch(model):
+                return dict(out, error="Invalid Gemini model name.")
+            args += ["--model", model]
+        if schema:
+            args += ["--json-schema", json.dumps(schema)]
+        with bundle(files) as folder:
+            if why := cast.forbidden("gemini"):
+                return dict(out, error=why)
+            r = _run(args, folder, timeout)
+        result = next((e for line in reversed(r.stdout.splitlines()) if line.strip() and (e := json.loads(line, object_pairs_hook=unique_keys)).get("event") == "result"), {})
+        usage = result.get("usage") or {}
+        if usage:
+            if any(type(usage.get(k, 0)) is not int or usage.get(k, 0) < 0 for k in ("input_tokens", "cache_read_tokens", "output_tokens")):
+                return dict(out, error="agy returned invalid token counts.")
+            out.update(tokens_in=usage.get("input_tokens", 0) + usage.get("cache_read_tokens", 0), tokens_out=usage.get("output_tokens"))
+        if r.returncode or result.get("status") != "SUCCESS":
+            return dict(out, error=f"agy failed ({result.get('status') or 'no result'}, exit {r.returncode}).")
+        text = result.get("response")
+        answer = json.loads(text, object_pairs_hook=unique_keys) if schema else text.strip()
+        if schema and not strict:   # strict reviewers check the entire original object in engine_run.record
+            answer = cast.fits(answer, schema)
+        if answer is None or answer == "":
+            return dict(out, error="agy returned no usable answer.")
+        return dict(out, answer=answer)
+    except subprocess.TimeoutExpired:
+        return dict(out, error="agy timed out.")
+    except Exception as e:  # noqa: BLE001  a broken stream or file must not stop the Lab
+        return dict(out, error=f"agy failed ({type(e).__name__}).")
+
+
+def ask_owl(prompt, files, model, effort, *, running=None, ran=None):
+    """The owl's read-only chat. Never store the chat in the log."""
+    if why := cast.family_problem("gemini", gemini_ok=True):
+        return None, why
+    started, result = time.time(), {}
+    if running is not None:
+        running.append(started)
+    try:
+        cast.private_notice("owl", "gemini", prompt)
+        result = agy_json(prompt, model=model or None, files=files, timeout=240, effort=effort)
+        if ran is not None:
+            ran.update(family="gemini", model=model or result["model"])
+        return result["answer"], result["error"]
+    finally:
+        if running is not None:
+            running.remove(started)
+        try:
+            cast.log_put(cast.record(run=cast.new_run(), who="owl", name="Question", started=started, ended=time.time(),
+                                     status="done" if result.get("answer") else "failed", model=result.get("model") or "gemini",
+                                     tokens_in=result.get("tokens_in"), tokens_out=result.get("tokens_out")))
+        except Exception:  # noqa: BLE001  an unavailable log must not hide an answer
+            pass

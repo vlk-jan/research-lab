@@ -367,6 +367,21 @@ def cmd_doctor(a):
         sm = cast.project.config()["second_model"]
         w = (now(sm["family"]) if cast.second_model()["family"] == "claude" else "") if sm["family"] in cast.CODEX_FAMILIES else " (only as a fallback)" if sm.get("fallback") in cast.CODEX_FAMILIES else None
         on += [f"the reading check for flags{w}", f"the second derivation of equations{w}"] if w is not None else []
+        import agy
+        import engines
+        voices = [(c["name"], c) for c in cast.registry().values() if "gemini" in engines.families(c)]
+        uses = [name + (" (only as a fallback)" if c.get("family") != "gemini" else "")
+                for name, c in [*voices, ("the second model", sm)]
+                if "gemini" in (c.get("family"), c.get("fallback"))]
+        if why := cast.forbidden("gemini"):
+            row(None, "agy (Gemini)", "not used: " + why)
+        elif not uses:
+            row(None, "agy (Gemini)", "not used")
+        else:
+            issue = agy.problem()
+            row(not issue, "agy (Gemini)", (issue or agy.version()) + "; used by " + ", ".join(uses))
+    else:
+        row(None, "agy (Gemini)", "installed" if shutil.which("agy") else "not installed")
     has = bool(shutil.which("claude"))
     row(has, "claude (Claude Code)", (version(["claude", "--version"]) + "; whether it is signed in is not checked") if has else "without it: no Archmage chat, no Hands, no reviewers")
     if on is not None and cast.project.config()["private_images"]:
@@ -374,7 +389,7 @@ def cmd_doctor(a):
     elif on is not None and cast.project.config()["private"]:   # nothing is asked of Codex, not even whether it is signed in
         row(None, "codex (Codex)", "not used: this project is private (lab.json), so only Claude is used")
     elif on == []:
-        row(None, "codex (Codex)", "not used: every character and the second model of this project run on Claude")
+        row(None, "codex (Codex)", "not used: every character and the second model of this project use another provider")
     elif shutil.which("codex"):
         r = subprocess.run(["codex", "login", "status"], capture_output=True, text=True, stdin=subprocess.DEVNULL, env={k: v for k, v in os.environ.items() if k != "METACENTRUM_API_KEY"})
         row(r.returncode == 0, "codex (Codex)", version(["codex", "--version"]) + ("; signed in" if r.returncode == 0 else "; NOT signed in: run `codex login`. Until then: " + CODEX_WITHOUT) + (f"; used by {', '.join(on)}" if on else ""))

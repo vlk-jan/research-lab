@@ -1,0 +1,151 @@
+"""Gemini reviewer through a synthetic agy and a local stand-in for the work log."""
+from contextlib import redirect_stdout
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import time
+import unittest
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from test_second_model_agy import Base, agy, agy_answer, sm  # noqa: E402
+from test_reviewer_engine import answer  # noqa: E402
+import engine_run  # noqa: E402
+import engines  # noqa: E402
+import rules  # noqa: E402
+
+
+class Reviewer(Base):
+    def setUp(self):
+        super().setUp()
+        sm.herald("gemini", cid="skeptic", model="gemini-test")
+        registry = sm.cast.registry()
+        self.c = registry["skeptic"]
+        # The synthetic role has complete evidence in its two briefs, page and watched file.
+        real = engines.families
+        self.roles = mock.patch.object(engines, "families", side_effect=lambda c: sm.cast.FAMILIES if c.get("id") == "skeptic" else real(c))
+        self.roles.start()
+        self.addCleanup(self.roles.stop)
+        self.briefs = []
+        for _ in range(2):
+            with tempfile.NamedTemporaryFile(dir=sm.project.PAGES, suffix=".md", delete=False) as brief:
+                brief.write(b"Review instructions")
+                self.briefs.append(os.path.relpath(brief.name, sm.project.ROOT))
+                self.addCleanup(os.remove, brief.name)
+        with tempfile.NamedTemporaryFile(dir=Path(sm.project.ROOT, ".claude", "agents"), suffix=".md", delete=False, mode="w") as agent:
+            agent.write("Read " + " and ".join(f"`{p}`" for p in self.briefs) + ".")
+            self.addCleanup(os.remove, agent.name)
+            self.c["agent"] = os.path.relpath(agent.name, sm.project.ROOT)
+        entries = mock.patch.object(sm.cast, "registry", return_value=registry)
+        entries.start()
+        self.addCleanup(entries.stop)
+        self.item = dict(id=sm.cast.new_run(), who="skeptic", page="synthetic-review.md", request="Read this. `unrelated.md`",
+                         because="test", status="running", started=time.time(), file="synthetic-review.py")
+        self.answer = answer(ruling="fine", blocking=[], report_file="", report="")
+        agy_answer(self.answer)
+        folder = tempfile.TemporaryDirectory(dir=sm.project.STATE)
+        self.addCleanup(folder.cleanup)
+        self.out = os.path.join(folder.name, "run.jsonl")
+        for patch in (mock.patch.object(sm.cast, "LOG_DIR", folder.name), mock.patch.object(rules, "FILE", os.path.join(folder.name, "rules.json")),
+                      mock.patch.dict(os.environ, LAB_CALLER="placeholder", LAB_RULE_RUN=self.item["id"])):
+            patch.start()
+            self.addCleanup(patch.stop)
+        rules.change(lambda items: items.append(self.item))
+        config = json.loads(Path(sm.project.CONFIG).read_text())
+        config["watch"] = [dict(glob=self.item["file"], who=["skeptic"])]
+        sm.cast.write_atomic(sm.project.CONFIG, json.dumps(config))
+        sm.project._CACHE["mtime"] = None
+
+    def invoke(self, code, cid="skeptic"):
+        with open(self.out, "w") as stream, redirect_stdout(stream), self.assertRaises(SystemExit) as ex:
+            engine_run.main(["gemini", cid, self.item["id"]])
+        self.assertEqual(ex.exception.code, code, Path(self.out).read_text())
+        self.assertEqual(sm.server.rule_output(self.out)["error"] is None, code == 0)
+
+    def test_real_reviewers_require_more_than_the_page_bundle(self):
+        self.roles.stop()
+        for c in sm.cast.registry().values():
+            if c.get("kind") == "reviewer":
+                self.assertNotIn("gemini", engines.families(c))
+                self.assertIsNone(sm.cast.fallback_of(dict(c, family="chatgpt", fallback="gemini")))
+        with mock.patch.object(engine_run, "record") as record:
+            self.invoke(1)
+            record.assert_not_called()
+        self.assertEqual(sm.calls(), [])
+
+    def test_skeptic(self):
+        for file in (Path(sm.project.PAGES, self.item["page"]), Path(sm.project.ROOT, self.item["file"]), Path(sm.project.ROOT, "unrelated.md")):
+            file.write_text("Test")
+            self.addCleanup(file.unlink)
+
+        def work(argv, env):
+            self.assertEqual((Path(argv[0]).name, argv[1]), ("work.py", "done"))
+            sm.cast.log_put(sm.cast.record(run=sm.cast.new_run(), rule_run=env["LAB_RULE_RUN"], who="skeptic", status="done", ended=time.time()))
+
+        self.assertEqual(engines.rule_cmd(self.item, self.c)[2], "gemini")
+        with mock.patch.object(engine_run, "run", work):
+            self.invoke(0)
+        sm.server.rule_close(self.item, self.c, self.out, False, None)
+        self.assertEqual(rules.load()[0]["status"], "done")
+        self.assertEqual([c["name"] for c in sm.calls()], ["agy", "agy"])
+        call = sm.calls()[-1]
+        args = call["args"]
+        self.assertFalse(call["context"] or call["key"])
+        self.assertIn(engine_run.NO_TOOLS, args[1])
+        self.assertIn("gemini-test", args)
+        self.assertIn("--sandbox", args)
+        self.assertEqual(json.loads(args[args.index("--json-schema") + 1]), engine_run.REVIEW_SCHEMA)
+        self.assertCountEqual(call["files"], [*self.briefs, self.item["file"], f"{sm.project.LABREL}/pages/{self.item['page']}"])
+
+    def test_unrelated_or_sensitive_paths(self):
+        for f in ("unrelated.md", "credentials.md", "token.txt", ".GiT/config", "private.key", "secrets.env"):
+            if f.startswith("."):
+                self.assertFalse(agy.allowed(Path(f)))
+                continue
+            path = Path(sm.project.ROOT, f)
+            path.write_text("test")
+            self.addCleanup(path.unlink)
+            self.assertEqual(engine_run.bundle_files(self.c, dict(file=f, page="../" + f), body="`" + f + "`"), [])
+        self.assertFalse(agy.allowed(Path("notes/.GIT/config")))
+        self.assertFalse(agy.allowed(Path("lab/pages/Secrets.md")))
+
+    def test_limits(self):
+        with mock.patch.object(agy, "MAX_BUNDLE", 8):
+            self.invoke(1)
+        self.assertEqual([c["args"] for c in sm.calls()], [["--version"]])
+        with mock.patch.object(agy, "MAX_OUTPUT", 10), mock.patch.object(engine_run, "run") as tool:
+            self.invoke(1)
+            tool.assert_not_called()
+
+    def test_private(self):
+        sm.private(True)
+        self.invoke(1)
+        self.assertEqual(sm.calls(), [])
+
+    def test_invalid_answer_is_never_repaired(self):
+        for bad in (dict(extra=1), dict(findings=[{}]), dict(blocking=[12]), dict(report_file="../unsafe.md", report="x")):
+            agy_answer(dict(self.answer, **bad))
+            with mock.patch.object(engine_run, "run") as tool:
+                self.invoke(1)
+                tool.assert_not_called()
+
+    def test_fallback(self):
+        self.without("agy")
+        self.assertEqual(engines.rule_cmd(self.item, dict(self.c, fallback="chatgpt"))[2], "chatgpt")
+        self.assertEqual(engines.rule_cmd(self.item, dict(self.c, fallback="claude"))[2], "gemini")
+        self.invoke(1)
+        self.assertEqual(sm.calls(), [])
+
+    def test_claude_only_and_jobs(self):
+        for cid in engines.CLAUDE_ONLY:
+            self.assertNotIn("gemini", engines.families(dict(self.c, id=cid)))
+        self.assertFalse(engines.off_claude(dict(self.item, kind="job"), self.c))
+        rules.change(lambda items: items[0].update(kind="job"))
+        self.invoke(1)
+        self.assertEqual(sm.calls(), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

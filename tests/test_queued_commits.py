@@ -135,6 +135,8 @@ class QueuedCommits(unittest.TestCase):
                 self.assertIsNone(p); self.assertIn("nothing was proposed", why); self.assertFalse(C.load().get("proposal"))
                 r = C.do_commit(["a.txt"], bad, token=C.changes()["token"])
                 for text in (why, r["error"]):
+                    self.assertIn("Příklad" if "PRIKLAD" in bad else "My project", text)
+                    self.assertIn("Only the owner", text)
                     self.assertIn("private_words", text); self.assertIn(C.commit_queue.subject(bad), text); self.assertNotIn("zebrafish", text)
                 self.assertEqual(C.out("rev-parse", "HEAD"), head)
         self.assertTrue(C.do_commit(["a.txt"], "Change the prikladny a", token=C.changes()["token"]).get("ok"))
@@ -153,7 +155,7 @@ class QueuedCommits(unittest.TestCase):
         self.assertNotIn("private_words", str(server.commit_page()))
         self.private_words(["x", "zebrafish"])
         page = str(server.commit_page())
-        self.assertEqual(page.count("a word of private_words"), 1); self.assertNotIn("zebrafish", page)
+        self.assertEqual(page.count("“x” from private_words"), 1); self.assertNotIn("zebrafish", page)
         head = C.out("rev-parse", "HEAD")
         r = C.commit_queue.commit_all(C.changes()["token"], C.commit_queue.series(C.commit_queue.read(C.load())))
         self.assertIn("“Change x”", r["error"]); self.assertEqual((r["done"], C.out("rev-parse", "HEAD")), ([], head))

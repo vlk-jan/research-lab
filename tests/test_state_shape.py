@@ -99,7 +99,7 @@ class Shape(unittest.TestCase):
                 self.addCleanup(lambda f=f, old=old: open(f, "wb").write(old))
             else:
                 self.addCleanup(lambda f=f: os.path.exists(f) and os.remove(f))
-        for p in (mock.patch.object(server.castlib, "family_problem", lambda family: "not in a test"),   # the Herald passes messages on as they are
+        for p in (mock.patch.object(server.castlib, "family_problem", lambda family, **kw: "not in a test"),   # the Herald passes messages on as they are
                   mock.patch.object(server, "machines_cfg", lambda: []),
                   mock.patch.object(server, "news_update", lambda prev, hosts: [("m", "fresh news", None)]),
                   mock.patch.dict(server.HERALD_TRIES),

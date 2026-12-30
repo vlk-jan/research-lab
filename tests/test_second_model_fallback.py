@@ -1,4 +1,4 @@
-"""Tests of a character's `fallback` in cast.json that is not a family: it is refused like a family that is not one.
+"""Tests of a character's `fallback` in cast.json that is not a family: the primary provider still works.
 
     python3 -m unittest discover -s tests        (from the top of the app; no server, no model is called)
 
@@ -32,19 +32,18 @@ class Fallback(sm.Base):
     def item(self, k):
         return dict(key=self.keys[k], importance="later", headline="H", text="T", needs_you=False)
 
-    def says(self, bad, cid):
-        return f"The fallback of {cid}: {bad} is not a family the Lab knows, so nothing was sent."
-
-    def test_the_herald_passes_her_items_on_unjudged(self):
+    def test_the_herald_uses_her_own_provider(self):
         for bad in BAD:
             for first in ("chatgpt", "claude"):
                 with self.subTest(bad=bad, first=first):
                     sm.herald(first); sm.fallback("herald", bad)
-                    sm.answer(dict(items=[self.item(k) for k in range(3)]))
+                    response = dict(items=[self.item(k) for k in range(3)])
+                    if first == "chatgpt": sm.write(json.dumps(response))
+                    else: sm.answer(response)
                     server.herald_once()
-                    self.assertEqual(sm.calls(), [])
-                    self.assertTrue(all(x["unjudged"] for x in server.herald_load().values()))
-                    self.assertEqual(cast.family_problem(cast.family_now(cast.registry()["herald"])[0]), self.says(bad, "herald"))
+                    self.assertEqual([c["name"] for c in sm.calls()], ["codex" if first == "chatgpt" else "claude"])
+                    self.assertEqual(set(server.herald_load()), set(self.keys))
+                    self.assertTrue(all(not x.get("unjudged") for x in server.herald_load().values()))
                     os.remove(server.HERALD_FILE)
                     if os.path.exists(sm.CALLS): os.remove(sm.CALLS)
 
@@ -54,7 +53,7 @@ class Fallback(sm.Base):
         server.herald_once()
         self.assertEqual(sm.calls(), [])
         self.assertTrue(all(x["unjudged"] for x in server.herald_load().values()))
-        self.assertEqual(cast.family_problem(cast.family_now(cast.registry()["herald"])[0]), self.says(False, "herald"))
+        self.assertEqual(cast.family_now(cast.registry()["herald"])[0], "chatgpt")
 
     def test_without_the_key_she_runs_as_before(self):
         for none in (None, ""):
@@ -64,18 +63,19 @@ class Fallback(sm.Base):
             self.assertEqual([c["name"] for c in sm.calls()], ["claude"])
             os.remove(sm.CALLS); os.remove(server.HERALD_FILE)
 
-    def test_the_writer_tool_writes_nothing_and_says_why(self):
+    def test_the_writer_tool_ignores_a_bad_fallback(self):
         for bad in BAD:
             sm.herald("chatgpt", cid="writer"); sm.fallback("writer", bad)
+            sm.write("One line.")
             r = subprocess.run([sys.executable, os.path.join(APP, "tools", "write.py"), "Write one line.", "--quiet"], capture_output=True, text=True, env=dict(os.environ, LAB_DIR=project.LAB))
-            self.assertNotEqual(r.returncode, 0); self.assertIn(self.says(bad, "writer"), r.stderr)
-        self.assertEqual(sm.calls(), [])
+            self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual([c["name"] for c in sm.calls()], ["codex"] * len(BAD))
 
     def test_the_card_still_draws(self):
         for bad in BAD:
             sm.herald("chatgpt"); sm.fallback("herald", bad)
             m = server.model_now(cast.registry()["herald"])
-            self.assertIsInstance(m, dict); self.assertEqual(m["engine"], "claude"); self.assertIs(m["fallback"], False)   # no program is named, and no fallback is claimed
+            self.assertIsInstance(m, dict); self.assertEqual(m["engine"], "codex"); self.assertIs(m["fallback"], False)
 
     def test_a_field_that_is_not_text_never_raises_and_is_not_taken_as_the_default_family(self):
         for field in ("family", "fallback"):
@@ -91,7 +91,7 @@ class Fallback(sm.Base):
                     if field == "family" and bad not in (None, ""):
                         self.assertIn("not one the Lab knows", cast.family_problem(family))   # refused, not run on ChatGPT
                     if field == "fallback" and bad is not None:
-                        self.assertTrue(family.startswith("fallback of herald"))
+                        self.assertEqual(family, "chatgpt")
 
 
 if __name__ == "__main__":

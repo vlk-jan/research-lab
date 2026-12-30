@@ -466,13 +466,13 @@ def guard():
 
 def private_refusal(message):
     """Why this message may not go into a commit, in words, or None: it holds an entry of private_words (lab.json), found as
-    the guard finds one in a web search. The words themselves are not said."""
+    the guard finds one in a web search. The caller sees only the matched entry."""
     name = f"“{commit_queue.subject(message)[:120]}”"
     try:
         hit = guard().private_word(message, os.path.dirname(CONFIG), "")
     except Exception as e:  # noqa: BLE001
         return f"the message of the commit {name} could not be checked for the private_words of lab.json ({e})"
-    return f"the message of the commit {name} contains a word of private_words in lab.json" if hit else None
+    return f"the message of the commit {name} contains “{hit}” from private_words in lab.json. Only the owner can change that list" if hit else None
 
 
 def item_wait(message, by):

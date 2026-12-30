@@ -4,15 +4,17 @@
     record(cid, item, answer)   record the answer of the reviewer `cid` for the rule run `item`: the report, the findings
                                 (commit.py finding) and the end of the work (work.py done). Returns None, or the error in words.
     main(argv)                  engine_run.py <family> <id> <rule run id>: the server's command for a reviewer off Claude.
-                                One `codex exec` in its read-only sandbox, then record(); it prints an init and a result
+                                One read-only Codex or Gemini call, then record(); it prints an init and a result
                                 line as Claude Code's stream-json does, so that the server closes the run as any other.
 
 The answer must fit the schema exactly. report_file names a new .md file directly in pages/reviews, or in the folder
 of the experiment when the item's page is one. Any other answer is refused whole, and nothing is recorded. The tools
 run as in a rule run the server starts (LAB_SENT_BY=rule, LAB_RULE_RUN=<the item's id>), so the entries land in it.
 """
+import glob
 import json
 import os
+from pathlib import Path
 import re
 import shutil
 import subprocess
@@ -22,7 +24,9 @@ import tempfile
 import cast
 import commit
 import experiment
+import engines
 import ownernote
+import project
 import rules
 from project import PAGES, ROOT
 
@@ -160,6 +164,30 @@ def record(cid, item, answer):
     return f"{err}\nNothing was recorded."
 
 
+def bundle_files(c, item, body=None):
+    """Only paths named in the reviewer instructions and by the rule. Never follow references in the request or page."""
+    if body is None:
+        body = re.sub(r"\A---\n.*?\n---\n", "", Path(ROOT, c["agent"]).read_text(encoding="utf-8"), flags=re.S)
+    import agy
+    pages = Path(PAGES).relative_to(ROOT)
+    paths = [Path(p) for p in re.findall(r"`([^`\n]+\.md)`", body) if Path(p).is_relative_to(pages)]
+    page = item.get("page")
+    if isinstance(page, str) and page:
+        if re.fullmatch(r"experiments/[^/]+/?", page):
+            page = page.rstrip("/") + "/index.md"
+        if not os.path.isabs(page) and page.endswith(".md"):
+            paths.append(pages / page)
+    # A queue entry alone cannot authorize an arbitrary project file. Check the owner's watch for this reviewer.
+    file = item.get("file")
+    if isinstance(file, str) and agy.allowed(Path(file)) and not Path(file).is_relative_to(pages):
+        for watch in project.config()["watch"]:
+            if c["id"] in cast.resolve(watch["who"]) and file in glob.iglob(watch["glob"], root_dir=ROOT, recursive=True):
+                paths.append(Path(file))
+                break
+    return [str(path) for path in dict.fromkeys(paths) if agy.allowed(path) and (Path(ROOT) / path).is_file()
+            and not (Path(ROOT) / path).is_symlink()]
+
+
 def main(argv):
     family, cid, rid = argv
     if family != "metacentrum":
@@ -167,23 +195,38 @@ def main(argv):
     c, item = cast.registry().get(cid) or {}, next((i for i in rules.load() if i.get("id") == rid), None)
     s = (c.get("settings") or {}) if c.get("family") == family else {}   # the family the server chose, read once; a model named for another family is not one it knows
     # Codex does not say which model it chose: a run with none named is called by the family it goes to, as the other runs through Codex are
-    print(json.dumps(dict(type="system", subtype="init", model=cast.codex_model(cid, s) or (family if family in cast.CODEX_FAMILIES else None))), flush=True)
+    print(json.dumps(dict(type="system", subtype="init", model="gemini" if family == "gemini" else cast.codex_model(cid, s) or (family if family in cast.CODEX_FAMILIES else None))), flush=True)
     agents = os.path.realpath(os.path.join(ROOT, ".claude", "agents"))
     path = os.path.realpath(os.path.join(ROOT, str(c.get("agent") or "")))
     # asked here, at the start: the project may have become private since the run was queued
-    why = cast.family_problem(family) or (None if family in cast.CODEX_FAMILIES else f"the family {family!r} cannot run a reviewer here")
+    gemini = (family == "gemini" and "gemini" in (c.get("family"), c.get("fallback"))
+              and item is not None and item.get("who") == cid and engines.off_claude(item, c)
+              and "gemini" in engines.families(c))
+    why = cast.family_problem(family, gemini_ok=gemini)
+    if not why and not gemini and family not in cast.CODEX_FAMILIES:
+        why = f"the family {family!r} cannot run a reviewer here"
+    if gemini and not why and not agents.startswith(os.path.realpath(ROOT) + os.sep):
+        why = "the reviewer's agent folder is outside the project"
     if not why and not (item and path.endswith(".md") and path.startswith(agents + os.sep) and os.path.isfile(path)):
         why = "the reviewer's agent file is not in .claude/agents, or the rule run is not in the queue"
     tin = tout = None
     if not why:
         body = re.sub(r"\A---\n.*?\n---\n", "", open(path, encoding="utf-8").read(), flags=re.S).strip()
+        prompt = "\n\n".join([body, item["request"], NO_TOOLS])
+    if not why and gemini:
+        import agy
+        cast.private_notice(cid, "gemini", prompt)
+        result = agy.agy_json(prompt, REVIEW_SCHEMA, s.get("model") or None, files=bundle_files(c, item, body), effort=s.get("effort"), strict=True)
+        tin, tout = result["tokens_in"], result["tokens_out"]
+        why = result["error"] or record(cid, item, result["answer"])
+    elif not why:
         d = tempfile.mkdtemp(prefix="lab-review-")
         sch, out = os.path.join(d, "schema.json"), os.path.join(d, "answer.json")
         try:
             with open(sch, "w") as f:
                 json.dump(REVIEW_SCHEMA, f)
-            r = subprocess.run(["codex", "exec", "-s", "read-only", "-c", "mcp_servers={}", "-c", "project_doc_max_bytes=0", "--ephemeral", "--color", "never", "--json", "-C", ROOT, *cast.codex_args(cid, s=s, family=family), "--output-schema", sch, "-o", out,
-                                "\n\n".join([body, item["request"], NO_TOOLS])], capture_output=True, text=True, stdin=subprocess.DEVNULL,
+            r = subprocess.run(["codex", "exec", "-s", "read-only", "-c", "mcp_servers={}", "-c", "project_doc_max_bytes=0", "--ephemeral", "--color", "never", "--json", "-C", ROOT, *cast.codex_args(cid, s=s, family=family, prompt=prompt), "--output-schema", sch, "-o", out,
+                                prompt], capture_output=True, text=True, stdin=subprocess.DEVNULL,
                                env={k: v for k, v in os.environ.items() if k not in ("LAB_CALLER", "LAB_PORT")})   # the secret by which the Lab knows this run is for its tools below
             os.environ.pop("METACENTRUM_API_KEY", None)   # for Codex only, not for the Lab's tools below
             tin, tout = cast.codex_usage(r.stdout)

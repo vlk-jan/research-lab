@@ -494,7 +494,7 @@ def briefing_plain(f, why):
     return "\n".join(o)
 
 
-def write_briefing(plain=False):
+def write_briefing(plain=False, *, direct=False):
     """Write today's briefing. The Herald (the model of her family in cast.json, her brief and the page of what matters)
     writes it; when that cannot be used, a plain list is written instead and says so. Returns (path, by)."""
     f = briefing_facts()
@@ -503,7 +503,7 @@ def write_briefing(plain=False):
     cast.write_atomic(os.path.join(BRIEF_DIR, f"{day}-facts.json"), json.dumps(f, indent=1, ensure_ascii=False) + "\n")
     her = cast.registry().get("herald") or {}
     her["family"], s = cast.family_now(her)   # the checks and the call below go by the family she runs on now
-    why = "it was asked for as a plain list" if plain else cast.family_problem(her.get("family"))
+    why = "it was asked for as a plain list" if plain else cast.family_problem(her.get("family"), gemini_ok=True)
     text, by = None, "plain"
     if not why:
         brief = read_page(os.path.join(PAGES, "guide", "briefs", "herald.md"))
@@ -512,11 +512,16 @@ def write_briefing(plain=False):
         fd, out = tempfile.mkstemp(suffix=".md"); os.close(fd)
         t0, r, a = time.time(), None, None
         try:
-            if her.get("family") == "claude":
-                a = cast.claude_json(prompt, None, s.get("model"), s.get("effort"), read=True, timeout=600)
+            if her["family"] in ("claude", "gemini"):
+                if her["family"] == "gemini":
+                    import agy
+                    cast.private_notice("herald", "gemini", prompt)
+                    a = agy.agy_json(prompt, None, s.get("model"), timeout=600, effort=s.get("effort"))
+                else:
+                    a = cast.claude_json(prompt, None, s.get("model"), s.get("effort"), read=True, timeout=600)
                 text, why = a["answer"], ("she gave no answer: " + a["error"]) if a["error"] else None
             else:
-                r = subprocess.run(["codex", "exec", "-s", "read-only", "--ephemeral", "--color", "never", "--json", "-C", ROOT, *cast.codex_args("herald", s=s, family=her["family"]), "-o", out, prompt],
+                r = subprocess.run(["codex", "exec", "-s", "read-only", "--ephemeral", "--color", "never", "--json", "-C", ROOT, *cast.codex_args("herald", s=s, family=her["family"], prompt=prompt), "-o", out, prompt],
                                    capture_output=True, text=True, timeout=600, stdin=subprocess.DEVNULL, env=cast.codex_env(her["family"]))
                 text = open(out, encoding="utf-8").read().strip() or None
                 if not text:
@@ -527,10 +532,15 @@ def write_briefing(plain=False):
             os.remove(out)
             try:
                 tin, tout = (a["tokens_in"], a["tokens_out"]) if a else cast.codex_usage(r.stdout if r else "")
-                cast.log_put(cast.record(run=cast.new_run(), who="herald", name="Morning briefing", asked=f"the briefing of {eu_date(day)}", started=t0, ended=time.time(),
-                                         status="done" if text else "failed", result="written" if text else (why or "no text"), model=a["model"] if a else cast.codex_model("herald", s) or her["family"], tokens_in=tin, tokens_out=tout))
-            except Exception:  # noqa: BLE001
-                pass
+                row = dict(run=cast.new_run(), who="herald", name="Morning briefing", asked=f"the briefing of {eu_date(day)}", started=t0,
+                           status="done" if text else "failed", result="written" if text else (why or "no text"), model=a["model"] if a else cast.codex_model("herald", s) or her["family"], tokens_in=tin, tokens_out=tout)
+                if direct:
+                    cast.log_put(cast.record(**row, ended=time.time()))
+                else:
+                    import runlog
+                    runlog.send(row=row)
+            except (Exception, SystemExit) as e:  # noqa: BLE001
+                print(f"(log not written: {e})", file=sys.stderr)
         by = "herald" if text else "plain"
     if not text:
         text = briefing_plain(f, why)

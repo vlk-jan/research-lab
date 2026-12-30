@@ -1,4 +1,5 @@
 """The menu of provider, model and effort in the box of a chat: a pick holds for one conversation and changes no setting.
+The settings page takes the providers and their reasons from here too, also for the Herald, who has no chat.
 
     choices(cid)             what the menu shows: the default, the providers (each with its models, or why it cannot be chosen), the efforts
     pick_problem(cid, pick)  None when the pick {family, model, effort} may run, else a sentence; an empty model or effort is the default
@@ -19,8 +20,8 @@ import engines
 import project
 import server
 
-CHAT_FAMILIES = {cid: engines.families(dict(id=cid)) for cid in ("owl", "writer", "main", *castlib.ADVISORS.values())}   # the providers each chat can run on
-NOT_HERE = {"owl": "not yet", "writer": "not for the Writer"}   # why the others are greyed; for the rest it is the check of app/guard.py, which only Claude Code runs
+CHAT_FAMILIES = {cid: engines.families(dict(id=cid)) for cid in (*engines.ANY_FAMILY, "main", *castlib.ADVISORS.values())}   # the providers each chat, and the Herald, can run on
+NOT_HERE = {"writer": "not for the Writer"}   # why the others are greyed; for the rest it is the check of app/guard.py, which only Claude Code runs
 NAMES = {"claude": "Claude", "chatgpt": "ChatGPT through Codex", "metacentrum": "MetaCentrum through Codex", "gemini": "Gemini"}
 # a sentence of family_problem: the few words beside the greyed provider
 SHORT = ((project.IMAGES, "private images"), ("This project is private", "private project"), ("METACENTRUM_API_KEY", "no key"),
@@ -29,10 +30,13 @@ SHORT = ((project.IMAGES, "private images"), ("This project is private", "privat
 
 def models(family):
     """The model names offered for a family. MetaCentrum lists none here: those that cast.json names for it."""
-    if family == "metacentrum":
+    if family in ("metacentrum", "gemini"):
         named = {str((c.get("settings") or {}).get("model") or "") for c in castlib.registry().values() if c.get("family") == family}
-        return sorted(m for m in named if m)
-    return list(castlib.CLAUDE_MODELS if family == "claude" else server.codex_models())
+        return sorted(m for m in named if m and (family != "gemini" or castlib.CLAUDE_MODEL_NAME.fullmatch(m)))
+    if family == "claude":
+        names = {str((c.get("settings") or {}).get("model") or "") for c in castlib.registry().values() if c.get("family") == family}
+        return list(castlib.CLAUDE_MODELS) + sorted(n for n in names if n not in castlib.CLAUDE_MODELS and castlib.CLAUDE_MODEL_NAME.fullmatch(n))
+    return list(server.codex_models())
 
 
 def efforts(cid):
@@ -41,7 +45,7 @@ def efforts(cid):
 
 def choices(cid):
     def one(family):
-        why = castlib.family_problem(family) if family in CHAT_FAMILIES[cid] else None
+        why = castlib.family_problem(family, gemini_ok="gemini" in CHAT_FAMILIES[cid]) if family in CHAT_FAMILIES[cid] else None
         short = NOT_HERE.get(cid, "needs the Lab's check of each step on that provider") if family not in CHAT_FAMILIES[cid] else next((s for w, s in SHORT if w in why), "cannot be used now") if why else None
         return dict(id=family, name=NAMES[family], why=short, more=why, models=[] if short else models(family))
     families = [one(f) for f in NAMES]   # before the default: family_now's answer about Codex is then fresh
@@ -104,10 +108,13 @@ def pick_problem(cid, pick):
     family, model, effort = (pick.get(k, "") for k in ("family", "model", "effort"))
     if family not in CHAT_FAMILIES[cid]:
         return f"{NAMES.get(family, 'That provider')} cannot be chosen here, so nothing was sent."
-    why = castlib.family_problem(family)
+    why = castlib.family_problem(family, gemini_ok="gemini" in CHAT_FAMILIES[cid])
     if why:
         return why
-    if model and not (re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}", model) if family == "metacentrum" else model in models(family)):   # as cast_post, and never an option of the command line
+    if model and family in ("claude", "gemini"):
+        if not castlib.CLAUDE_MODEL_NAME.fullmatch(model):
+            return f"That is not a valid {NAMES[family]} model name."
+    elif model and not (re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}", model) if family == "metacentrum" else model in models(family)):   # as cast_post, and never an option of the command line
         return f"That model is not in the list of {NAMES[family]}, so nothing was sent."
     if effort and effort not in efforts(cid):
         return f"The effort is {', '.join(efforts(cid)[:-1])} or {efforts(cid)[-1]}, so nothing was sent."

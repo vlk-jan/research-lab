@@ -145,10 +145,17 @@ details { margin-top: .6rem; } summary { cursor: pointer; color: var(--fg2); fon
 .owl-a .prose > :first-child { margin-top: 0; } .owl-a .prose > :last-child { margin-bottom: 0; } .owl-a .prose ul, .owl-a .prose ol { padding-left: 1.1rem; margin: .3rem 0; } .owl-a .prose p { margin: .35rem 0; } .owl-a.err { color: var(--bad); }
 .owl-quote { display: flex; gap: .4rem; align-items: flex-start; background: var(--panel); border-radius: 7px; padding: .4rem .5rem; } .owl-quote span { margin: 0; flex: 1; } .owl-quote button { padding: 0 .4rem; }
 #owl-form, #arch-form, #adv-form { display: flex; flex-direction: column; gap: .4rem; } #owl-in, #arch-in, #adv-in { width: 100%; font: inherit; font-size: .9rem; padding: .5rem .65rem; border: 1px solid var(--rule); border-radius: 8px; background: var(--panel); color: var(--fg); resize: vertical; }
-.owl-f { display: flex; justify-content: space-between; }
-#owl-form .owl-f, #arch-form .owl-f, #adv-form .owl-f { align-items: center; } .owl-f .pick { position: relative; margin: 0 .5rem; min-width: 0; } .owl-f .pick summary { font-size: .78rem; overflow-wrap: anywhere; }
-.owl-f .pick > div { position: absolute; bottom: calc(100% + .4rem); left: 50%; transform: translateX(-50%); z-index: 5; width: 19rem; max-width: 80vw; display: flex; flex-direction: column; gap: .4rem; padding: .6rem .7rem; background: var(--panel); border: 1px solid var(--rule); border-radius: 8px; }
-.owl-f .pick label { display: grid; grid-template-columns: 4.5rem minmax(0, 1fr); align-items: center; font-size: .82rem; color: var(--fg2); } .owl-f .pick select { font: inherit; padding: .2rem .3rem; border: 1px solid var(--rule); border-radius: 6px; background: var(--panel); color: var(--fg); }
+.owl-f { position: relative; display: flex; justify-content: space-between; }
+#adv-form .form-msg { overflow-wrap: anywhere; } #adv-form .form-msg:empty { display: none; }
+#owl-form .owl-f, #arch-form .owl-f, #adv-form .owl-f { align-items: center; } .owl-f .pick { margin: 0 .5rem; min-width: 0; } .owl-f .pick summary { font-size: .78rem; overflow-wrap: anywhere; border: 1px solid var(--rule); border-radius: 7px; padding: .3rem .5rem; cursor: pointer; }
+.owl-f .pick > div { position: absolute; bottom: calc(100% + .4rem); left: 50%; transform: translateX(-50%); z-index: 5; width: 23rem; max-width: 100%; max-height: 55vh; overflow-y: auto; padding: .75rem; background: var(--panel); border: 1px solid var(--rule); border-radius: 10px; box-shadow: 0 6px 20px var(--shadow2); }
+.owl-f .pick fieldset { display: flex; flex-wrap: wrap; gap: .25rem; min-width: 0; border: 0; padding: 0; margin: 0 0 .7rem; font-size: .82rem; }
+.owl-f .pick legend { padding: 0 0 .25rem; font-weight: 600; }
+.owl-f .pick label { display: flex; align-items: center; gap: .3rem; padding: .25rem .4rem; border-radius: 6px; cursor: pointer; overflow-wrap: anywhere; }
+.owl-f .pick label:has(:checked) { background: var(--midbg); color: var(--link); }
+.owl-f .pick label:has(:disabled) { color: var(--fg3); cursor: default; }
+.owl-f .pick input[type=radio] { flex: none; margin: 0; accent-color: var(--mid); }
+.owl-f .pick input[type=text] { width: 100%; min-width: 0; font: inherit; padding: .35rem; border: 1px solid var(--rule); border-radius: 6px; background: var(--bg); color: var(--fg); }
 /* the Archmage's chat: the jobs he handed to the Lab (one line each, above the input), and messages that wait for the end of his turn */
 .arch-jobs { flex: none; display: flex; flex-direction: column; gap: .3rem; max-height: 34vh; overflow-y: auto; border: 1px solid var(--rule); border-radius: 8px; background: var(--panel); padding: .4rem .55rem; font-size: .82rem; }
 .arch-jobs summary { font-size: .74rem; } .arch-jobs details { margin-top: 0; } .arch-jobs .job + .job { margin-top: .3rem; }

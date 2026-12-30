@@ -207,8 +207,9 @@ if __name__ == "__main__":
             sys.exit(f"The Writer cannot write: --from names {s}, a .env file or one that a deny rule of the settings keeps from being read. Nothing was written.")
     if os.environ.get("LAB_SENT_BY") and not os.environ.get("LAB_WRITE_DIRECT"):   # an agent of the Lab, maybe in a sandbox without the sign-in: the running Lab runs the Writer
         import ask
-        origin = {k: re.sub(r"[^\w .:-]", " ", os.environ[k])[:200] for k in ("LAB_SENT_BY", "LAB_TURN", "LAB_BECAUSE", "LAB_SUMMON", "LAB_RULE_RUN", "LAB_JOB") if os.environ.get(k)}
-        d = ask.call("/api/writer", dict(state=project.STATE, task=a.task, src=a.src, words=a.words or None, effort=a.effort, by=a.by, no_mark=a.no_mark, quiet=a.quiet, origin=origin), timeout=1000)
+        port = os.environ.get("LAB_PORT")
+        headers = {"X-Lab-Caller": os.environ.get("LAB_CALLER") or ""} if port else {}
+        d = ask.call("/api/writer", dict(state=project.STATE, task=a.task, src=a.src, words=a.words or None, effort=a.effort, by=a.by, no_mark=a.no_mark, quiet=a.quiet), timeout=1000, headers=headers, at=int(port) if port else None)
         if d.get("error"):
             sys.exit("The Writer cannot write: " + d["error"])
         print(d["err"], end="", file=sys.stderr)
@@ -223,9 +224,10 @@ if __name__ == "__main__":
             print(text)
         sys.exit(0)
     family, me["settings"] = cast.family_now(me)   # on a fallback no model setting of his own family is used
-    if family not in cast.FAMILIES:   # an unknown family or fallback stops the run, an explicit --by too
+    if family not in cast.VOICE_FAMILIES:   # an unknown family stops the run, an explicit --by too
         refuse(cast.family_problem(family))
     own = {"opus": "claude", "chatgpt": "chatgpt"}.get(a.by, family) == family   # his settings and provider belong to the family that writes; --by chatgpt is never MetaCentrum
+    explicit_chatgpt = a.by == "chatgpt"
     a.by = a.by or ("opus" if family == "claude" else "chatgpt")
     setting = str((me.get("settings") or {}).get("model") or "")
     if setting and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._\[\]-]{0,79}", setting):
@@ -233,6 +235,8 @@ if __name__ == "__main__":
     problem = cast.family_problem(family if own else "claude" if a.by == "opus" else "chatgpt")   # the family that writes, an explicit --by too: private images or an unreadable cast.json stop both, a missing key stops MetaCentrum
     if problem:
         refuse(problem)
+    if explicit_chatgpt and os.environ.get("LAB_WRITE_DIRECT") and not os.environ.get("LAB_WRITER_FALLBACK") and (not own or me.get("family") not in (None, "", "chatgpt")):
+        refuse("the Writer is no longer on ChatGPT. Ask for --by opus or leave out --by.")
     prompt = RULES.format(instruction=instruction, guide=f"{LABREL}/pages/guide/writing.md", sources=", ".join(a.src) or "(none named; find what the task needs)", task=a.task,
                           words=f"\n- At most {a.words} words." if a.words else "", lessons=("\n" + cast.lessons_text("writer") + "\n") if cast.lessons_text("writer") else "")
     run, t0, r, text = cast.new_run(), time.time(), None, ""
@@ -257,7 +261,7 @@ if __name__ == "__main__":
                 sys.exit("The Writer (Claude) returned nothing: " + (err or "no answer"))
             print(f"(written by {model})", file=sys.stderr)
         else:
-            args = cast.codex_args("writer", a.effort, me["settings"], family if own else "chatgpt")
+            args = cast.codex_args("writer", a.effort, me["settings"], family if own else "chatgpt", prompt)
             if not own and "-m" in args:   # a Claude model named for the Writer is not one Codex knows
                 i = args.index("-m"); del args[i:i + 2]
             r = subprocess.run(["codex", "exec", "-s", "read-only", "--ephemeral", "--color", "never", "--json", "-C", ROOT, *args, "-o", tmp, prompt],
@@ -286,10 +290,16 @@ if __name__ == "__main__":
     finally:
         os.remove(tmp)
         try:
-            cast.log_put(cast.record(run=run, who="writer", name="Writing", asked=a.task, started=t0, ended=time.time(), status="done" if ok else "failed",
-                                     result=(f"{len(text.split())} words" + (f", saved to {a.out}" if a.out else ", returned to the caller")) if ok else "no text",
-                                     model=model or (label if a.by == "chatgpt" else "opus"), tokens_in=tin, tokens_out=tout, **cast.origin("writer")))
-        except Exception as e:  # noqa: BLE001
+            row = dict(run=run, who="writer", name="Writing", asked=a.task, started=t0, status="done" if ok else "failed",
+                       result=(f"{len(text.split())} words" + (f", saved to {a.out}" if a.out else ", returned to the caller")) if ok else "no text",
+                       model=model or (label if a.by == "chatgpt" else "opus"), tokens_in=tin, tokens_out=tout)
+            if fd := os.environ.get("LAB_WRITER_ROW"):
+                with os.fdopen(int(fd), "w") as f:
+                    json.dump(row, f)
+            else:
+                import runlog
+                runlog.send(row=row)
+        except (Exception, SystemExit) as e:  # noqa: BLE001
             print(f"(log not written: {e!r})", file=sys.stderr)
         if not a.quiet:
             subprocess.run([sys.executable, WORK, "done" if ok else "fail", "Writing", "--who", "writer", "--no-log", "--note", (a.out or "returned to the caller") if ok else "no text"], capture_output=True, env=cast.codex_env(None))

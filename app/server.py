@@ -1377,7 +1377,7 @@ def shell(title, cur, body, toc=(), extra="", chat=None):
     nc, n = websec.nonced, websec.nonce()
     pname = project.config()["project"]
     import scrub   # the Lab's own ids, its controls among them and the pages it makes itself, for app.js's check of a report link: the one rule, scrub's
-    lab = dict(project=pname, machines=machines_client(), poll=POLL_S, portraits=portraits()[0], ids=sorted(scrub.RESERVED), id_pre=list(scrub.PREFIXES),
+    lab = dict(project=pname, opened=time.time(), machines=machines_client(), poll=POLL_S, portraits=portraits()[0], ids=sorted(scrub.RESERVED), id_pre=list(scrub.PREFIXES),
                ctl=sorted(scrub.CONTROLS), ctl_pre=list(scrub.CONTROL_PREFIXES), own=sorted(scrub.GENERATED))
     reg = castlib.registry(); face_of = lambda cid, default: (reg.get(cid) or {}).get("portrait") or default  # noqa: E731
     adv = castlib.advisors()
@@ -1576,6 +1576,9 @@ def ask_owl(page, selection, question, history, about=None, pick=None, ran=None)
     if selection:
         parts.append("They selected this passage on the page:\n<<<\n" + selection[:4000] + "\n>>>")
     parts.append("Their question now:\n" + (question or "Explain this passage."))
+    if family == "gemini":
+        import agy
+        return agy.ask_owl("\n\n".join(parts), [f"{LABREL}/pages/{page}"] if page else [], s.get("model"), s.get("effort"), running=OWL_RUN, ran=ran)
     ran.update(family=family, model=castlib.codex_model("owl", s) or "Codex's default")
     if family == "claude":
         return ask_owl_claude("\n\n".join(parts), s, ran)
@@ -1586,7 +1589,7 @@ def ask_owl(page, selection, question, history, about=None, pick=None, ran=None)
     t0, r, status = time.time(), None, "failed"
     OWL_RUN.append(t0)
     try:
-        r = subprocess.run(["codex", "exec", "-s", "read-only", "--ephemeral", "--color", "never", "--json", "-C", ROOT, *castlib.codex_args("owl", s=s, family=family), "-o", out, "\n\n".join(parts)],
+        r = subprocess.run(["codex", "exec", "-s", "read-only", "--ephemeral", "--color", "never", "--json", "-C", ROOT, *castlib.codex_args("owl", s=s, family=family, prompt=parts), "-o", out, "\n\n".join(parts)],
                            capture_output=True, text=True, timeout=240, stdin=subprocess.DEVNULL, env=castlib.codex_env(family))
         text = open(out, encoding="utf-8").read().strip() if os.path.exists(out) else ""
         if not text:
@@ -1672,8 +1675,7 @@ def herald_today():
 
 
 def herald_once():
-    """Hand every message not yet judged to the Herald in one call, and keep what she wrote. The engine follows
-    her family in cast.json: "claude" runs the claude command line, "chatgpt" runs Codex."""
+    """Hand every message not yet judged to the Herald in one call, and keep what she wrote."""
     her = castlib.registry().get("herald") or {}
     family, s = castlib.family_now(her)
     digests = herald_load()
@@ -1686,7 +1688,7 @@ def herald_once():
     items = [dict(key=item_key(w), source=names.get(w.get("who"), w.get("name", "")), what=w.get("name", ""), status=w.get("status", ""), where=w.get("where", ""),
                   message=w.get("say") or w.get("note") or "", report_file=(LABREL + "/pages" + w["link"]) if str(w.get("link", "")).startswith("/") and str(w.get("link")).endswith(".md") else "") for w in pend]
     matters = read_text(os.path.join(PAGES, "guide", "what-matters.md")) or "(no page)"
-    if castlib.family_problem(family):   # she cannot judge without her command line: every message is passed on as it is, at once
+    if castlib.family_problem(family, gemini_ok=True):   # she cannot judge without her command line: every message is passed on as it is, at once
         new = {item_key(w): dict(key=item_key(w), importance="now" if w.get("urgent") and may_interrupt(w.get("who")) else "later", headline=w.get("name", ""), text=w.get("say") or w.get("note") or "",
                                  needs_you=bool(w.get("urgent")) or (w.get("who") == castlib.ADVISORS["arithmancer"] and w.get("ruling") == "return") or scribe_return_on_file(w), unjudged=True,
                                  source=w.get("who"), link=w.get("link"), page=w.get("page"), t=w.get("ended") or time.time(), raw=w.get("say") or "", run=None) for w in pend}
@@ -1695,25 +1697,29 @@ def herald_once():
             castlib.write_atomic(HERALD_FILE, json.dumps(digests, indent=1))
         return
     sch, out = os.path.join(STATE, "herald_schema.json"), os.path.join(STATE, "herald_out.json")
-    json.dump(HERALD_SCHEMA, open(sch, "w"))
     prompt = with_lessons("herald", brief("herald") + "\n\nTheir own statement of what matters, which you follow. Use \"now\" only when they must act or decide now. A finished check that leaves them no decision can wait.\n\n" + matters) + "\n\nItems:\n" + json.dumps(items, indent=1)
     got, r, a, run, t0 = {}, None, None, castlib.new_run(), time.time()
     HERALD_RUN.update(busy=True, since=t0, n=len(pend))
     try:
-        if family == "claude":   # her items may name report files: the tools that only read
-            a = castlib.claude_json(prompt, HERALD_SCHEMA, s.get("model"), s.get("effort"), read=True, timeout=300)
+        if family in ("claude", "gemini"):
+            if family == "gemini":
+                import agy
+                castlib.private_notice("herald", family, prompt)
+                a = agy.agy_json(prompt, HERALD_SCHEMA, s.get("model"), timeout=300, effort=s.get("effort"))
+            else:
+                a = castlib.claude_json(prompt, HERALD_SCHEMA, s.get("model"), s.get("effort"), read=True, timeout=300)
             got = {d["key"]: d for d in (a["answer"] or {}).get("items", [])}
         else:
-            r = subprocess.run(["codex", "exec", "-s", "read-only", "--ephemeral", "--color", "never", "--json", "-C", ROOT, *castlib.codex_args("herald", s=s, family=family), "--output-schema", sch, "-o", out, prompt],
+            json.dump(HERALD_SCHEMA, open(sch, "w"))
+            r = subprocess.run(["codex", "exec", "-s", "read-only", "--ephemeral", "--color", "never", "--json", "-C", ROOT, *castlib.codex_args("herald", s=s, family=family, prompt=prompt), "--output-schema", sch, "-o", out, prompt],
                                capture_output=True, text=True, timeout=300, stdin=subprocess.DEVNULL, env=castlib.codex_env(family))
             got = {d["key"]: d for d in json.load(open(out, encoding="utf-8")).get("items", [])}
     except Exception:  # noqa: BLE001
         got = {}
     finally:
         HERALD_RUN.update(busy=False)
-        for f in (out,):
-            if os.path.exists(f):
-                os.remove(f)
+        if family in castlib.CODEX_FAMILIES and os.path.exists(out):
+            os.remove(out)
     for w in pend:   # enforced here, after her answer, and not left to the prompt
         k, d = item_key(w), got.get(item_key(w))
         if d is None:
@@ -3251,7 +3257,7 @@ def writer_codex(system, prompt, family, s, run, turn):
     fd, out = tempfile.mkstemp(prefix="lab-writer-", suffix=".md"); os.close(fd)
     try:
         proc = subprocess.Popen(["codex", "exec", "-s", "read-only", "--ephemeral", "--color", "never", "--json", "-c", "mcp_servers={}", "-c", "project_doc_max_bytes=0", "-C", ROOT,
-                                 *castlib.codex_args(WRITER, s=s, family=family), "-o", out, "-"], cwd=ROOT, env=castlib.codex_env(family), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                 *castlib.codex_args(WRITER, s=s, family=family, prompt=[system, prompt]), "-o", out, "-"], cwd=ROOT, env=castlib.codex_env(family), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 encoding="utf-8", errors="replace", start_new_session=True)
         run.update(proc=proc, turn=turn, model=model)
         if run.get("stopped"):   # Stop came before there was a process to signal
@@ -4021,6 +4027,21 @@ def codex_models():
     return CODEX_MODELS["items"]
 
 
+def private_notices():
+    if not project.config()["private_words"]:
+        return []
+    out = []
+    try:
+        with os.scandir(STATE) as entries:
+            for entry in entries:
+                m = re.fullmatch(r"notice-(chatgpt|metacentrum|gemini)-([a-z0-9_-]+)", entry.name)
+                if m and entry.is_file(follow_symlinks=False):
+                    out.append(dict(who=m[2], provider={"chatgpt": "ChatGPT", "metacentrum": "MetaCentrum", "gemini": "Gemini"}[m[1]], t=entry.stat(follow_symlinks=False).st_mtime))
+    except OSError:
+        pass
+    return out
+
+
 def cast_now():
     """What each character is doing at this moment: {id: [{what, since}]}; an empty list means idle."""
     out = {cid: [] for cid in castlib.registry()}
@@ -4178,6 +4199,10 @@ def model_words(c, recs):
     if engines.ignored_family(c) is not None: c = dict(c, family="claude")   # said as it will run
     s = c.get("settings") or {}   # the log and cast.json are written by agents: as in model_now, a model in the log that is not text counts as none
     last = next((r["model"] for r in reversed(recs) if isinstance(r, dict) and isinstance(r.get("model"), str) and r["model"]), None)
+    if c.get("family") == "gemini" and "gemini" in engines.families(c):
+        if c.get("id") in ("owl", "herald") and (m := model_now(c))["fallback"]:
+            return f"Gemini is unavailable. The fallback is {E(m['family'])}."
+        return f"Gemini through agy, {E(str(s.get('model') or 'default model'))}."
     if c.get("family") in castlib.CODEX_FAMILIES:
         if c.get("kind") != "reviewer" and castlib.forbidden(c["family"]) and (m := model_now(c))["family"] == "claude":
             return f"Claude, through the claude command line: {E(m['model'])}. The privacy settings in lab.json keep its own provider from being used."
@@ -4213,12 +4238,15 @@ def model_now(c, recs=None):
         if cid not in (WRITER, "herald", "owl"):   # the others run through Claude Code with the model line of their agent file
             m = agent_model(c)
             return dict(out, model=None if m == "inherit" else m, default="Claude Code's default")
-        if own in castlib.CODEX_FAMILIES and c.get("fallback") in castlib.FAMILIES and c["fallback"] != own and time.time() - castlib._CODEX["t"] > 60 and not castlib.forbidden(own):
+        if own in castlib.CODEX_FAMILIES and c.get("fallback") in castlib.voice_families(c) and c["fallback"] != own and time.time() - castlib._CODEX["t"] > 60 and not castlib.forbidden(own):
             family, fb = own, None   # family_now would ask Codex whether it is signed in, which takes seconds
         else:
-            family, s = castlib.family_now(c); fb = family != own and family in castlib.FAMILIES
+            family, s = castlib.family_now(c); fb = family != own and family in castlib.voice_families(c)
         out.update(family=family, fallback=fb)
         eff = s.get("effort") if s.get("effort") in castlib.EFFORTS else None
+        if family == "gemini" and cid in ("owl", "herald"):
+            m = str(s.get("model") or "")
+            return dict(out, engine="agy", model=m if castlib.CLAUDE_MODEL_NAME.fullmatch(m) else None, default="Gemini's default", effort=eff)
         if family in castlib.CODEX_FAMILIES:
             m = str(s.get("model") or "")
             return dict(out, engine="codex", model=m if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", m) else None, default="Codex's default", effort=eff)
@@ -4245,9 +4273,10 @@ def settings_html(c):
     if ignored is not None: c = dict(c, family="claude")   # the fields of the runner that will really run
     s, o = c.get("settings") or {}, []
     sel = lambda name, cur, opts: f'<select name="{name}">' + "".join(f'<option value="{E(v)}"{" selected" if v == cur else ""}>{E(t)}</option>' for v, t in opts) + "</select>"  # noqa: E731
-    if c.get("id") in ("owl", WRITER):
+    if c.get("id") in engines.ANY_FAMILY:
         import chat_pick
-        cur = c.get("family") or "chatgpt"
+        c = dict(c, family=was)
+        cur = was
         o.append('<label>Provider<select name="family">' + "".join(f'<option value="{f["id"]}"{" selected" if f["id"] == cur else ""}{" disabled" if f["why"] else ""}>{E(f["name"] + (" (" + f["why"] + ")" if f["why"] else ""))}</option>' for f in chat_pick.choices(c["id"])["families"]) + "</select></label>")
     if c.get("family") in castlib.CODEX_FAMILIES:
         ms = codex_models(); cur = str(s.get("model") or "")
@@ -4258,6 +4287,11 @@ def settings_html(c):
             note = project.IMAGES if project.config()["private_images"] else "The privacy settings in lab.json allow only Claude, so this character " + ("is not called while it is on this provider." if c.get("kind") == "reviewer" else "runs on Claude with its default model, and the model and effort above are not used.")
         if castlib.tier(c) == "advisor":   # the Duelist: only her rule runs leave Claude
             note += " This holds for the runs that a rule starts; the chat, the consultations and the jobs sent to this character run on Claude, with the model line of the agent file."
+    elif c.get("family") == "gemini" and "gemini" in engines.families(c):
+        o.append(f'<label>Model<input name="model" type="text" value="{E(str(s.get("model") or ""))}" placeholder="default of Gemini" autocomplete="off"></label>')
+        o.append("<label>Thinking effort" + sel("effort", s.get("effort") or "medium", [(e, e) for e in castlib.EFFORTS]) + "</label>")
+        note = ("Gemini is experimental. It receives the Herald’s instructions, messages and briefing facts in an empty folder."
+                if c["id"] == "herald" else "Gemini receives the page and the conversation.")
     elif claude_cli(c):
         o.append(f'<label>Model<input name="model" type="text" value="{E(str(s.get("model") or ""))}" placeholder="{claude_default(c)[0]}" list="claude-models" autocomplete="off"><datalist id="claude-models"><option value="opus"><option value="sonnet"><option value="claude-opus-5-6"><option value="claude-opus-5-5"></datalist></label>')
         o.append("<label>Thinking effort" + sel("effort", s.get("effort") or "medium", [(e, e) for e in castlib.EFFORTS]) + "</label>")
@@ -4278,6 +4312,8 @@ def settings_html(c):
         note += " When “may interrupt me” is off, the Herald keeps this character's messages for later and never shows them at once."
     if c.get("id") in ("owl", WRITER):
         note += " The provider is the default of every new conversation." + (" It holds for his chat about a page and for his tool (<code>tools/write.py</code>)." if c["id"] == WRITER else "")
+    if c.get("id") == "herald":
+        note += " The provider holds for her judging of messages and for the morning briefing. When it cannot be used and no fallback can, messages pass unjudged and the briefing is a plain list."
     if ignored is not None:
         note += f" <code>cast.json</code> names the family {E(repr(ignored))} for this character, but it runs on Claude only, so that entry has no effect."
     return f'<form id="settings-form" class="cform" data-was="{E(was)}">{"".join(o)}<div class="cform-f"><button type="submit">Save settings</button><span class="form-msg muted small"></span></div></form><p class="muted small">{note}</p>'
@@ -4504,19 +4540,21 @@ def cast_post(cid, act, q):
             return dict(error="No such run.")
         return dict(ok=True, verdict=v)
     if act == "settings":
+        import engines
         new, was, family = {}, c.get("family"), None
         if "was" in q and q["was"] != str(was or "chatgpt"):   # the form was built for another provider: its model and effort were not chosen for this one
             return dict(error=CAST_CHANGED)
         if "family" in q and q["family"] != (was or "chatgpt"):
             import chat_pick
-            if cid not in ("owl", WRITER):   # the others run on Claude only
+            if cid not in engines.ANY_FAMILY:
                 return dict(error="The provider of this character cannot be chosen here.")
             problem = chat_pick.pick_problem(cid, dict(family=q["family"]))
             if problem:
                 return dict(error=problem)
             family = q["family"]
             c, q = dict(c, family=family), {k: v for k, v in q.items() if k != "model"}   # the model in the form was one of the old family
-        import engines
+        if cid in engines.ANY_FAMILY and not c.get("family"):
+            c = dict(c, family="chatgpt")
         if engines.ignored_family(c) is not None:   # judged by the runner that will really run
             if q.get("model") and q["model"] in codex_models():
                 return dict(error="That is a model of Codex, and this character runs on Claude.")
@@ -4530,9 +4568,9 @@ def cast_post(cid, act, q):
                 if q["effort"] not in castlib.EFFORTS:
                     return dict(error="The effort is low, medium or high.")
                 new["effort"] = q["effort"]
-        elif claude_cli(c):
+        elif claude_cli(c) or (c.get("family") == "gemini" and "gemini" in engines.families(c)):
             if "model" in q:
-                if q["model"] and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._\[\]-]{0,59}", str(q["model"])):
+                if q["model"] and not castlib.CLAUDE_MODEL_NAME.fullmatch(str(q["model"])):
                     return dict(error="That is not the name of a model.")
                 new["model"] = q["model"] or ""
             if "effort" in q:
@@ -4541,7 +4579,7 @@ def cast_post(cid, act, q):
                 new["effort"] = q["effort"]
         elif c.get("kind") == "main":
             if "model" in q:
-                if q["model"] and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._\[\]-]{0,59}", str(q["model"])):
+                if q["model"] and not castlib.CLAUDE_MODEL_NAME.fullmatch(str(q["model"])):
                     return dict(error="That is not the name of a model.")
                 new["model"] = q["model"] or ""
             if "permission_mode" in q:
@@ -4997,7 +5035,7 @@ def rule_follow(item, adopt=False):
             if not c.get("subagent"):
                 err = "there is no such reviewer in cast.json"
             elif project.config()["private_images"]: err = project.IMAGES
-            elif engines.off_claude(item, c) and c["family"] not in castlib.FAMILIES:   # false, 0 or a typo is not Claude
+            elif engines.off_claude(item, c) and c["family"] not in engines.families(c):   # false, 0 or a typo is not Claude
                 err = castlib.family_problem(c["family"])
             elif not os.environ.get("LAB_RULE_STUB") and not engines.off_claude(item, c) and not shutil.which("claude"):
                 err = "Claude Code is not installed on this computer"
@@ -8724,7 +8762,7 @@ def chat_tick():
 
 def chat_briefing():
     try:
-        path, by = chat.write_briefing()
+        path, by = chat.write_briefing(direct=True)
         b = chat.old_batch()
         open_ids = [i for i in b.get("ids") or [] if i not in (b.get("choices") or {})]
         if open_ids and not b.get("item"):
@@ -9347,10 +9385,25 @@ def writer_deny():
     return deny
 
 
-def writer_run(argv, env):
+def writer_run(argv, env, origin=None, by=None):
     """write.py as the Lab's child. When the Writer's own family answers that it is over its usage limit, once more on
     his fallback in cast.json, if the privacy settings allow it; News and the first line of standard error then say so."""
-    run = lambda *by, **more: subprocess.run([sys.executable, WRITE_TOOL, *by, *argv], capture_output=True, text=True, timeout=1000, cwd=ROOT, env=dict(env, **more))  # noqa: E731
+    import tempfile
+
+    def run(*by, **more):
+        # The child returns its row on an inherited descriptor. A shell variable alone cannot grant log access.
+        with tempfile.TemporaryFile(mode="w+") as f:
+            r = subprocess.run([sys.executable, WRITE_TOOL, *by, *argv], capture_output=True, text=True, timeout=1000, cwd=ROOT,
+                               env=dict(env, LAB_WRITER_ROW=str(f.fileno()), **more), pass_fds=(f.fileno(),))
+            f.seek(0)
+            if row := f.read():
+                try:
+                    castlib.log_put(castlib.record(**json.loads(row), **(origin or {}), ended=time.time()))
+                except (OSError, ValueError, TypeError) as e:
+                    r.stderr += f"\n(log not written: {e})\n"
+            return r
+    if by:
+        return run("--by", by)
     r = run()
     m = re.match(r"The Writer( \(Claude\))? returned nothing: (.*)", r.stderr, re.S)   # only at the very start: a refusal of write.py itself repeats file names, which may read like this
     said = " ".join(m.group(2).split()) if m else ""   # what the command line said
@@ -9369,12 +9422,11 @@ def writer_run(argv, env):
     return r
 
 
-def writer_post(q):
+def writer_post(q, key=None):
     """/api/writer: write.py of an agent asks, maybe from a sandbox without the sign-in or the network. The same write.py
     runs here as the Lab's child and repeats every check of its own; only fields that pass become its options, and the
     caller writes its --out itself. The answer is the child's code, standard output and the end of its standard error.
-    The Writer is the one cast.json names: a caller cannot pick another family (one that reads outside the project, or
-    another model) through it. It reads under the person's and the project's deny rules, also for the files it names."""
+    Agents can ask for Claude or the configured Writer. It reads under the person's and the project's deny rules, also for the files it names."""
     s = lambda v, n: isinstance(v, str) and len(v) <= n and "\0" not in v  # noqa: E731
     if not s(q.get("state"), 4096) or os.path.realpath(q["state"]) != os.path.realpath(STATE):   # a stale port of one project may now be another project's Lab
         return dict(error="Not written: the Lab that answered is the Lab of another project.")
@@ -9384,8 +9436,10 @@ def writer_post(q):
             and all(type(q.get(k, False)) is bool for k in ("no_mark", "quiet")) and isinstance(origin, dict)
             and all(k in WRITER_ORIGIN and s(v, 200) and re.fullmatch(r"[\w .:-]*", v) for k, v in origin.items())):
         return dict(error="Not written: the request is not one that write.py sends.")
-    if q.get("by") not in (None, {"claude": "opus", "chatgpt": "chatgpt"}.get(castlib.family_now(castlib.registry().get("writer") or {})[0])):
-        return dict(error="Not written: an agent's write.py writes with the Writer of this project (its family in cast.json); leave out --by.")
+    if q.get("by") == "chatgpt":
+        writer = castlib.registry().get("writer") or {}
+        if writer.get("family") not in (None, "", "chatgpt") or castlib.family_now(writer)[0] != "chatgpt":
+            return dict(error="Not written: an agent may request ChatGPT only when it is the project's active Writer. Ask for --by opus or leave out --by.")
     try:
         deny = writer_deny()
     except ValueError as e:
@@ -9398,7 +9452,14 @@ def writer_post(q):
     opts = (["--from", *src] if src else []) + (["--words", str(words)] if words else []) + (["--effort", q["effort"]] if q.get("effort") else []) \
         + (["--no-mark"] if q.get("no_mark") else []) + (["--quiet"] if q.get("quiet") else [])
     try:
-        r = writer_run([*opts, "--", task], dict({k: v for k, v in writer_env().items() if k not in WRITER_ORIGIN}, LAB_WRITE_DIRECT="1", LAB_WRITER_DENY=json.dumps(deny), **origin))
+        import logbook
+        me = logbook.caller(key)
+        origin = logbook.origin(me, "writer")
+        if me and me["kind"] == "job":
+            origin["job"] = me["id"]
+        env = {k: v for k, v in writer_env().items() if k not in WRITER_ORIGIN}
+        env["LAB_SENT_BY"] = origin.get("sent_by", "unvouched")
+        r = writer_run([*opts, "--", task], dict(env, LAB_WRITE_DIRECT="1", LAB_WRITER_DENY=json.dumps(deny)), origin, q.get("by"))
     except subprocess.TimeoutExpired:
         return dict(error="The Writer did not answer within the time limit. Nothing was written.")
     finally:
@@ -9505,13 +9566,13 @@ SAME_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["sa
 
 
 def second_json(prompt, schema, effort, second):
-    """One call of the second model (second_model in lab.json: ChatGPT through Codex, or Claude), read-only, in an
-    empty folder so that it sees nothing of the project but what the prompt holds. Returns (answer as a dict or None, tokens in, tokens out, error).
+    """One call of the second model (second_model in lab.json: ChatGPT or MetaCentrum through Codex, Claude, or Gemini through agy), read-only, in an
+    empty folder so that it sees nothing of the project but what the prompt holds. Returns (answer as a dict or None, tokens in, tokens out, error, model).
     The derivation was designed as a check by another model family; on Claude it is a fresh, separate call of the same
     family as the Arithmancer, which is a weaker form of independence."""
     import engines   # tools/engines.py
     a = engines.run_json(prompt, schema, effort, second)
-    return a["answer"], a["tokens_in"], a["tokens_out"], a["error"]
+    return a["answer"], a["tokens_in"], a["tokens_out"], a["error"], a["model"]
 
 
 def bare_math(x):
@@ -9541,7 +9602,7 @@ def second_derivation(cid):
     text, notation = read_text(os.path.join(ROOT, c["target"])), read_text(NOTATION)
     second = castlib.second_model()   # read once: the whole batch is made and credited by this one
     words = castlib.second_words(second)   # the words and the calls from one reading: a fallback may come or go between two
-    problem = castlib.family_problem(second["family"])
+    problem = castlib.family_problem(second["family"], gemini_ok=True)
     checklib.change(cid, lambda d: d.update(second_by=words))
     if problem:
         checklib.change(cid, lambda d: d.update(second_skipped=f"The second derivation was skipped: {problem}"))
@@ -9557,13 +9618,15 @@ def second_derivation(cid):
                       "equation as written (the same up to notation that means the same thing).\n\nAnswer with: derived (your result as one LaTeX expression), agrees (true or "
                       "false), reason (one or two sentences: where it differs, or what it rests on).\n\nThe equation to check:\n<<<\n" + eq["written"] + "\n>>>\n\nThe notation page:\n<<<\n"
                       + notation[:12000] + "\n>>>\n\nThe text up to and including the equation:\n<<<\n" + upto + "\n>>>")
-            got, tin, tout, err = second_json(prompt, SECOND_SCHEMA, "high", second)
+            got, tin, tout, err, model = second_json(prompt, SECOND_SCHEMA, "high", second)
             row = dict(k=eq["k"], tokens_in=tin, tokens_out=tout)
+            if second["family"] == "gemini":
+                row["model"] = model
             if not got:
                 return dict(row, error=words + " gave no answer: " + str(err))
             row.update(derived=bare_math(got.get("derived")), agrees=bool(got.get("agrees")), reason=str(got.get("reason") or ""))
             if not eq["agrees"] and not row["agrees"]:   # neither gives the equation as written: do the two derivations agree with each other?
-                same, t2, o2, _ = second_json("Two people derived the same equation of a report on their own, from the same definitions. Do they reach the same result, that is, equal "
+                same, t2, o2, _, _ = second_json("Two people derived the same equation of a report on their own, from the same definitions. Do they reach the same result, that is, equal "
                                              "for every value of the symbols, up to rearrangement and notation that means the same thing? The first may be written partly in words; compare the "
                                              "results, not the wording. Answer with: same (true or false), reason (one sentence).\n\nThe definitions, as the text gives them:\n<<<\n"
                                              + upto[-3000:] + "\n>>>\n\nThe equation as the text writes it:\n" + eq["written"] + "\n\nThe first derivation:\n" + eq["derived"]
@@ -9578,9 +9641,16 @@ def second_derivation(cid):
             t.join()   # each call ends by its own timeout; a call waiting for a slot must not be cut off
         checklib.change(cid, lambda d: d.update(second=[rows[e["k"]] for e in d["equations"] if e["k"] in rows]))
         tin = sum(r.get("tokens_in") or 0 for r in rows.values()); tout = sum(r.get("tokens_out") or 0 for r in rows.values())
+        if second["family"] == "gemini":
+            label = next((r["model"] for r in rows.values() if r.get("model")), "Gemini (agy)")
+        elif second["family"] == "claude":
+            label = second["model"] + ", high effort"
+        else:
+            provider = "MetaCentrum" if second["family"] == "metacentrum" else "ChatGPT"
+            label = provider + " through Codex" + (f" ({second['model']})" if second["model"] else "") + ", high effort"
         castlib.log_put(castlib.record(run=castlib.new_run(), who="proof", name="Second derivation", asked=f"{len(rows)} equation{'s' if len(rows) != 1 else ''} of {c['target']}, by {words}",
                                        started=c["rounds"][-1].get("closed"), ended=time.time(), status="done", result=", ".join(verdict(e, rows.get(e["k"]))[0] for e in c["equations"]),
-                                       model=(second["model"] if second["family"] == "claude" else ("MetaCentrum" if second["family"] == "metacentrum" else "ChatGPT") + " through Codex" + (f" ({second['model']})" if second["model"] else "")) + ", high effort", tokens_in=tin or None, tokens_out=tout or None, link=f"/proof/{cid}", sent_by="rule", because=c["because"]))
+                                       model=label, tokens_in=tin or None, tokens_out=tout or None, link=f"/proof/{cid}", sent_by="rule", because=c["because"]))
     proof_close(cid)
 
 
@@ -10792,7 +10862,7 @@ class H(BaseHTTPRequestHandler):
         if path == "/api/writer":   # write.py of an agent: the Writer runs here, with the owner's sign-in
             try:
                 q = json.loads(raw)
-                r = writer_post(q if isinstance(q, dict) else {})
+                r = writer_post(q if isinstance(q, dict) else {}, self.headers.get("X-Lab-Caller"))
             except Exception as e:  # noqa: BLE001
                 r = dict(error=repr(e)[:300])
             return self.send(json.dumps(r), "application/json")
@@ -11047,12 +11117,12 @@ class H(BaseHTTPRequestHandler):
                     poll_once()
                 import runlist
                 with LOCK:
-                    return self.send(json.dumps(dict(STATUS, machines=machines_client(), agents=[dict(w, link=on_site(w.get("link"))) for w in work_file()], news=news_today(), digest=herald_view(nv := needs_view()), needs=nv, handed=needs_handed(), arch=dict(busy=ARCH_RUN["busy"], activity=ARCH_RUN["activity"], since=ARCH_RUN["since"], refused=arch_refused()), experiments=exp_running(), rules=rules_view(), cast_now=cast_now(), advisors=advisors_now(), running=runlist.running(), now=time.time())), "application/json")
+                    return self.send(json.dumps(dict(STATUS, machines=machines_client(), agents=[dict(w, link=on_site(w.get("link"))) for w in work_file()], news=news_today(), digest=herald_view(nv := needs_view()), needs=nv, handed=needs_handed(), arch=dict(busy=ARCH_RUN["busy"], activity=ARCH_RUN["activity"], since=ARCH_RUN["since"], refused=arch_refused()), experiments=exp_running(), rules=rules_view(), cast_now=cast_now(), notices=private_notices(), advisors=advisors_now(), running=runlist.running(), now=time.time())), "application/json")
             if path == "/api/archmage":
                 return self.send(json.dumps(arch_view()), "application/json")
             if path.startswith("/api/choices/"):   # the menu of a chat's box, asked for when it is opened: Codex is asked for its models
                 import chat_pick
-                if path[13:] in chat_pick.CHAT_FAMILIES:
+                if path[13:] in chat_pick.CHAT_FAMILIES and path[13:] != "herald":   # she has no chat, so no menu
                     return self.send(json.dumps(chat_pick.choices(path[13:])), "application/json")
             v = re.fullmatch(r"/api/advisor/([a-z]+)(?:/thread/([a-z0-9]+))?", path)
             if v:
@@ -11287,12 +11357,14 @@ def check():
         print(f"CONFIG {LABREL}/lab.json: {p}"); bad += 1
     import engines
     for cid, c in castlib.registry().items():
-        if (f := engines.ignored_family(c)) is not None:   # noticed, not counted: the runs go on, on Claude
+        allowed = engines.families(c)
+        choices = ", ".join(repr(f) for f in allowed)
+        if (f := engines.ignored_family(c)) in castlib.VOICE_FAMILIES:   # noticed, not counted: the runs go on, on Claude
             print(f"NOTE {LABREL}/cast.json: {cid}: family {f!r} has no effect: this character runs on Claude only")
-        if c.get("family") not in (None, "", *castlib.FAMILIES):
-            print(f"CAST {LABREL}/cast.json: {cid}: family {c['family']!r} is not \"claude\", \"chatgpt\" or \"metacentrum\""); bad += 1
-        if c.get("fallback") is not None and (c["fallback"] not in castlib.FAMILIES or c["fallback"] == ("chatgpt" if c.get("family") in (None, "") else c["family"])):
-            print(f"CAST {LABREL}/cast.json: {cid}: fallback {c['fallback']!r} is not another family, \"claude\", \"chatgpt\" or \"metacentrum\" (a fallback to ChatGPT or MetaCentrum is never taken in a private project)"); bad += 1
+        elif c.get("family") not in (None, "", *allowed):
+            print(f"CAST {LABREL}/cast.json: {cid}: family {c['family']!r} cannot run here. Choices are {choices}."); bad += 1
+        if c.get("fallback") is not None and (c["fallback"] not in allowed or c["fallback"] == ("chatgpt" if c.get("family") in (None, "") else c["family"])):
+            print(f"CAST {LABREL}/cast.json: {cid}: fallback {c['fallback']!r} must be a different family available here. Choices are {choices}."); bad += 1
     if w := sandbox_unavailable():   # noticed, not counted: the machine, not the project
         print("NOTE " + w)
     for line in hard_links():   # noticed, not counted

@@ -217,32 +217,46 @@ document.addEventListener("scroll", e => { const l = e.target, b = l.classList &
 document.addEventListener("click", e => { const b = e.target.closest("button.new-act"); if (b && mine(b)) { const l = b.parentNode; b.remove(); l.scrollTop = l.scrollHeight; } });
 // The menu of provider, model and effort in the box of a chat (a <details class="pick">): what is picked holds for that conversation. get and set keep the pick,
 // null for the default; the choices are asked for each time it is opened. Returns what closes it and shows the pick as it is.
-const FAMILY = {claude: "Claude", chatgpt: "ChatGPT", metacentrum: "MetaCentrum"};
+const FAMILY = {claude: "Claude", chatgpt: "ChatGPT", metacentrum: "MetaCentrum", gemini: "Gemini"};
 const pickWords = m => [FAMILY[m.family] || m.family, m.model || m.default || "default model", m.effort && "effort " + m.effort].filter(Boolean).join(" · ");
 function pickMenu(box, id, get, set) {
   box.innerHTML = '<summary></summary><div></div>';
   const c = CAST[id] || {name: "The " + id}, sum = box.firstChild, body = box.lastChild;   // c.now: the default, as the page or the newest answer of the chat says it
   const show = () => { sum.textContent = get() ? pickWords(get()) : c.name + "'s default" + (c.now ? ": " + pickWords(c.now) : ""); };
-  const opt = (v, text, cur, why, more) => `<option value="${esc(v)}"${v === cur ? " selected" : ""}${why ? ` disabled title="${esc(more || why)}"` : ""}>${esc(text)}${why ? ` (${esc(why)})` : ""}</option>`;
+  const option = (name, value, text, cur, why, more) => `<label${why ? ` title="${esc(more || why)}"` : ""}><input type="radio" name="${name}" value="${esc(value)}"${value === cur ? " checked" : ""}${why ? " disabled" : ""}>${esc(text)}${why ? ` (${esc(why)})` : ""}</label>`;
+  box.addEventListener("keydown", e => {
+    if (e.key === "Escape" && box.open) { e.stopPropagation(); box.open = false; sum.focus(); }
+    if (e.key === "Enter" && e.target.tagName === "INPUT") { e.preventDefault(); e.target.blur(); sum.focus(); }
+  });
   box.addEventListener("toggle", async () => {
     if (!box.open) return;
     body.innerHTML = '<span class="muted small">Loading…</span>';
     let d; try { d = await (await fetch("/api/choices/" + id)).json(); if (!d.families) throw 0; } catch (e) { body.innerHTML = '<span class="muted small">The Lab did not say what can be chosen.</span>'; return; }
     const def = c.now = d.default; show();
     const p = get() || {family: def.family, model: "", effort: ""};
-    body.innerHTML = `<label>Provider<select>${d.families.map(f => opt(f.id, f.name, p.family, f.why, f.more)).join("")}</select></label><label>Model<select></select></label>
-      <label>Effort<select>${["", ...d.efforts].map(e => opt(e, e || "default", p.effort)).join("")}</select></label><span class="muted small">For this conversation. The default is on <a href="/cast/${esc(id)}#settings">${esc(c.name.replace(/^The /, "the "))}'s page</a>.</span>`;
-    const [fam, model, effort] = body.querySelectorAll("select");
-    const fill = cur => { const f = d.families.find(x => x.id === fam.value) || {why: "unknown", models: []}; model.disabled = effort.disabled = !!f.why;
-      model.innerHTML = [...new Set(["", ...f.models, cur])].map(m => opt(m, m || "default", cur)).join(""); };   // a picked name that is no longer listed stays in sight
-    fill(p.model || "");   // a pick is kept without its empty names
-    body.onchange = e => { if (e.target === fam) fill("");
-      set(fam.value === def.family && !model.value && !effort.value ? null : {family: fam.value, model: model.value, effort: effort.value}); show(); };
+    body.innerHTML = `<fieldset><legend>Provider</legend>${d.families.map(f => option("family", f.id, f.name, p.family, f.why, f.more)).join("")}</fieldset>
+      <fieldset></fieldset><fieldset><legend>Effort</legend>${["", ...d.efforts].map(e => option("effort", e, e || "default", p.effort || "")).join("")}</fieldset>
+      <span class="muted small">For this conversation. The default is on <a href="/cast/${esc(id)}#settings">${esc(c.name.replace(/^The /, "the "))}'s page</a>.</span>`;
+    const [providers, models, efforts] = body.querySelectorAll("fieldset"), value = group => group.querySelector(":checked")?.value || "";
+    const fill = cur => {
+      const f = d.families.find(x => x.id === value(providers));
+      models.disabled = !f || !!f.why;
+      efforts.disabled = models.disabled;
+      models.innerHTML = "<legend>Model</legend>" + [...new Set(["", ...(f?.models || []), cur])].map(m => option("model", m, m || "default", cur)).join("")
+        + (["claude", "gemini"].includes(f?.id) ? `<input type="text" maxlength="60" aria-label="Other ${FAMILY[f.id]} model" placeholder="Other ${FAMILY[f.id]} model" autocomplete="off">` : "");
+    };
+    fill(p.model || "");
+    body.onchange = e => {
+      if (providers.contains(e.target)) fill("");
+      if (e.target.type === "text") fill(e.target.value.trim());
+      const family = value(providers), model = value(models), effort = efforts.disabled ? "" : value(efforts);
+      set(family === def.family && !model && !effort ? null : {family, model, effort}); show();
+    };
   });
   show();
   return keep => { if (!keep) box.open = false; show(); };
 }
-// ---- the owl: questions answered by the model of her settings (Claude or Codex, by her family in cast.json). The conversation lives in this browser tab only and is not saved.
+// ---- the owl: questions answered by the model of her settings (Claude, Codex or Gemini, by her family in cast.json). The conversation lives in this browser tab only and is not saved.
 let OWL = [], OWL_QUOTE = "", OWL_BUSY = false, OWL_DRAFT = "";   // what is typed in the owl's box, kept when the panel is built again
 let OWL_GEN = 0;   // the number of this conversation: Forget begins the next, and an answer or a failure that comes back for an earlier one is dropped
 try { const l = JSON.parse(sessionStorage.getItem("nb-owl") || "[]"); if (Array.isArray(l)) OWL = l; } catch (e) {}   // a wrong kind of value is an empty history
@@ -324,7 +338,7 @@ function refusedAdv(r) {
   const who = r.agent ? "A Searcher" : "", t = r.tool || "", w = mono(r.what || "?"), sub = who ? who + " tried" : "Tried";
   const what = t === "WebSearch" ? `${sub} to search the web for ${w}` : t === "WebFetch" ? `${sub} to open ${w}` : t === "Bash" ? `${sub} to run ${w}` : /Edit|Write/.test(t) ? `${sub} to change ${w}`
     : /^(Agent|Task)$/.test(t) ? `${sub} to start a helper of the type ${w}` : `${sub} to use the tool ${esc(t || "?")}${r.what ? " on " + w : ""}`;
-  return what + `<span class="why">${r.by === "claude" ? "Claude Code's own check refused it." : r.private ? "It contained a private word, so nothing was sent." : "Refused by the Lab" + (r.why ? ": " + esc(r.why) : "") + "."}</span>`;
+  return what + `<span class="why">${r.by === "claude" ? "Claude Code's own check refused it." : r.private ? (/^the list of private words in /.test(r.why) ? "The private_words list in lab.json could not be read, so nothing was sent." : "It contained a private word, so nothing was sent.") : "Refused by the Lab" + (r.why ? ": " + esc(r.why) : "") + "."}</span>`;
 }
 function traceRow(r, adv) {
   const li = (k, ico, t, no) => `<li><span class="k${no ? " no" : ""}">${k}</span>${ico}<span class="t">${t}</span></li>`, ico = (c, no) => `<span class="ico${no ? " no" : ""}">${c}</span>`;
@@ -491,7 +505,7 @@ async function advSend(id) {
   const a = advSt(id), tid = a.tid, th = a.thread, t = $("adv-in"), typed = t.value, text = typed.trim(); if (!text || !a.thread || a.thread.busy) return;
   const shown = {pick: th.pick || null, family: (CAST[id].now || {}).family};   // what the menu says at this press: the server sends the message nowhere else
   t.value = ""; a.draft[tid] = draftDrop(advKey(id, tid), typed); a.thread.chat.push(Object.assign({role: "you", text}, a.thread.pending || {})); a.thread.pending = null; a.thread.busy = true; a.thread.since = Date.now() / 1000; a.thread.activity = ""; a.thread.partial = ""; a.thread.trace = []; advLog(id, true);
-  const ag = pressed(), d = await PICKING[advKey(id, tid)] || await advPost(id, "send", {thread: tid, text, ...shown}, ag), here = advHere(id, tid), m = here && own("#adv-form .form-msg"); if (m) { m.textContent = d.error || ""; m.classList.toggle("bad", !!d.error); }   // beside Send, where advLoad does not wipe it
+  const ag = pressed(), d = await PICKING[advKey(id, tid)] || await advPost(id, "send", {thread: tid, text, ...shown}, ag), here = advHere(id, tid), m = here && own("#adv-form .form-msg"); if (m) { m.textContent = d.error || ""; m.classList.toggle("bad", !!d.error); }   // below Send, where advLoad does not wipe it
   if (d.error) {   // late: the panel may have been built again, the owner may have typed more or left; newer text wins
     th.busy = false; if (!a.draft[tid]) { a.draft[tid] = typed; if (!draftGet(advKey(id, tid))) draftSet(advKey(id, tid), typed); const n = here && $("adv-in"); if (n && !n.value) n.value = typed; }
     if (here) advLog(id);
@@ -503,7 +517,7 @@ function advBuild(id) {
   if (!a.tid) { $("drawer-b").innerHTML = full ? `<div class="adv-cols">${list}<div class="adv-none">Choose a thread, or start one.</div></div>` : list; advLoad(id); return; }
   const conv = `<div class="owl adv" data-adv-panel="${id}"><div class="adv-head">${full ? "" : '<button type="button" id="adv-back" title="All threads">‹ Threads</button>'}<b id="adv-title"></b><span><button type="button" id="adv-done" class="quiet" hidden>Done</button><button type="button" id="adv-ren" class="quiet">Rename</button><button type="button" id="adv-arch" class="quiet">Archive</button></span></div>
     <div id="adv-log" class="owl-log"></div><div id="adv-quote" class="owl-quote" hidden></div>
-    <form id="adv-form"><textarea id="adv-in" rows="3" placeholder="${id === "writer" ? "Ask what the page says, or name a passage that is unclear…" : id === "skeptic" ? "A conclusion to test, or a question about one…" : id === "proof" ? "Ask about a formula, a symbol, a derivation…" : "Ask what is known, what a work says, whether an idea is new…"}"></textarea><div class="owl-f"><span class="form-msg"></span><details class="pick"></details><span><button type="button" id="adv-stop" hidden>Stop</button> <button type="submit" id="adv-send">Send</button></span></div></form></div>`;
+    <form id="adv-form"><textarea id="adv-in" rows="3" placeholder="${id === "writer" ? "Ask what the page says, or name a passage that is unclear…" : id === "skeptic" ? "A conclusion to test, or a question about one…" : id === "proof" ? "Ask about a formula, a symbol, a derivation…" : "Ask what is known, what a work says, whether an idea is new…"}"></textarea><div class="owl-f"><details class="pick"></details><span><button type="button" id="adv-stop" hidden>Stop</button> <button type="submit" id="adv-send">Send</button></span></div><span class="form-msg"></span></form></div>`;
   $("drawer-b").innerHTML = full ? `<div class="adv-cols">${list}${conv}</div>` : conv;
   $("adv-form").addEventListener("submit", e => { e.preventDefault(); advSend(id); });
   $("adv-in").value = a.draft[a.tid] || (a.draft[a.tid] = draftGet(advKey(id, a.tid))); $("adv-in").addEventListener("input", e => { a.draft[a.tid] = draftSet(advKey(id, a.tid), e.target.value); });   // a rebuild of the panel keeps what was typed
@@ -722,6 +736,18 @@ function newsDetail() {
 document.addEventListener("toggle", e => { const d = e.target; if (!d.matches || !d.matches("details.news-g") || !mine(d)) return;
   if (d.open) { NEWS_OPEN.add(d.dataset.g); const keys = inbox().filter(m => (m.gkey || "other") === d.dataset.g).map(sayKey); store("nb-read", store("nb-read").concat(keys).filter((v, i, x) => x.indexOf(v) === i)); setTimeout(() => { if (S) render(); }, 1500); } else NEWS_OPEN.delete(d.dataset.g); }, true);
 document.addEventListener("click", e => { if (e.target.id !== "news-all" || !mine(e.target)) return; store("nb-read", store("nb-read").concat(inbox().map(sayKey)).filter((v, i, x) => x.indexOf(v) === i)); render(); });
+const shownNotices = new Set();
+function providerNotices() {
+  for (const {who, provider, t} of S.notices || []) {
+    if (t < LAB.opened || !Object.hasOwn(CAST, who) || shownNotices.has(who + provider)) continue;
+    const line = document.createElement("p");
+    line.className = "small"; line.setAttribute("role", "status");
+    line.textContent = CAST[who].name + " · This text holds words of your private list. It goes to " + provider + ".";
+    const form = who === "owl" ? $("owl-form") : who === "writer" && own('[data-adv-panel="writer"] #adv-form');
+    if (form) form.before(line); else own("main.main").prepend(line);
+    shownNotices.add(who + provider);
+  }
+}
 function render() {
   const H = S.hosts, now = S.now || Date.now() / 1000;
   const {live, done} = workItems(), bad = live.concat(done).filter(w => /fail|timeout|cancel|error|waiting/.test(w.status)).length;
@@ -751,7 +777,7 @@ function render() {
     b.classList.toggle("wants", !!v.discuss && !v.busy); const n = b.querySelector(".count"); n.hidden = !v.discuss; n.textContent = v.discuss || ""; n.title = v.discuss ? plural(v.discuss, "thing") + " to discuss, on the list in the chat" : "";
     const sh = b.querySelector(".shield"); sh.hidden = !v.refused; sh.textContent = v.refused || ""; sh.title = v.refused ? `The Lab refused ${plural(v.refused, "step")} in ${v.busy ? "this run" : "the latest reply"}. Open the thread to see which.` : ""; }
   for (const p of all(".bar .pp")) { const t = p.querySelector(".pp-t"), sm = t && t.querySelector("small"); if (t) p.title = t.firstChild.textContent + (sm ? ": " + sm.textContent : ""); }   // pictures only: name and status on hover
-  renderDrawer(); newMessages(); castNow();
+  renderDrawer(); newMessages(); castNow(); providerNotices();
   if ($("hosts")) {   // the page with all machines
     $("upd").textContent = S.updated ? "checked " + ago(S.updated) : "";
     $("hosts").innerHTML = machines().map(m => `<article class="host"><header><h3>${esc(m.label)}</h3></header>${m.kind === "slurm" ? slurmDetail(H[m.name], m.gpu_cap, m.name) : boxDetail(m.name, H[m.name])}</article>`).join("");

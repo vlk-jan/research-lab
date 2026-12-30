@@ -29,9 +29,12 @@ def run_json(prompt, schema, effort, second, timeout=900):
     second_model() as the caller read it once, so that a batch is answered and credited by one model."""
     with SLOTS:
         out = dict(answer=None, error=None, model=second["model"] or None, tokens_in=None, tokens_out=None)
-        problem = cast.family_problem(second["family"])   # asked at each call: the project may have become private since a batch began
+        problem = cast.family_problem(second["family"], gemini_ok=True)   # asked at each call: the project may have become private since a batch began
         if problem:
             return dict(out, error=problem)
+        if second["family"] == "gemini":
+            import agy
+            return agy.agy_json(prompt, schema, second["model"] or None, timeout=timeout, effort=effort)
         if second["family"] == "claude":
             try:
                 return cast.claude_json(prompt, schema, second["model"], effort, timeout=timeout)
@@ -66,8 +69,10 @@ ANY_FAMILY = ("owl", "writer", "herald")   # with the reviewers not in CLAUDE_ON
 
 
 def families(c):
-    ok = c.get("id") not in CLAUDE_ONLY if c.get("kind") == "reviewer" else c.get("id") in ANY_FAMILY
-    return cast.FAMILIES if ok else ("claude",)
+    if c.get("kind") == "reviewer":
+        # Commit reviews need diffs and imports. Experiment reviews and second opinions need code and data.
+        return ("claude",) if c.get("id") in CLAUDE_ONLY else cast.VOICE_FAMILIES
+    return cast.voice_families(c) if c.get("id") in ANY_FAMILY else ("claude",)
 
 
 def ignored_family(c):

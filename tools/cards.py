@@ -291,7 +291,7 @@ The script ({path}):
 
 
 def by_reading(script, flags, timeout=150):
-    """({flag id: why}, note). One call of the second model (second_model in lab.json: ChatGPT through Codex, or Claude) at
+    """({flag id: why}, note). One call of the second model (second_model in lab.json: ChatGPT or MetaCentrum through Codex, Claude, or Gemini through agy) at
     low thinking effort, read-only. The note says why nothing was asked (its command line is missing, no flag to ask about, the script cannot be read) or that the call failed; None when it answered."""
     flags = [f for f in flags if f.get("recognize")]
     if not flags:
@@ -304,7 +304,7 @@ def by_reading(script, flags, timeout=150):
     except OSError:
         return {}, "the script could not be read"
     second = cast.second_model()
-    problem = cast.family_problem(second["family"])
+    problem = cast.family_problem(second["family"], gemini_ok=True)
     if problem:
         return {}, "left out: " + problem
     prompt = PROMPT.format(flags="\n".join(f"- id {f['id']}: {f.get('what', '')} How to recognize it: {f['recognize']}" for f in flags), path=script, script=text[:60000])

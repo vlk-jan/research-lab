@@ -193,7 +193,7 @@ class RecordAnswer(unittest.TestCase):
                          [("-x looks like a flag", True, None, True), ("Second", False, "Vectorize it.", False)])
 
 
-BIN = os.path.join(project.STATE, "..", "test-engine-bin")
+BIN = os.path.join(os.path.dirname(project.ROOT), "test-engine-bin")   # beside the project: no program in it is found by name
 CALLS, ANSWER = os.path.join(BIN, "calls.jsonl"), os.path.join(BIN, "answer.json")
 STUB = f"""#!{sys.executable}
 import json, os, sys

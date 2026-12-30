@@ -111,7 +111,7 @@ class ModelNow(unittest.TestCase):
 
     def test_fallback(self):
         c = dict(self.reg["writer"], family="chatgpt", fallback="claude", settings=dict(model="gpt-x", effort="high"))
-        with mock.patch.object(cast, "family_problem", side_effect=lambda f: "no Codex" if f == "chatgpt" else None) as asked:
+        with mock.patch.object(cast, "family_problem", side_effect=lambda f, **kw: "no Codex" if f == "chatgpt" else None) as asked:
             with mock.patch.dict(cast._CODEX, t=time.time()):   # Codex answered a moment ago
                 m = server.model_now(c)
                 self.assertEqual((m["engine"], m["family"], m["model"], m["effort"], m["fallback"]), ("claude", "claude", "opus", None, True))

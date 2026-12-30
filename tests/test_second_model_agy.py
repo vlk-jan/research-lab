@@ -1,0 +1,151 @@
+"""Synthetic agy stream. No sign-in, model call or captured session data."""
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import test_second_model as sm  # noqa: E402
+import agy  # noqa: E402
+
+
+def agy_answer(obj, status="SUCCESS"):
+    events = [{"event": "init", "cwd": "/tmp/agy-check", "conversation_id": "00000000-0000-0000-0000-000000000001"}]
+    events += [{"event": "step_update"} for _ in range(6)]
+    events.append(dict(event="result", status=status, response=obj if isinstance(obj, str) else json.dumps(obj),
+                       usage=dict(input_tokens=28000, cache_read_tokens=539, output_tokens=2213, thinking_tokens=101)))
+    sm.write("\n".join(map(json.dumps, events)))
+
+
+class Base(sm.Base):
+    def setUp(self):
+        super().setUp()
+        agy.version.cache_clear()
+        self.addCleanup(agy.version.cache_clear)
+        os.environ["METACENTRUM_API_KEY"] = "placeholder"
+        exe = Path(sm.BIN, "agy")
+        exe.write_text(f"""#!{sys.executable}
+import json, os, sys
+from pathlib import Path
+args = sys.argv[1:]
+with open({sm.CALLS!r}, "a") as f:
+    print(json.dumps(dict(name="agy", args=args, cwd=os.getcwd(), context=any(k.startswith(("LAB_", "CLAUDE")) or k == "PWD" for k in os.environ), files=[str(p) for p in Path(".").rglob("*") if p.is_file()],
+                          key="METACENTRUM_API_KEY" in os.environ, update=os.environ.get("AGY_CLI_DISABLE_AUTO_UPDATE"))), file=f)
+print("1.6.3" if args == ["--version"] else Path({sm.ANSWER!r}).read_text())
+""")
+        exe.chmod(0o700)
+
+
+class Gemini(Base):
+    def test_plan_and_bundle(self):
+        agy_answer("ok")
+        with tempfile.TemporaryDirectory(dir=sm.project.ROOT) as folder:
+            root = Path(folder)
+            page = root / "notes.md"
+            page.write_text("test")
+            (root / "link").symlink_to(page)
+            (root / "alias").symlink_to(root)
+            rel = str(page.relative_to(sm.project.ROOT))
+            got = agy.agy_json("Explain.", model="gemini-test", files=[rel, root / "link", root / "alias" / "notes.md", root, sm.ANSWER, "../outside"])
+        self.assertEqual(got, dict(answer="ok", error=None, model="gemini (agy 1.6.3)", tokens_in=28539, tokens_out=2213))
+        self.assertEqual(agy.version(), "1.6.3")
+        probe, run = sm.calls()
+        for call in (probe, run):
+            self.assertFalse(call["key"])
+            self.assertFalse(call["context"])
+            self.assertEqual(call["update"], "1")
+        args = run["args"]
+        self.assertEqual(args[:5], ["-p", "Explain.", "--mode", "plan", "--sandbox"])
+        for flag in ("--no-server", "--disable-slash-commands"):
+            self.assertIn(flag, args)
+        self.assertEqual(args[-4:], ["--output-format", "stream-json", "--model", "gemini-test"])
+        settings = json.loads(args[args.index("--settings") + 1])
+        self.assertEqual(settings["toolPermission"], "request-review")
+        self.assertEqual(set(settings["permissions"]["deny"]), {"command(*)", "write_file(*)", "read_url(*)", "execute_url(*)", "mcp(*)"})
+        self.assertEqual(run["files"], [rel])
+        self.assertFalse(os.path.exists(run["cwd"]))
+
+    def test_gemini_model_length(self):
+        for size in (60, 61):
+            config, problems = sm.project.check_config(dict(second_model=dict(family="gemini", model="a" * size)))
+            self.assertEqual(bool(problems), size > 60)
+            self.assertEqual(config["second_model"]["model"], "a" * size if size == 60 else "")
+
+    def test_schema(self):
+        schema = dict(type="object", required=["answer"], properties=dict(answer=dict(type="string")))
+        agy_answer(dict(answer="yes"))
+        self.assertEqual(agy.agy_json("Q", schema)["answer"], {"answer": "yes"})
+        args = sm.calls()[-1]["args"]
+        self.assertEqual(json.loads(args[args.index("--json-schema") + 1]), schema)
+        agy_answer(dict(answer=5))
+        self.assertTrue(agy.agy_json("Q", schema)["error"])
+
+    def test_failures(self):
+        agy_answer("not an answer", "FAILED")
+        self.assertIn("FAILED", agy.agy_json("Q")["error"])
+        for bad in ("{}", "invalid", '{"event":"result","status":"SUCCESS","response":null}'):
+            sm.write(bad)
+            self.assertTrue(agy.agy_json("Q")["error"])
+        self.without("agy")
+        self.assertIn("agy", agy.agy_json("Q")["error"])
+
+    def test_private_project(self):
+        sm.private(True)
+        self.assertTrue(agy.agy_json("Q")["error"])
+        self.assertEqual(sm.calls(), [])
+
+
+class SecondReading(Base, sm.ReadingCase):
+    def test_gemini(self):
+        choice = dict(family="gemini", model="gemini-test")
+        config, problems = sm.project.check_config(dict(second_model=choice))
+        self.assertEqual((config["second_model"], problems), (choice, []))
+        sm.second(choice)
+        agy_answer(dict(applies=[dict(id="fam-1", why="slow")]))
+        self.assertEqual(self.read(), ({"fam-1": "slow"}, None))
+        self.assertEqual([c["name"] for c in sm.calls()], ["agy", "agy"])
+        call = sm.calls()[-1]
+        args = call["args"]
+        self.assertEqual(args[args.index("--effort") + 1], "low")
+        settings = json.loads(args[args.index("--settings") + 1])
+        self.assertEqual(settings["toolPermission"], "strict")
+        self.assertIn("read_file(*)", settings["permissions"]["deny"])
+        self.assertIn("run(case)", call["args"][1])
+        self.assertIn("gemini-test", call["args"])
+        self.assertEqual(call["files"], [])
+
+    def test_no_agy(self):
+        sm.second(dict(family="gemini"))
+        self.without("agy")
+        self.assertIn("agy", self.read()[1])
+        self.assertEqual(sm.calls(), [])
+
+    def test_fallbacks_and_voice_limits(self):
+        sm.second(dict(family="claude", model="opus", fallback="gemini"))
+        self.without("claude")
+        self.assertEqual(sm.cast.second_model(), dict(family="gemini", model=""))
+        self.assertIn("second model", sm.cast.family_problem("gemini"))
+        self.assertEqual(sm.cast.family_now(dict(family="gemini", fallback="chatgpt"))[0], "gemini")
+        self.assertEqual(sm.cast.family_now(dict(family="claude", fallback="gemini"))[0], "claude")
+        sm.second(dict(family="gemini", fallback="chatgpt"))
+        sm.private(True)
+        self.assertEqual(sm.cast.second_model()["family"], "claude")
+        self.assertEqual(sm.calls(), [])
+
+
+class SecondDerivation(Base, sm.DerivationCase):
+    def test_both_questions(self):
+        sm.second(dict(family="gemini"))
+        sm.server.checklib.change(self.c["id"], lambda d: d["equations"][0].update(agrees=False))
+        agy_answer(dict(derived="b = 3", agrees=False, same=False, reason="different"))
+        result = self.run_it()
+        self.assertEqual(result["second_by"], "Gemini")
+        self.assertIs(result["second"][0]["hers_same"], False)
+        self.assertEqual([c["name"] for c in sm.calls()], ["agy"] * 3)
+        self.assertEqual(sm.cast.log_read("proof")[-1]["model"], "gemini (agy 1.6.3)")
+
+
+if __name__ == "__main__":
+    unittest.main()
