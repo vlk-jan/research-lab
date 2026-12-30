@@ -1619,6 +1619,15 @@ class Program(unittest.TestCase):
                           ("Bash", {"command": "echo x > deep/plain"})):
             self.passes(tool, inp)
 
+    def test_archive_and_copy_refusals_explain_where_to_put_the_files(self):
+        for command, safe in (("tar xf x.tar", "tar xf x.tar -C out"), ("unzip x.zip", "unzip x.zip -d out"),
+                              ("cp -r sub .", "cp -r sub out")):
+            code, why = run_guard("Bash", {"command": command})
+            self.assertEqual(code, 2, command)
+            self.assertIn("new subfolder", why)
+            self.passes("Bash", {"command": safe})
+        self.assertNotIn("new subfolder", run_guard("Bash", {"command": "rm lab/lab.json"})[1])
+
     def test_a_guarded_path_that_is_not_there_yet(self):   # by its name from the folder it would be made in, and through a folder copied or unpacked into
         for line in (f"mkdir -p {HOME}/.ssh && cd {HOME}/.ssh && tee config < box.conf", f"cd {HOME}/.ssh && cp -r sub config.d", f"cd {HOME}/.ssh && echo 'Host *' > config",
                      f"mkdir -p {HOME}/.claude && cd {HOME}/.claude && cp ok.sh settings.local.json", f"cd {HOME}/.claude && sed s/a/b/ ok.sh > settings.json",

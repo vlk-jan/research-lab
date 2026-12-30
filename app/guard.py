@@ -3970,6 +3970,8 @@ def line_writes(raw, cwd, guarded, names, tools, root, depth=0, filled=False, pa
                     return (f"{prog} goes into a folder of the Lab's own code, its check or a standing instruction, where what a later command writes by a bare name cannot be seen. "
                             f"Reading needs no {prog}: name the file from where you are (cat {d_}/x.py), or import from there "
                             f"(python3 -B -c \"import sys; sys.path.insert(0, '{d_}'); import x\")")
+                if spots is not None and prog not in ("rm", "rmdir", "ln", "patch") and any(above(w) for w in spots):
+                    return f"{prog} could overwrite the Lab's own code or a protected file in that folder; unpack or copy into a new subfolder instead"
                 way = ""
                 if prog in ("awk", "gawk", "mawk", "nawk") or interp(s[0]) and prog not in SHELLS and (script, cw) != (None, None):   # not where the code itself comes through the pipe
                     p_ = "" if "-f" in args else " ".join(w for k, w in enumerate(args) if k not in (script, cw) and re.fullmatch(r"[\w./~*?][\w./~*?-]*", w) and uses(w, at, here))   # awk -f FILE is its program, not what it reads
