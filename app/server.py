@@ -5675,7 +5675,8 @@ def job_wake_text(items):
     parts.append("Check the result as your brief says (a short look only; anything longer goes out as another job). Then write the owner a short message: "
                  "the answer first, one topic, a few lines, at most one decision. If the same Hand should go on, use "
                  f"`python3 {LABREL}/tools/send.py continue <job id> '<message>'`.")
-    return "\n\n".join(parts)
+    # A report can contain a NUL or a cut Unicode character. Neither can travel in a process argument.
+    return re.sub(r"[\x00\ud800-\udfff]", "�", "\n\n".join(parts))
 
 
 def arch_wake():

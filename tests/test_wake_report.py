@@ -110,6 +110,7 @@ class WakeReport(unittest.TestCase):
 
     def report(self, jid, text):
         f = send.report_file(jid)
+        os.makedirs(os.path.dirname(f), exist_ok=True)
         self.addCleanup(lambda: os.path.lexists(f) and os.remove(f))
         with open(f, "w", encoding="utf-8") as fh:
             fh.write(text)
@@ -518,6 +519,17 @@ class WakeReport(unittest.TestCase):
         self.assertEqual(self.turns(), 1)
         self.assertIn("j0000c08", self.texts[-1])
         self.assertEqual(self.wake("j0000c08"), "told")
+
+    def test_binary_text_cannot_block_delivery_of_the_batch(self):
+        for jid, text in (("j0000b01", "before\0after"), ("j0000b02", "second report")):
+            self.job(jid)
+            self.report(jid, text)
+        server.arch_inbox()
+        self.assertEqual(self.turns(), 1)
+        self.assertNotIn("\0", self.texts[0])
+        self.assertIn("before�after", self.texts[0])
+        self.assertIn("second report", self.texts[0])
+        self.assertEqual(self.wake("j0000b02"), "told")
 
     def test_many_long_reports_go_in_several_turns(self):
         ids = [f"j0000b{n:02d}" for n in range(12)]
