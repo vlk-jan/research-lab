@@ -959,7 +959,7 @@ function archBuild() {
     input.onblur = () => {
       const title = input.value.trim();
       h.textContent = ARCH?.threads?.find(t => t.id === id)?.title || was;
-      if (title && title !== was) archPost("/api/archmage/rename", {thread: id, title}, "ok");
+      if (title && title !== was) archPost("/api/archmage/rename", {thread: id, title, was}, "ok");
     };
   };
   $("arch-form").addEventListener("submit", e => { e.preventDefault(); archSend(); });
@@ -1846,7 +1846,7 @@ function prefsPatch(rows, marks, read) {
       b.previousElementSibling.querySelector("input").focus(); changed();
     } else if (b.hasAttribute("data-remove")) {
       const machine = b.closest(".prefs-machine");
-      if (machine.querySelector("[readonly]") && !confirm("Remove this machine from the project?")) return;
+      if (!confirm("Remove this machine from the project?")) return;
       machine.remove();
       editor.querySelector("[data-add]").focus(); schedule();
     }
@@ -1917,16 +1917,44 @@ if (CP) {
     if (del) { if (del.dataset.sure) { const d = await post("lesson", {delete: del.dataset.delLesson}); if (d.error) alert(d.error); else location.reload(); } else { del.dataset.sure = 1; del.textContent = "Delete? Press again"; setTimeout(() => { delete del.dataset.sure; del.textContent = "Delete"; }, 4000); } }
   });
   CP.addEventListener("change", e => { const n = e.target.closest(".v-note"); if (n && mine(n)) { const f = n.closest(".run-f"); if (f.dataset.verdict !== "none") verdict(f, f.dataset.verdict); } });
-  CP.addEventListener("change", async e => {
-    const field = e.target, f = field.closest("#settings-form");
+  let castSaving = false, queuedModel = false, modelTimer;
+  const draftModel = () => CP.querySelector('#settings-form input[name="model"]');
+  addEventListener("beforeunload", e => {
+    const model = draftModel();
+    if (castSaving || (model && model.value !== model.defaultValue)) { e.preventDefault(); e.returnValue = true; }
+  });
+  CP.addEventListener("input", e => {
+    if (e.target !== draftModel() || !mine(e.target) || pressed() || e.isComposing) return;
+    clearTimeout(modelTimer);
+    modelTimer = setTimeout(() => saveCast(e.target), 450);
+  });
+  CP.addEventListener("change", e => saveCast(e.target));
+  async function saveCast(field) {
+    const f = field.closest("#settings-form");
     if (!f || !field.name || !mine(field) || pressed() || !field.reportValidity()) return;
     const value = field.type === "checkbox" ? field.checked : field.value.trim();
-    const controls = [...f.querySelectorAll("[name]")];
+    const model = draftModel();
+    if (field === model) clearTimeout(modelTimer);
+    if (!f.isConnected) return;
+    if (castSaving) { if (field === model) queuedModel = true; return; }
+    if (field === model && field.value === field.defaultValue) return;
+    if (field.name === "family" && model && model.value !== model.defaultValue && !confirm("Discard the unsaved model change?")) {
+      field.value = f.dataset.was;
+      return;
+    }
+    castSaving = true;
+    const controls = [...f.querySelectorAll("[name]")].filter(x => x !== model || field.name === "family");
     controls.forEach(x => x.disabled = true);
     tell(f, {}, "Saving…");
     const result = await post("settings", {was:f.dataset.was, [field.name]:value, refresh:field.name === "family" || undefined});
+    castSaving = false;
+    if (queuedModel) {
+      queuedModel = false;
+      if (field !== model || model.value.trim() !== value) setTimeout(() => saveCast(model), 0);
+    }
     controls.forEach(x => x.disabled = false);
     if (!tell(f, result, "Saved.")) {
+      if (field === model) return;
       if (field.type === "checkbox") field.checked = field.defaultChecked;
       else field.value = field.options ? ([...field.options].find(o => o.defaultSelected) || field.options[0]).value : field.defaultValue;
       return;
@@ -1936,9 +1964,13 @@ if (CP) {
       f.outerHTML = result.form;
       $("settings-form").elements.family.focus();
     } else if (field.type === "checkbox") field.defaultChecked = value;
-    else if (field.options) for (const option of field.options) option.defaultSelected = option.value === value;
-    else field.defaultValue = value;
-  });
+    else if (field.options) {
+      for (const option of field.options) option.defaultSelected = option.value === value;
+    } else {
+      if (field.value.trim() === value) field.value = value;
+      field.defaultValue = value;
+    }
+  }
   CP.addEventListener("submit", async e => {
     if (!mine(e.target)) return; e.preventDefault(); const f = e.target;
     if (f.id === "settings-form") document.activeElement?.blur();

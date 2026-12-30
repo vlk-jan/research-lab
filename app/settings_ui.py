@@ -27,7 +27,7 @@ def dialog():
 def editor():
     sections = ("General", "Agents", "Machines", "Schedule", "Privacy", "Appearance", "Advanced")
     nav = "".join(f'<a href="#prefs-{name.lower()}">{name}</a>' for name in sections)
-    bar = """<div id="lab-appearance" data-local></div><fieldset class="prefs-row" data-local>
+    bar = """<div id="lab-appearance" class="prefs-row" data-local></div><fieldset class="prefs-row" data-local>
       <legend>Top bar</legend>
       <span class="muted small">Applies immediately in this browser.</span>
       <label><input type="radio" name="bar-mode" value="pics"> Pictures only</label>

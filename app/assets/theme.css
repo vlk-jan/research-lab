@@ -80,7 +80,7 @@ html[data-cast-style] .bar .pp:not(.wants) .count { top: auto; bottom: -1px; }
 .bar .quest .mark { width: 15px; animation: none; }
 .side, .drawer, .toc { top: var(--bar-height); }
 .toc { max-height: calc(100vh - var(--bar-height)); }
-.drawer :is(.owl, .adv-cols), .dw-full .arch-layout > nav { height: calc(100vh - var(--bar-height) - 5.5rem); }
+.drawer :where(.owl, .adv-cols), .dw-full .arch-layout > nav { height: calc(100vh - var(--bar-height) - 5.5rem); }
 .side, .side .foot-set { --r: 16px; font-size: 13px; }
 .side :is(.r, .lh) { min-height: 30px; }
 .main {

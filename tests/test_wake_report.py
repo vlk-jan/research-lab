@@ -205,7 +205,9 @@ class WakeReport(unittest.TestCase):
             server.arch_edit("main", "archive", {"archived": True})
         self.turns()
         server.arch_edit(tid, "archive", {"archived": True})
-        server.arch_edit(tid, "rename", {"title": "New    title"})
+        server.arch_edit(tid, "rename", {"was": "Notes", "title": "New    title"})
+        with self.assertRaisesRegex(ValueError, "title changed"):
+            server.arch_edit(tid, "rename", {"was": "Notes", "title": "Stale"})
         thread = server.arch_view(tid)["threads"][1]
         self.assertTrue(thread["archived"])
         self.assertEqual((thread["n"], thread["title"]), (2, "New title"))

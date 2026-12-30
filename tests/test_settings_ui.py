@@ -43,6 +43,38 @@ class SettingsUI(unittest.TestCase):
             self.assertIn(f'data-group="{name}"', editor)
 
     @unittest.skipUnless(shutil.which("node"), "needs Node")
+    def test_cast_autosave_keeps_failed_and_inflight_edits(self):
+        code = JS[JS.index("  let castSaving"):JS.index('  CP.addEventListener("submit"')]
+        script = """
+const assert = require("node:assert/strict"), events = {}, mine = () => true, pressed = () => false;
+const addEventListener = (name, fn) => events[name] = fn, tell = (_, result) => !result.error;
+const CP = {addEventListener, querySelector: () => model};
+const form = {dataset:{was:"gemini"}, isConnected:true, querySelectorAll:() => [model]};
+const model = {name:"model", value:"first", defaultValue:"old", closest:() => form, reportValidity:() => true};
+const sent = [];
+let release;
+const post = (_, body) => { sent.push(body.model); return new Promise(resolve => release = resolve); };
+""" + code + """
+(async () => {
+  const first = saveCast(model);
+  let warned = false;
+  events.beforeunload({preventDefault:() => warned = true});
+  assert(warned);
+  release({error:"offline"}); await first;
+  assert.equal(model.value, "first");
+  const second = saveCast(model);
+  model.value = "latest"; await saveCast(model);
+  release({}); await second;
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.deepEqual(sent, ["first", "first", "latest"]);
+  release({}); await Promise.resolve();
+  assert.equal(model.defaultValue, "latest");
+  events.beforeunload({preventDefault:() => assert.fail("stale warning")});
+})();
+"""
+        subprocess.run(["node", "-e", script], check=True)
+
+    @unittest.skipUnless(shutil.which("node"), "needs Node")
     def test_only_changed_values_are_sent_and_untrusted_values_stay_text(self):
         script = "const " + ESC + CODE.split("(function projectSettings()")[0] + "\nconst data = " + json.dumps(DATA) + ";\n" + r"""
 const assert = require("node:assert/strict");
@@ -158,6 +190,15 @@ reply = async () => success("latest");
 release(); await tick(); await tick();
 assert(calls.length === 4 && calls[3][1].marks.lab === "c" && calls[3][1].lab.project === "latest", "queued edit");
 assert($("prefs-input-0").value === "latest" && !$("prefs-changes").textContent, "save");
+document.querySelector("[data-add]").click();
+const added = [...document.querySelectorAll(".prefs-machine")].pop();
+const name = added.querySelector('[data-machine="name"]');
+input(name, "newbox"); name.dispatchEvent(new Event("change",{bubbles:true})); await tick();
+assert(!$("prefs-changes").textContent, "machine saved");
+discard = false;
+added.querySelector("[data-remove]").click();
+assert(added.isConnected, "confirm removal after autosave");
+discard = true;
 reply = () => new Promise(resolve => release = () => resolve({ok:true,json:async () => data}));
 $("prefs-reload").click();
 dispatchEvent(new StorageEvent("storage", {key:"lab-owner"}));

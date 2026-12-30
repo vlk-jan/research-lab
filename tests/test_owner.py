@@ -234,9 +234,9 @@ class OwnerSession(unittest.TestCase):
         tid = post("new", title="A topic")["thread"]
         self.assertEqual(server.arch_view(tid)["threads"][1]["title"], "A topic")
         for bad in (dict(title="bad"), dict(thread="other", title="bad"), dict(thread=tid, title="  "), dict(thread=tid, title=["x"])):
-            self.assertIn("error", post("rename", **bad))
+            self.assertIn("error", post("rename", was="A topic", **bad))
         self.assertIn("error", post("archive", thread=tid, archived="no"))
-        self.assertTrue(post("rename", thread=tid, title="Updated")["ok"])
+        self.assertTrue(post("rename", thread=tid, was="A topic", title="Updated")["ok"])
         for flag in (True, False):
             self.assertTrue(post("archive", thread=tid, archived=flag)["ok"])
             thread = server.arch_view(tid)["threads"][1]

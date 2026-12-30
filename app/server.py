@@ -2245,11 +2245,22 @@ def arch_title(title):
     return " ".join(title.split())
 
 
+def arch_display_title(tid, thread, n):
+    title = thread.get("title")
+    if isinstance(title, str) and title.strip():
+        return title[:100]
+    if tid == "main":
+        return "Main"
+    return next((m["text"][:60] for m in thread["chat"] if m["role"] == "you" and not m.get("rule")), f"Conversation {n}")
+
+
 def arch_edit(tid, act, q):
     with ARCH_LOCK:
         root = arch_state()
         thread = arch_thread(root, tid)
         if act == "rename":
+            if q.get("was") != arch_display_title(tid, thread, list(arch_threads(root)).index(tid) + 1):
+                raise ValueError("This title changed. Check the current title and try again.")
             thread["title"] = arch_title(q.get("title"))
         else:
             archived = q.get("archived")
@@ -3386,11 +3397,9 @@ def arch_view(tid="main"):
     pending = arch_pending(threads)
     choices = []
     for n, (k, t) in enumerate(threads.items(), 1):
-        title = t.get("title")
-        if not isinstance(title, str) or not title.strip():
-            title = "Main" if k == "main" else next((m["text"][:60] for m in t["chat"] if m["role"] == "you" and not m.get("rule")), f"Conversation {n}")
+        title = arch_display_title(k, t, n)
         updated = rules.num(t["chat"][-1].get("t")) if t["chat"] else 0
-        choices.append(dict(id=k, title=title[:100], n=len(t["chat"]), updated=updated if 0 < updated < 1e11 else 0,
+        choices.append(dict(id=k, title=title, n=len(t["chat"]), updated=updated if 0 < updated < 1e11 else 0,
                             archived=t.get("archived") is True, busy=k == active, waiting=len(pending.get(k, []))))
     activity, act_t = run["activity"], run.get("activity_t") or run["since"]
     held = [r for r in trace if r.get("k") == "sent" and r.get("status") == "running"]
