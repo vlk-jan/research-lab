@@ -42,10 +42,10 @@ DRIVE = """<script>(async () => {
   window.fetch = (u, o) => u === "/api/choices/owl" ? Promise.resolve({ok: true, json: async () => (CHOICES)}) : u === "/api/ask" ? (posts.push(JSON.parse(o.body)), Promise.resolve({ok: true, json: async () => ({text: "t", html: "t", family: "chatgpt", model: "<i>gpt-x"})}))
     : Promise.resolve({ok: true, json: async () => ({})});
   await sleep(300); openDrawer("owl"); await sleep(300);
-  const menu = () => document.querySelector("#owl-form .pick"), sel = i => menu().querySelectorAll("fieldset")[i], sum = () => menu().querySelector("summary").textContent;
+  const menu = () => document.querySelector("#owl-form .pick"), sel = i => menu().querySelectorAll("fieldset")[i], sum = () => menu().querySelector("summary").getAttribute("aria-label");
   const put = (i, v) => { const item = sel(i).querySelector(`input[value="${v}"]`); if (item.checked) item.dispatchEvent(new Event("change", {bubbles:true})); else item.click(); };
   const ask = async t => { $("owl-in").value = t; await owlAsk(); await sleep(50); };
-  got.first = sum(); await ask("q0");
+  got.first = sum(); got.chip = [!!menu().querySelector("summary svg"), menu().querySelector("summary span").textContent, menu().querySelector("summary small").textContent]; await ask("q0");
   menu().open = true; await sleep(300);
   got.off = [...sel(0).querySelectorAll(":disabled")].map(o => o.parentNode.textContent); got.at = [sel(0).querySelector(":checked").value, sel(1).querySelector(":checked").value, sel(2).querySelector(":checked").value];
   put(0, "chatgpt"); got.models = [...sel(1).querySelectorAll("input[type=radio]")].map(o => o.value); put(1, "gpt-x"); put(2, "high"); got.picked = sum();
@@ -94,7 +94,7 @@ WRITER_DRIVE = """<script>(async () => {
     if (o && /advisor.writer.(pick|send)$/.test(u)) { const b = JSON.parse(o.body); if (u.endsWith("pick")) { await sleep(400); if (refuse) return say({error: "No such <i>choice"}); if (b.pick) T.pick = b.pick; else delete T.pick; } else if (JSON.stringify(b.pick) !== JSON.stringify(T.pick || null)) return say({error: "The choice was changed"}); posts.push([u.split("/").pop(), b]); return say({ok: true}); }
     return say(u === "/api/choices/writer" ? CHOICES : /writer.thread/.test(u) ? JSON.parse(JSON.stringify(T)) : u === "/api/advisor/writer" ? {threads: [], discuss: [], consults: []} : {}); };
   await sleep(300); advOpen("writer", "t1"); await sleep(500);
-  const menu = () => document.querySelector("#adv-form .pick"), sel = i => menu().querySelectorAll("fieldset")[i], sum = () => menu().querySelector("summary").textContent;
+  const menu = () => document.querySelector("#adv-form .pick"), sel = i => menu().querySelectorAll("fieldset")[i], sum = () => menu().querySelector("summary").getAttribute("aria-label");
   const put = (i, v) => { const item = sel(i).querySelector(`input[value="${v}"]`); if (item.checked) item.dispatchEvent(new Event("change", {bubbles:true})); else item.click(); };
   got.first = sum(); got.lines = [...document.querySelectorAll("#adv-log .owl-a .small.muted")].map(x => x.textContent); got.markup = !!document.querySelector("#adv-log i");
   menu().open = true; await sleep(300);
@@ -120,7 +120,7 @@ ARCH_DRIVE = """<script>(async () => {
       posts.push([u.split("/").pop(), b]); return say(A); }
     return say(u === "/api/choices/main" ? CHOICES : u === "/api/archmage" ? A : {}); };
   await sleep(300); openDrawer("archmage"); await sleep(500);
-  const menu = () => document.querySelector("#arch-form .pick"), sel = i => menu().querySelectorAll("fieldset")[i], sum = () => menu().querySelector("summary").textContent;
+  const menu = () => document.querySelector("#arch-form .pick"), sel = i => menu().querySelectorAll("fieldset")[i], sum = () => menu().querySelector("summary").getAttribute("aria-label");
   const put = (i, v) => { const item = sel(i).querySelector(`input[value="${v}"]`); if (item.checked) item.dispatchEvent(new Event("change", {bubbles:true})); else item.click(); };
   const send = t => { $("arch-in").value = t; archSend(); };
   got.first = sum(); menu().open = true; await sleep(300);
@@ -416,6 +416,7 @@ class Pick(Served):
 
     def test_the_menu(self):
         got = self.browse(DRIVE.replace("CHOICES", json.dumps(self.get("/api/choices/owl"))))
+        self.assertEqual(got["chip"], [True, "claude-own", "low"])
         default = "The owl's default: Claude · claude-own · effort low"
         self.assertEqual((got["first"], got["back"], got["forgot"]), (default, default, [default, False, None]))
         self.assertEqual((got["off"], got["at"]), (["MetaCentrum through Codex (no key)", "Gemini (not installed)"], ["claude", "", ""]))

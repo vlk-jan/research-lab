@@ -516,19 +516,37 @@ document.addEventListener("click", e => { const b = e.target.closest("button.new
 // null for the default; the choices are asked for each time it is opened. Returns what closes it and shows the pick as it is.
 const FAMILY = {claude: "Claude", chatgpt: "ChatGPT", metacentrum: "MetaCentrum", gemini: "Gemini"};
 const pickWords = m => [FAMILY[m.family] || m.family, m.model || m.default || "default model", m.effort && "effort " + m.effort].filter(Boolean).join(" · ");
+// Small provider marks use the surrounding theme and never load a remote image.
+function providerMark(family) {
+  let mark = "";
+  if (family === "claude") mark = Array.from({length: 12}, (_, i) => `<path transform="rotate(${i * 15} 12 12)" d="M12 1L12 23" stroke="rgb(220,129,92)" stroke-width="1.7" stroke-linecap="round"/>`).join("");
+  if (family === "gemini") mark = '<path fill="rgb(103,150,248)" d="M12 0Q13 11 24 12Q13 13 12 24Q11 13 0 12Q11 11 12 0Z"/>';
+  if (family === "chatgpt") mark = Array.from({length: 6}, (_, i) => `<path transform="rotate(${i * 60} 12 12)" d="M8.5 14V7a5.4 5.4 0 0 1 10.2-2.4L19.6 6 12 10.1" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>`).join("");
+  if (family === "metacentrum") mark = '<path d="M2 20V4l10 10L22 4v16" stroke="currentColor" stroke-width="3" fill="none"/>';
+  return `<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">${mark}</svg>`;
+}
 function pickMenu(box, id, get, set) {
   box.innerHTML = '<summary></summary><div></div>';
-  const c = CAST[id] || {name: "The " + id}, sum = box.firstChild, body = box.lastChild;   // c.now: the default, as the page or the newest answer of the chat says it
-  const show = () => { sum.textContent = get() ? pickWords(get()) : c.name + "'s default" + (c.now ? ": " + pickWords(c.now) : ""); };
-  const option = (name, value, text, cur, why, more) => `<label${why ? ` title="${esc(more || why)}"` : ""}><input type="radio" name="${name}" value="${esc(value)}"${value === cur ? " checked" : ""}${why ? " disabled" : ""}>${esc(text)}${why ? ` (${esc(why)})` : ""}</label>`;
+  const c = CAST[id] || {name: "The " + id}, sum = box.firstChild, body = box.lastChild;
+  const show = () => {
+    const pick = get(), m = pick || c.now || {}, base = m.family === c.now?.family ? c.now : null;
+    const label = pick ? pickWords(pick) : c.name + "'s default" + (c.now ? ": " + pickWords(c.now) : "");
+    sum.title = label;
+    sum.setAttribute("aria-label", label);
+    sum.innerHTML = providerMark(m.family) + `<span>${esc(m.model || base?.model || base?.default || FAMILY[m.family] || "Default")}</span><small>${esc(m.effort || base?.effort || "Default")}</small>`;
+  };
+  const option = (name, value, text, cur, why, more) => `<label${why ? ` title="${esc(more || why)}"` : ""}><input type="radio" name="${name}" value="${esc(value)}"${value === cur ? " checked" : ""}${why ? " disabled" : ""}>${name === "family" ? providerMark(value) : ""}${esc(text)}${why ? ` (${esc(why)})` : ""}</label>`;
   box.addEventListener("keydown", e => {
     if (e.key === "Escape" && box.open) { e.stopPropagation(); box.open = false; sum.focus(); }
     if (e.key === "Enter" && e.target.tagName === "INPUT") { e.preventDefault(); e.target.blur(); sum.focus(); }
   });
+  let request = 0;
   box.addEventListener("toggle", async () => {
+    const generation = ++request;
     if (!box.open) return;
     body.innerHTML = '<span class="muted small">Loading…</span>';
-    let d; try { d = await (await fetch("/api/choices/" + id)).json(); if (!d.families) throw 0; } catch (e) { body.innerHTML = '<span class="muted small">The Lab did not say what can be chosen.</span>'; return; }
+    let d; try { d = await (await fetch("/api/choices/" + id)).json(); if (!d.families) throw 0; } catch (e) { if (generation !== request) return; body.innerHTML = '<span class="muted small">The Lab did not say what can be chosen.</span>'; return; }
+    if (!box.open || generation !== request) return;
     const def = c.now = d.default; show();
     const p = get() || {family: def.family, model: "", effort: ""};
     body.innerHTML = `<fieldset><legend>Provider</legend>${d.families.map(f => option("family", f.id, f.name, p.family, f.why, f.more)).join("")}</fieldset>
@@ -553,6 +571,9 @@ function pickMenu(box, id, get, set) {
   show();
   return keep => { if (!keep) box.open = false; show(); };
 }
+for (const event of ["pointerdown", "focusin"]) document.addEventListener(event, e => {
+  for (const menu of all(".owl-f .pick[open]")) if (!menu.contains(e.target)) menu.open = false;
+});
 // ---- the owl: questions answered by the model of her settings (Claude, Codex or Gemini, by her family in cast.json). The conversation lives in this browser tab only and is not saved.
 let OWL = [], OWL_QUOTE = "", OWL_BUSY = false, OWL_DRAFT = "";   // what is typed in the owl's box, kept when the panel is built again
 let OWL_GEN = 0;   // the number of this conversation: Forget begins the next, and an answer or a failure that comes back for an earlier one is dropped
@@ -640,7 +661,7 @@ async function owlPaste(e) {
     if (OWL_IMAGE !== x) return;
     if (bitmap.width !== width || bitmap.height !== height) throw 0;
     const c = document.createElement("canvas"); c.width = width; c.height = height;
-    const ctx = c.getContext("2d"); ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, width, height); ctx.drawImage(bitmap, 0, 0);
+    const ctx = c.getContext("2d"); ctx.fillStyle = "white"; ctx.fillRect(0, 0, width, height); ctx.drawImage(bitmap, 0, 0);
     const pixels = ctx.getImageData(0, 0, width, height).data;
     let bytes = "";
     for (let i = 0; i < pixels.length; i += 16384) bytes += String.fromCharCode(...pixels.subarray(i, i + 16384));
