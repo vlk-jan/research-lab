@@ -5,6 +5,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_second_model as sm  # noqa: E402
@@ -102,9 +103,13 @@ class SecondReading(Base, sm.ReadingCase):
         choice = dict(family="gemini", model="gemini-test")
         config, problems = sm.project.check_config(dict(second_model=choice))
         self.assertEqual((config["second_model"], problems), (choice, []))
-        sm.second(choice)
-        agy_answer(dict(applies=[dict(id="fam-1", why="slow")]))
-        self.assertEqual(self.read(), ({"fam-1": "slow"}, None))
+        sm.private_words(["case"])
+        with tempfile.TemporaryDirectory(dir=sm.project.ROOT) as state, mock.patch.object(sm.cast, "STATE", state), mock.patch.object(sm.server, "STATE", state):
+            sm.second(choice)
+            agy_answer(dict(applies=[dict(id="fam-1", why="slow")]))
+            self.assertEqual(self.read(), ({"fam-1": "slow"}, None))
+            notice, = sm.server.private_notices()
+            self.assertEqual((notice["who"], notice["provider"]), ("second-model", "Gemini"))
         self.assertEqual([c["name"] for c in sm.calls()], ["agy", "agy"])
         call = sm.calls()[-1]
         args = call["args"]

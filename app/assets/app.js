@@ -1579,10 +1579,11 @@ document.addEventListener("click", e => { if (e.target.id !== "news-all" || !min
 const shownNotices = new Set();
 function providerNotices() {
   for (const {who, provider, t} of S.notices || []) {
-    if (t < LAB.opened || !Object.hasOwn(CAST, who) || shownNotices.has(who + provider)) continue;
+    const name = who === "second-model" ? "Second model" : Object.hasOwn(CAST, who) && CAST[who].name;
+    if (t < LAB.opened || !name || shownNotices.has(who + provider)) continue;
     const line = document.createElement("p");
     line.className = "small"; line.setAttribute("role", "status");
-    line.textContent = CAST[who].name + " · This text holds words of your private list. It goes to " + provider + ".";
+    line.textContent = name + " · This text holds words of your private list. It goes to " + provider + ".";
     const form = who === "owl" ? $("owl-form") : who === "writer" && own('[data-adv-panel="writer"] #adv-form');
     if (form) form.before(line); else own("main.main").prepend(line);
     shownNotices.add(who + provider);

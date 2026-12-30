@@ -32,6 +32,7 @@ def run_json(prompt, schema, effort, second, timeout=900):
         problem = cast.family_problem(second["family"], gemini_ok=True)   # asked at each call: the project may have become private since a batch began
         if problem:
             return dict(out, error=problem)
+        cast.private_notice("second-model", second["family"], prompt)
         if second["family"] == "gemini":
             import agy
             return agy.agy_json(prompt, schema, second["model"] or None, timeout=timeout, effort=effort)

@@ -992,6 +992,29 @@ class Engines(Base):
             self.assertEqual('model_provider="metacentrum"' in c["args"], key)
         self.assertEqual(len(calls()), 2)
 
+    def test_second_model_notice_names_only_the_selected_provider(self):
+        import engines
+        private_words(["Příklad"])
+        write(json.dumps(dict(derived="b = 2", agrees=True, reason="r")))
+        with tempfile.TemporaryDirectory(dir=project.ROOT) as state, mock.patch.object(cast, "STATE", state), mock.patch.object(server, "STATE", state), \
+                mock.patch.dict(os.environ, {"METACENTRUM_API_KEY": "k"}):
+            def ask(family, prompt="Priklad"):
+                return engines.run_json(prompt, server.SECOND_SCHEMA, "low", dict(family=family, model=""))
+
+            ask("chatgpt", "ordinary")
+            private(True)
+            self.assertTrue(ask("chatgpt")["error"])
+            ask("claude")
+            self.assertEqual(server.private_notices(), [])
+            private(False)
+            for family in ("chatgpt", "metacentrum"):
+                self.assertIsNone(ask(family)["error"])
+            notices = server.private_notices()
+            self.assertCountEqual([(n["who"], n["provider"]) for n in notices],
+                                  [("second-model", "ChatGPT"), ("second-model", "MetaCentrum")])
+            self.assertNotIn("priklad", str(notices).lower())
+            self.assertTrue(all(os.path.getsize(os.path.join(state, n)) == 0 for n in os.listdir(state) if n.startswith("notice-")))
+
     def test_an_unknown_family_calls_nothing(self):
         import engines
         a = engines.run_json("p", server.SECOND_SCHEMA, "low", dict(family="typo", model=""))
