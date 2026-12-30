@@ -18,8 +18,8 @@ Hand of the Lab answers the Judge on it (one fixer at a time), unless --anyway i
 A job is an entry of <Lab>/state/rules.json (the queue of rule runs, tools/rules.py) with kind "job". The server
 starts it as `claude -p <brief> --agent hand --permission-mode auto`, in a session of its own (so `continue` can
 resume it), with the Lab's guard for the steps of git that only the owner takes, and writes its events to
-<Lab>/state/jobs/<id>.jsonl and its final report to <Lab>/state/jobs/<id>.md. Several jobs run at once (lab.json run_limit,
-default 4, with the rule runs and the advisors); the others wait their turn.
+<Lab>/state/jobs/<id>.jsonl and its final report to <Lab>/state/jobs/<id>.md. Jobs wait for a place under lab.json run_limit
+(default 4, shared with rule runs and advisors) or the separate run_limits.
 
 Entry fields besides those of a rule run: kind ("job"), name, session (the id of its Claude Code session), resume
 (true for a follow-up), parent (the job it follows up), sent_by and turn (who sent it, from LAB_SENT_BY and LAB_TURN),

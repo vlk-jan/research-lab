@@ -2069,6 +2069,26 @@ def arch_work(verb, note=None, asked=None, rule=None):
     work_tool(*cmd)
 
 
+# With one place and continuous work, alternate a queued run with one automatic turn.
+# Advance only when work actually starts, never just because the queue was polled.
+RUN_ORDER = dict(queue_first=False, next_turn="reports")
+
+
+def arch_reserve(automatic):
+    """Called under ARCH_LOCK. Owner messages never need a place, even when delivered from the inbox."""
+    cfg = project.config() if automatic else {}
+    run = dict(busy=True, limited=not cfg.get("archmage_bypass", True), turn=None, log=None, activity="", partial="", since=time.time(), stopped=False, trace=[], refused=0, activity_t=time.time())
+    if not run["limited"]:
+        ARCH_RUN.update(run)
+        return True
+    with ADV_LOCK:   # take the place before a competing advisor or queue tick can do so
+        if RunPlaces(cfg, rules.load()).free("hands") <= 0:
+            return False
+        ARCH_RUN.update(run)
+        RUN_ORDER.update(queue_first=True, next_turn={"reports": "returns", "returns": "requests", "requests": "reports"}[automatic])
+    return True
+
+
 def arch_start(text, summon=None, rule=None, mark=None, pick=None):
     """Start one turn in the background. Returns a sentence if he is busy, else None.
     summon: the character the owner asked for from its page; its run in this turn is marked as sent by "you".
@@ -2083,7 +2103,9 @@ def arch_start(text, summon=None, rule=None, mark=None, pick=None):
             arch_state()
         except ValueError as e:
             return str(e)
-        ARCH_RUN.update(busy=True, turn=None, log=None, activity="", partial="", since=time.time(), stopped=False, trace=[], refused=0, activity_t=time.time())
+        source = "returns" if rule == RULE_RETURN else "requests"
+        if not arch_reserve(automatic=source if rule else None):
+            return "The run limit is full. This automatic Archmage turn must wait."
     threading.Thread(target=arch_turn, args=(text, summon, rule, [dict(mark, text=text)] if mark else None, None, pick), daemon=True).start()
     return None
 
@@ -2110,7 +2132,7 @@ def arch_message(text, mark=None, shown=None):
             d = arch_state(); d.setdefault("waiting", []).append(w); arch_save(d)
         queued = True
     if queued and not ARCH_RUN["busy"]:
-        arch_inbox()
+        arch_wake()
     return w if queued else None
 
 
@@ -2991,7 +3013,7 @@ def arch_run(text, summon=None, rule=None, shown=None, headline=None, pick=None)
     work_tool(*cmdw)
     ARCH_RUN.update(busy=False, activity="", partial="", proc=None, stopped=False, trace=[], refused=0)
     try:   # what waited for the end of this turn: the owner's messages, then the reports of jobs that ended
-        arch_inbox()
+        arch_wake()
     except Exception as e:  # noqa: BLE001  the rules loop tries again
         print(f"archmage: inbox: {e!r}", flush=True)
 
@@ -3219,6 +3241,29 @@ def adv_places():
     return sum(1 for r in list(ADV_RUNS.values()) if r.get("busy") and not r.get("owner_chat"))
 
 
+class RunPlaces:
+    """One local queue. A reviewer sent as a job still reviews, and a Hand sent by a rule still does a Hand's work."""
+    def __init__(self, cfg, items):
+        self.limits = cfg.get("run_limits") or {}
+        self.shared = cfg["run_limit"]
+        self.cast = castlib.registry() if self.limits else {}
+        self.used = dict(hands=int(bool(ARCH_RUN.get("busy") and ARCH_RUN.get("limited"))), reviewers=0, advisors=adv_places())
+        for item in items:
+            if item.get("status") == "running":
+                self.used[self.kind(item)] += 1
+
+    def kind(self, item):
+        role = self.cast.get(str(item.get("who")), {}).get("kind")
+        if role in ("worker", "reviewer"):
+            return "hands" if role == "worker" else "reviewers"
+        return "hands" if item.get("kind") == "job" else "reviewers"
+
+    def free(self, kind):
+        if self.limits:
+            return self.limits[kind] - self.used[kind]
+        return self.shared - sum(self.used.values())
+
+
 def adv_start(cid, tid, text, by="you", depth=None, consult=False, shown=None, owner_chat=False):
     """Start one run of an advisor in a thread, in the background. Returns a sentence when it cannot start, else None.
     depth: for this message only, one of ADV_DEPTH (a paper's thread in the Library chooses it per message).
@@ -3238,11 +3283,16 @@ def adv_start(cid, tid, text, by="you", depth=None, consult=False, shown=None, o
         pick = chat_pick.now(cid, f"{cid}/{tid}")
         if shown and (chat_pick.short(shown.get("pick")) != pick or family in castlib.CODEX_FAMILIES and shown.get("family") != family):   # to Claude instead of the default shown is his fallback
             return chat_pick.CHANGED
-        limit = project.config()["run_limit"]   # not for a question of ask.py (consult): whoever asks already holds a place
-        if not owner_chat and not consult and adv_places() + sum(1 for i in rules.load() if i.get("status") == "running") >= limit:
+        cfg = project.config()
+        limits, limit = cfg.get("run_limits"), cfg["run_limit"]
+        if not owner_chat and limits:
+            if adv_places() >= limits["advisors"]:
+                return f'The advisor limit ({limits["advisors"]}, run_limits in lab.json) is full. Try again when one has ended.'
+        elif consult:   # in shared mode the caller may already hold the last place
+            if sum(1 for r in ADV_RUNS.values() if r.get("busy") and r.get("consult")) >= limit:
+                return f"{limit} consultations are going at once, which is the most (run_limit in lab.json). Try again when one has ended."
+        elif not owner_chat and RunPlaces(cfg, rules.load()).free("advisors") <= 0:
             return f"{limit} runs are going at once, which is the most (run_limit in lab.json). Try again when one has ended."
-        if consult and sum(1 for r in ADV_RUNS.values() if r.get("busy") and r.get("consult")) >= limit:   # the route is open without the session: consultations have a limit of their own
-            return f"{limit} consultations are going at once, which is the most (run_limit in lab.json). Try again when one has ended."
         ADV_RUNS[tid] = dict(busy=True, who=cid, activity="", partial="", proc=None, since=time.time(), stopped=False, trace=[], refused=0, consult=consult, owner_chat=owner_chat, pick=pick, family=family)   # pick: a later change of the menu is for the next message; family: of the default as it was accepted here
     threading.Thread(target=adv_turn, args=(cid, tid, text, by, depth if depth in ADV_DEPTH else None), daemon=True).start()
     return None
@@ -4707,7 +4757,7 @@ def cast_post(cid, act, q):
 # the chat. The run is the reviewer itself, not the Archmage, so the guard is not used. Its environment says who
 # started it (LAB_SENT_BY=rule, LAB_BECAUSE=<the rule>, LAB_RULE_RUN=<id of the entry>): work.py, which the reviewer
 # calls, keeps these with the run, and the Lab shows the gold "§" with the name of the rule.
-# At most run_limit of lab.json run at once, counted together with the advisors' runs and the jobs; the rest wait.
+# The shared or per-kind limits in lab.json leave excess runs waiting in the same queue.
 # A run that passes its time limit is stopped and recorded as "ran out of
 # time". The output of Claude Code goes to a file and the process is its own session, so a restart of the server
 # neither stops a running reviewer nor loses a waiting one: the loop takes both up again from the file.
@@ -4997,7 +5047,7 @@ def job_close(item, out, timeout, err):
     JOB_LIVE.pop(jid, None)
     prune_streams(joblib.DIR, JOB_KEEP)
     try:
-        arch_inbox()
+        arch_wake()
     except Exception as e:  # noqa: BLE001  the next look of the rules loop tries again
         print(f"jobs: wake-up: {e!r}", flush=True)
 
@@ -5013,7 +5063,7 @@ def job_stop(jid, by="the owner"):
                                               for i in items if i.get("id") == jid and i.get("status") == "waiting"])
         if changed:
             __import__("jobkeep").keep(joblib.find(jid))   # as job_close does: the queue drops old entries
-            arch_inbox()
+            arch_wake()
             return None
         it = joblib.find(jid)
     if it.get("status") != "running":
@@ -5108,7 +5158,15 @@ def job_wake_text(items):
     return "\n\n".join(parts)
 
 
-def arch_inbox():
+def arch_wake():
+    """A finishing turn or job can deliver owner messages now. Limited reports wait for the queue's turn."""
+    if project.config().get("archmage_bypass", True):
+        arch_inbox()
+    else:
+        arch_inbox(owner_only=True)
+
+
+def arch_inbox(owner_only=False):
     """When the Archmage is not in a turn: deliver what waits for him. First the owner's waiting messages, all of them
     in one turn; else the jobs that ended and were not yet reported to him, all of them in one turn (rule RULE_JOB_END)."""
     with ARCH_LOCK:
@@ -5121,21 +5179,22 @@ def arch_inbox():
         waiting = d.get("waiting") or []
         if waiting:
             d["waiting"] = []; arch_save(d)
-            ARCH_RUN.update(busy=True, turn=None, log=None, activity="", partial="", since=time.time(), stopped=False, trace=[], refused=0, activity_t=time.time())
+            arch_reserve(automatic=None)
     if waiting:
         texts = [w["text"] for w in waiting]
         text = texts[0] if len(texts) == 1 else (f"The owner wrote these {len(texts)} messages while you were busy, in this order:\n\n" + "\n\n---\n\n".join(texts))
         threading.Thread(target=arch_turn, args=(text, None, None, waiting), daemon=True).start()
+        return
+    if owner_only:
         return
     import jobwake
     with ARCH_LOCK:
         if ARCH_RUN["busy"]:
             return
         due = jobwake.due({j for m in d["chat"] if isinstance(m.get("told"), list) for j in m["told"] if isinstance(j, str)} if jobwake.FIRST[0] else ())   # read here: outside the lock a report a turn settled a moment ago could look left behind
-        if not due:
+        if not due or not arch_reserve(automatic="reports"):
             return
         jobwake.take({i["id"] for i in due})
-        ARCH_RUN.update(busy=True, turn=None, log=None, activity="", partial="", since=time.time(), stopped=False, trace=[], refused=0, activity_t=time.time())
     try:   # until the turn's thread runs: a failure gives the reports back and leaves him free
         # the message is one argument of a command line, and Linux takes at most 128 KiB in one: the rest wait for the next turn
         n = 1
@@ -5449,23 +5508,25 @@ def rules_tick():
     running = [i for i in items if i.get("status") == "running"]
     due = [i for i in items if i.get("status") == "waiting" and rules.num(i.get("not_before")) <= now]
     lost = [i for i in running if not (isinstance(i.get("id"), str) and i["id"] in RULE_LIVE)]   # a bad id counts as lost, so that pick refuses it
-    limit = project.config()["run_limit"]   # jobs and rule runs share it with the advisors
-    if not lost and not (due and len(running) + adv_places() < limit):
-        return
+    if not lost:
+        if not due:
+            return
+        places = RunPlaces(project.config(), running)
+        if not any(places.free(places.kind(i)) > 0 for i in due):
+            return
     start, adopt = [], []
 
     def pick(items, exps):
         for i in items:   # the id becomes a file name: one written by hand into rules.json is never started or adopted
             if i.get("status") in ("waiting", "running") and not (isinstance(i.get("id"), str) and rules.ID.fullmatch(i["id"])):
                 i.update(status="failed", ended=now, note="refused: its id is not one the Lab gives, so it was not started")
-        n = sum(1 for i in items if i.get("status") == "running") + adv_places()
         for i in items:
             if i.get("status") == "running" and i["id"] not in RULE_LIVE:
                 if i.get("pid") or i.get("kind") != "job":
                     # A reviewer may have launched just before a crash prevented saving its pid.
                     adopt.append(dict(i))
                 else:   # the server stopped between taking the entry and starting it
-                    i.update(status="waiting", started=None); n -= 1
+                    i.update(status="waiting", started=None)
         for i in items:   # a scoring starts only while its run may still be scored (experiment.may_score), the record read under its lock
             m = re.fullmatch(r"experiments/(.+)/index\.md", str(i.get("page")))
             if i.get("status") == "waiting" and i.get("because") == experiment.RULE_PARTIAL:
@@ -5487,9 +5548,17 @@ def rules_tick():
                 else:   # its launch may be scored later (the last of further attempts named): queued again then (exp_tick)
                     i.update(status="failed", ended=now, note="not started: the run it was to score was stopped, did not complete, waits for further attempts or was scored")
                     rec["launch"].pop("scoring_queued", None)
+        places = RunPlaces(project.config(), items)   # recount under both locks, after requeuing interrupted jobs
         for i in sorted(items, key=lambda i: rules.num(i.get("queued"))):
-            if i.get("status") == "waiting" and rules.num(i.get("not_before")) <= now and n < limit:
-                i.update(status="running", started=now); n += 1; start.append(dict(i))
+            if i.get("status") != "waiting" or rules.num(i.get("not_before")) > now:
+                continue
+            kind = places.kind(i)
+            if places.free(kind) > 0:
+                i.update(status="running", started=now)
+                places.used[kind] += 1
+                if not places.limits or kind == "hands":
+                    RUN_ORDER["queue_first"] = False
+                start.append(dict(i))
     with ADV_LOCK:   # an advisor cannot start between the count and the pick; adv_start takes no lock of rules.json
         # the experiments' lock first, then the queue's, as queue_scoring takes them: no launch or end is recorded while a scoring is picked
         experiment.change(lambda d: rules.change(lambda items: pick(items, d)))
@@ -5669,10 +5738,29 @@ def rules_view():
     return [{k: i.get(k) for k in keep} for i in rules.load() if i.get("kind") != "job" and (i.get("status") in ("waiting", "running") or time.strftime("%Y-%m-%d", time.localtime(i.get("ended") or 0)) == today)]
 
 
+def queue_steps(k):
+    """Offer the next available place to the last winner's peers first. Other kinds still run on every tick."""
+    cfg = project.config()
+    if cfg.get("archmage_bypass", True):
+        return (rules_tick, exp_tick, arch_inbox) + ((exp_returns,) if k % 3 == 0 else ())
+    if ARCH_RUN["busy"] or RunPlaces(cfg, rules.load()).free("hands") <= 0:
+        return (rules_tick, exp_tick, arch_wake) + ((exp_returns,) if k % 3 == 0 else ())
+    turns = {"reports": arch_inbox, "returns": exp_returns, "requests": chat_requests}
+    i = list(turns).index(RUN_ORDER["next_turn"])
+    order = tuple(turns.values())
+    order = order[i:] + order[:i]
+    return (exp_tick, arch_wake) + ((rules_tick,) + order if RUN_ORDER["queue_first"] else order + (rules_tick,))
+
+
 def rules_loop():
     k = 0
     while True:
-        for step in (rules_tick, exp_tick, arch_inbox) + ((exp_returns,) if k % 3 == 0 else ()) + ((watch_tick,) if k % 5 == 0 else ()) + ((builder_daily,) if k % 30 == 0 else ()) + ((chat_tick,) if k % 15 == 0 else ()) \
+        try:
+            steps = queue_steps(k)
+        except Exception as e:  # noqa: BLE001  a broken queue or cast must not stop the rest of the rules loop
+            print(f"rules: queue_steps: {e!r}", flush=True)
+            steps = (rules_tick, exp_tick, arch_wake)
+        for step in steps + ((watch_tick,) if k % 5 == 0 else ()) + ((builder_daily,) if k % 30 == 0 else ()) + ((chat_tick,) if k % 15 == 0 else ()) \
                 + ((checks_tick,) if k % 2 == 0 else ()) + ((moments_tick,) if k % 5 == 2 else ()):
             try:
                 step()
@@ -8974,7 +9062,12 @@ def chat_tick():
     if (now.tm_hour, now.tm_min) >= (eh, em) and (d.get("evening") or {}).get("day") != day and not CHAT_BUSY["log"]:
         CHAT_BUSY["log"] = True
         threading.Thread(target=chat_log, args=(day,), daemon=True).start()
-    for req in list(d.get("to_archmage") or []):   # "do it now" while he was busy: tried again
+    if project.config().get("archmage_bypass", True):
+        chat_requests()
+
+
+def chat_requests():
+    for req in list(chat.load().get("to_archmage") or []):   # "do it now" while he was busy: tried again
         if not arch_start(req["text"], rule="do it now, chosen on the open-items page"):
             chat.change(lambda x: x.update(to_archmage=[r for r in x.get("to_archmage") or [] if r.get("t") != req["t"]]))
 
@@ -9026,7 +9119,7 @@ def open_items_post(handler, q):
     err, msg = chat.old_choice(str(q.get("id") or ""), act, q.get("until"))
     if err:
         return dict(error=err)
-    if msg and arch_start(msg, rule="do it now, chosen on the open-items page"):
+    if msg and (not project.config().get("archmage_bypass", True) or arch_start(msg, rule="do it now, chosen on the open-items page")):
         chat.change(lambda x: x.setdefault("to_archmage", []).append(dict(text=msg, t=time.time())))
     b = chat.old_batch()
     if all(i in (b.get("choices") or {}) for i in b.get("ids") or []):

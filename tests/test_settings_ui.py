@@ -16,7 +16,7 @@ JS = (Path(__file__).parents[1] / "app" / "assets" / "app.js").read_text()
 CODE = JS[JS.index("function prefsMachine("):JS.index("// /settings, Appearance:")]
 ESC = JS[JS.index("esc = s => String(s)"):JS.index("// Stored prose")]
 DATA = dict(marks=dict(lab="a", cast="b"), lab=dict(project="Demo", papers_dir="papers", report_dir=None, port=8000, commit_large_file_mb=1,
-            builder_evening="18:00", chatelaine_morning="7:00", chatelaine_evening="19:00", private=False, run_limit=4, colors="current", screen_width=1500,
+            builder_evening="18:00", chatelaine_morning="7:00", chatelaine_evening="19:00", private=False, run_limit=4, run_limits={}, archmage_bypass=True, colors="current", screen_width=1500,
             machines=[dict(name="box", label="Box", kind="box", ssh=["box"], partitions=[], ignore_gpus=[2], gpu_cap=None, pools={"a": "A"})]),
             cast=dict(main=dict(name="Archmage", family="claude", effort="", families=["claude", "chatgpt"], efforts=["", "low", "high"])))
 
@@ -49,6 +49,16 @@ for (const r of rows) r.saved = JSON.stringify(r.value);
 const result = prefsPatch(rows, data.marks, r => r.key === "family" ? "chatgpt" : r.key === "private" ? true : r.value);
 assert.deepEqual(JSON.parse(JSON.stringify(result.body)), {marks:data.marks, lab:{private:true}, cast:{main:{family:"chatgpt"}}});
 assert.deepEqual(prefsPatch(rows, data.marks, r => r.value).changed, []);
+const patch = edits => prefsPatch(rows, data.marks, r => Object.hasOwn(edits, r.key) ? edits[r.key] : r.value).body.lab;
+assert.deepEqual(patch({run_limits:true, hands:3, reviewers:5, advisors:6, run_limit:13}), {run_limits:{hands:3, reviewers:5, advisors:6}});
+assert.deepEqual(patch({run_limits:true}), {run_limits:{hands:4, reviewers:4, advisors:4}});
+assert.deepEqual(patch({run_limit:8, hands:7, archmage_bypass:false}), {run_limit:8, archmage_bypass:false});
+const split = prefsFields({...data, lab:{...data.lab,run_limits:{hands:2, reviewers:3, advisors:4}}});
+for (const r of split) r.saved = JSON.stringify(r.value);
+const edit = (k,v) => prefsPatch(split, data.marks, r => r.key === k ? v : r.value).body.lab;
+assert.deepEqual(edit("run_limits", false), {run_limits:{}});
+assert.deepEqual(edit("reviewers", 6), {run_limits:{hands:2, reviewers:6, advisors:4}});
+assert.deepEqual(edit("run_limit", 8), {});
 const bad = '"><script>alert(1)</script>';
 data.lab.project = data.cast.main.name = data.lab.machines[0].label = bad;
 data.lab.machines[0].pools.a = "</textarea>" + bad;
@@ -71,7 +81,8 @@ assert.throws(() => prefsMachineValue(machine({ignore_gpus:"bad"})));
             page = settings_ui.page()
         mock_data = json.dumps(dict(DATA, editor=settings_ui.editor()))
         setup = """
-const $ = id => document.getElementById(id), mine = () => true, signOut = () => {}, confirm = () => true;
+const $ = id => document.getElementById(id), mine = () => true, signOut = () => {}, confirm = () => discard;
+let discard = true;
 const tick = () => new Promise(resolve => setTimeout(resolve, 10)), calls = [];
 let release, reply = async () => ({ok:true, json:async () => data});
 const fetch = (path, opts) => { calls.push([path, JSON.parse(opts.body)]); return reply(); };
@@ -81,6 +92,20 @@ await tick();
 const assert = (ok, what) => { if (!ok) throw Error(what); };
 const input = (el, v) => { el.value = v; el.dispatchEvent(new Event("input", {bubbles:true})); };
 const q = $("prefs-query");
+const byLabel = text => [...document.querySelectorAll("label[for]")].find(el => el.textContent === text).control;
+const toggle = byLabel("Separate run limits"), shared = byLabel("Shared run limit"), hands = byLabel("Hand run limit");
+assert(hands.disabled && !shared.disabled && !toggle.checked, "shared mode");
+toggle.click();
+assert(shared.disabled && !hands.disabled && hands.value === "4", "separate mode");
+input(hands, "17");
+assert(!$("prefs-form").checkValidity(), "enforce maximum");
+discard = false;
+toggle.click();
+assert(toggle.checked && hands.value === "17" && !$("prefs-save").disabled, "keep pending limits");
+discard = true;
+toggle.closest(".prefs-row").querySelector("[data-reset]").click();
+assert(!toggle.checked && hands.value === "4", "confirm discard on reset");
+assert($("prefs-form").checkValidity() && $("prefs-save").disabled, "ignore inactive values");
 input(q, "gpu");
 assert($("prefs-general").parentElement.hidden && !$("prefs-machines").parentElement.hidden, "search");
 input(q, "");

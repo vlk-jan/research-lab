@@ -110,6 +110,50 @@ class Settings(unittest.TestCase):
         self.assertEqual(self.lab.stat().st_mode & 0o777, 0o640)
         self.assertEqual(self.cast.stat().st_mode & 0o777, 0o600)
 
+    def test_legacy_limits_and_archmage_default_survive_unrelated_saves(self):
+        for limit in (None, 9):
+            original = dict(self.data)
+            if limit:
+                original["run_limit"] = limit
+            self.lab.write_text(json.dumps(original))
+            current = self.form()
+            self.assertEqual(current["lab"]["run_limit"], limit or 4)
+            self.assertEqual(current["lab"]["run_limits"], {})
+            self.assertIs(current["lab"]["archmage_bypass"], True)
+            self.assertNotIn("error", self.save(dict(marks=current["marks"], lab=dict(project="Edited"), cast={})))
+            self.assertEqual(json.loads(self.lab.read_text()), dict(original, project="Edited"))
+
+    def test_separate_limits_and_back_to_shared(self):
+        limits = dict(hands=16, reviewers=1, advisors=3)
+        old_cast = self.cast.read_bytes()
+        q = dict(marks=self.form()["marks"], lab=dict(run_limit=7, run_limits=limits, archmage_bypass=False), cast={})
+        self.assertEqual(self.post("save", "", q)[0], 403)
+        self.assertEqual(project.config()["run_limits"], {})
+        code, result = self.post("save", "correct", q)
+        self.assertEqual(code, 200)
+        for key, value in q["lab"].items():
+            self.assertEqual(result["lab"][key], value)
+            self.assertEqual(project.config()[key], value)
+        result = self.save(dict(marks=result["marks"], lab=dict(run_limits={}), cast={}))
+        self.assertEqual(result["lab"]["run_limit"], 7)
+        self.assertEqual(project.config()["run_limits"], {})
+        self.assertIs(project.config()["archmage_bypass"], False)
+        self.assertEqual(self.cast.read_bytes(), old_cast)
+
+    def test_invalid_limits_refuse_both_files(self):
+        old = self.pair()
+        limits = dict(hands=3, reviewers=2, advisors=4)
+        q = self.change()
+        for key, invalid in (("run_limit", [True, 1.5, 0, 17, None]),
+                             ("run_limits", [False, [], None, {"hands": 3}, dict(limits, other=2),
+                                             *[dict(limits, advisors=v) for v in (0, 17, 1.5, "2", True, None)]]),
+                             ("archmage_bypass", [0, 1, None, "true", {}])):
+            for value in invalid:
+                with self.subTest(key=key, value=value):
+                    q["lab"] = {key: value}
+                    self.assertIn("error", self.save(q))
+                    self.assertEqual(self.pair(), old)
+
     def test_late_write_to_displaced_descriptor_remains_recoverable(self):
         with self.lab.open("r+") as editor:
             saved = self.save(self.change())

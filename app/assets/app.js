@@ -934,7 +934,18 @@ function prefsFields(d) {
   add("Appearance", "screen_width", "Screenshot width", "Width in pixels for the Painter’s page captures.", "number", 'required min="600" max="4000"');
   add("Advanced", "port", "Server port", "Used the next time the server starts.", "number", 'required min="1024" max="65535"');
   add("Advanced", "commit_large_file_mb", "Large file threshold", "Mark larger files on the commit page, in MB.", "number", 'required min="0" step="any"');
-  add("Advanced", "run_limit", "Concurrent runs", "How many background runs can start before more have to wait.", "number", 'required min="1" max="16"');
+  const limits = d.lab.run_limits || {}, shared = d.lab.run_limit, number = 'required min="1" max="16"';
+  rows.push({group: "Advanced", key: "run_limits", label: "Separate run limits", type: "checkbox", value: !!Object.keys(limits).length,
+    help: "Set independent limits for Hands, reviewers and advisors instead of one shared limit. Each is a whole number from 1 to 16."});
+  rows.push({group: "Advanced", key: "run_limit", label: "Shared run limit", type: "number", value: shared, attrs: number, separate: false,
+    help: "How many background runs can start before more have to wait. The default is 4."});
+  for (const [key, label, help] of [
+    ["hands", "Hand run limit", "Worker jobs and automatic Archmage turns when they count towards the limit."],
+    ["reviewers", "Reviewer run limit", "Reviews started by rules and jobs assigned to reviewers."],
+    ["advisors", "Advisor run limit", "Consultations that agents start with advisors."]
+  ]) rows.push({group: "Advanced", key, label, help, type: "number", value: limits[key] ?? shared, attrs: number, separate: true});
+  add("Advanced", "archmage_bypass", "Let automatic Archmage turns bypass the run limit",
+    "When off, rule-driven turns and job reports wait and count towards the shared or Hand limit. Messages you type never wait for a run slot.", "checkbox");
   return rows;
 }
 function prefsRow(r, i) {
@@ -956,12 +967,23 @@ function prefsValue(r, el) {
   if (r.type === "number") return el.value === "" ? null : Number(el.value);
   return r.key === "report_dir" && !el.value ? null : el.value;
 }
+function prefsSplit(rows, read) {
+  const i = rows.findIndex(r => r.key === "run_limits");
+  return read(rows[i], i);
+}
 function prefsPatch(rows, marks, read) {
   const lab = {}, cast = Object.create(null), changed = [];
+  const split = prefsSplit(rows, read), limits = {};
   for (const [i, r] of rows.entries()) {
+    if (r.separate !== undefined && r.separate !== split) continue;
     const value = read(r, i);
+    if (r.separate) limits[r.key] = value;
     if (JSON.stringify(value) === r.saved) continue;
     changed.push(i);
+    if (r.key === "run_limits" || r.separate) {
+      lab.run_limits = limits;   // switching back to shared sends {}, otherwise include all three counts
+      continue;
+    }
     const target = r.id ? (cast[r.id] ||= {}) : lab;
     target[r.key] = value;
   }
@@ -981,6 +1003,7 @@ function prefsPatch(rows, marks, read) {
     if (text) error.scrollIntoView({block: "nearest"});
   }
   function filter() {
+    const split = prefsSplit(rows, read);
     const words = $("prefs-query").value.toLowerCase().trim().split(/\s+/);
     let count = 0;
     for (const section of editor.querySelectorAll("section")) {
@@ -989,7 +1012,9 @@ function prefsPatch(rows, marks, read) {
       for (const item of section.querySelectorAll(".prefs-row")) {
         const r = rows[item.dataset.index];
         const text = [h.textContent, item.textContent, r?.key, r?.id].join(" ").toLowerCase();
-        item.hidden = !words.every(w => text.includes(w));
+        const inactive = r?.separate !== undefined && r.separate !== split;
+        if (r?.separate !== undefined) item.querySelector("input").disabled = inactive;
+        item.hidden = inactive || !words.every(w => text.includes(w));
         if (!item.hidden) { any = true; count++; }
       }
       section.hidden = !any;
@@ -1085,10 +1110,19 @@ function prefsPatch(rows, marks, read) {
       }
     }
   }
+  function switchLimits(toggle) {
+    const leaving = rows.flatMap((r, i) => r.separate === !toggle.checked && JSON.stringify(read(r, i)) !== r.saved ? [i] : []);
+    if (leaving.length && !confirm("Discard unsaved limits for the previous mode?")) toggle.checked = !toggle.checked;
+    else for (const i of leaving) $("prefs-input-" + i).value = rows[i].value;
+    filter();
+  }
   editor.addEventListener("input", e => {
     if (!mine(e.target) || busy) return;
     if (e.target.id === "prefs-query") filter();
-    else if (e.target.name !== "bar-mode") changed();
+    else if (e.target.name !== "bar-mode") {
+      if (rows[e.target.closest(".prefs-row")?.dataset.index]?.key === "run_limits") switchLimits(e.target);
+      changed();
+    }
   });
   editor.addEventListener("click", e => {
     const b = e.target.closest("button");
@@ -1101,6 +1135,10 @@ function prefsPatch(rows, marks, read) {
       editor.querySelector('[name=bar-mode][value=pics]').click();
     } else if (b.hasAttribute("data-reset")) {
       const i = Number(b.closest(".prefs-row").dataset.index);
+      if (rows[i].key === "run_limits") {
+        $("prefs-input-" + i).click();
+        return;
+      }
       row(i).outerHTML = prefsRow(rows[i], i);
       changed(); filter(); row(i).querySelector("input,select,[data-add]")?.focus();
     } else if (b.hasAttribute("data-add")) {

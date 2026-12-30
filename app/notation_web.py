@@ -340,7 +340,7 @@ def after_adopt(before, after, latex, thread):
 
 
 # ------------------------------------------------------------------ the owner's buttons
-def tell(rec, text, new_thread=False):
+def tell(rec, text, new_thread=False, owner_chat=False):
     """Put a message from the owner into the thread the change set came from (her run answers it). Returns None or the
     reason it was not sent. new_thread: when there is no such thread, open one."""
     srv = S()
@@ -352,7 +352,7 @@ def tell(rec, text, new_thread=False):
             return "the change set did not come from a chat thread"
         t = srv.adv_new(cid, "Notation change: " + (rec.get("title") or ""), preface=f"The change set “{rec.get('title')}”: /notation/change/{rec['id']}")
         N.change(rec["id"], lambda r: r.update(thread=dict(cid=cid, tid=t["id"])))
-    return srv.adv_start(cid, t["id"], text[:20000])
+    return srv.adv_start(cid, t["id"], text[:20000], owner_chat=owner_chat)
 
 
 def note(cid, text, err):
@@ -411,7 +411,9 @@ def act_on(handler, cid, act, q):
             return dict(token_ok=True, error="The message is empty.")
         else:
             text = f"About your notation change “{rec.get('title')}” ({link}), which still waits: {text}"
-        e = tell(rec, text, new_thread=True)
+        # Only the owner's typed reply is a chat message. Redo and decision notices are generated.
+        import owner
+        e = tell(rec, text, new_thread=True, owner_chat=act == "write" and not owner.refusal(handler, ""))
         note(cid, text, e)
         return dict(token_ok=True, error="Not sent: " + e) if e else dict(ok=True)
     return dict(token_ok=True, error="No such action.")

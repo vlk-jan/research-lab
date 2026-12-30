@@ -14,7 +14,7 @@ import project
 import repair
 
 FIELDS = {"project", "port", "machines", "private", "run_limit", "commit_large_file_mb", "report_dir", "papers_dir",
-          "builder_evening", "chatelaine_morning", "chatelaine_evening", "colors", "screen_width"}
+          "run_limits", "archmage_bypass", "builder_evening", "chatelaine_morning", "chatelaine_evening", "colors", "screen_width"}
 MACHINE = {"name", "label", "kind", "ssh", "partitions", "gpu_cap", "ignore_gpus", "pools"}
 CHANGED = "lab.json or cast.json changed since you opened Settings. Reload before saving."
 BAD = "Invalid settings. Check the fields and try again."
@@ -37,6 +37,8 @@ def checked(lab):
     # Old projects can carry extension keys. Preserve them verbatim but never accept them from a request.
     known = {k: v for k, v in lab.items() if k in project.KEYS or re.search("private|image", k, re.I)}
     cfg, problems = project.check_config(known)
+    if any(p.startswith(("run_limit", "archmage_bypass")) for p in problems):
+        raise Refusal("Use a whole number from 1 to 16 for each limit, and either true or false for the Archmage switch.")
     require(not problems, "Check lab.json for invalid settings with lab check. Nothing was saved.")
     require(isinstance(lab.get("project", ""), str) and len(lab.get("project", "")) <= 80)
     require("\0" not in (cfg["report_dir"] or ""))

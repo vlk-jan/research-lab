@@ -117,6 +117,23 @@ class OwnerSession(unittest.TestCase):
             self.assertEqual((code, json.loads(body)), (200, {"ok": True}))
             stop.assert_called_once_with("012345abcdef")
 
+    def test_only_authenticated_notation_replies_bypass_the_limit(self):
+        web = server.notation_web
+        cid, session = "abcdef", self.session()
+        rec = dict(id=cid, title="Vectors", thread=dict(cid="proof", tid="thread"))
+        with mock.patch.object(web.N, "load", return_value=rec), mock.patch.object(web, "note"), \
+                mock.patch.object(server, "adv_thread", return_value={"id": "thread"}), \
+                mock.patch.object(server, "adv_start", return_value=None) as send:
+            payload = dict(text="What about units?", owner_chat=True, token=server.token_add("notation:" + cid))
+            self.assertEqual(self.open("/api/notation/abcdef/write", payload)[0], 403)
+            send.assert_not_called()
+            for act, exempt in (("write", True), ("redo", False)):
+                payload["token"] = server.token_add("notation:" + cid)
+                code, _, body = self.open("/api/notation/abcdef/" + act, payload, owner=session)
+                self.assertEqual((code, json.loads(body)), (200, {"ok": True}))
+                self.assertIs(send.call_args.kwargs["owner_chat"], exempt)
+                send.reset_mock()
+
     def test_refusal_leaves_cast_json(self):
         reg = server.castlib.REGISTRY
         with open(reg, "rb") as f:

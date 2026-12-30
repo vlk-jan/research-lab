@@ -2,7 +2,7 @@
 
 A rule run is one entry of <Lab folder>/state/rules.json. Tools put entries there (experiment.py does, at `ready`, at
 a launch and at `score`); the server (app/server.py, "rule runs") takes them out, starts each as a run of Claude Code
-of its own, at most lab.json run_limit (default 4) at once together with jobs and advisors,
+of its own under lab.json run_limit (default 4) or the separate run_limits,
 and writes back how it ended. The file is the whole interface, so an entry that
 was put while the server was down, or that was waiting when the server was stopped, runs when the server is up again.
 
