@@ -1,12 +1,16 @@
 """One owner click grants optional folder access only on the SSH host the page showed."""
 import io
 import json
+import os
 import re
+import runpy
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+import urllib.request
+from email.message import Message
 from pathlib import Path
 from unittest import mock
 
@@ -65,7 +69,7 @@ class RemoteFolderUI(J.Base):
         self.assertEqual(launch.called, result.get("ok", False))
         return result
 
-    def test_remote_roundtrip(self):
+    def approved_launch(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name).resolve()
@@ -97,6 +101,57 @@ os.execv(sys.executable, [sys.executable, *shlex.split(sys.argv[-1])[1:]])
         self.assertEqual(proc.wait(timeout=5), 0)
         self.assertEqual(J.X.load()[J.NAME]["launch"]["pid"], proc.pid)
 
+        return root
+
+    def test_scoring_hand_reads_approved_results(self):
+        root = self.approved_launch()
+        (root / "run" / "scores.csv").write_text("score\n42\n")
+        with mock.patch.dict(server.SERVER, port=8000):
+            env = logbook.give("scoring", "rule", "worker", sent_by="rule", because=J.X.RULE_PARTIAL, rule_run="scoring")
+        self.addCleanup(logbook.drop, "scoring")
+
+        def guard(tool, **args):
+            payload = dict(hook_event_name="PreToolUse", tool_name=tool, tool_input=args, cwd=J.PROJECT, agent_type="hand")
+            proc = subprocess.run([sys.executable, server.GUARD, J.PROJECT, server.LABREL, root / "notes", "open", J.APP],
+                                  cwd=J.PROJECT, input=json.dumps(payload), text=True, capture_output=True)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+
+        def answer(req, timeout):
+            self.assertEqual(req.full_url, "http://127.0.0.1:8000/api/log")
+            headers = Message()
+            for k, v in req.header_items():
+                headers[k] = v
+            headers["Content-Length"] = str(len(req.data))
+            h = mock.Mock(path=req.selector, rfile=io.BytesIO(req.data), headers=headers)
+            h.send.side_effect = lambda body, *a, **kw: io.BytesIO(body.encode())
+            with mock.patch.object(server, "peer_same_user", return_value=True):
+                return server.H.do_POST(h)
+
+        def machine(flag, path):
+            cli = Path(J.LAB) / "tools" / "machine.py"
+            argv = [str(cli), self.machine["name"], flag, J.NAME, path]
+            guard("Bash", command=" ".join(["python3", str(cli.relative_to(J.PROJECT)), *argv[1:]]))
+            with mock.patch.dict(os.environ, env), mock.patch.object(urllib.request, "urlopen", side_effect=answer), \
+                    mock.patch.object(sys, "path", [str(cli.parent), *sys.path]), mock.patch.object(sys, "argv", argv), \
+                    mock.patch.dict(sys.modules), mock.patch.object(sys, "stdout", io.StringIO()) as out:
+                sys.modules.pop("_lab", None)
+                runpy.run_path(str(cli), run_name="__main__")
+                return json.loads(out.getvalue())
+
+        self.assertEqual(machine("--log", "train.log"), {"log": "ok\n" * 100})
+        result = machine("--fetch", "scores.csv")
+        dest = Path(J.LAB) / "state" / "fetched" / J.NAME / "scores.csv"
+        self.assertEqual(result["fetched"], str(dest.relative_to(J.PROJECT)))
+        self.addCleanup(dest.unlink)
+        guard("Read", file_path=str(dest))
+        self.assertEqual(dest.read_text(), "score\n42\n")
+        with self.assertRaisesRegex(SystemExit, "Could not read or save") as error:
+            machine("--fetch", "missing.csv")
+        self.assertNotIn(str(root), str(error.exception))
+        self.assertFalse((dest.parent / "missing.csv").exists())
+
+    def test_remote_roundtrip(self):
+        root = self.approved_launch()
         query = dict(state=server.STATE, machine=self.machine["name"], experiment=J.NAME)
         log = dict(query, log="train.log")
         key = logbook.give("roundtrip", "job", "hand")["LAB_CALLER"]
