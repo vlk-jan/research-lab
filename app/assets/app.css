@@ -175,25 +175,42 @@ body.drawer-open .say-box, body.chat-page .say-box { top: calc(5.2 * var(--r)); 
 .owl-f { position: relative; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: space-between; }
 #adv-form .form-msg { overflow-wrap: anywhere; } #adv-form .form-msg:empty { display: none; }
 .owl-f .pick { min-width: 0; max-width: 100%; margin-right: auto; order: -1; }
-.owl-f .pick summary { display: flex; align-items: center; gap: 6px; padding: 6px 8px; color: var(--fg); font: 500 12px var(--body); border-radius: 8px; cursor: pointer; list-style: none; }
+.owl-f .pick summary { display: flex; align-items: center; gap: 6px; padding: 5px 7px; color: var(--fg); font: 500 13px/18px var(--body); border-radius: 7px; cursor: pointer; list-style: none; }
 .owl-f .pick summary::-webkit-details-marker { display: none; }
-.owl-f .pick summary span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 17ch; }
-.owl-f .pick summary small { color: var(--fg2); text-transform: capitalize; font-size: 11px; }
+.owl-f .pick summary span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 21ch; }
+.owl-f .pick summary small { color: var(--fg2); text-transform: capitalize; font-size: 12px; }
 .owl-f .pick svg { flex: none; }
 .owl-f .pick summary::after { content: ""; width: 5px; height: 5px; border: solid var(--fg2); border-width: 0 1.5px 1.5px 0; transform: translateY(-2px) rotate(45deg); }
 .owl-f .pick[open] summary::after { transform: translateY(1px) rotate(225deg); }
 .owl-f .pick summary:hover, .owl-f .pick[open] summary, .owl-f .pick label:hover { background: color-mix(in srgb,var(--fg) 7%,transparent); }
-.owl-f .pick > div { position: absolute; bottom: calc(100% + 6px); left: 0; z-index: 5; box-sizing: border-box; width: min(390px,100%); max-height: 53dvh; overflow-y: auto; overscroll-behavior: contain; padding: 10px; background: var(--panel); border: 1px solid var(--rule); border-radius: 14px; box-shadow: 0 8px 26px var(--shadow2); }
-.owl-f .pick fieldset { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(145px,100%),1fr)); gap: 2px; min-width: 0; border: 0; padding: 0 0 8px; border-bottom: 1px solid var(--rule); margin: 0 0 8px; font-size: 12px; }
-.owl-f .pick fieldset:last-of-type { display: flex; flex-wrap: wrap; }
-.owl-f .pick legend { padding: 2px 6px 5px; font-size: 11px; font-weight: 600; color: var(--fg2); }
-.owl-f .pick label { display: flex; align-items: center; gap: 6px; padding: 6px; border-radius: 7px; cursor: pointer; overflow-wrap: anywhere; }
-.owl-f .pick label:has(:checked) { background: var(--midbg); color: var(--link); }
-.owl-f .pick label:has(:disabled) { color: var(--fg3); cursor: default; }
+.owl-f .pick > div { position: absolute; bottom: calc(100% + 6px); left: 0; z-index: 5; box-sizing: border-box; width: min(516px,100%); max-height: 55dvh; overflow-y: auto; overscroll-behavior: contain; background: var(--panel); color: var(--fg); border: 1px solid var(--rule); border-radius: 12px; box-shadow: 0 8px 26px var(--shadow2); font: 500 13px var(--body); container-type: inline-size; }
+.pick-grid { display: grid; grid-template-columns: 44px minmax(0,1fr) 32%; height: min(346px,46dvh); }
+.owl-f .pick fieldset { box-sizing: border-box; border: 0; min-width: 0; min-height: 0; padding: 5px; margin: 0; overflow-y: auto; overscroll-behavior: contain; }
+.owl-f .pick legend { float: left; width: 100%; padding: 6px; box-sizing: border-box; font-size: 11px; font-weight: 600; color: var(--fg2); }
+.owl-f .pick label { display: flex; align-items: center; gap: 6px; padding: 7px; border-radius: 6px; cursor: pointer; overflow-wrap: anywhere; }
+.owl-f .pick label:has(:checked) { background: color-mix(in srgb,var(--fg) 8%,transparent); }
+.owl-f .pick label:has(:disabled) { opacity: .48; cursor: default; }
 .owl-f .pick label:focus-within { outline: 2px solid var(--link); outline-offset: -2px; }
 .owl-f .pick input[type=radio] { appearance: none; order: 1; flex: none; margin: 0 2px 0 auto; width: 10px; height: 6px; border: none; }
 .owl-f .pick input[type=radio]:checked { border: solid currentColor; border-width: 0 0 2px 2px; transform: translateY(-2px) rotate(-45deg); color: var(--link); }
-.owl-f .pick input[type=text] { grid-column: 1 / -1; box-sizing: border-box; width: 100%; min-width: 0; font: inherit; padding: 7px; border: 1px solid var(--rule); border-radius: 7px; background: var(--bg); color: var(--fg); }
+.owl-f .pick .pick-providers { background: color-mix(in srgb,var(--fg) 3%,transparent); border-right: 1px solid var(--rule); padding: 4px; }
+.owl-f .pick-providers label { position: relative; justify-content: center; margin-bottom: 4px; height: 36px; box-sizing: border-box; }
+.owl-f .pick-providers svg { width: 20px; height: 20px; }
+.owl-f .pick-providers label:has(:checked)::after { content: ""; position: absolute; right: 0; width: 3px; height: 20px; border-radius: 3px; background: var(--link); }
+.owl-f .pick-providers label :is(input,span) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.owl-f .pick .pick-models { display: flex; flex-direction: column; gap: 4px; }
+.pick-list { flex: 1; min-height: 75px; overflow-y: auto; overscroll-behavior: contain; }
+.pick-list p { color: var(--fg2); text-align: center; }
+.owl-f .pick input:is([type=text],[type=search]) { box-sizing: border-box; flex: none; width: 100%; min-width: 0; font: inherit; padding: 7px; border: 1px solid var(--rule); border-radius: 7px; background: var(--bg); color: var(--fg); }
+.owl-f .pick .pick-efforts { border-left: 1px solid var(--rule); background: color-mix(in srgb,var(--fg) 3%,transparent); }
+.pick-efforts label { text-transform: capitalize; }
+.pick-note { border-top: 1px solid var(--rule); padding: 9px 12px; font-size: 12px; color: var(--fg2); }
+@container (max-width: 395px) {
+  .pick-grid { grid-template-columns: 44px minmax(0,1fr); grid-template-rows: minmax(180px,1fr) auto; height: auto; max-height: none; }
+  .owl-f .pick .pick-models { height: clamp(180px,30dvh,260px); }
+  .owl-f .pick .pick-efforts { grid-column: 1 / -1; display: flex; flex-wrap: wrap; border-left: 0; border-top: 1px solid var(--rule); }
+  .owl-f .pick-efforts label { padding: 5px; font-size: 12px; }
+}
 /* the Archmage's chat: the jobs he handed to the Lab (one line each, above the input), and messages that wait for the end of his turn */
 .arch-jobs { flex: none; display: flex; flex-direction: column; gap: .3rem; max-height: 34vh; overflow-y: auto; border: 1px solid var(--rule); border-radius: 8px; background: var(--panel); padding: .4rem .55rem; font-size: .82rem; }
 .arch-jobs summary { font-size: .74rem; } .arch-jobs details { margin-top: 0; } .arch-jobs .job + .job { margin-top: .3rem; }

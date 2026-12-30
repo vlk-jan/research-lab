@@ -582,14 +582,28 @@ function pickMenu(box, id, get, set) {
     sum.setAttribute("aria-label", label);
     sum.innerHTML = providerMark(m.family) + `<span>${esc(m.model || base?.model || base?.default || FAMILY[m.family] || "Default")}</span><small>${esc(m.effort || base?.effort || "Default")}</small>`;
   };
-  const option = (name, value, text, cur, why, more) => `<label${why ? ` title="${esc(more || why)}"` : ""}><input type="radio" name="${name}" value="${esc(value)}"${value === cur ? " checked" : ""}${why ? " disabled" : ""}>${name === "family" ? providerMark(value) : ""}${esc(text)}${why ? ` (${esc(why)})` : ""}</label>`;
+  const option = (name, value, text, cur, why, more) => {
+    const label = text + (why ? " (" + why + ")" : "");
+    const provider = name === "family";
+    return `<label${provider ? ` title="${esc(more ? text + ": " + more : label)}"` : ""}><input type="radio" name="${name}" value="${esc(value)}"${value === cur ? " checked" : ""}${why ? " disabled" : ""}>${provider ? providerMark(value) : ""}<span>${esc(label)}</span></label>`;
+  };
   box.addEventListener("keydown", e => {
     if (e.key === "Escape" && box.open) {
-      e.stopPropagation();
+      e.preventDefault(); e.stopPropagation();
       body.onchange = null;   // blurring a cancelled custom model must not select it
       box.open = false; sum.focus();
     }
-    if (e.key === "Enter" && e.target.tagName === "INPUT") { e.preventDefault(); e.target.blur(); sum.focus(); }
+    if (e.isComposing || e.target.tagName !== "INPUT") return;
+    if (e.target.name === "model" && e.key === "ArrowRight") {
+      e.preventDefault(); body.querySelector(".pick-efforts :checked")?.focus();
+    } else if (e.target.name === "effort" && e.key === "ArrowLeft") {
+      e.preventDefault(); body.querySelector('input[type="search"]').focus();
+    } else if (e.target.type === "search" && (e.key === "ArrowDown" || e.key === "Enter")) {
+      e.preventDefault();
+      const first = body.querySelector('.pick-models label:not([hidden]) input:enabled');
+      if (e.key === "Enter") first?.click();
+      first?.focus();
+    } else if (e.key === "Enter") { e.preventDefault(); e.target.blur(); sum.focus(); }
   });
   let request = 0;
   box.addEventListener("toggle", async () => {
@@ -600,19 +614,35 @@ function pickMenu(box, id, get, set) {
     if (!box.open || generation !== request) return;
     const def = c.now = d.default; show();
     const p = get() || {family: def.family, model: "", effort: ""};
-    body.innerHTML = `<fieldset><legend>Provider</legend>${d.families.map(f => option("family", f.id, f.name, p.family, f.why, f.more)).join("")}</fieldset>
-      <fieldset></fieldset><fieldset><legend>Effort</legend>${["", ...d.efforts].map(e => option("effort", e, e || "default", p.effort || "")).join("")}</fieldset>
-      <span class="muted small">For this conversation. The default is on <a href="/cast/${esc(id)}#settings">${esc(c.name.replace(/^The /, "the "))}'s page</a>.</span>`;
+    body.innerHTML = `<div class="pick-grid"><fieldset class="pick-providers" aria-label="Provider">${d.families.map(f => option("family", f.id, f.name, p.family, f.why, f.more)).join("")}</fieldset>
+      <fieldset class="pick-models" aria-label="Model"></fieldset>
+      <fieldset class="pick-efforts"><legend>Effort</legend>${["", ...d.efforts].map(e => option("effort", e, e || "Default", p.effort || "")).join("")}</fieldset></div>
+      <div class="pick-note">For this conversation · <a href="/cast/${esc(id)}#settings">${esc(c.name)}’s defaults</a></div>`;
     const [providers, models, efforts] = body.querySelectorAll("fieldset"), value = group => group.querySelector(":checked")?.value || "";
     const fill = cur => {
       const f = d.families.find(x => x.id === value(providers));
       models.disabled = !f || !!f.why;
       efforts.disabled = models.disabled;
-      models.innerHTML = "<legend>Model</legend>" + [...new Set(["", ...(f?.models || []), cur])].map(m => option("model", m, m || "default", cur)).join("")
-        + (["claude", "gemini"].includes(f?.id) ? `<input type="text" maxlength="60" aria-label="Other ${FAMILY[f.id]} model" placeholder="Other ${FAMILY[f.id]} model" autocomplete="off">` : "");
+      const name = FAMILY[f?.id] || "Provider";
+      const chosen = f?.id === def.family && (def.model || def.default);
+      models.innerHTML = `<legend>${esc(name)}${f?.why ? " · " + esc(f.why) : ""}</legend><input type="search" placeholder="Search models…" aria-label="Search models" autocomplete="off">
+        <div class="pick-list">${[...new Set(["", ...(f?.models || []), cur])].map(m => option("model", m, m || (chosen ? "Default · " + chosen : "Default"), cur)).join("")}
+        <p hidden role="status">No models found</p></div>`
+        + (["claude", "gemini"].includes(f?.id) ? `<input type="text" maxlength="60" aria-label="Other ${name} model" placeholder="Other ${name} model" autocomplete="off">` : "");
+      models.querySelector("input[type=search]").oninput = e => {
+        const q = e.target.value.trim().toLowerCase();
+        let hits = 0;
+        for (const row of models.querySelectorAll("label")) {
+          row.hidden = !row.textContent.toLowerCase().includes(q);
+          if (!row.hidden) hits++;
+        }
+        models.querySelector("p").hidden = hits > 0;
+      };
     };
     fill(p.model || "");
+    if (document.activeElement === sum) models.querySelector("input[type=search]").focus();
     body.onchange = e => {
+      if (e.target.type === "search") return;
       if (providers.contains(e.target)) fill("");
       if (e.target.type === "text") fill(e.target.value.trim());
       const family = value(providers), model = value(models), effort = efforts.disabled ? "" : value(efforts);

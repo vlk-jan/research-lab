@@ -48,7 +48,16 @@ DRIVE = """<script>(async () => {
   got.first = sum(); got.chip = [!!menu().querySelector("summary svg"), menu().querySelector("summary span").textContent, menu().querySelector("summary small").textContent]; await ask("q0");
   menu().open = true; await sleep(300);
   got.off = [...sel(0).querySelectorAll(":disabled")].map(o => o.parentNode.textContent); got.at = [sel(0).querySelector(":checked").value, sel(1).querySelector(":checked").value, sel(2).querySelector(":checked").value];
-  put(0, "chatgpt"); got.models = [...sel(1).querySelectorAll("input[type=radio]")].map(o => o.value); put(1, "gpt-x"); put(2, "high"); got.picked = sum();
+  put(0, "chatgpt"); got.models = [...sel(1).querySelectorAll("input[type=radio]")].map(o => o.value);
+  const search = sel(1).querySelector("input[type=search]"), before = sum();
+  const filter = text => { search.value = text; search.dispatchEvent(new Event("input",{bubbles:true})); };
+  const key = name => document.activeElement.dispatchEvent(new KeyboardEvent("keydown",{key:name,bubbles:true,cancelable:true}));
+  search.focus(); filter("nothing"); key("Enter"); search.dispatchEvent(new Event("change",{bubbles:true}));
+  got.noMatch = [!sel(1).querySelector("p").hidden, before === sum()];
+  filter("GpT-X"); key("Enter"); got.search = [document.activeElement.value, sel(1).querySelector(":checked").value];
+  key("ArrowRight"); got.effortFocus = sel(2).contains(document.activeElement);
+  key("ArrowLeft"); got.searchFocus = document.activeElement === search;
+  put(2, "high"); got.picked = sum();
   got.kept = JSON.parse(sessionStorage.getItem("nb-owl-pick"));
   await ask("q1"); got.log = [...document.querySelectorAll("#owl-log .owl-a .muted")].map(x => x.textContent); got.markup = !!document.querySelector("#owl-log i");
   put(0, "claude"); put(1, ""); put(2, ""); got.back = sum();
@@ -422,6 +431,9 @@ class Pick(Served):
     def test_the_menu(self):
         got = self.browse(DRIVE.replace("CHOICES", json.dumps(self.get("/api/choices/owl"))))
         self.assertEqual(got["chip"], [True, "claude-own", "low"])
+        self.assertEqual(got["noMatch"], [True, True])
+        self.assertEqual(got["search"], ["gpt-x", "gpt-x"])
+        self.assertTrue(got["effortFocus"] and got["searchFocus"])
         default = "The owl's default: Claude · claude-own · effort low"
         self.assertEqual((got["first"], got["back"], got["forgot"]), (default, default, [default, False, None]))
         self.assertEqual((got["off"], got["at"]), (["MetaCentrum through Codex (no key)", "Gemini (not installed)"], ["claude", "", ""]))
