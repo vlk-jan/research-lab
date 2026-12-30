@@ -406,7 +406,14 @@ function contextActions(target, selection) {
   }
   if (trusted && !message && a) {
     const href = a.getAttribute("href");
-    if (a.matches("#side a.r, #side a.foot-set, #side a.strip-gear")) link = contextURL(href);
+    if (a.matches("#side a.r, #side a.foot-set, #side a.strip-gear")) {
+      link = contextURL(href);
+      if (link && a.matches("#nav-lib a.r[data-facets]") && a.dataset.facets && (!selection || selection.isCollapsed)) {
+        if (a.dataset.citation) actions.push({label: "Copy citation", text: a.dataset.citation});
+        if (isTalker("citations") && /^\/library\/[^/?#]+\.md$/.test(href) && href !== "/library/index.md")
+          actions.push({label: "Ask the Librarian", url: link + "#discuss"});
+      }
+    }
     else if (a.matches("#drawer > header #drawer-tab, .line-page[data-line] > ul.list.threads > li > div > a")) link = contextChat(href);
   }
   if (trusted && !message && !link && (!selection || selection.isCollapsed)) {

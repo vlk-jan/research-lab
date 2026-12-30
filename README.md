@@ -103,6 +103,8 @@ Right-click a thread in an Archmage, advisor or Writer chat to rename, archive o
 
 Right-click a machine job to refresh the machines or use its Stop action. Stopping still requires confirmation.
 
+Right-click a Library note to copy its citation or open the paper’s discussion with the Librarian in a new tab. Opening the discussion sends no message.
+
 Right-click a News item to mark it read or hear it again, or a Needs you item to dismiss it. Both menus can copy a report link or open it in a new tab. In Background work the same menu opens the activity page. These actions appear only when the row has that link. For keyboard access, focus the portrait, Dismiss button, report or activity link and press Shift+F10. Shift and right-click keeps the browser’s menu.
 
 The left panel is a map of the project, for finding and returning to pages; what needs you stays in the bar. From the top:

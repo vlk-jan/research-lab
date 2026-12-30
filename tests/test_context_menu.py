@@ -70,6 +70,24 @@ class ContextMenu(unittest.TestCase):
         p = subprocess.run(["node", "-e", HARNESS + CODE + actions], text=True, capture_output=True)
         self.assertEqual(p.returncode, 0, p.stderr)
 
+    def test_library_row_copies_only_a_real_citation_and_opens_the_paper_discussion(self):
+        self.run_js(r"""
+        const note = item("/library/one.md");
+        note.dataset.facets = "{}";
+        note.dataset.citation = 'A, "One <title>."';
+        fire("contextmenu", note);
+        click(choose("Copy citation"));
+        assert.deepEqual(copies, [note.dataset.citation]);
+        fire("contextmenu", note);
+        click(choose("Ask the Librarian"));
+        assert.equal(tabs[0][0], "https://lab.test/library/one.md#discuss");
+        delete note.dataset.citation;
+        note.href = "/library/sub/index.md";
+        assert.deepEqual(contextActions(note).map(a => a.label), ["Copy link", "Open in new tab"]);
+        note.agent = true;
+        assert.deepEqual(contextActions(note), []);
+        """)
+
     def test_commit_revision_appends_to_the_unsent_draft(self):
         actions = JS[JS.index('  all(".commit [data-revision]'):JS.index('  const save = $("cm-save")')]
         self.run_js("""

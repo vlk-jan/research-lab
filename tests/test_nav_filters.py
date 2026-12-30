@@ -24,7 +24,7 @@ def fixture():
     (pages / "log/2026-01-03.md").write_text("# Diary")
     (pages / "library/index.md").write_text('### A & "B"\n[One](one.md "title") [One](library/one.md) [A](a/)\n'
                                             '### Two\n[One](../library/one.md?q=1#s) [B](b/index.md)')
-    (pages / "library/one.md").write_text("# Author 2023: One\n## How it was read\n- 1.2.2024: Read the full text via web-fetch\n"
+    (pages / "library/one.md").write_text("# Author 2023: One\n## Citation\nA, \"One <title>.\"\n## How it was read\n- 1.2.2024: Read the full text via web-fetch\n"
                                          "## Which of our pages cite it\n[Paper](../papers/a.md) [Line](/line/q)")
     (pages / "library/two.md").write_text("# Two\n## How it was read\nNot the full text\n## Which of our pages cite it\n/line/missing")
     (pages / "library/three.md").write_text("# Three\n## How it was read\nThe full text summary")
@@ -52,6 +52,7 @@ def fixture():
     def data(url):
         row = re.search(r'href="' + re.escape(url) + r'"[^>]*data-facets="([^"]+)"', panel)
         return json.loads(html.unescape(row[1]))
+    assert 'data-citation="A, &quot;One &lt;title&gt;.&quot;"' in panel
     one = data("/library/one.md")
     assert one["topic"] == ['A & "B"', "Two"] and one["use"] == ["Paper", "Investigation"]
     assert one["year"] == "2023" and one["depth"] == "Full text"

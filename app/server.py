@@ -1102,7 +1102,10 @@ def research_tabs(X, L, hue, cur, cur_name, marks=None):
     notes = []
     for rel in section_paths("library"):
         note = lib_note(rel, brief=True)
-        notes.append((note["url"], note["head"], library_data(note, topics, investigations)))
+        attrs = library_data(note, topics, investigations)
+        if 0 < len(note["citation"]) <= 2000:   # never offer a truncated citation
+            attrs += f' data-citation="{E(note["citation"])}"'
+        notes.append((note["url"], note["head"], attrs))
     notes.sort(key=lambda p: lib_key(p[1], p[0]))
     rows = [f'<a class="r lf{" on" if cur == "/library/index.md" else ""}" href="/library/index.md" title="The front page of the Library" data-t="library front page">{mark("book")}<span class="t">Library front page</span><span class="x"></span></a>']
     rows += [f'<a class="r{" on" if u == cur else ""}" href="{E(path_url(u))}" title="{E(t)}" data-t="{E(t.lower())}" {facets}>{mark("doc")}<span class="t">{E(t)}</span><span class="x"></span></a>' for u, t, facets in notes]
@@ -8212,7 +8215,7 @@ def lib_note(rel, brief=False):
         y = re.search(r"\b(?:19|20)\d\d\b", cm.group(3))
         n["year"] = y.group(0) if y else None
     if brief:
-        return dict(n, text=text)
+        return dict(n, text=text, citation=cit)
     if cm:
         n["names"] = lib_names(cm.group(1))
         rest = re.sub(r"^(?:Presented at|Published in|In)\s+", "", cm.group(3).replace("*", ""))
