@@ -317,7 +317,7 @@ An instruction is a Markdown file: `lab/pages/guide/briefs/<name>.md` (the Libra
 
 A lesson is one dated line in `lab/pages/guide/lessons/<id>.md`, read before every run. A row of the history has a button, “make a lesson of this”. The Archmage can also suggest a lesson at the end of a reply. Follow the link, copy the suggestion into the box, edit it if needed and press Add lesson to save it.
 
-Settings include the model and thinking effort for ChatGPT characters, the Writer, the Herald and the owl, the model, the permission mode, and “May do the work himself” for the Archmage, the model for Hands and reviewers (the `model:` line of the agent definition), and “may interrupt me”. They are kept in `lab/cast.json` and the agent definitions.
+Saving character settings replaces `cast.json` with an owner-only file (mode `0600`). Settings include the model and thinking effort for ChatGPT characters, the Writer, the Herald and the owl, the model, the permission mode, and “May do the work himself” for the Archmage, the model for Hands and reviewers (the `model:` line of the agent definition), and “may interrupt me”. They are kept in `lab/cast.json` and the agent definitions.
 
 The guide pages are defaults to edit: writing, figures, animations, and experiments, including where jobs may run.
 
@@ -349,7 +349,7 @@ The Lab sends the fitting size.
 
 `research-lab/lab update <project root> [--dir lab]` refreshes the agent definitions (keeping each `model:` line; a file you edited in the project is left as it is, but a Lab made before agent files were recorded in `lab/template.json` has its first update overwrite edited files), the skills (in the same way, but a skill of your own under the name of one of the Lab’s is always left as it is) and the block in `CLAUDE.md` (filled from `lab/CLAUDE.block.md` when the project has that file, otherwise from the template, and without the marker lines; it then no longer follows template changes), and lists the template files that changed in the app since the project took them. It changes nothing else.
 
-To take one listed file as the template has it, run `research-lab/lab update <project root> --take pages/guide/figures.md`.
+To take one listed file as the template has it, run `research-lab/lab update <project root> --take pages/guide/figures.md`. Older projects need updated instructions for proposing a series of commits with `commit.py propose --after`. Review local changes first, then use `--take` separately for `pages/guide/briefs/hand.md` and `pages/guide/briefs/archmage.md` if those briefs are outdated.
 
 ## What it may do on your machine
 

@@ -92,6 +92,13 @@ class ModelNow(unittest.TestCase):
         m = server.model_now(dict(self.reg["main"], settings={}), [dict(model="claude-x", ended=5), dict(model=None)])
         self.assertEqual((m["model"], m["default"], m["last"], m["last_t"]), (None, "Claude Code's default", "claude-x", 5))
 
+    def test_unsupported_effort_rejects_the_whole_form(self):
+        with mock.patch.object(cast, "set_settings") as save, mock.patch.object(cast, "write_atomic") as write:
+            result = server.cast_post("citations", "settings", dict(effort="high", agent_model="haiku", may_interrupt=False))
+            self.assertIn("no effort setting", result["error"])
+            save.assert_not_called()
+            write.assert_not_called()
+
     def test_archmage_effort_and_logged_model_choices(self):
         c = dict(self.reg["main"], settings=dict(effort="xhigh", model="opus"))
         recs = [dict(model=m, ended=5) for m in ("opus", "claude-x", "<unsafe>", "claude-x")]

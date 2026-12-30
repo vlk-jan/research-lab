@@ -5087,6 +5087,8 @@ def cast_post(cid, act, q):
                 new["permission_mode"] = q["permission_mode"]
             if "may_work" in q:
                 new["may_work"] = bool(q["may_work"])
+        elif "effort" in q:
+            return dict(error="This character has no effort setting. Nothing was saved.")
         elif "agent_model" in q:
             if q["agent_model"] not in AGENT_MODELS or not c.get("agent"):
                 return dict(error="The model is inherit, opus, sonnet or haiku.")
