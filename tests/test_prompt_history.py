@@ -110,6 +110,33 @@ setImmediate(() => {
         subprocess.run(["node", "-e", script], check=True)
 
     @unittest.skipUnless(shutil.which("node"), "needs Node")
+    def test_full_archmage_list_matches_the_compact_selector(self):
+        script = JS[JS.index("function archChoices("):JS.index("function archLog(")] + r"""
+const assert = require("node:assert/strict");
+let ARCH_ID = "main", selected, focused, scrolled;
+const document = {createElement: () => ({dataset:{}, scrollIntoView(){scrolled=this.dataset.chatId}, setAttribute(k,v){this[k]=v}, focus(){focused=this.dataset.chatId}})};
+function Option(text,value){ Object.assign(this,{text,value}); }
+function archSwitch(id){ selected = id; }
+const $ = () => null;
+const list = {children:[], replaceChildren(...a){this.children=a}, contains(b){return !!b}};
+const select = {dataset:{}, selectedIndex:0, closest:()=>({querySelector:()=>list}), replaceChildren(...a){this.options=a}};
+const threads = [{id:"main",title:"Main",busy:true},{id:"abcdef1234567890",title:"<img>",waiting:2}];
+archChoices(select,threads);
+assert.equal(select.value,"main");
+assert.equal(scrolled,"main");
+assert.equal(list.children[0]["aria-current"],"true");
+assert.deepEqual(list.children.map(b=>b.textContent), ["Main · working","<img> · waiting"]);
+assert.deepEqual(list.children.map(b=>b.textContent),select.options.map(o=>o.text));
+document.activeElement = list.children[1];
+threads[0].busy=false;
+archChoices(select,threads);
+assert.equal(focused,threads[1].id);
+list.children[1].onclick();
+assert.equal(selected,threads[1].id);
+"""
+        subprocess.run(["node", "-e", script], check=True)
+
+    @unittest.skipUnless(shutil.which("node"), "needs Node")
     def test_list_keys_keep_the_original_send_shortcuts_and_fire_input(self):
         for box in ("owl", "arch", "adv"):
             self.assertIn(f'chatKeys($("{box}-in"),', JS)
