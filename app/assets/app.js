@@ -15,7 +15,7 @@ const pressed = (() => {
     if (a && t === "click" && !led) { led = true; setTimeout(() => { led = false; }); } }, true));
   window.fetch = (u, o) => { if ((o && o.agent !== undefined ? o.agent : agent) && o && /^post$/i.test(o.method || "")) return Promise.resolve(new Response(JSON.stringify({error: "Not sent: the click came from text an agent wrote on this page, not from one of the Lab's own buttons."}), {status: 403, headers: {"Content-Type": "application/json"}}));
     let k = typeof window.LAB_OWNER === "string" ? window.LAB_OWNER : null; if (!k) try { k = localStorage.getItem("lab-owner"); } catch (e) {}
-    return f(u, k && (o && /^post$/i.test(o.method || "") || /^\/api\/run\//.test(u) || /^\/api\/advisor\/(?:writer|viewer)\/thread\/[a-z0-9]+$/.test(u)) ? Object.assign({}, o, {headers: Object.assign({}, o && o.headers, {"X-Lab-Owner": k})}) : o); };
+    return f(u, k && (o && /^post$/i.test(o.method || "") || /^\/api\/run\//.test(u) || /^\/api\/advisor\/(?:writer|viewer|referee)\/thread\/[a-z0-9]+$/.test(u)) ? Object.assign({}, o, {headers: Object.assign({}, o && o.headers, {"X-Lab-Owner": k})}) : o); };
   return () => agent;   // the verdict of the event being handled now
 })();
 // The Lab's own controls, never an element of agent-written content that repeats their id or class.
@@ -249,7 +249,7 @@ const CAST = window.NB_CAST && Object.getPrototypeOf(window.NB_CAST) === Object.
 const HAND = {code: "blue", experiment: "green", search: "amber", figure: "violet", other: "white"};
 const faceOf = w => w.who === "worker" ? `hand_${HAND[w.task] || "white"}` : CAST[w.who].img;   // a Searcher's portrait is the amber Hand
 const helperName = r => r.who === "worker" ? "A Hand" : CAST[r.who] ? CAST[r.who].name : "A helper of the type " + (r.sub || "?");
-const shortName = c => c.name.replace(/^The /, ""), isAdvisor = id => !!(CAST[id] && CAST[id].tier === "advisor"), isTalker = id => isAdvisor(id) || (["writer", "viewer"].includes(id) && !!CAST[id]);
+const shortName = c => c.name.replace(/^The /, ""), isAdvisor = id => !!(CAST[id] && CAST[id].tier === "advisor"), isTalker = id => isAdvisor(id) || (["writer", "viewer", "referee"].includes(id) && !!CAST[id]);
 const sayKey = w => w.key || (w.name + "|" + Math.trunc((w.started || 0) * 1000));
 let SAYING = null;
 function seen() { return store("nb-said"); }
@@ -1160,9 +1160,9 @@ function advListHtml(id) {
   const a = advSt(id), L = a.list, c = CAST[id]; if (!L) return '<p class="muted">Loading…</p>';
   const row = t => `<li><button type="button" class="th" data-thread="${esc(t.id)}"><b>${esc(t.title)}</b><span class="muted small">${t.busy ? '<i class="ring on"></i> working · ' : ""}${dayOf(t.updated)} · ${plural(t.n, "message")}</span></button></li>`;
   const live = L.threads.filter(t => !t.archived), old = L.threads.filter(t => t.archived);
-  return `${id === "viewer" ? "" : `<form id="adv-new" class="adv-new"><input type="text" id="adv-new-in" placeholder="Topic of a new thread" autocomplete="off"><button type="submit">New thread</button></form>`}
+  return `${["viewer", "referee"].includes(id) ? "" : `<form id="adv-new" class="adv-new"><input type="text" id="adv-new-in" placeholder="Topic of a new thread" autocomplete="off"><button type="submit">New thread</button></form>`}
     ${L.discuss.length ? `<h3>${plural(L.discuss.length, "thing")} to discuss</h3><ul class="adv-disc">${L.discuss.map(i => `<li><button type="button" class="th" data-discuss="${esc(i.id)}"><b>${esc(i.title)}</b><span class="muted small">${esc(i.when)}${i.page ? " · " + esc(i.page) : ""}</span></button></li>`).join("")}</ul>` : ""}
-    <h3>Threads</h3>${live.length ? `<ul class="adv-threads">${live.map(row).join("")}</ul>` : id === "viewer" ? "Choose a finding on a look check." : `<p class="muted small">No thread yet. Name a topic above, or select a passage on a page and choose ${esc(c.name.replace(/^T/, "t"))} under it.</p>`}
+    <h3>Threads</h3>${live.length ? `<ul class="adv-threads">${live.map(row).join("")}</ul>` : id === "referee" ? "Choose a blocking point on an experiment." : id === "viewer" ? "Choose a finding on a look check." : `<p class="muted small">No thread yet. Name a topic above, or select a passage on a page and choose ${esc(c.name.replace(/^T/, "t"))} under it.</p>`}
     ${old.length ? `<details><summary>${plural(old.length, "archived thread")}</summary><ul class="adv-threads">${old.map(row).join("")}</ul></details>` : ""}
     <p class="muted small adv-foot"><a href="/cast/${id}">${esc(c.name)}'s page</a>: questions others asked, lessons, instruction, settings.</p>`;
 }
@@ -1236,7 +1236,7 @@ const PICKING = {};   // per thread: the picks on their way to the server, one a
 async function advSend(id, gemini = false) {
   const a = advSt(id), tid = a.tid, th = a.thread, t = $("adv-in"), typed = t.value, text = typed.trim(); if (!text || !a.thread || a.thread.busy) return;
   const shown = {pick: th.pick || null, family: (CAST[id].now || {}).family};   // what the menu says at this press: the server sends the message nowhere else
-  if (id === "viewer") shown.token = th.send_token;
+  if (["viewer", "referee"].includes(id)) shown.token = th.send_token;
   if (gemini) {
     if (!th.gemini || th.gemini.why) return;
     Object.assign(shown, {gemini: true, page: th.gemini.page});
@@ -2183,6 +2183,17 @@ for (const [action, button] of [["force", $("exp-force")], ["withdraw", $("exp-w
     if (d.error) { m.textContent = d.error; m.classList.add("bad"); } else location.reload();   // the token is spent: the button stays off until the page is loaded again
   } catch (err) { m.textContent = "The Lab's server did not answer."; m.classList.add("bad"); b.disabled = false; }
 });
+all("[data-judge-point]").forEach(button => button.addEventListener("click", async e => {
+  const b = e.currentTarget;
+  if (!mine(b) || b.disabled) return;
+  b.disabled = true;
+  const d = await advPost("referee", "blocking", {name: b.dataset.name, point: Number(b.dataset.judgePoint), token: b.dataset.token});
+  if (!b.isConnected) return;
+  if (d.error) { b.parentNode.querySelector(".form-msg").textContent = d.error; return; }
+  b.dataset.token = d.token;
+  b.disabled = false;
+  advOpen("referee", d.thread);
+}));
 all("[data-fix-point], #exp-fix").forEach(button => button.addEventListener("click", async e => {
   const b = e.currentTarget, m = b.parentNode.querySelector(".form-msg");
   const point = b.dataset.fixPoint;

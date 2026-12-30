@@ -320,6 +320,7 @@ def blocking_list(st, name):
     import standing
     key = point_key(st, fix_rounds(server.experiment, name)) if getattr(server.REQ, "browser", False) else None
     rows = []
+    discuss = key and "referee" in server.talkers()
     for i, text in enumerate(st["blocking"] or [st["judge"].get("reason") or ""]):
         button = ""
         if key and not standing.hidden(text):
@@ -327,6 +328,10 @@ def blocking_list(st, name):
             button = (f' <span class="cform-f"><button type="button" data-fix-point="{i}" data-name="{server.E(name)}" '
                       f'data-token="{token}">Fix with a Hand</button><span class="form-msg muted small" role="status">'
                       'Only this point. No approval or extra permissions.</span></span>')
+            if discuss and text.strip():
+                tok = server.approve_token(f"judge:{name}:{i}:{key}")
+                button += (f' <button type="button" class="quiet" data-judge-point="{i}" data-name="{server.E(name)}" '
+                           f'data-token="{tok}">Discuss with the Judge</button>')
         rows.append(f"<li>{server.E(text)}{button}</li>")
     if (not key and getattr(server.REQ, "browser", False) and fix_open(st) and st["blocking"]
             and logbook.JUDGE_POINTS.get(st["page"]) != logbook.judge_mark(st["judge"])):

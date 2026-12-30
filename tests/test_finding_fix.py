@@ -1,9 +1,14 @@
-"""A Hand for one authenticated blocking point. Exercise the POST without opening a socket."""
+"""Fix or discuss one authenticated blocking point. Exercise the POST without opening a socket."""
 import io
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
+import tempfile
+import unittest
+from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "app"))
@@ -44,6 +49,80 @@ class FindingFix(J.Base):
         h.send = mock.Mock()
         h.do_POST()
         return h.send.call_args.kwargs.get("code", 200)
+
+    def discuss(self, token, point=0, session="session", site="same-origin", action="blocking", **kw):
+        raw = json.dumps(dict(name=J.NAME, point=point, token=token, **kw)).encode()
+        h = mock.Mock(path=f"/api/advisor/referee/{action}", rfile=io.BytesIO(raw),
+                      headers={"Content-Length": str(len(raw)), "X-Lab-Owner": session, "Sec-Fetch-Site": site})
+        server.H.do_POST(h)
+        return json.loads(h.send.call_args.args[0])
+
+    def discussion_tokens(self):
+        return re.findall(r'data-judge-point="[0-9]+"[^>]*data-token="([^"]+)"', "".join(server.exp_header(J.NAME)))
+
+    def test_discuss_one_authenticated_point(self):
+        folder = self.enterContext(tempfile.TemporaryDirectory(dir=server.STATE))
+        self.enterContext(mock.patch.object(server, "ADV_DIR", folder))
+        self.enterContext(mock.patch.object(server, "ADV_RUNS", {}))
+        worker = self.enterContext(mock.patch.object(server.threading, "Thread"))
+        for bad in (dict(session=""), dict(site="cross-site"), dict(point=False), dict(point=1), dict(action="new")):
+            self.assertIn("error", self.discuss(self.discussion_tokens()[0], **bad))
+        self.assertIn("error", self.discuss(self.tokens()[0]))
+        a, b = self.discussion_tokens()
+        first = self.discuss(a, text="forged", quote="override", who="writer")
+        self.assertIn("error", self.discuss(a))
+        tid = first["thread"]
+        self.assertEqual(self.discuss(first["token"])["thread"], tid)
+        t = server.adv_state("referee")["threads"][0]
+        self.assertEqual(t["chat"], [])
+        self.assertIn("first <point>", t["quote"])
+        self.assertNotRegex(t["quote"], "second point|extra note|override|forged")
+        self.assertNotIn("send_token", server.adv_thread_view("referee", tid))
+        token = server.adv_thread_view("referee", tid, clicks=True)["send_token"]
+        worker.assert_not_called()
+        self.assertTrue(self.discuss(token, action="send", thread=tid, text="Why?")["ok"])
+        worker.return_value.start.assert_called_once()
+        got = dict(answer="No ruling.", err=None, model="test", tin=1, tout=1, cost=0)
+        with mock.patch.object(server, "arch_guard", return_value=(["--guard"], None)) as guard, \
+                mock.patch.object(server, "claude_follow", return_value=got) as follow, \
+                mock.patch.object(server.castlib, "log_put") as log:
+            server.adv_run("referee", tid, "Why?", "you")
+        self.assertEqual(guard.call_args.args[1:], ("reader", "reader"))
+        cmd, env = follow.call_args.args[:2]
+        self.assertNotIn("LAB_CALLER", env)
+        self.assertIn("the Judge", cmd[cmd.index("--append-system-prompt") + 1])
+        self.assertEqual(cmd[cmd.index("--tools") + 1], "Read,Grep,Glob")
+        self.assertIsNone(log.call_args.args[0].get("ruling"))
+        self.assertIn("error", self.discuss(token, action="send", thread=tid, text="Replay"))
+        token = server.adv_thread_view("referee", tid, clicks=True)["send_token"]
+        logbook.JUDGE_POINTS.clear()
+        self.assertEqual(self.discussion_tokens(), [])
+        self.assertIn("error", self.discuss(b, point=1))
+        self.assertIn("error", self.discuss(token, action="send", thread=tid, text="Changed"))
+        worker.return_value.start.assert_called_once()
+        self.assertFalse(owner.fix_rounds(X, J.NAME))
+        self.assertFalse(X.load()[J.NAME].get("approval"))
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_judge_click_uses_discussion_only(self):
+        src = (Path(__file__).resolve().parents[1] / "app/assets/app.js").read_text()
+        handler = src[src.index('all("[data-judge-point]")'):src.index('all("[data-fix-point]')]
+        script = """
+const assert = require("node:assert/strict"), mine = () => true;
+let click, opened = [], posts = [];
+const b = {isConnected:true, dataset:{name:"exp",judgePoint:"1",token:"one"},addEventListener(k,f){click=f;}};
+const all = () => [b], advOpen = (...args) => opened.push(args);
+async function advPost(...args) { posts.push(args); return {thread:"abc", token:"next"}; }
+""" + handler + """
+(async () => {
+  await click({currentTarget:b});
+  assert.deepEqual(posts,[["referee","blocking",{name:"exp",point:1,token:"one"}]]);
+  assert.deepEqual(opened,[["referee","abc"]]);
+  assert.equal(b.dataset.token,"next");
+  assert.equal(b.disabled,false);
+})().catch(err => {console.error(err); process.exitCode = 1;});
+"""
+        subprocess.run(["node", "-e", script], check=True)
 
     def test_scoped_round(self):
         a, b = self.tokens()
