@@ -64,10 +64,10 @@ class SlashCommands(unittest.TestCase):
         """)
 
     def test_consuming_a_command_does_not_remove_another_tabs_newer_draft(self):
-        for key in ('"owl"', '"arch"', 'advKey(id, a.tid)'):
+        for key in ('"owl"', 'archDraftKey(ARCH_ID)', 'advKey(id, a.tid)'):
             self.assertIn(f"draftInput({key}, e)", JS)
         self.run_script("""
-        for (draftKey of ["owl", "arch", advKey("writer","one")]) {
+        for (draftKey of ["owl", "arch", "arch:second", advKey("writer","one")]) {
           typeText("/"); typeText("work");
           assert.equal(draftGet(draftKey),"/work");
           draftSet(draftKey,"newer draft in the other tab");

@@ -846,15 +846,19 @@ class ClaudeOnly(Served):
         sid = server.arch_state()["session"]
         d = self.post("/api/archmage/pick", pick=dict(family="claude", model="sonnet", effort="high"))
         self.assertEqual((d.get("pick"), d["model"]["model"]), (dict(family="claude", model="sonnet", effort="high"), "claude-own"))
-        self.assertEqual(self.flags(self.cmd(server.arch_run, "Q2"), "--model", "--effort", "--session-id"), ("sonnet", "high", sid))
+        # cmd interrupts Q1 before the provider confirms the session.
+        model, effort, fresh = self.flags(self.cmd(server.arch_run, "Q2"), "--model", "--effort", "--session-id")
+        self.assertEqual((model, effort, fresh), ("sonnet", "high", server.arch_state()["session"]))
+        self.assertNotEqual(fresh, sid)
         self.post("/api/archmage/pick", pick=dict(family="claude", model="", effort="xhigh"))
         self.assertEqual(self.flags(self.cmd(server.arch_run, "Q3"), "--model", "--effort"), ("claude-own", "xhigh"))
         self.assertIsNone(self.post("/api/archmage/pick", pick=None)["pick"])
         self.assertEqual(self.flags(self.cmd(server.arch_run, "Q4"), "--model", "--effort"), ("claude-own", None))
         self.post("/api/archmage/pick", pick=dict(family="claude", model="haiku"))
         self.assertIsNone(self.post("/api/archmage/new")["pick"])
-        self.assertEqual(chat_pick.mine("main"), {})
-        self.assertEqual(self.flags(self.cmd(server.arch_run, "Q5"), "--model", "--effort"), ("claude-own", None))
+        self.assertEqual(chat_pick.mine("main")["pick"]["model"], "haiku")
+        tid = server.arch_state()["threads"][-1]["id"]
+        self.assertEqual(self.flags(self.cmd(server.arch_run, "Q5", None, None, None, None, None, tid), "--model", "--effort"), ("claude-own", None))
         self.assertEqual(open(cast.REGISTRY, encoding="utf-8").read(), before)
 
     def test_what_is_not_offered_is_refused_and_never_runs(self):

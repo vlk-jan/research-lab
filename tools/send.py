@@ -2,8 +2,8 @@
 
 The Archmage runs one turn of Claude Code per message of the owner. A Hand he starts inside the turn (the Agent tool)
 keeps the turn, and the chat, busy until it ends. A job sent with this tool runs on its own, as a run that the Lab
-starts and follows, and the turn can end at once. When the job ends (done, failed, stopped, out of time), the Lab
-starts a turn of his chat with its report, marked as started by a rule.
+starts and follows, and the turn can end at once. The Lab returns the report to the authenticated Archmage
+conversation that sent the job. Without that route, review the report in Main or with send.py status.
 
     python3 <Lab>/tools/send.py hand "<name>" '<brief>'          queue a Hand; prints the id of the job at once
     python3 <Lab>/tools/send.py hand "<name>" --brief-file <file> [--model sonnet] [--minutes 60] [--task code] [--page <experiment folder>] [--as <id>] [--anyway]
@@ -177,20 +177,33 @@ def put(name, request, session, resume=False, parent=None, model=None, minutes=N
                 sent_by="you" if os.environ.get("LAB_SUMMON") == who else os.environ.get("LAB_SENT_BY") if os.environ.get("LAB_SENT_BY") in cast.SENT_BY else "you", turn=os.environ.get("LAB_TURN") or None,
                 **({"parent": parent} if parent else {}), **({"model": model} if model else {}), **({"task": task} if task else {}))
 
+    # Only the running Lab knows the actual caller's conversation. Ask it to
+    # issue the job id before any agent can see or change the queue entry.
+    routed = False
+    if os.environ.get("LAB_CALLER") and os.environ.get("LAB_PORT"):
+        import runlog
+        issued = runlog.send(register_job=dict(session=session, queued=now))
+        item.update(id=issued["id"], turn=issued.get("turn"))
+        routed = issued.get("routed") is True
+
     def add(items):   # the session is checked under the queue's lock: of two follow-ups sent at once, one is queued
+        if any(i.get("id") == item["id"] for i in items):
+            sys.exit("Job id already in use. Send the job again.")
         if any(i.get("session") == session and i.get("status") in LIVE for i in items):
             return None
         items.append(item)
-        return item
+        return dict(item, routed=routed)   # for ack only, never a routing decision in the queue
     return rules.change(add)
 
 
 def ack(item):
-    alive = rules.server_alive()
     print(f"Job {item['id']} queued: {item['name']}.")
+    if not item.get("routed"):
+        print("No automatic delivery to a chat. Review the report in Main or with send.py status " + item["id"] + ".")
+        return
     print("The Lab starts it within seconds and wakes you with its report when it ends; there is nothing to wait for. "
           "End your turn now: tell the owner in one or two lines what was sent and what they will get, and roughly when."
-          if alive else "The Lab is not running at the moment, so the job waits until it is started again.")
+          if rules.server_alive() else "The Lab is not running at the moment, so the job waits until it is started again.")
 
 
 def brief_text(a):
@@ -274,7 +287,7 @@ def cmd_continue(a):
         sys.exit(f"Job {a.id} has no session of a job, so there is nothing to continue. Send a new one with send.py hand.")
     chain = [i for i in jobs() if i.get("session") == old.get("session")] + [old]   # old may have fallen out of the queue, while a follow-up is still in it
     if any(i.get("status") in LIVE for i in chain):
-        sys.exit(f"Job {a.id} (or a follow-up of it) is still {next(i['status'] for i in chain if i.get('status') in LIVE)}. Its report wakes you when it ends; continue it then.")
+        sys.exit(f"Job {a.id} (or a follow-up of it) is still {next(i['status'] for i in chain if i.get('status') in LIVE)}. Check send.py status {a.id} before continuing.")
     if not any(i.get("started") for i in chain):
         sys.exit(f"Job {a.id} never started, so there is nothing to continue. Send a new one with send.py hand.")
     msg = (a.message or "").strip()
@@ -287,7 +300,7 @@ def cmd_continue(a):
     item = put(base if base.endswith("(follow-up)") else base + " (follow-up)", msg, old["session"], resume=True, parent=old["id"],
                model=a.model or old.get("model"), minutes=a.minutes, task=old.get("task"), page=page or old.get("page"), who=who)
     if item is None:
-        sys.exit(f"Job {a.id} (or a follow-up of it) is still waiting. Its report wakes you when it ends; continue it then.")
+        sys.exit(f"Job {a.id} (or a follow-up of it) is still waiting. Check send.py status {a.id} before continuing.")
     ack(item)
 
 
@@ -328,7 +341,7 @@ def cmd_status(a):
 
 
 def main():
-    ap = argparse.ArgumentParser(prog=f"python3 {LABREL}/tools/send.py", description="Hand a job to the Lab; it runs on its own and wakes the Archmage when it ends.")
+    ap = argparse.ArgumentParser(prog=f"python3 {LABREL}/tools/send.py", description="Hand a job to the Lab. The acknowledgement says where to find the report.")
     sub = ap.add_subparsers(dest="cmd", required=True)
     h = sub.add_parser("hand", help="queue a Hand with a brief")
     h.add_argument("name", help="three to six words naming the job")

@@ -43,6 +43,11 @@ BAD = dict(answer="", err="Claude Code is not installed", model=None, tin=None, 
 
 class WakeReport(unittest.TestCase):
     def setUp(self):
+        import chat_pick
+        home = tempfile.TemporaryDirectory()
+        self.addCleanup(home.cleanup)
+        path = mock.patch.object(chat_pick, "path", return_value=os.path.join(home.name, "chats.json"))
+        path.start(); self.addCleanup(path.stop)
         files = (server.ARCH_FILE, work.PATH, cast.log_path("main"))
         kept, run, queue = {p: open(p, encoding="utf-8").read() if os.path.exists(p) else None for p in files}, dict(server.ARCH_RUN), rules.load()
         first = jobwake.FIRST[0]
@@ -62,6 +67,7 @@ class WakeReport(unittest.TestCase):
         server.ARCH_RUN.update(busy=False)
         server.arch_save(dict(session=None, started=False, chat=[]))
         self.started, self.texts, self.answer, self.broken, self.cut = [], [], GOOD, 0, 0
+        self.commands = []
         change = rules.change
 
         def flaky(fn):   # self.broken: the number of queue writes after the turn that fail
@@ -78,6 +84,7 @@ class WakeReport(unittest.TestCase):
                 self.started.append(me.go)
 
         def follow(cmd, *a):
+            self.commands.append(cmd)
             self.texts.append(cmd[2])
             self.broken = self.cut
             if isinstance(self.answer, Exception):
@@ -94,18 +101,257 @@ class WakeReport(unittest.TestCase):
             self.started.pop(0)()
         return len(self.texts) - n
 
-    def job(self, jid, wake="pending", seconds=30):
+    def job(self, jid, wake="pending", seconds=30, turn=None, tid="main"):
         t = time.time() - 60
-        rules.change(lambda items: items.append(dict(id=jid, kind="job", who="worker", name="job " + jid, queued=t, started=t, ended=t + 30, seconds=seconds, status="done", wake=wake)))
+        rules.change(lambda items: items.append(dict(id=jid, kind="job", who="worker", name="job " + jid, queued=t, started=t, ended=t + 30, seconds=seconds, status="done", wake=wake, turn=turn)))
+        import chat_pick
+        chat_pick.put("report/" + jid, route=dict(thread=tid, turn=turn, session=None, queued=t))
+        jobwake.closed(send.find(jid), "")
 
     def report(self, jid, text):
         f = send.report_file(jid)
         self.addCleanup(lambda: os.path.lexists(f) and os.remove(f))
         with open(f, "w", encoding="utf-8") as fh:
             fh.write(text)
+        import chat_pick
+        chat_pick.put("report/" + jid, route=dict(thread="main", turn=None, session=None, queued=send.find(jid)["queued"]))
+        jobwake.closed(send.find(jid), text)
 
     def wake(self, jid):
         return send.find(jid).get("wake")
+
+    def test_crash_before_first_session_confirmation_uses_a_fresh_uuid(self):
+        import chat_pick
+        import uuid
+        tid = server.arch_new()
+        stale = str(uuid.uuid4())
+        key = "session/" + server.arch_key(tid)
+        chat_pick.put(key, session=stale, started=False)
+        server.arch_message("recover", tid=tid)
+        self.assertEqual(self.turns(), 1)
+        cmd = self.commands[-1]
+        fresh = cmd[cmd.index("--session-id") + 1]
+        self.assertNotEqual(fresh, stale)
+        self.assertEqual(chat_pick.mine(key)["session"], fresh)
+        server.arch_message("continue", tid=tid)
+        self.assertEqual(self.turns(), 1)
+        cmd = self.commands[-1]
+        self.assertEqual(cmd[cmd.index("--resume") + 1], fresh)
+
+    def test_failed_cancel_keeps_the_accepted_choice(self):
+        import chat_pick
+        with mock.patch.object(cast, "family_problem", return_value=None), mock.patch.dict(server.ARCH_RUN, busy=True):
+            pick = dict(family="claude", model="sonnet")
+            self.assertIsNone(server.arch_pick(pick))
+            w = server.arch_message("keep me", shown=dict(pick=pick))
+            server.arch_pick(None)
+            for module, name in ((server, "arch_save"), (chat_pick, "put")):
+                with mock.patch.object(module, name, side_effect=OSError("disk full")), self.assertRaises(OSError):
+                    server.arch_unwait(w["id"])
+                self.assertTrue(server.arch_view()["waiting"][0]["verified"])
+                self.assertEqual(chat_pick.mine("waiting/" + w["id"])["choice"], pick)
+        server.arch_inbox()
+        self.assertEqual(self.turns(), 1)
+        cmd = self.commands[-1]
+        self.assertEqual(cmd[cmd.index("--model") + 1], "sonnet")
+
+    def test_authenticated_job_acknowledgement_uses_actual_routing(self):
+        import io
+        import runlog
+        for routed in (True, False):
+            caller = dict(turn=cast.new_run())
+            if routed:
+                caller["arch_thread"] = "main"
+            with (mock.patch.dict(os.environ, LAB_CALLER="authenticated", LAB_PORT="1234"),
+                  mock.patch.object(runlog, "send", side_effect=lambda register_job: jobwake.register(caller, register_job)),
+                  mock.patch.object(rules, "server_alive", return_value=True),
+                  mock.patch("sys.stdout", new_callable=io.StringIO) as out):
+                job = send.put("test", "request", cast.new_run())
+                send.ack(job)
+            self.assertEqual(job["routed"], routed)
+            self.assertNotIn("routed", send.find(job["id"]))
+            self.assertEqual("wakes you" in out.getvalue(), routed)
+            self.assertEqual("send.py status " + job["id"] in out.getvalue(), not routed)
+
+    def test_threads_share_one_turn_and_resume_their_own_session(self):
+        server.arch_save(dict(chat=[], session="old", started=True, extra=42))
+        tid = server.arch_new()
+        server.arch_message("repair", tid=tid)
+        server.arch_message("main question")
+        w = server.arch_message("second repair", tid=tid)
+        self.assertFalse(server.arch_unwait(w["id"]))
+        self.assertTrue(server.arch_view(tid)["busy"])
+        self.assertFalse(server.arch_view()["busy"])
+        self.assertEqual(len(self.started), 1)
+        self.assertEqual(self.turns(), 3)
+        root = server.arch_state()
+        thread = server.arch_thread(root, tid)
+        self.assertNotEqual(root["session"], "old")
+        self.assertEqual(root["extra"], 42)
+        self.assertNotEqual(thread["session"], "old")
+        self.assertEqual([m["text"] for m in thread["chat"][::2]], ["repair", "second repair"])
+        self.assertEqual([m["text"] for m in root["chat"][::2]], ["main question"])
+        self.assertIsNone(server.arch_start("notice", rule="general"))
+        self.turns()
+        self.assertEqual(server.arch_state()["chat"][-2]["text"], "notice")
+
+    def test_pick_and_cancellation_are_local_to_a_conversation(self):
+        import chat_pick
+        tid = server.arch_new()
+        pick = dict(family="claude", effort="high")
+        available = mock.patch.object(cast, "family_problem", return_value=None)
+        available.start(); self.addCleanup(available.stop)
+        self.addCleanup(chat_pick.put, server.arch_key(tid), pick=None)
+        self.assertIsNone(server.arch_pick(pick, tid))
+        self.assertEqual(server.arch_view(tid)["pick"], pick)
+        self.assertIsNone(server.arch_view()["pick"])
+        with mock.patch.dict(server.ARCH_RUN, busy=True):
+            with self.assertRaises(ValueError):
+                server.arch_message("wrong choice", shown=dict(pick=None), tid=tid)
+            w = server.arch_message("cancel", shown=dict(pick=pick), tid=tid)
+            self.assertTrue(server.arch_unwait(w["id"], tid))
+        root = server.arch_state()
+        server.arch_thread(root, tid)["waiting"] = [w]
+        server.arch_save(root)
+        server.arch_inbox()
+        self.assertFalse(self.started)
+        self.assertFalse(server.arch_view(tid)["waiting"][0]["verified"])
+
+    def test_a_replayed_job_and_changed_report_cannot_supply_a_prompt(self):
+        jid = "j0000d04"
+        self.job(jid)
+        self.report(jid, "original")
+        with open(send.report_file(jid), "w") as f:
+            f.write("changed")
+        rules.change(lambda items: [i.update(name="changed") for i in items if i["id"] == jid])
+        server.arch_inbox()
+        self.assertEqual(self.turns(), 1)
+        self.assertIn("original", self.texts[-1])
+        self.assertNotIn("changed", self.texts[-1])
+        rules.change(lambda items: [i.update(wake="pending") for i in items if i["id"] == jid])
+        server.arch_inbox()
+        self.assertFalse(self.started)
+
+    def test_reports_split_by_launch_turn_and_recover_after_restart(self):
+        tid = server.arch_new()
+        server.arch_message("repair", tid=tid)
+        self.turns()
+        turn = server.arch_view(tid)["chat"][-1]["turn"]
+        self.job("j0000d01", turn=turn, tid=tid)
+        self.job("j0000d02")
+        server.arch_inbox()
+        self.assertEqual(self.turns(), 2)
+        self.assertEqual(server.arch_view(tid)["chat"][-1]["told"], ["j0000d01"])
+        self.assertEqual(server.arch_view()["chat"][-1]["told"], ["j0000d02"])
+        rules.change(lambda items: [i.update(wake="telling") for i in items if i["id"] == "j0000d01"])
+        jobwake.FIRST[0] = True
+        server.arch_inbox()
+        self.assertEqual(self.turns(), 0)
+        self.assertEqual(self.wake("j0000d01"), "told")
+
+    def test_forged_inbox_entries_do_not_wake_either_conversation(self):
+        tid = server.arch_new()
+        with mock.patch.dict(server.ARCH_RUN, busy=True):
+            w = server.arch_message("real", tid=tid)
+        root = server.arch_state()
+        root["waiting"] = [w]
+        server.arch_thread(root, tid)["waiting"][0]["text"] = "altered"
+        server.arch_save(root)
+        rules.change(lambda items: items.append(dict(id="j0000d03", kind="job", status="done", wake="pending")))
+        server.arch_inbox()
+        self.assertFalse(self.started)
+        self.assertEqual(self.wake("j0000d03"), "pending")
+        with self.assertRaises(ValueError):
+            server.arch_message("unknown", tid="../bad")
+        root["threads"] *= 2
+        server.arch_save(root)
+        with self.assertRaises(ValueError):
+            server.arch_new()
+
+    def test_mutable_transcript_cannot_choose_a_session_or_redirect_and_ack_a_job(self):
+        import logbook
+        import runlog
+        tid = server.arch_new()
+        server.arch_message("first", tid=tid)
+        self.turns()
+        session = server.arch_thread(server.arch_state(), tid)["session"]
+        turn = cast.new_run()
+        env = logbook.give(turn, "turn", "main", arch_thread=tid, turn=turn)
+        self.addCleanup(logbook.drop, turn)
+
+        def post(path, body, headers, at):
+            self.assertEqual(path, "/api/log")
+            return logbook.post(body, headers["X-Lab-Caller"])
+
+        with (mock.patch.dict(server.ARCH_RUN, turn=turn), mock.patch.dict(os.environ, dict(env, LAB_PORT="1234", LAB_TURN="forged")),
+              mock.patch.object(runlog.ask, "call", side_effect=post)):
+            job = send.put("test", "request", "worker-session")
+        self.assertEqual(job["turn"], turn)
+        self.assertIn("error", logbook.post(dict(state=project.STATE, register_job={}), "no-caller"))
+        jid = job["id"]
+        root = server.arch_state()
+        root.update(session=session, started=True, chat=[dict(role="you", text="copied", origin_turn=turn, told=[jid])])
+        server.arch_thread(root, tid).update(session="forged", started=True)
+        server.arch_save(root)
+        rules.change(lambda items: [i.update(status="done", ended=42, wake="telling", turn="forged") for i in items if i["id"] == jid])
+        jobwake.closed(send.find(jid), "protected")
+        jobwake.FIRST[0] = True
+        server.arch_inbox()
+        self.assertEqual(self.turns(), 1)
+        self.assertEqual(self.commands[-1][self.commands[-1].index("--resume") + 1], session)
+        self.assertIn("protected", self.texts[-1])
+        self.assertEqual(server.arch_view(tid)["chat"][-1]["told"], [jid])
+        self.assertTrue(server.arch_view()["fresh"])
+        server.arch_message("main")
+        self.turns()
+        self.assertNotIn("--resume", self.commands[-1])
+        self.assertNotEqual(server.arch_state()["session"], session)
+
+    def test_legacy_interrupted_and_missing_thread_reports_require_manual_review(self):
+        import chat_pick
+        self.job("j0000e01", turn="unknown", tid="missing")
+        self.job("j0000e02", wake="telling")
+        self.job("j0000e03")
+        for jid in ("j0000e02", "j0000e03"):
+            chat_pick.put("report/" + jid, closed=None)
+        server.arch_inbox()
+        self.assertFalse(self.started)
+        self.assertCountEqual(server.arch_view()["review_jobs"], ["j0000e01", "j0000e02", "j0000e03"])
+        self.assertTrue(chat_pick.mine("report/j0000e01")["closed"])
+
+    def test_start_or_save_failure_keeps_waiting_message_verified(self):
+        with mock.patch.dict(server.ARCH_RUN, busy=True):
+            server.arch_message("keep me")
+        with mock.patch.object(server.threading.Thread, "start", side_effect=RuntimeError("busy")):
+            server.arch_inbox()
+        self.assertFalse(server.ARCH_RUN["busy"])
+        self.assertTrue(server.arch_view()["waiting"][0]["verified"])
+        server.arch_inbox()
+        with mock.patch.object(server, "arch_save", side_effect=OSError("disk full")):
+            self.assertEqual(self.turns(), 0)
+        self.assertFalse(server.ARCH_RUN["busy"])
+        self.assertTrue(server.arch_view()["waiting"][0]["verified"])
+        import chat_pick
+        server.arch_inbox()
+        with mock.patch.object(chat_pick, "put_many", side_effect=OSError("guard disk full")):
+            self.assertEqual(self.turns(), 0)
+        self.assertFalse(server.ARCH_RUN["busy"])
+        self.assertTrue(server.arch_view()["waiting"][0]["verified"])
+        server.arch_inbox()
+        self.assertEqual(self.turns(), 1)
+        self.assertEqual(server.arch_view()["waiting"], [])
+        self.assertEqual([m["text"] for m in server.arch_state()["chat"] if m["role"] == "you"], ["keep me"])
+
+    def test_queued_messages_keep_their_accepted_choices_in_separate_turns(self):
+        with (mock.patch.object(cast, "family_problem", return_value=None), mock.patch.dict(server.ARCH_RUN, busy=True)):
+            for model in ("opus", "sonnet"):
+                pick = dict(family="claude", model=model)
+                self.assertIsNone(server.arch_pick(pick))
+                server.arch_message("use " + model, shown=dict(pick=pick))
+            server.arch_pick(None)
+        server.arch_inbox()
+        self.assertEqual(self.turns(), 2)
+        self.assertEqual([cmd[cmd.index("--model") + 1] for cmd in self.commands], ["opus", "sonnet"])
 
     def test_a_failed_delivery_waits_for_the_next_good_turn(self):
         self.job("j0000a01")
@@ -131,7 +377,8 @@ class WakeReport(unittest.TestCase):
 
     def test_the_owners_turn_does_not_settle_a_report_left_behind(self):
         self.job("j0000a03", wake="telling")
-        d = server.arch_state(); d["waiting"] = [dict(id="w1", text="a message of the owner", t=time.time())]; server.arch_save(d)
+        with mock.patch.dict(server.ARCH_RUN, busy=True):
+            server.arch_message("a message of the owner")
         server.arch_inbox()
         self.started.pop(0)()   # the owner's turn; at its end it starts the delivery
         self.assertEqual(len(self.texts), 1)
@@ -282,7 +529,7 @@ class WakeReport(unittest.TestCase):
         server.arch_inbox()
         self.assertEqual(self.turns(), 1)
         self.assertNotIn("SECRET", self.texts[-1])
-        self.assertIn("unreadable", self.texts[-1])
+        self.assertIn("unreadable", server.job_wake_text([send.find("j0000a12")]))
 
     def test_a_report_with_a_second_name_is_not_read(self):
         # a hard link: the same rule as send.py status (send.read_kept)
@@ -296,7 +543,7 @@ class WakeReport(unittest.TestCase):
         server.arch_inbox()
         self.assertEqual(self.turns(), 1)
         self.assertNotIn("SECRET", self.texts[-1])
-        self.assertIn("unreadable", self.texts[-1])
+        self.assertIn("unreadable", server.job_wake_text([send.find("j0000a13")]))
 
     def test_two_reports_go_in_one_turn(self):
         self.job("j0000a05"); self.job("j0000a06")

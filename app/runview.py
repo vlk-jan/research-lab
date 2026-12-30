@@ -204,7 +204,8 @@ def turn_chats():
     import server as S
     main, runs = dict(S.ARCH_RUN), {k: dict(v) for k, v in list(S.ADV_RUNS.items())}   # before the chats: a reply is saved before its run counts as ended, so a turn is found in one of the two
     try:
-        chats = [("main", None, main, "Chat with the Archmage", S.arch_state()["chat"])]
+        chats = [("main", None if tid == "main" else tid, main if tid == main.get("thread", "main") else {}, "Chat with the Archmage", t["chat"])
+                 for tid, t in S.arch_threads(S.arch_state()).items()]
     except ValueError:   # a broken chat file: the chat page says so
         chats = []
     chats += [(cid, t["id"], runs.get(t["id"]) or {}, t["title"], t["chat"]) for cid in S.talkers() for t in S.adv_state(cid)["threads"]]

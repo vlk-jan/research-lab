@@ -2096,20 +2096,58 @@ ARCH_RUN = dict(busy=False, activity="", partial="", proc=None, since=0, trace=[
 ARCH_MODES = ("auto", "acceptEdits", "plan")
 
 
+def arch_threads(root):
+    """The original record stays Main, including its session and any unknown fields."""
+    threads = {"main": root}
+    if not isinstance(root.get("threads", []), list):
+        raise ValueError("invalid conversations")
+    for t in root.get("threads", []):
+        if not isinstance(t, dict) or not isinstance(t.get("id"), str) or not re.fullmatch("[a-f0-9]{16}", t["id"]) or t["id"] in threads:
+            raise ValueError("invalid or duplicate conversation")
+        threads[t["id"]] = t
+    return threads
+
+
+def arch_thread(root, tid):
+    threads = arch_threads(root)
+    if not isinstance(tid, str) or tid not in threads:
+        raise ValueError("Unknown Archmage conversation.")
+    return threads[tid]
+
+
+def arch_key(tid):
+    return "main" if tid == "main" else "main/" + tid
+
+
+def arch_new():
+    import uuid
+    root = arch_state()
+    arch_archive()
+    tid = uuid.uuid4().hex[:16]
+    root.setdefault("threads", []).append(dict(id=tid, session=None, started=False, chat=[], waiting=[]))
+    arch_save(root)
+    return tid
+
+
 def arch_state():
     try:
         d = json.load(open(ARCH_FILE, encoding="utf-8"))
         if not isinstance(d, dict):
             raise ValueError("not an object")
-        # the shape the callers index without .get: a chat of messages with role and text, waiting ones with text
-        if not (isinstance(d.get("chat", []), list) and all(isinstance(m, dict) and "role" in m and isinstance(m.get("text"), str) for m in d.get("chat", []))):
-            raise ValueError("chat is not a list of messages")
-        if not (isinstance(d.get("waiting", []), list) and all(isinstance(w, dict) and isinstance(w.get("text"), str) for w in d.get("waiting", []))):
-            raise ValueError("waiting is not a list of messages")
+        for tid, t in arch_threads(d).items():
+            for field in ("chat", "waiting"):
+                rows = t.get(field, [])
+                if not isinstance(rows, list) or not all(isinstance(m, dict) and isinstance(m.get("text"), str)
+                                                        and (field == "waiting" or "role" in m) for m in rows):
+                    raise ValueError(f"invalid {field} messages")
+            if tid != "main" and "chat" not in t:
+                raise ValueError("missing conversation")
+            if tid != "main":
+                t.setdefault("session", None); t.setdefault("started", False)
     except FileNotFoundError:
         d = {}
     except (OSError, ValueError) as e:   # never read as an empty chat: the next save would erase it
-        raise ValueError(f"{LABREL}/state/archmage.json could not be read ({e}); it is left as it is. Repair or move it, or start a new chat.")
+        raise ValueError(f"{LABREL}/state/archmage.json could not be read ({e}); it is left as it is. Repair or move it.")
     d.setdefault("session", None); d.setdefault("started", False); d.setdefault("chat", [])
     return d
 
@@ -2119,8 +2157,8 @@ def arch_save(d):
 
 
 def arch_archive():
-    """Keep the chat that New conversation is about to clear: its bytes, as they are, in state/archmage/<time>.json (the newest 20).
-    The name is made here. Raises OSError when the copy cannot be written: then nothing is cleared. Call it under ARCH_LOCK."""
+    """Back up the conversation file byte for byte before adding another thread. Keep the newest 20.
+    Call under ARCH_LOCK. A failed backup prevents the change."""
     raw = read_inside(ARCH_FILE, STATE)   # agent-writable: a link there would have a file from elsewhere copied into the state folder
     if raw is None:
         if not os.path.lexists(ARCH_FILE):
@@ -2128,10 +2166,10 @@ def arch_archive():
         raise OSError("state/archmage.json is a link or cannot be read")
     try:
         d = json.loads(raw)
-        if isinstance(d, dict) and not d.get("chat") and not d.get("waiting"):
-            return   # what New conversation leaves: copying it would push the real chats out of the 20
+        if isinstance(d, dict) and not d.get("chat") and not d.get("waiting") and not d.get("threads"):
+            return   # empty backups would push real chats out of the 20
     except ValueError:
-        pass   # unreadable: copied as it is, then cleared
+        pass   # unreadable: copied as it is
     folder = os.path.join(STATE, "archmage")
     ns = time.time_ns()
     path = os.path.join(folder, time.strftime("%Y%m%d-%H%M%S", time.localtime(ns // 10**9)) + f"-{ns % 10**9:09d}.json")
@@ -2164,10 +2202,10 @@ def arch_work(verb, note=None, asked=None, rule=None):
 RUN_ORDER = dict(queue_first=False, next_turn="reports")
 
 
-def arch_reserve(automatic):
+def arch_reserve(automatic, tid="main"):
     """Called under ARCH_LOCK. Owner messages never need a place, even when delivered from the inbox."""
     cfg = project.config() if automatic else {}
-    run = dict(busy=True, limited=not cfg.get("archmage_bypass", True), turn=None, log=None, activity="", partial="", since=time.time(), stopped=False, trace=[], refused=0, activity_t=time.time())
+    run = dict(busy=True, thread=tid, delivering=[], limited=not cfg.get("archmage_bypass", True), turn=None, log=None, activity="", partial="", since=time.time(), stopped=False, trace=[], refused=0, activity_t=time.time())
     if not run["limited"]:
         ARCH_RUN.update(run)
         return True
@@ -2179,7 +2217,7 @@ def arch_reserve(automatic):
     return True
 
 
-def arch_start(text, summon=None, rule=None, mark=None, pick=None):
+def arch_start(text, summon=None, rule=None, mark=None, pick=None, tid="main"):
     """Start one turn in the background. Returns a sentence if he is busy, else None.
     summon: the character the owner asked for from its page; its run in this turn is marked as sent by "you".
     rule: the name of the rule that starts this turn, when the owner did not write the message; the turn is then
@@ -2190,17 +2228,22 @@ def arch_start(text, summon=None, rule=None, mark=None, pick=None):
         if ARCH_RUN["busy"]:
             return "The Archmage is still working on the last message."
         try:   # a file broken by something else during the turn ends it in arch_turn
-            arch_state()
+            arch_thread(arch_state(), tid)
         except ValueError as e:
             return str(e)
         source = "returns" if rule == RULE_RETURN else "requests"
-        if not arch_reserve(automatic=source if rule else None):
+        if not arch_reserve(automatic=source if rule else None, tid=tid):
             return "The run limit is full. This automatic Archmage turn must wait."
-    threading.Thread(target=arch_turn, args=(text, summon, rule, [dict(mark, text=text)] if mark else None, None, pick), daemon=True).start()
+    try:
+        threading.Thread(target=arch_turn, args=(text, summon, rule, [dict(mark, text=text)] if mark else None, None, pick, tid), daemon=True).start()
+    except Exception as e:
+        with ARCH_LOCK:
+            ARCH_RUN.update(busy=False, limited=False)
+        raise ValueError(f"Could not start the Archmage ({e}). Nothing was sent.") from e
     return None
 
 
-def arch_message(text, mark=None, shown=None):
+def arch_message(text, mark=None, shown=None, tid="main"):
     """A message of the owner from the chat. When he is in a turn (or messages already wait), it waits and is delivered
     when the turn ends; else it starts a turn. Returns the waiting entry, or None when a turn was started.
     mark: {via, headline} for a message that a button of the owner wrote (via "finish": "Have it finished" on the list).
@@ -2209,43 +2252,63 @@ def arch_message(text, mark=None, shown=None):
     import uuid
     w = dict(id=uuid.uuid4().hex[:10], text=text, t=time.time(), **({k: str(v) for k, v in mark.items() if k in ("via", "headline")} if mark else {}))
     with ARCH_LOCK:
-        d, pick = arch_state(), chat_pick.now("main", "main")
+        root = arch_state()
+        d, pick = arch_thread(root, tid), chat_pick.now("main", arch_key(tid))
         if shown and chat_pick.short(shown.get("pick")) != pick:
             raise ValueError(chat_pick.CHANGED)
-        if ARCH_RUN["busy"] or d.get("waiting"):
-            d.setdefault("waiting", []).append(w); arch_save(d)
-            queued = True
-        else:
-            queued = False
-    if not queued and arch_start(text, mark=mark, pick=pick or {}):   # he started a turn of a rule in between: the message waits after all
-        with ARCH_LOCK:
-            d = arch_state(); d.setdefault("waiting", []).append(w); arch_save(d)
-        queued = True
-    if queued and not ARCH_RUN["busy"]:
+        queued = ARCH_RUN["busy"] or bool(d.get("waiting"))
+    if not queued and not arch_start(text, mark=mark, pick=pick or {}, tid=tid):
+        return None
+    with ARCH_LOCK:
+        root = arch_state()
+        d = arch_thread(root, tid)
+        chat_pick.put("waiting/" + w["id"], owner=[tid, w], choice=pick or {})
+        d.setdefault("waiting", []).append(w)
+        try:
+            arch_save(root)
+        except Exception as e:
+            chat_pick.put("waiting/" + w["id"], owner=None, choice=None)
+            raise ValueError(f"Could not queue the message ({e}). Nothing was sent.") from e
+    if not ARCH_RUN["busy"]:
         arch_wake()
-    return w if queued else None
+    return w
 
 
-def arch_unwait(wid):
+def arch_unwait(wid, tid="main"):
     """The owner takes back a message that still waits. True when it was removed (it had not been delivered)."""
     with ARCH_LOCK:
-        d = arch_state()
+        root = arch_state()
+        d = arch_thread(root, tid)
+        if ARCH_RUN["busy"] and wid in ARCH_RUN.get("delivering", ()):
+            return False
         left = [w for w in d.get("waiting") or [] if w.get("id") != wid]
         if len(left) == len(d.get("waiting") or []):
             return False
-        d["waiting"] = left; arch_save(d)
+        import chat_pick
+        key = "waiting/" + wid
+        mine = chat_pick.read(writing=True).get(key, {}).get("owner", [None])[0] == tid
+        waiting = d["waiting"]
+        d["waiting"] = left
+        arch_save(root)
+        if mine:
+            try:
+                chat_pick.put(key, owner=None, choice=None)
+            except Exception:
+                d["waiting"] = waiting
+                arch_save(root)
+                raise
         return True
 
 
-def arch_pick(pick):
+def arch_pick(pick, tid="main"):
     """The menu in his box: the model and effort of this conversation, from the next message on; None is the default.
-    New conversation drops it. Returns a sentence when the pick is refused, else None."""
+    A new conversation starts with its own default. Returns a sentence when the pick is refused, else None."""
     import chat_pick
     err = chat_pick.pick_problem("main", pick) if pick is not None else None
     if not err:
         with ARCH_LOCK:
-            arch_state()   # a chat that cannot be read says so here too
-            chat_pick.put("main", pick=chat_pick.short(pick))
+            arch_thread(arch_state(), tid)   # a chat that cannot be read says so here too
+            chat_pick.put(arch_key(tid), pick=chat_pick.short(pick))
     return err
 
 
@@ -3001,25 +3064,49 @@ def model_args(m):
     return [] if m == "inherit" else ["--model", str(m)]
 
 
-def arch_run(text, summon=None, rule=None, shown=None, headline=None, pick=None):
+def arch_run(text, summon=None, rule=None, shown=None, headline=None, pick=None, tid="main"):
     """One turn: run Claude Code without a terminal, in the lasting session of the Lab, and follow its steps.
     shown: the owner's messages as shown in the chat, when several waiting ones are delivered in this one turn;
     headline: for a turn started by a rule, a short line shown above its (folded) text; pick: as arch_start was given it."""
     import uuid
+    import chat_pick
     with ARCH_LOCK:
-        d = arch_state()
-        if not d["session"]:
-            d["session"], d["started"] = str(uuid.uuid4()), False
+        root = arch_state()
+        d = arch_thread(root, tid)
+        # Never resume a session named by an agent-writable transcript.
+        own = chat_pick.read(writing=True).get("session/" + arch_key(tid), {})
+        # A first turn interrupted before confirmation may already have created its session.
+        started = bool(own.get("session") and own.get("started"))
+        sid = own["session"] if started else str(uuid.uuid4())
+        d["session"], d["started"] = sid, started
+        grants = {}
+        if shown and any(isinstance(w, dict) and w.get("id") for w in shown):
+            verified = arch_pending({tid: d}).get(tid, [])
+            if not all(w in verified for w in shown):
+                raise ValueError("A waiting message changed. Review it before sending again.")
+            waiting_before = d["waiting"]
+            d["waiting"] = [w for w in waiting_before if w not in shown]
+            grants = {"waiting/" + w["id"]: dict(owner=None, choice=None) for w in shown}
         now = time.time()
         if shown:   # each a text, or a waiting entry (with via and headline when a button wrote it)
             d["chat"] += [dict(role="you", t=now, delivered=True, **({k: x[k] for k in ("text", "via", "headline") if x.get(k)} if isinstance(x, dict) else dict(text=x))) for x in shown]
         else:
             d["chat"].append(dict(role="you", text=text, t=now, **(dict(rule=rule) if rule else {}), **(dict(headline=headline) if headline else {})))
-        arch_save(d)
-        sid, started = d["session"], d["started"]
+        turn = castlib.new_run()
+        d["chat"][-1]["origin_turn"] = turn
+        arch_save(root)
+        # No grant is consumed until the thread has started and the message has moved
+        # from waiting to the transcript in one successful save.
+        try:
+            chat_pick.put_many({"session/" + arch_key(tid): dict(session=sid, started=started), **grants})
+        except Exception:
+            if grants:
+                d["waiting"] = waiting_before
+                del d["chat"][-len(shown):]
+                arch_save(root)
+            raise
     st = (castlib.registry().get("main") or {}).get("settings") or {}
-    import chat_pick
-    pick = (chat_pick.now("main", "main") if pick is None else pick) or {}
+    pick = (chat_pick.now("main", arch_key(tid)) if pick is None else pick) or {}
     if pick.get("model"):
         st = dict(st, model=pick["model"])
     mode = st.get("permission_mode") if st.get("permission_mode") in ARCH_MODES else "auto"
@@ -3044,11 +3131,11 @@ def arch_run(text, summon=None, rule=None, shown=None, headline=None, pick=None)
     try:
         env = child_env()
         t0 = time.time()
-        turn = ARCH_RUN["log"] = castlib.new_run()   # its page /run/<turn> is live until the reply is saved
+        ARCH_RUN["log"] = turn   # its page /run/<turn> is live until the reply is saved
         trace = Trace(turn, t0, summon)
         # every tool a helper runs in this turn sees who started it (tools/cast.py, origin)
         import logbook
-        env.update(LAB_SENT_BY="archmage", LAB_TURN=turn, LAB_SUMMON=summon or "", **logbook.give(turn, "turn", "main", sent_by="archmage", turn=turn, summon=summon))
+        env.update(LAB_SENT_BY="archmage", LAB_TURN=turn, LAB_SUMMON=summon or "", **logbook.give(turn, "turn", "main", sent_by="archmage", turn=turn, summon=summon, arch_thread=tid))
         arch_work("start", "thinking", asked=text, rule=rule)
         got = claude_follow(cmd, env, ARCH_RUN, trace, notes,
                             "The rule that I do not do the work myself could not be switched on (Claude Code did not load the Lab's check), so I stopped before doing anything. "
@@ -3073,22 +3160,24 @@ def arch_run(text, summon=None, rule=None, shown=None, headline=None, pick=None)
     # Claude Code counts tokens and cost over the whole session; for a resumed one this turn's share is the growth since the last turn
     use = dict(tin=tin, tout=tout, cost=cost)
     with ARCH_LOCK:
-        was = (arch_state().get("usage") or {}) if started else {}
+        was = (arch_thread(arch_state(), tid).get("usage") or {}) if started else {}
     was = was if was.get("session") == sid else {}
     tin, tout, cost = ((v - was[k] if was.get(k) is not None and v >= was[k] else v) if v is not None else None for k, v in use.items())
     with ARCH_LOCK:
-        d = arch_state(); d["started"] = d["started"] or not (err and not model)   # a run that never began leaves no session to resume
-        if d.get("session") == sid:
-            d["usage"] = dict({k: v if v is not None else was.get(k) for k, v in use.items()}, session=sid)
+        root = arch_state()
+        d = arch_thread(root, tid); d["session"], d["started"] = sid, started or not (err and not model)   # a run that never began leaves no session to resume
+        d["usage"] = dict({k: v if v is not None else was.get(k) for k, v in use.items()}, session=sid)
         if stopped:
             d["chat"].append(dict(kept, role="archmage", stopped=True, text="Stopped." + (" Before stopping I had written:\n\n" + ARCH_RUN["partial"] if ARCH_RUN["partial"] else ""), t=time.time()))
         elif err:
             d["chat"].append(dict(kept, role="archmage", text="I could not finish: " + str(err), error=True, t=time.time()))
         else:
             d["chat"].append(dict(kept, role="archmage", text=answer, t=time.time()))
-        if (stopped or not err) and __import__("jobwake").HELD:   # the reports it delivered, with the answer: a server stopped before the queue is written knows them at start
+        if (stopped or not err) and __import__("jobwake").HELD:   # display only. Recovery uses the guard's receipts.
             d["chat"][-1]["told"] = sorted(__import__("jobwake").HELD)
-        arch_save(d)
+        arch_save(root)
+        receipts = __import__("jobwake").receipts() if (stopped or not err) and __import__("jobwake").HELD else {}
+        chat_pick.put_many({"session/" + arch_key(tid): dict(session=sid, started=d["started"]), **receipts})
     # at once: the answer is saved, so a step below that fails must not send its reports again
     __import__("jobwake").settle(bool(stopped or not err))   # the reports this turn carried: told, or pending again
     long = time.time() - t0 > 60
@@ -3135,27 +3224,39 @@ def stop_turn(run, q):
     return dict(ok=True)
 
 
-def arch_view():
+def arch_view(tid="main"):
     import chat_pick
     import lessons_web
     with ARCH_LOCK:
         run = dict(ARCH_RUN)
         try:
-            d = arch_state()
+            threads = arch_threads(arch_state())
+            d = arch_thread(threads["main"], tid)
         except ValueError as e:   # the page still gets a chat: the reason stands in it
+            tid, threads = "main", {}
             d = dict(chat=[dict(role="archmage", text=str(e), error=True, t=time.time())])
     chat = [dict(m, html=md_chat(lessons_web.lesson_links(m["text"]) if m["role"] == "archmage" and not m.get("error") and not m.get("stopped") else m["text"])
                  if m["role"] != "you" or not (m.get("rule") or m.get("via")) else None) for m in d["chat"][-60:]]
-    busy, trace = run["busy"], run.get("trace") or [] if run["busy"] else []
+    active = run.get("thread", "main") if run["busy"] else None
+    busy = active == tid
+    trace = run.get("trace") or [] if busy else []
+    pending = arch_pending(threads)
+    choices = [dict(id=k, title="Main" if k == "main" else next((m["text"][:60] for m in t["chat"] if m["role"] == "you" and not m.get("rule")), f"Conversation {n}"),
+                    busy=k == active, waiting=len(pending.get(k, []))) for n, (k, t) in enumerate(threads.items(), 1)]
     activity, act_t = run["activity"], run.get("activity_t") or run["since"]
     held = [r for r in trace if r.get("k") == "sent" and r.get("status") == "running"]
     if busy and held:   # his turn waits for a helper he started inside it: say so, and for how long
         r = held[0]
         who = "a Hand" if r.get("who") == "worker" else ((castlib.registry().get(r.get("who")) or {}).get("name") or "a helper")
         activity, act_t = f"waiting for {who}" + (f": {r['desc']}" if r.get("desc") else "") + (f" ({r['doing']})" if r.get("doing") else ""), r.get("t") or act_t
-    return dict(chat=chat, busy=busy, turn=run.get("turn") or run.get("log"), activity=activity, activity_t=act_t, since=run["since"], trace=trace,
-                partial=md_chat(run["partial"]) if busy and run["partial"] else "", waiting=[dict(w, html=md_chat(w["text"]) if not w.get("via") else None) for w in d.get("waiting") or []], jobs=jobs_view(), now=time.time(),
-                run_model=run.get("model") if busy else None, model=model_now(castlib.registry().get("main") or {}), pick=chat_pick.now("main", "main"))
+    import jobwake
+    saved = chat_pick.read()
+    return dict(thread=tid, threads=choices, chat=chat, busy=busy,
+                fresh=bool(d["chat"] and not saved.get("session/" + arch_key(tid), {}).get("started") and not busy),
+                review_jobs=jobwake.manual(threads, saved) if tid == "main" else [], turn=(run.get("turn") or run.get("log")) if busy else None,
+                activity=activity if busy else "", activity_t=act_t if busy else 0, since=run["since"] if busy else 0, trace=trace,
+                partial=md_chat(run["partial"]) if busy and run["partial"] else "", waiting=[dict(w, verified=w in pending.get(tid, []), html=md_chat(w["text"]) if not w.get("via") else None) for w in d.get("waiting") or []], jobs=jobs_view(tid, saved), now=time.time(),
+                run_model=run.get("model") if busy else None, model=model_now(castlib.registry().get("main") or {}), pick=chat_pick.now("main", arch_key(tid)))
 
 
 def arch_refused():
@@ -5122,6 +5223,7 @@ def job_close(item, out, timeout, err):
     use = {k: got[k] for k in ("tokens_in", "tokens_out", "cost_usd") if got.get(k) is not None}
     rules.change(lambda items: [i.update(status=status, ended=now, seconds=secs, note=why, wake="pending", report=report[:400], **use, **({"model_used": got["model"]} if got.get("model") else {}))
                                 for i in items if i.get("id") == jid])
+    __import__("jobwake").closed(dict(item, status=status, ended=now, seconds=secs, note=why), report)
     jobkeep.keep(joblib.find(jid))   # the queue drops old entries; send.py finds the ended one here
     with WORK_LOCK:   # an entry the Hand opened in the list of work and could not close (stopped, out of time, crashed)
         items = worklib.load()
@@ -5152,6 +5254,7 @@ def job_stop(jid, by="the owner"):
         changed = rules.change(lambda items: [i.update(status="stopped", ended=now, seconds=0, note=f"stopped by {by} before it started", stop=by, wake="pending")
                                               for i in items if i.get("id") == jid and i.get("status") == "waiting"])
         if changed:
+            __import__("jobwake").closed(dict(it, status="stopped", ended=now, seconds=0, note=f"stopped by {by} before it started"), "")
             __import__("jobkeep").keep(joblib.find(jid))   # as job_close does: the queue drops old entries
             arch_wake()
             return None
@@ -5200,11 +5303,12 @@ def rule_stop(rid):
     return None
 
 
-def jobs_view():
+def jobs_view(tid="main", saved=None):
     """The jobs that run or wait, for the chat: name, since when, the current step and since when."""
     out = []
     import work as worklib
-    items = [i for i in joblib.jobs() if i.get("status") in joblib.LIVE]
+    import jobwake
+    items = [i for i in joblib.jobs() if i.get("status") in joblib.LIVE and (jobwake.route(i, saved or {}) or {}).get("thread", "main") == tid]
     reg = castlib.registry() if any(i.get("status") == "waiting" and not i.get("model") for i in items) else {}
     work = {w.get("job"): w for w in worklib.load() if w.get("job")} if items else {}
     num = lambda v: float(v) if isinstance(v, (int, float)) else None  # noqa: E731  a time goes into the page as it is: a number or nothing
@@ -5233,7 +5337,7 @@ def job_wake_text(items):
             took = "an unknown time"
         f = joblib.report_file(i["id"])
         try:   # by the one rule of send.py: only a regular file of the folder of jobs, with no link to it
-            report = joblib.read_kept(f).strip()
+            report = i["_closed_report"] if "_closed_report" in i else joblib.read_kept(f).strip()
         except OSError:
             report = f"[unreadable: state/jobs/{i['id']}.md is a link or not a file of the folder of jobs, so the Lab did not read it]" if os.path.lexists(f) else ""
         report = report if len(report) <= 12000 else report[:12000] + f"\n\n[... cut; the whole report: python3 {LABREL}/tools/send.py status {i['id']}]"
@@ -5256,9 +5360,26 @@ def arch_wake():
         arch_inbox(owner_only=True)
 
 
+def arch_pending(threads):
+    """Only entries matching a still outstanding owner action in the guard folder can start a turn."""
+    import chat_pick
+    if not any(t.get("waiting") for t in threads.values()):
+        return {}
+    saved = chat_pick.read()
+    pending = {}
+    for tid, t in threads.items():
+        for w in t.get("waiting", []):
+            key = "waiting/" + str(w.get("id"))
+            if saved.get(key, {}).get("owner") == [tid, w] and "choice" in saved[key]:
+                pending.setdefault(tid, []).append(w)
+                del saved[key]
+    for rows in pending.values():
+        rows.sort(key=lambda w: rules.num(w.get("t")))
+    return pending
+
+
 def arch_inbox(owner_only=False):
-    """When the Archmage is not in a turn: deliver what waits for him. First the owner's waiting messages, all of them
-    in one turn; else the jobs that ended and were not yet reported to him, all of them in one turn (rule RULE_JOB_END)."""
+    """Deliver one conversation at a time. Owner messages precede job reports."""
     with ARCH_LOCK:
         if ARCH_RUN["busy"]:
             return
@@ -5266,23 +5387,42 @@ def arch_inbox(owner_only=False):
             d = arch_state()
         except ValueError:   # the chat cannot be read: nothing is delivered and no job is marked as told; the chat says why
             return
-        waiting = d.get("waiting") or []
+        threads = arch_threads(d)
+        pending = arch_pending(threads)
+        tid = min(pending, default="main", key=lambda k: rules.num(pending[k][0].get("t")))
+        waiting = pending.get(tid)
         if waiting:
-            d["waiting"] = []; arch_save(d)
-            arch_reserve(automatic=None)
-    if waiting:
-        texts = [w["text"] for w in waiting]
-        text = texts[0] if len(texts) == 1 else (f"The owner wrote these {len(texts)} messages while you were busy, in this order:\n\n" + "\n\n---\n\n".join(texts))
-        threading.Thread(target=arch_turn, args=(text, None, None, waiting), daemon=True).start()
-        return
+            import chat_pick
+            saved = chat_pick.read(writing=True)
+            batch = []
+            for w in waiting:
+                choice = saved["waiting/" + w["id"]]["choice"]
+                if batch and pick != choice:
+                    break
+                pick = choice
+                batch.append(w)
+            texts = [w["text"] for w in batch]
+            text = texts[0] if len(texts) == 1 else (f"The owner wrote these {len(texts)} messages while you were busy, in this order:\n\n" + "\n\n---\n\n".join(texts))
+            arch_reserve(automatic=None, tid=tid)
+            ARCH_RUN["delivering"] = [w["id"] for w in batch]
+            try:
+                threading.Thread(target=arch_turn, args=(text, None, None, batch, None, pick, tid), daemon=True).start()
+            except Exception as e:
+                ARCH_RUN.update(busy=False, limited=False, delivering=[])
+                print(f"archmage: waiting messages remain queued: {e!r}", flush=True)
+            return
     if owner_only:
         return
     import jobwake
     with ARCH_LOCK:
         if ARCH_RUN["busy"]:
             return
-        due = jobwake.due({j for m in d["chat"] if isinstance(m.get("told"), list) for j in m["told"] if isinstance(j, str)} if jobwake.FIRST[0] else ())   # read here: outside the lock a report a turn settled a moment ago could look left behind
-        if not due or not arch_reserve(automatic="reports"):
+        due = [i for i in jobwake.due() if i.get("_thread") in threads]
+        if not due:
+            return
+        tid = due[0]["_thread"]
+        due = [i for i in due if i["_thread"] == tid]
+        if not arch_reserve(automatic="reports", tid=tid):
             return
         jobwake.take({i["id"] for i in due})
     try:   # until the turn's thread runs: a failure gives the reports back and leaves him free
@@ -5295,7 +5435,7 @@ def arch_inbox(owner_only=False):
         jobwake.take(ids)
         rules.change(lambda items: [i.update(wake="telling") for i in items if isinstance(i.get("id"), str) and i["id"] in ids])   # another entry's id may be a list
         names = ", ".join(f"{i.get('name')} ({i.get('status')}, {f_dur(rules.num(i['seconds'])) if isinstance(i.get('seconds'), (int, float)) else '–'})" for i in due)
-        threading.Thread(target=arch_turn, args=(job_wake_text(due), None, RULE_JOB_END if len(due) == 1 else "jobs he sent ended", None, names), daemon=True).start()
+        threading.Thread(target=arch_turn, args=(job_wake_text(due), None, RULE_JOB_END if len(due) == 1 else "jobs he sent ended", None, names, None, tid), daemon=True).start()
     except Exception as e:  # noqa: BLE001
         print(f"archmage: wake: {e!r}", flush=True)
         try:
@@ -5333,8 +5473,9 @@ def rule_follow(item, adopt=False):
                 os.makedirs(os.path.dirname(out), exist_ok=True)
                 env = {k: v for k, v in child_env().items() if k not in ("LAB_TURN", "LAB_SUMMON")}
                 if job:   # a job of send.py: its tools see who sent it, as a Hand started inside a turn does
-                    env.update(LAB_SENT_BY=item.get("sent_by") or "archmage", LAB_TURN=str(item.get("turn") or ""), LAB_BECAUSE="sent as a job", LAB_JOB=rid,
-                               **logbook.give(rid, "job", item["who"], sent_by=item.get("sent_by") or "archmage", turn=item.get("turn"), because="sent as a job"))
+                    binding = __import__("jobwake").route(item, __import__("chat_pick").read()) or {}
+                    env.update(LAB_SENT_BY=item.get("sent_by") or "archmage", LAB_TURN=str(binding.get("turn") or ""), LAB_BECAUSE="sent as a job", LAB_JOB=rid,
+                               **logbook.give(rid, "job", item["who"], sent_by=item.get("sent_by") or "archmage", turn=binding.get("turn"), arch_thread=binding.get("thread"), because="sent as a job"))
                 else:
                     env.update(LAB_SENT_BY="rule", LAB_BECAUSE=str(item.get("because") or ""), LAB_RULE_RUN=rid, **(dict(LAB_ADVISOR=c["id"]) if c.get("id") in ADV_PROFILE else {}),
                                **logbook.give(rid, "rule", item["who"], sent_by="rule", because=item.get("because"), rule_run=rid))
@@ -11553,28 +11694,29 @@ class H(BaseHTTPRequestHandler):
                 return self.send(json.dumps(cast_post(m.group(1), m.group(2), q if isinstance(q, dict) else {})), "application/json")
             if v:
                 return self.send(json.dumps(adv_post(v.group(1), v.group(2), q if isinstance(q, dict) else {}, session=not owner.refusal(self, ""))), "application/json")   # "": no open route, so the session is asked for
+            tid = q.get("thread", "main") if isinstance(q, dict) else "main"
             if path == "/api/archmage":   # a message of the owner: a turn now, or it waits for the end of the current one
                 text = str(q.get("text") or "").strip()
                 if not text:
                     return self.send(json.dumps(dict(error="empty message")), "application/json")
                 try:
-                    arch_message(text, shown=dict(pick=q.get("pick")))
+                    arch_message(text, shown=dict(pick=q.get("pick")), tid=tid)
                 except ValueError as e:   # the chat cannot be read, or its choice was changed: the reason, as a sentence
                     return self.send(json.dumps(dict(error=str(e))), "application/json")
                 time.sleep(0.15)
-                return self.send(json.dumps(arch_view()), "application/json")
+                return self.send(json.dumps(arch_view(tid)), "application/json")
             if path == "/api/archmage/unwait":   # the owner takes back a message that still waits
                 try:
-                    ok = arch_unwait(str(q.get("id") or ""))
+                    ok = arch_unwait(str(q.get("id") or ""), tid)
                 except ValueError as e:   # the chat cannot be read: the reason, as a sentence
                     return self.send(json.dumps(dict(error=str(e))), "application/json")
-                return self.send(json.dumps(dict(arch_view(), **({} if ok else dict(error="That message was already delivered.")))), "application/json")
+                return self.send(json.dumps(dict(arch_view(tid), **({} if ok else dict(error="That message was already delivered.")))), "application/json")
             if path == "/api/archmage/pick":   # the menu in his box: the model and effort of this conversation; null is the default
                 try:
-                    err = arch_pick(q.get("pick"))
+                    err = arch_pick(q.get("pick"), tid)
                 except ValueError as e:   # the chat cannot be read: the reason, as a sentence
                     err = str(e)
-                return self.send(json.dumps(dict(error=err) if err else arch_view()), "application/json")
+                return self.send(json.dumps(dict(error=err) if err else arch_view(tid)), "application/json")
             if js or rs:   # the owner stops a job or a reviewer run
                 try:
                     pid = peer_pid(self.client_address, self.server.server_address) if sys.platform.startswith("linux") else None
@@ -11596,12 +11738,10 @@ class H(BaseHTTPRequestHandler):
                     if ARCH_RUN["busy"]:   # a report may have started his turn since the check above
                         return self.send(json.dumps(dict(error="Stop him first.")), "application/json")
                     try:
-                        arch_archive()
-                    except OSError as e:
-                        return self.send(json.dumps(dict(error=f"The old chat could not be kept ({e}), so it was not cleared.")), "application/json")
-                    arch_save(dict(session=None, started=False, chat=[], waiting=[]))
-                    import chat_pick; chat_pick.put("main", pick=None)
-                return self.send(json.dumps(arch_view()), "application/json")
+                        tid = arch_new()
+                    except (ValueError, OSError) as e:
+                        return self.send(json.dumps(dict(error=f"Could not create a conversation ({e}).")), "application/json")
+                return self.send(json.dumps(arch_view(tid)), "application/json")
             import owl_page   # a page the Lab makes itself: its text, or a sentence that she has none
             addr = str(q.get("page") or "")
             page = os.path.normpath(addr.lstrip("/"))
@@ -11657,7 +11797,7 @@ class H(BaseHTTPRequestHandler):
                 with LOCK:
                     return self.send(json.dumps(dict(STATUS, machines=machines_client(), agents=[dict(w, link=on_site(w.get("link"))) for w in work_file()], news=news_today(), digest=herald_view(nv := needs_view()), needs=nv, handed=needs_handed(), arch=dict(busy=ARCH_RUN["busy"], activity=ARCH_RUN["activity"], since=ARCH_RUN["since"], refused=arch_refused()), experiments=exp_running(), rules=rules_view(), cast_now=cast_now(), notices=private_notices(), advisors=advisors_now(), running=runlist.running(), now=time.time())), "application/json")
             if path == "/api/archmage":
-                return self.send(json.dumps(arch_view()), "application/json")
+                return self.send(json.dumps(arch_view(qs.get("thread", ["main"])[0])), "application/json")
             if path.startswith("/api/choices/"):   # the menu of a chat's box, asked for when it is opened: Codex is asked for its models
                 import chat_pick
                 if path[13:] in chat_pick.CHAT_FAMILIES and path[13:] != "herald":   # she has no chat, so no menu

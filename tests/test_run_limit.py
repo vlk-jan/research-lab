@@ -137,13 +137,15 @@ class RunLimit(unittest.TestCase):
     def test_queued_owner_message_still_bypasses_the_limit(self):
         project.config.return_value.update(archmage_bypass=False)
         self.assertEqual(self.running(), 2)
-        chat = dict(chat=[], waiting=[dict(text="from owner")])
+        chat = dict(chat=[])
         with mock.patch.dict(server.ARCH_RUN, busy=False), mock.patch.object(server, "arch_state", return_value=chat), \
                 mock.patch.object(server, "arch_save"), mock.patch.object(server.threading.Thread, "start"):
+            with mock.patch.dict(server.ARCH_RUN, busy=True):
+                server.arch_message("from owner")
             server.arch_inbox()
             self.assertTrue(server.ARCH_RUN["busy"])
             self.assertFalse(server.ARCH_RUN["limited"])
-            self.assertEqual(chat["waiting"], [])
+            self.assertEqual(chat["waiting"][0]["text"], "from owner")  # until the thread records delivery
 
     def test_changing_modes_does_not_cancel_existing_runs(self):
         self.split()
@@ -159,7 +161,7 @@ class RunLimit(unittest.TestCase):
         project.config.return_value.update(archmage_bypass=False)
         with mock.patch.dict(server.ARCH_RUN, busy=False), mock.patch.object(server, "arch_state", return_value={"chat": []}), \
                 mock.patch.object(server.threading.Thread, "start"), mock.patch.object(jobwake, "take") as take, \
-                mock.patch.object(jobwake, "due", return_value=[dict(id="j1234567", name="Job", status="done")]), \
+                mock.patch.object(jobwake, "due", return_value=[dict(_thread="main", id="j1234567", name="Job", status="done")]), \
                 mock.patch.object(server, "job_wake_text", return_value="report"):
             self.assertEqual(self.running(), 2)
             server.arch_inbox()
@@ -177,7 +179,7 @@ class RunLimit(unittest.TestCase):
         import jobwake
         project.config.return_value.update(run_limit=1, archmage_bypass=False)
         page = "experiments/fair/index.md"
-        report = dict(id="j1234567", name="Job", status="done")
+        report = dict(_thread="main", id="j1234567", name="Job", status="done")
         returned = dict(run="review", page=page, ruling="return", ended=2)
         def record():
             return {"fair": dict(launch=dict(t=1, minutes=5, where="local"))}

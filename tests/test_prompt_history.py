@@ -85,6 +85,31 @@ class PromptHistory(unittest.TestCase):
         self.assertRegex(JS, r'histKeys\(\$\("adv-in"\), \(\) => .*advSt\(id\)\.thread.*!m\.by')
 
     @unittest.skipUnless(shutil.which("node"), "needs Node")
+    def test_archmage_send_and_failed_draft_stay_with_the_selected_thread(self):
+        script = JS[JS.index("let ARCH_ID"):JS.index("function archLog(")] + JS[JS.index("function archSend("):JS.index("function archBuild(")] + r"""
+const assert = require("node:assert/strict");
+const box = {value: ""}, $ = () => box, pressed = () => null, PICKING = {}, OPEN = "archmage";
+const saved = {}, draftGet = k => saved[k] || "", draftSet = (k, v) => saved[k] = v, draftDrop = k => saved[k] = "";
+let ARCH, ARCH_DRAFT = "main draft", sent;
+function archBuild() { box.value = ARCH_DRAFT; ARCH = {chat: []}; }
+function archLog() {}
+function archPost(url, body) { sent = body; return null; }
+PICKING.arch = Promise.resolve(true);  // the failed pick in Main must not block this send
+archSwitch("repair");
+box.value = ARCH_DRAFT = " repair draft ";
+archSend();
+archSwitch("main");
+setImmediate(() => {
+  assert.equal(sent.thread, "repair");
+  assert.equal(box.value, "main draft");
+  assert.equal(saved["arch:repair"], " repair draft ");
+  archSwitch("repair");
+  assert.equal(box.value, " repair draft ");
+});
+"""
+        subprocess.run(["node", "-e", script], check=True)
+
+    @unittest.skipUnless(shutil.which("node"), "needs Node")
     def test_list_keys_keep_the_original_send_shortcuts_and_fire_input(self):
         for box in ("owl", "arch", "adv"):
             self.assertIn(f'chatKeys($("{box}-in"),', JS)

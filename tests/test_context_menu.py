@@ -61,6 +61,8 @@ class ContextMenu(unittest.TestCase):
         fake.agent=false; fake.nav=false; fake.href="";
         assert.deepEqual(contextActions(fake), []);
         assert.deepEqual(contextActions(item("/chat/notacastmember",false)), []);
+        assert.equal(contextChat("/chat/archmage/1234567890abcdef"), "https://lab.test/chat/archmage/1234567890abcdef");
+        assert.equal(contextChat("/chat/archmage/unknown"), "");
         const chat = item("/chat/archmage",false);
         assert.deepEqual(contextActions(chat), []);
         chat.drawerTab=true;

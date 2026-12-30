@@ -67,11 +67,15 @@ def path():
     return os.path.join(server.guard_home(), "chats.json")
 
 
-def read():
+def read(*, writing=False):
     try:
         with open(path(), encoding="utf-8") as f:
             return json.load(f)
+    except FileNotFoundError:
+        return {}
     except (OSError, ValueError):
+        if writing:   # a failed read must never erase outstanding owner messages or job reports
+            raise
         return {}
 
 
@@ -80,11 +84,17 @@ def mine(key):
 
 
 def put(key, **more):
+    put_many({key: more})
+
+
+def put_many(changes):
+    """Publish a whole delivery (owner grants or report receipts) in one replace."""
     with LOCK:
-        d = read()
-        d[key] = {k: v for k, v in dict(d.get(key) or {}, **more).items() if v is not None}
-        if not d[key]:
-            del d[key]
+        d = read(writing=True)
+        for key, more in changes.items():
+            d[key] = {k: v for k, v in dict(d.get(key) or {}, **more).items() if v is not None}
+            if not d[key]:
+                del d[key]
         fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path()))   # made for this account only (0600)
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(d, f, indent=1)

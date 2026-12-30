@@ -360,7 +360,8 @@ def day_facts(day):
             if a <= (t.get("updated") or 0) < b:
                 chats.append(dict(advisor=(cast.registry().get(f[:-5]) or {}).get("name") or f[:-5], title=t.get("title"), asked_by=t.get("by") or "the owner"))
     try:
-        turns = sum(1 for m in json.load(open(os.path.join(STATE, "archmage.json"), encoding="utf-8")).get("chat") or [] if m.get("role") == "you" and a <= (m.get("t") or 0) < b)
+        arch = json.load(open(os.path.join(STATE, "archmage.json"), encoding="utf-8"))
+        turns = sum(1 for t in [arch, *arch.get("threads", [])] if isinstance(t, dict) for m in t.get("chat") or [] if m.get("role") == "you" and a <= (m.get("t") or 0) < b)
     except (OSError, ValueError):
         turns = 0
     facts = dict(day=day, experiments_launched=ex["launched"], runs_ended=ex["ended"], experiments_scored=ex["scored"], still_running=[e for e in ex["running"] if (e.get("since") or 0) < b],

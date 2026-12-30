@@ -343,7 +343,7 @@ function contextURL(path) {
 }
 function contextChat(path) {
   const m = /^\/chat\/([a-z]+)(?:\/([a-z0-9]+))?\/?$/.exec(path || "");
-  return m && (isTalker(m[1]) || (!m[2] && ["owl", "archmage"].includes(m[1]))) ? contextURL(path) : "";
+  return m && (isTalker(m[1]) || (m[1] === "archmage" && /^[a-f0-9]{16}$/.test(m[2])) || (!m[2] && ["owl", "archmage"].includes(m[1]))) ? contextURL(path) : "";
 }
 function contextActions(target, selection) {
   if (target.isContentEditable || target.closest("input,textarea,select,option,[role=textbox]")) return [];
@@ -669,51 +669,92 @@ function turnStop(turn, id, tid) {
   });
   prev.replaceWith(b);
 }
+let ARCH_ID = "main", ARCH_SEQ = 0;
+const archDraftKey = id => id === "main" ? "arch" : "arch:" + id;
+const archDrafts = new Map();
+const archBody = (id, body) => id === "main" ? body : {...body, thread: id};
+function archSwitch(id) {
+  if (id === ARCH_ID || OPEN !== "archmage") return;
+  archDrafts.set(ARCH_ID, ARCH_DRAFT);
+  ARCH_ID = id; ARCH = false;
+  ARCH_DRAFT = archDrafts.get(id) || draftGet(archDraftKey(id));
+  archBuild();
+}
 function archLog(sent) {
   const l = $("arch-log"); if (!l || !ARCH) return;
+  const select = $("arch-thread"), choices = JSON.stringify(ARCH.threads);
+  if (select && ARCH.threads && select.dataset.n !== choices) {
+    select.dataset.n = choices;
+    select.replaceChildren(...ARCH.threads.map(t => new Option(t.title + (t.busy ? " · working" : t.waiting ? " · waiting" : ""), t.id)));
+    select.value = ARCH_ID;
+  }
   const jb = $("arch-jobs"); if (jb) { const js = JSON.stringify((ARCH.jobs || []).map(j => [j.id, j.status, j.model, j.step, j.step_t, j.stopping, j.task, JOB_SURE.has(j.id)])); if (jb.dataset.n !== js) { jb.dataset.n = js; jb.innerHTML = jobsHtml(); jb.hidden = !(ARCH.jobs || []).length; } }
-  const follow = sent || logEnd(l), n = l.dataset.n, sig = ARCH.chat.length + "|" + JSON.stringify(ARCH.chat[ARCH.chat.length - 1] || 0) + "|" + ARCH.busy + "|" + ARCH.activity + "|" + ARCH.activity_t + "|" + (ARCH.partial || "").length + "|" + JSON.stringify(ARCH.trace || []) + "|" + JSON.stringify(ARCH.waiting || []) + "|" + ARCH.run_model + "|" + JSON.stringify(ARCH.model) + "|" + JSON.stringify(ARCH.pick) + "|" + ARCH.turn;
+  const follow = sent || logEnd(l), n = l.dataset.n, sig = JSON.stringify([ARCH.fresh, ARCH.review_jobs]) + "|" + ARCH.chat.length + "|" + JSON.stringify(ARCH.chat[ARCH.chat.length - 1] || 0) + "|" + ARCH.busy + "|" + ARCH.activity + "|" + ARCH.activity_t + "|" + (ARCH.partial || "").length + "|" + JSON.stringify(ARCH.trace || []) + "|" + JSON.stringify(ARCH.waiting || []) + "|" + ARCH.run_model + "|" + JSON.stringify(ARCH.model) + "|" + JSON.stringify(ARCH.pick) + "|" + ARCH.turn;
   sinceTick(jb);
   if (n === sig) { sinceTick(l); return; }
   l.dataset.n = sig;
   if (CAST.main && ARCH.model) CAST.main.now = ARCH.model; if (ARCH_SHOW) ARCH_SHOW(true);
   const last = ARCH.chat.length - 1, tk = (m, i) => m.turn || "m" + i;
   if (TRACE_ASK && !ARCH.busy && last >= 0 && !l.dataset.asked) { l.dataset.asked = 1; TRACE_OPEN.add(tk(ARCH.chat[last], last)); }
-  l.innerHTML = (ARCH.chat.length ? "" : `<p class="muted small">The Archmage is the main agent. He can read and change the project, run commands, use the machines and start the reviewers. Nobody approves his steps here; he works in the permission mode set on <a href="/cast/main#settings">his page</a>. This conversation is kept and continues until you press New conversation. He does not know what was said in the terminal.</p>`)
+  l.innerHTML = (ARCH.chat.length ? "" : `<p class="muted small">The Archmage is the main agent. He can read and change the project, run commands, use the machines and start the reviewers. Nobody approves his steps here; he works in the permission mode set on <a href="/cast/main#settings">his page</a>. New conversation keeps this chat in the list. He does not know what was said in the terminal.</p>`)
     + ARCH.chat.map((m, i) => m.role === "you" ? (m.rule ? `<div class="owl-q by-rule"><div class="why"><span class="corner rule">§</span> Started by a rule, not written by you: <b>${esc(m.rule)}</b></div>${m.headline ? `${esc(m.headline)}<details class="rule-text"><summary>What the Lab told him</summary>${esc(m.text)}</details>` : esc(m.text)}</div>` : m.via === "finish" ? finishQ(m) : `<div class="owl-q">${ownerText(m.text, m.html)}</div>`) : `<div class="owl-a${m.error ? " err" : ""}">${pic(CAST.main ? CAST.main.img : "archmage", 30)}<div><div class="prose">${m.html || esc(m.text)}</div>${modelLine(m.model, m.seconds)}${traceHtml(m.trace, tk(m, i), TRACE_OPEN.has(tk(m, i)), null, m.turn)}</div></div>`).join("")
+    + (ARCH.fresh ? '<p class="muted small">History is preserved here. The next turn starts a fresh provider session. Include any earlier context you need.</p>' : "")
+    + (ARCH.review_jobs || []).map(id => '<p class="small">Delivery could not be verified. <a href="' + runPage(id) + '">Review job ' + esc(id) + '</a> and send any needed details to the right conversation.</p>').join("")
     + (ARCH.busy ? `<div class="owl-a">${pic(CAST.main ? CAST.main.img : "archmage", 30)}<div>${ARCH.partial ? `<div class="prose muted">${ARCH.partial}</div>` : ""}${modelLine(ARCH.run_model)}${traceLive()}</div></div>` : "")
-    + (ARCH.waiting || []).map(w => `<div class="owl-q waiting"><div class="why"><span class="pill warn">waiting</span> delivered when he ends ${ARCH.busy ? "this turn" : "what he is doing"} <button type="button" class="quiet" data-unwait="${esc(w.id || "")}" title="Take this message back; it has not been delivered">Remove</button></div>${w.via === "finish" ? `${esc(w.headline || "")}<details class="rule-text"><summary>The message</summary>${esc(w.text)}</details>` : ownerText(w.text, w.html)}</div>`).join("");
-  logAfter(l, follow, ARCH.chat.concat(ARCH.busy ? [null] : [], ARCH.waiting || []), "/chat/archmage");
+    + (ARCH.waiting || []).map(w => `<div class="owl-q waiting"><div class="why"><span class="pill warn">${w.verified === false ? "Unverified · resend to deliver" : "waiting"}</span> <button type="button" class="quiet" data-unwait="${esc(w.id || "")}" title="Take this message back; it has not been delivered">Remove</button></div>${w.via === "finish" ? `${esc(w.headline || "")}<details class="rule-text"><summary>The message</summary>${esc(w.text)}</details>` : ownerText(w.text, w.html)}</div>`).join("");
+  logAfter(l, follow, ARCH.chat.concat(ARCH.busy ? [null] : [], ARCH.waiting || []), chatUrl("archmage"));
   if (typeof window.renderMathInElement === "function") renderMathInElement(l, MATH_D);
   turnStop(ARCH.busy && ARCH.turn || "");   // the input is never locked: a message written during a turn waits and is delivered after it
   if ($("arch-in")) $("arch-in").placeholder = ARCH.busy ? "He is working; what you write now waits and is delivered when he is done…" : "Tell the Archmage what to do, or ask him…";
 }
-async function archLoad() { try { ARCH = await (await fetch("/api/archmage")).json(); archLog(); } catch (e) {} clearTimeout(ARCH_T); if (OPEN === "archmage") ARCH_T = setTimeout(archLoad, ARCH && (ARCH.busy || (ARCH.jobs || []).length || (ARCH.waiting || []).length) ? 2000 : 8000); }
+async function archLoad() { const id = ARCH_ID, seq = ++ARCH_SEQ;
+  try {
+    const d = await (await fetch("/api/archmage" + (id === "main" ? "" : "?thread=" + encodeURIComponent(id)))).json();
+    if (seq !== ARCH_SEQ || id !== ARCH_ID) return;
+    if (d.thread && d.thread !== id) return archSwitch("main");
+    ARCH = d; archLog(); } catch (e) {} clearTimeout(ARCH_T); if (OPEN === "archmage") ARCH_T = setTimeout(archLoad, ARCH && (ARCH.busy || (ARCH.jobs || []).length || (ARCH.waiting || []).length) ? 2000 : 8000); }
 async function archPost(url, body, has, agent) { try { const r = await fetch(url, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body || {}), agent}), d = await r.json(); if (d.error) alert(d.error); return answered(r, d, has) ? d : null; } catch (e) {} finally { archLoad(); } }   // the answer, or nothing when it is no success
-function archSend() { const t = $("arch-in"), typed = t.value, text = typed.trim(), ag = pressed(), pick = ARCH && ARCH.pick || null; if (!text || ARCH === false) return; t.value = ARCH_DRAFT = draftDrop("arch", typed);
-  if (ARCH && (ARCH.busy || (ARCH.waiting || []).length)) { ARCH.waiting = (ARCH.waiting || []).concat([{text}]); archLog(true); }
+function archSend() { const t = $("arch-in"), typed = t.value, text = typed.trim(), ag = pressed(), id = ARCH_ID, key = archDraftKey(id), pick = ARCH && ARCH.pick || null; if (!text || ARCH === false) return; t.value = ARCH_DRAFT = draftDrop(key, typed);
+  if (ARCH && (ARCH.busy || (ARCH.threads || []).some(t => t.busy) || (ARCH.waiting || []).length)) { ARCH.waiting = (ARCH.waiting || []).concat([{text}]); archLog(true); }
   else if (ARCH) { ARCH.chat.push({role: "you", text}); ARCH.busy = true; ARCH.since = ARCH.activity_t = Date.now() / 1000; ARCH.activity = ""; ARCH.partial = ""; archLog(true); }
-  Promise.resolve(PICKING.main).then(no => no ? null : archPost("/api/archmage", {text, pick}, "chat", ag)).then(d => { if (!d && !ARCH_DRAFT) { ARCH_DRAFT = typed; if (!draftGet("arch")) draftSet("arch", typed); const n = $("arch-in"); if (n && !n.value) n.value = typed; } }); }   // no answer, a bad status or an answer without the chat is a failure too; back exactly as typed; newer text wins, of this tab or kept by another; the box in the page now
+  Promise.resolve(PICKING[key]).then(no => no ? null : archPost("/api/archmage", archBody(id, {text, pick}), "chat", ag)).then(d => {
+    if (d || (id === ARCH_ID ? ARCH_DRAFT : archDrafts.get(id))) return;
+    if (!draftGet(key)) draftSet(key, typed);
+    if (id !== ARCH_ID) { archDrafts.set(id, typed); return; }
+    ARCH_DRAFT = typed;
+    const n = $("arch-in"); if (n && !n.value) n.value = typed;
+  });
+}
 function archBuild() {
+  if (PAGE_CHAT && location.protocol !== "file:" && location.pathname !== chatUrl("archmage")) history.replaceState(null, "", chatUrl("archmage"));
+  else applySize();
   $("drawer-t").textContent = "The Archmage";
-  $("drawer-b").innerHTML = `<div class="owl"><div id="arch-log" class="owl-log"></div>
+  $("drawer-b").innerHTML = `<div class="owl"><select id="arch-thread" aria-label="Archmage conversation"></select><div id="arch-log" class="owl-log"></div>
     <div id="arch-jobs" class="arch-jobs" hidden></div>
     <form id="arch-form"><textarea id="arch-in" rows="3" placeholder="Tell the Archmage what to do, or ask him…"></textarea><div class="owl-f"><button type="button" id="arch-new">New conversation</button><details class="pick"></details><span><button type="button" id="arch-stop" hidden>Stop</button> <button type="submit" id="arch-send">Send</button></span></div></form></div>`;
+  $("arch-thread").addEventListener("change", e => archSwitch(e.target.value));
   $("arch-form").addEventListener("submit", e => { e.preventDefault(); archSend(); });
-  $("arch-in").value = ARCH_DRAFT || (ARCH_DRAFT = draftGet("arch")); $("arch-in").addEventListener("input", e => { ARCH_DRAFT = draftInput("arch", e); });
+  $("arch-in").value = ARCH_DRAFT || (ARCH_DRAFT = draftGet(archDraftKey(ARCH_ID))); $("arch-in").addEventListener("input", e => { ARCH_DRAFT = draftInput(archDraftKey(ARCH_ID), e); });
   chatKeys($("arch-in"), archSend);
   histKeys($("arch-in"), () => (ARCH ? ARCH.chat.filter(m => m.role === "you" && !m.rule && !m.via && m.text) : []).map(m => m.text));   // ponytail: messages still in ARCH.waiting are stepped once delivered
   ARCH_SHOW = pickMenu($("arch-form").querySelector(".pick"), "main", () => ARCH && ARCH.pick, p => {   // kept by the server; as in a thread of an advisor (advBuild)
-    const ag = pressed(), put = () => { if (ARCH) ARCH.pick = p; }; put();
-    const now = PICKING.main = Promise.resolve(PICKING.main).then(() => archPost("/api/archmage/pick", {pick: p}, "chat", ag)).then(async d => {
+    const id = ARCH_ID, key = archDraftKey(id), ag = pressed(), put = () => { if (id === ARCH_ID && ARCH) ARCH.pick = p; }; put();
+    const now = PICKING[key] = Promise.resolve(PICKING[key]).then(() => archPost("/api/archmage/pick", archBody(id, {pick: p}), "chat", ag)).then(async d => {
+      if (id !== ARCH_ID) { if (PICKING[key] === now) delete PICKING[key]; return !d; }
       if (!d) { ARCH = false; const l = $("arch-log"); if (l) l.dataset.n = ""; await archLoad(); }   // what the server holds, not what was refused; until that is known (false) nothing can be sent
-      if (PICKING.main === now) { delete PICKING.main; if (d) put(); ARCH_SHOW(!!d); }
+      if (PICKING[key] === now) { delete PICKING[key]; if (d) put(); if (id === ARCH_ID) ARCH_SHOW(!!d); }
       return !d; }); });
-  $("arch-log").addEventListener("click", e => { const b = e.target.closest("[data-unwait]"); if (b && mine(b)) { b.disabled = true; archPost("/api/archmage/unwait", {id: b.dataset.unwait}); } });
+  $("arch-log").addEventListener("click", e => { const b = e.target.closest("[data-unwait]"); if (b && mine(b)) { b.disabled = true; archPost("/api/archmage/unwait", archBody(ARCH_ID, {id: b.dataset.unwait})); } });
   $("arch-jobs").addEventListener("click", e => { const b = e.target.closest("[data-stop]"); if (!b || !mine(b)) return; const id = b.dataset.stop;
     if (!JOB_SURE.has(id)) { JOB_SURE.add(id); archLog(); setTimeout(() => { JOB_SURE.delete(id); archLog(); }, 4000); return; }
     JOB_SURE.delete(id); b.disabled = true; archPost(`/api/jobs/${id}/stop`); });
-  $("arch-new").addEventListener("click", () => { if ($("arch-new").dataset.sure) { delete $("arch-new").dataset.sure; $("arch-new").textContent = "New conversation"; archPost("/api/archmage/new").then(d => { if (d) ARCH_SHOW(); }); } else { $("arch-new").dataset.sure = 1; $("arch-new").textContent = "Forget this one? Press again"; setTimeout(() => { if ($("arch-new")) { delete $("arch-new").dataset.sure; $("arch-new").textContent = "New conversation"; } }, 4000); } });
+  $("arch-new").addEventListener("click", async e => {
+    const button = e.currentTarget;
+    button.disabled = true;
+    const d = await archPost("/api/archmage/new");
+    button.disabled = false;
+    if (d && button.isConnected) { ARCH_SHOW(); if (d.thread) archSwitch(d.thread); }
+  });
   archLoad();
 }
 // ---- the advisors (the Librarian, the Arithmancer): chats with Claude Code, kept by the server as threads, one per topic
@@ -1006,7 +1047,7 @@ const histKeys = (box, texts) => box.addEventListener("keydown", e => {
 function sizeOf(k) { if (PAGE_CHAT && k === PAGE_CHAT) return "full"; const z = objGet("nb-size").all; return SIZES.includes(z) ? z : "narrow"; }
 function setSize(k, v) { const z = objGet("nb-size"), was = sizeOf(k); z.all = v; objPut("nb-size", z); if (v === "full" && was !== "full") PREV_SIZE.all = was; applySize(); if (k === OPEN && advOf() && (was === "full") !== (v === "full")) { const t = $("adv-in"), f = t && t === document.activeElement, c = f && [t.selectionStart, t.selectionEnd]; $("drawer-b").innerHTML = ""; advBuild(advOf()); if (f) { $("adv-in").focus({preventScroll: true}); $("adv-in").setSelectionRange(...c); } } }
 function stepSize() { if (!OPEN || PAGE_CHAT) return; const cur = sizeOf(OPEN); setSize(OPEN, SIZES[(SIZES.indexOf(cur) + 1) % SIZES.length]); }
-const chatUrl = k => k === "archmage" || k === "owl" ? "/chat/" + k : k && k.startsWith("adv:") ? "/chat/" + k.slice(4) + (advSt(k.slice(4)).tid ? "/" + advSt(k.slice(4)).tid : "") : null;
+const chatUrl = k => k === "archmage" && ARCH_ID !== "main" ? "/chat/archmage/" + ARCH_ID : k === "archmage" || k === "owl" ? "/chat/" + k : k && k.startsWith("adv:") ? "/chat/" + k.slice(4) + (advSt(k.slice(4)).tid ? "/" + advSt(k.slice(4)).tid : "") : null;
 function applySize() {
   const s = OPEN ? sizeOf(OPEN) : null, b = document.body;
   SIZES.forEach(x => b.classList.toggle("dw-" + x, s === x));
@@ -1494,7 +1535,7 @@ document.addEventListener("click", e => { const g = e.target.closest("[data-goto
 document.addEventListener("click", e => { const b = e.target.closest("#drawer-back"); if (b && mine(b)) openDrawer("news"); });
 $("drawer-size").addEventListener("click", e => { const b = e.target.closest("[data-size]"); if (b && OPEN) setSize(OPEN, b.dataset.size); });
 if ($("refresh")) $("refresh").addEventListener("click", () => load(true));
-if (PAGE_CHAT) { const cp = $("chat-page"); if (PAGE_CHAT.startsWith("adv:") && cp && cp.dataset.thread) advSt(PAGE_CHAT.slice(4)).tid = cp.dataset.thread; else if (PAGE_CHAT.startsWith("adv:")) advSt(PAGE_CHAT.slice(4)).tid = null; openDrawer(PAGE_CHAT); }
+if (PAGE_CHAT) { const cp = $("chat-page"); if (PAGE_CHAT === "archmage" && /^[a-f0-9]{16}$/.test(cp?.dataset.thread)) ARCH_ID = cp.dataset.thread; if (PAGE_CHAT.startsWith("adv:") && cp && cp.dataset.thread) advSt(PAGE_CHAT.slice(4)).tid = cp.dataset.thread; else if (PAGE_CHAT.startsWith("adv:")) advSt(PAGE_CHAT.slice(4)).tid = null; openDrawer(PAGE_CHAT); }
 else try { const h = decodeURIComponent(location.hash.slice(1)), qs0 = new URLSearchParams(location.search), saved = qs0.has("shot") || qs0.get("chat") === "closed" ? null : objGet("nb-chat").open || null;
   const av = /^adv:([a-z]+)(?::([a-z0-9]+))?$/.exec(h); if (av && isTalker(av[1]) && av[2]) advSt(av[1]).tid = av[2];
   const d = av && isTalker(av[1]) ? "adv:" + av[1] : ["work", "owl", "archmage", "news", "needs"].includes(h) ? h : machines().some(m => m.name === h) ? mKey(h) : (saved && saved.startsWith("m:") && !mOf(saved) ? null : saved && saved.startsWith("adv:") && !isTalker(saved.slice(4)) ? null : saved);

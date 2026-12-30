@@ -143,6 +143,9 @@ def post(q, key):
     if not isinstance(state, str) or "\0" in state or os.path.realpath(state) != os.path.realpath(server.STATE):   # a stale port of one project may now be another project's Lab
         return dict(error="the Lab that answered is the Lab of another project.")
     me = caller(key)
+    if "register_job" in q:
+        import jobwake
+        return jobwake.register(me, q["register_job"])
     if "machine" in q:
         if not me:
             return dict(error="Only a running Lab agent can read machine state.")

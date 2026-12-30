@@ -75,7 +75,7 @@ def fill(out):
         out.append(row("chat", turn, "main", "answering in the chat", A["since"], state="stopping" if A.get("stopped") else "running",
                        stop=None if A.get("stopped") else stop_for("chat", turn), step=A.get("activity") or None, model=A.get("model") or st.get("model") or None, children=helpers(A.get("trace"))))
     try:
-        waits = S.arch_state().get("waiting") or []
+        waits = [w for t in S.arch_threads(S.arch_state()).values() for w in t.get("waiting", [])]
     except ValueError:   # a broken chat file: the chat page says so
         waits = []
     out += [row("chat", w.get("id"), "main", w["text"], w.get("t"), state="waiting") for w in waits]   # the owner's messages that wait for the turn to end
