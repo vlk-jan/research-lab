@@ -136,6 +136,10 @@ def mark(h, m, out="", p=None, launches=None, old=None):
     h["lab"] = {k: [n, j, m["label"]] + tag(k) for k, n, j in launches if base(j) in running}
     h["marks"] = sorted({marked(j["name"]) for j in live} - {None})
     h["lab"].update({j["lab"]: [j["lab"][5:], "", m["label"]] for j in live if str(j.get("lab")).startswith("mark:")})
+    if not h.pop("queue_complete", False):   # marks have no accounting query of their own; a partial queue cannot prove they ended
+        for k, v in ((p or {}).get("lab") or {}).items():
+            if k.startswith("mark:"):
+                h["lab"].setdefault(k, v)
     h["done"] = [j for j in h["done"] if j["state"] not in ("running", "pending")]
     h["acct"] = {}
     for k, n, j in launches:

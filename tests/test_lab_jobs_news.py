@@ -1407,6 +1407,16 @@ class LabJobsNews(unittest.TestCase):
         done = {j["id"]: j.get("lab") for j in server.STATUS["hosts"]["clusta"]["done"]}
         self.assertEqual(done, {"301": "mark:eval-seeds", "302": "mark:eval-seeds", "303": None})
 
+    def test_cluster_mark_waits_for_a_complete_queue_answer(self):
+        running, _, done = self.cluster_marked()
+        failed = slurm_text([], [], queue_ok=False)
+        cut = slurm_text([], [], queue="302|lab-eval-seeds|RUNNING\n")
+        # A standalone mark has no launch id, so the poll asks for no #follow block.
+        done = done.split("#follow")[0] + "#end\n"
+        got = self.polls(CLUSTER, [running, failed, running, cut, done, done], {})
+        self.assertEqual([len(g) for g in got], [0, 0, 0, 0, 1, 0], got)
+        self.assertIn("1 completed, 1 did not", got[4][0])
+
     def test_box_marked_job_one_message(self):
         got = self.polls(BOX, self.box_marked(), {})
         self.assertEqual(got[:4], [[], [], [], []], got)

@@ -374,7 +374,7 @@ def probe_slurm(out, names=None):
     dot = "mine" if jobs else ("free" if free_g else "other")
     say = (f"{run} of my jobs running" + (f", {len(jobs) - run} waiting" if len(jobs) > run else "")) if jobs else (f"{free_g} GPUs free" if free_g else "no GPU free")
     answered = "queue-ok" in b and "follow-ok" in b   # both the queue and the followed jobs' accounting answered: a job neither has is gone
-    return dict(ok=True, jobs=jobs, pools=pools, done=done, follow=f["done"], unread=f["unread"] | lost, answered=answered, skipped=skipped, dot=dot, say=say, state=f"{run} of my jobs running" if run else "no jobs of mine", gpus_in_use=sum(int(re.search(r"(\d+)$", j["gres"]).group(1)) if re.search(r"(\d+)$", j["gres"]) else 0 for j in jobs if j["state"] == "running"))
+    return dict(ok=True, jobs=jobs, pools=pools, done=done, follow=f["done"], unread=f["unread"] | lost, queue_complete="queue-ok" in b and not lost, answered=answered, skipped=skipped, dot=dot, say=say, state=f"{run} of my jobs running" if run else "no jobs of mine", gpus_in_use=sum(int(re.search(r"(\d+)$", j["gres"]).group(1)) if re.search(r"(\d+)$", j["gres"]) else 0 for j in jobs if j["state"] == "running"))
 
 
 NUM, TEXT = (int, float), (str, type(None))
