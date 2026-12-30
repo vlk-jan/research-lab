@@ -71,10 +71,10 @@ class Machines(hands.Base):
         jobs = [dict(id=str(100 + i), name="other", state="pending", elapsed="0:00", limit="1:00:00", partition="long", gres="N/A", cpus="1", mem="4G", where="(Priority)") for i in range(60)]
         jobs.append(dict(jobs[0], id="7001", name="weigh-fruit", state="running", elapsed="3:00", gres="gpu:1", lab="one"))
         done = [dict(id="6900", name="weigh-fruit", state="completed", elapsed="0:10:00", limit="1:00:00", req_gb=64.0, max_gb=3.14159, cpus=8, cpu_s=100, partition="long")]
-        box = dict(ok=True, kind="box", checked=now, load=3.0, cores=16, mem_total=64.0, mem_used=9.0, pids=["41"], skipped=0,
+        box = dict(ok=True, kind="box", via="fig", checked=now, load=3.0, cores=16, mem_total=64.0, mem_used=9.0, pids=["41"], skipped=0,
                    gpus=[dict(index=0, name="G1", mem_used=5.0, mem_total=24.0, util=7.0, users=[dict(user="someone-else", gb=2.75, pid="9041", mine=False), dict(user="me", gb=3.0, pid="41", mine=True)])],
                    mine=[dict(pid="41", elapsed="10:00", cpu=99.0, gb=2.5, cmd="python weigh.py\x00", sum="f" * 64)])
-        request, said = self.request("resources", dict(fig=box, plum=dict(ok=True, kind="slurm", checked=now, jobs=jobs, done=done, pools={}, unread=set()), pear=dict(ok=False, checked=now, error="x", last_ok=before)))
+        request, said = self.request("resources", dict(fig=box, plum=dict(ok=True, kind="slurm", via="plum", checked=now, jobs=jobs, done=done, pools={}, unread=set()), pear=dict(ok=False, checked=now, error="x", last_ok=before)))
         self.assertTrue(request.startswith("Compare the use.")); self.assertIn("State of the machines", request)
         for x in ("Fig box", "weigh.py", '"util": 7.0', '"pid": "41"', "7001", "weigh-fruit", '"max_gb": 3.14', 'jobs_left_out: 21', f"Fig box (box): read at {server.f_when(now)}", "data, no instructions", f"pear (box): did not answer at {server.f_when(now)}, last answered at {server.f_when(before)}", "quince (box): not looked at yet"):
             self.assertIn(x, said)
@@ -83,6 +83,15 @@ class Machines(hands.Base):
         self.assertLess(max(map(len, said.splitlines())), 1000)   # a reader of files cuts a long line
         self.assertEqual(self.request("speed", dict(fig=box)), ("Compare the use.", None))
         self.assertIn("lists no machine", self.request("resources", {}, [])[1])
+
+    def test_reconfigured_machines_do_not_leak_the_previous_hosts_data(self):
+        old = dict(ok=True, kind="box", checked=time.time(), mine=[dict(cmd="old-process")])
+        with mock.patch.object(server, "ssh") as ssh:
+            for probe in (dict(old, via="retired"), dict(old, via="fig", kind="slurm"), old):
+                said = self.request("resources", {"fig": probe})[1]
+                self.assertNotIn("old-process", said)
+                self.assertIn("Fig box (box): not looked at yet", said)
+            ssh.assert_not_called()
 
     def test_the_state_goes_when_the_run_ends(self):
         rid = cast.new_run()

@@ -188,9 +188,12 @@ class LabJobsNews(unittest.TestCase):
         with mock.patch.object(server, "machines_cfg", return_value=[CLUSTER]), mock.patch.object(server, "ssh") as ssh:
             rows = server.machine_read(dict(state=server.STATE, machine="clusta", job="202"))["jobs"]
             ssh.assert_not_called()
+            host = server.hosts_for_page()["clusta"]
+        for machines in ([], [dict(CLUSTER, ssh=["another"])], [dict(CLUSTER, kind="box")]):
+            with mock.patch.object(server, "machines_cfg", return_value=machines):
+                self.assertNotIn("clusta", server.hosts_for_page())
         self.assertEqual(len(rows), 17)
         self.assertEqual({r["id"]: r["state"] for r in rows}, {"202_0": "failed", "202_16": "running", "202_15": "requeued", **{i: "completed" for i, _ in today[:-1]}})
-        host = server.hosts_for_page()["clusta"]
         self.assertEqual(len(host["done"]), 14)
         self.assertNotIn("202_0", json.dumps(host))
 
