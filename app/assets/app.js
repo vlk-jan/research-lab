@@ -2213,10 +2213,15 @@ all(".sr").forEach(sr => {
     }
     const go = e.target.closest(".sr-go button");
     if (go) {   // the owner sends a reviewer on this page: the Lab starts him
+      if (go.dataset.reload) return location.reload();
       const m = go.parentNode.querySelector(".form-msg"); go.disabled = true; m.textContent = "Sending…";
+      function retry(message) {
+        m.textContent = message; m.classList.add("bad");
+        go.textContent = "Reload review"; go.dataset.reload = "1"; go.disabled = false;
+      }
       fetch(`/api/experiment/${encodeURIComponent(go.dataset.name)}/review/${go.dataset.who}`, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({token: go.dataset.token})})
-        .then(r => r.json()).then(r => { if (r.error) { m.textContent = r.error; m.classList.add("bad"); } else location.reload(); })   // the token is spent: the button stays off until the page is loaded again
-        .catch(() => { m.textContent = "The Lab's server did not answer."; go.disabled = false; });
+        .then(r => r.json()).then(r => { if (r.ok) location.reload(); else retry(r.error || "Check whether the review started."); })
+        .catch(() => retry("The Lab did not answer. Check whether the review started before sending it again."));
       return;
     }
     const b = e.target.closest("button[data-k]");

@@ -29,6 +29,41 @@ X, NAME = server.experiment, J.NAME
 WHO = ("referee", "editor", "proof", "audit", "skeptic")
 
 
+class ReviewRetry(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_reload_after_an_error_never_resends_the_spent_click(self):
+        with open(os.path.join(APP, "app", "assets", "app.js"), encoding="utf-8") as f:
+            js = f.read()
+        start = js.index("if (go)", js.index('const go = e.target.closest(".sr-go button")'))
+        handler = js[start:js.index('    const b = e.target.closest("button[data-k]")', start)]
+        script = """
+        const assert = require("node:assert/strict");
+        let posts = 0, reloads = 0;
+        const location = {reload() { reloads++; }};
+        const fetch = async () => {
+          if (++posts === 1) throw Error("offline");
+          return {json: async () => ({error: "Already queued"})};
+        };
+        function click(go) {
+        """ + handler + """
+        }
+        (async () => {
+          for (let n = 1; n <= 2; n++) {
+            const msg = {classList: {add() {}}};
+            const go = {dataset: {name: "demo", who: "audit", token: "once"}, parentNode: {querySelector: () => msg}};
+            click(go);
+            await new Promise(setImmediate);
+            assert.equal(go.disabled, false);
+            assert.equal(go.textContent, "Reload review");
+            click(go);
+            assert.equal(reloads, n);
+            assert.equal(posts, n);
+          }
+        })();
+        """
+        subprocess.run(["node", "-e", script], check=True, timeout=10)
+
+
 class SummonReview(J.Base):
     def setUp(self):
         super().setUp()
@@ -86,6 +121,16 @@ class SummonReview(J.Base):
                 self.assertEqual(self.cell(who)["word"], "queued")
                 self.assertIsNone(self.token(who), "no second button while it waits")
         self.arch.assert_not_called()
+
+    def test_tracker_receives_the_judges_notes_from_this_launch_only(self):
+        X.change(lambda d: d.update({NAME: dict(launch=dict(t=time.time(), judge_notes=[dict(text="check the timezone")]),
+                                              ended=time.time(), scored=time.time(), judge_notes=[dict(text="next run")])}))
+        self.assertEqual(self.click(self.token("audit"), "audit", notes=["from body"]), (200, dict(ok=True)))
+        [item] = [i for i in rules.load() if i["status"] == "waiting"]
+        self.assertIn("check the timezone", item["request"])
+        self.assertIn("fixed or not fixed", item["request"])
+        self.assertNotIn("next run", item["request"])
+        self.assertNotIn("from body", item["request"])
 
     def test_refused_without_the_owner_or_the_token(self):
         tok = self.token()

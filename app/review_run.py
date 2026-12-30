@@ -34,6 +34,7 @@ def start(h, name, who, q):
     with LOCK:
         st = X.status(name)
         again = next((t["again"] for t in server.sr_reviews(name, st, server.castlib.registry()) if (t.get("again") or {}).get("who") == who), None) if st["exists"] else None
-        if not again or live(who, st["page"]) or not server.rules.put(who, RULE, st["page"], again["text"]):
+        notes = X.audit_notes(st["launch"]) if again and who == "audit" else ""
+        if not again or live(who, st["page"]) or not server.rules.put(who, RULE, st["page"], again["text"] + notes):
             return dict(error="This review cannot be asked for now: it waits or runs already, was made since the page was shown, or is not due. Load the page again.")
     return dict(ok=True)
