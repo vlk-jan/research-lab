@@ -131,6 +131,75 @@ class LookAnswers(unittest.TestCase):
         self.assertEqual(server.check_post(H, "look", cid, "notproblem", dict(k=3, why=" ", token=tok)), dict(error="Say in one line why it is not a problem."))
         self.assertEqual(server.check_post(H, "look", cid, "notproblem", dict(k=3, why="the palette is fixed", token=tok)), dict(ok=True))
 
+    def scripted(self):
+        os.makedirs(os.path.join(server.PAGES, "experiments"), exist_ok=True)
+        folder = tempfile.mkdtemp(dir=os.path.join(server.PAGES, "experiments"))
+        self.addCleanup(shutil.rmtree, folder)
+        path = os.path.join(folder, "fig.py")
+        with open(path, "w") as out:
+            out.write("# figure")
+        cid = self.check([dict(k=k, kind="judgment", round=1, what=what, region=[1, 2, 3, 4], picture="r1-01.png")
+                          for k, what in enumerate(("move the legend", "change the font"), 1)])
+        os.mkdir(os.path.join(C.DIR, cid))
+        with open(os.path.join(C.DIR, cid, "r1-01.png"), "wb") as out:
+            out.write(b"\x89PNG\r\n\x1a\n" + bytes(8) + b"\0\0\0\x10" * 2)
+        C.change(cid, lambda c: c.update(page=os.path.relpath(folder, server.PAGES) + "/index.md", script=os.path.relpath(path, server.ROOT)))
+        return cid, path
+
+    def fix_token(self, cid):
+        with mock.patch.object(server.REQ, "browser", True, create=True):
+            card = self.card(server.look_page(cid), 1)
+        return re.search(r'data-act="fix" data-k="1" data-token="([^"]+)"', card).group(1)
+
+    @mock.patch.object(server.rules, "put", return_value={"id": "run123"})
+    def test_fix_uses_one_current_finding_once(self, put):
+        cid, path = self.scripted()
+        def post(**q):
+            return server.check_post(H, "look", cid, "fix", q)
+
+        for k in (True, 2):
+            self.assertIn("error", post(k=k, token=self.fix_token(cid)))
+        self.assertIn("error", post(k=1, token=self.token(cid, 1)))
+        token = self.fix_token(cid)
+        with open(path, "a") as out:
+            out.write(" changed")
+        self.assertIn("error", post(k=1, token=token))
+        token = self.fix_token(cid)
+        C.change(cid, lambda c: c["findings"][0].update(what="move the key"))
+        self.assertIn("error", post(k=1, token=token))
+        with mock.patch.object(server.rules, "put", return_value=None):
+            self.assertIn("error", post(k=1, token=self.fix_token(cid)))
+        self.assertNotIn("owner", C.load(cid)["findings"][0])
+        token, other = self.fix_token(cid), self.fix_token(cid)
+        with mock.patch.dict(H.headers, {"Sec-Fetch-Site": "cross-site"}):
+            self.assertIn("error", post(k=1, token=token))
+        put.assert_not_called()
+        self.assertTrue(post(k=1, token=token, request="untrusted", script="bad.py")["ok"])
+        for t in (token, other):
+            self.assertIn("error", post(k=1, token=t))
+        put.assert_called_once()
+        req = put.call_args.args[3]
+        self.assertIn("move the key", req)
+        for word in ("untrusted", "bad.py", "change the font"):
+            self.assertNotIn(word, req)
+        self.assertIn("/run/run123", self.card(server.look_page(cid), 1))
+        self.assertEqual(self.items(), [])
+        self.assertEqual(C.load(cid)["state"], "closed")
+
+    def test_fix_requires_an_eligible_script_and_public_picture(self):
+        cid, path = self.scripted()
+        with mock.patch.dict(server.project.config(), private_images=True):
+            self.assertNotIn("Fix with a Hand", server.look_page(cid))
+        for look in ("tour", "pdf"):
+            C.change(cid, lambda c: c.update(look=look))
+            self.assertNotIn("Fix with a Hand", server.look_page(cid))
+        C.change(cid, lambda c: c.update(look="page"))
+        C.change(cid, lambda c: c["findings"][0].update(status="fixed"))
+        self.assertNotIn("Fix with a Hand", self.card(server.look_page(cid), 1))
+        os.rename(path, path + ".real")
+        os.symlink(path + ".real", path)
+        self.assertNotIn("Fix with a Hand", server.look_page(cid))
+
     def test_an_answer_needs_the_token_of_its_finding(self):
         cid = self.check([dict(k=2, kind="judgment", round=1, what="the legend"), dict(k=3, kind="judgment", round=1, what="the colours")])
         guide = os.path.join(server.PAGES, "guide", "figures.md")
