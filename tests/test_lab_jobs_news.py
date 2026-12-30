@@ -771,12 +771,16 @@ class LabJobsNews(unittest.TestCase):
         self.assertTrue(self.rec()["launch"].get("exit_t"))
 
     def test_process_id_given_to_another_program_is_not_the_start_command(self):
-        for env, began, scored in (({}, NOW - 25 * 3600, 1), ({"LAB_EXPERIMENT": self.NAME}, time.time(), 0)):   # a stranger, and the command itself
-            p = subprocess.Popen(["sleep", "60"], env=dict(os.environ, **env))
-            self.addCleanup(p.wait); self.addCleanup(p.kill)
-            self.follow(t=NOW - 26 * 3600, pid=p.pid, pid_t=began)
+        started = NOW - 25 * 3600
+        ps = subprocess.CompletedProcess([], 0, stdout=time.strftime("S %a %b %d %H:%M:%S %Y", time.gmtime(started)))
+        for began, scored in ((started - 3600, 1), (started, 0)):
+            self.follow(t=started - 7200, pid=os.getpid(), pid_t=began)
             server.experiment.end_record(self.NAME)
-            server.exp_tick(); server.exp_tick()
+            with mock.patch.object(server.subprocess, "run", side_effect=PermissionError("ps")):
+                server.exp_tick()
+                self.assertEqual((self.rec()["launch"].get("exit_t"), self.scorings()), (None, 0))
+            with mock.patch.object(server.subprocess, "run", return_value=ps):
+                server.exp_tick(); server.exp_tick()
             self.assertEqual((bool(self.rec()["launch"].get("exit_t")), self.scorings()), (bool(scored), scored))
 
     def test_last_job_with_an_unknown_end_while_the_command_runs(self):

@@ -43,6 +43,11 @@ class PidAlive(unittest.TestCase):
 
     def test_own_run_is_alive(self):
         p = self.start({"LAB_JOB": "x1"})
+        if not os.path.isdir("/proc"):
+            try:
+                subprocess.run(["ps", "-o", "state=,lstart=", "-p", str(p.pid)], capture_output=True, timeout=5)
+            except PermissionError:
+                self.skipTest("the sandbox denies ps and this host has no /proc")
         self.assertTrue(server.pid_alive(p.pid, "LAB_JOB=x1", since=time.time() - 1))
 
     def test_reaped_is_gone(self):
@@ -76,7 +81,8 @@ class PidAlive(unittest.TestCase):
         with mock.patch.object(server.os, "kill", side_effect=PermissionError):   # another account's now, as a command run through sudo
             self.assertIsNone(server.pid_state(p.pid, "LAB_JOB=x1", since=time.time())); self.assertFalse(server.pid_alive(p.pid))
         self.assertIsNone(server.pid_state(p.pid, "LAB_JOB=x1"))   # neither its mark nor its start is known
-        self.assertIs(server.pid_state(p.pid, "LAB_JOB=x1", since=time.time() - 3600), False)   # its id was given to another program: ours has ended
+        with mock.patch.object(server.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, stdout="S    Wed Dec 23 21:00:00 2026\n")):
+            self.assertIs(server.pid_state(p.pid, "LAB_JOB=x1", since=1798059600 - 3600), False)   # the id was reused
         for bad in (None, 0, -1, True, "x"):
             self.assertIsNone(server.pid_state(bad))
         p.kill(); p.wait()
