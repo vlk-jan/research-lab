@@ -79,6 +79,7 @@ const post = (_, body) => { sent.push(body.model); return new Promise(resolve =>
         script = "const " + ESC + CODE.split("(function projectSettings()")[0] + "\nconst data = " + json.dumps(DATA) + ";\n" + r"""
 const assert = require("node:assert/strict");
 const rows = prefsFields(data);
+assert(!rows.some(r => r.key === "colors"), "one browser appearance control");
 for (const r of rows) r.saved = JSON.stringify(r.value);
 const result = prefsPatch(rows, data.marks, r => r.key === "family" ? "chatgpt" : r.key === "private" ? true : r.value);
 assert.deepEqual(JSON.parse(JSON.stringify(result.body)), {marks:data.marks, lab:{private:true}, cast:{main:{family:"chatgpt"}}});

@@ -6,12 +6,12 @@
   const schemes = ["Zinc", "Chat", "Grove", "Ocean", "Ember", "Iris"];
   const modes = ["System", "Dark", "Light", "Desk Hybrid"];
   const styles = ["Compact", "Portraits", "Monogram"];
-  let host, scheme, mode, cast, contrast, state;
+  let host, themes, modesGroup, cast, contrast, state;
 
   function apply(value) {
     state = {
       scheme: value?.scheme === "Project" || schemes.includes(value?.scheme) ? value.scheme : project === "current" ? "Zinc" : "Project",
-      cast: styles.includes(value?.cast) ? value.cast : "Compact",
+      cast: styles.includes(value?.cast) ? value.cast : "Portraits",
       mode: modes.includes(value?.mode) ? value.mode : "System",
       contrast: value?.contrast === true
     };
@@ -23,8 +23,9 @@
     root.castStyle = state.cast.toLowerCase();
     root.contrast = state.contrast ? "high" : "normal";
     if (host) {
-      scheme.value = state.scheme;
-      mode.value = custom ? state.mode : project === "desk" ? "Desk Hybrid" : "Dark";
+      for (const input of themes) input.checked = input.value === state.scheme;
+      const mode = custom ? state.mode : project === "desk" ? "Desk Hybrid" : "Dark";
+      for (const input of modesGroup) input.checked = input.value === mode;
       cast.value = state.cast;
       contrast.checked = state.contrast;
     }
@@ -43,16 +44,29 @@
     const target = document.getElementById("lab-appearance");
     if (!target || target === host || target.closest("[data-agent]")) return;
     host = target;
-    function select(label, choices) {
-      const field = document.createElement("label"), input = document.createElement("select");
-      for (const choice of choices) input.add(new Option(choice, choice));
-      field.append(label, input);
-      host.append(field);
-      return input;
+    function radios(title, name, choices) {
+      const group = document.createElement("fieldset"), legend = document.createElement("legend");
+      legend.textContent = title;
+      group.append(legend);
+      host.append(group);
+      return choices.map(choice => {
+        const label = document.createElement("label"), input = document.createElement("input"), caption = document.createElement("span");
+        input.type = "radio";
+        input.name = name;
+        input.value = choice;
+        caption.textContent = choice === "Project" ? "Project default" : choice;
+        label.append(input, caption);
+        group.append(label);
+        return input;
+      });
     }
-    scheme = select("Palette", ["Project", ...schemes]);
-    mode = select("Mode", modes);
-    cast = select("Cast", styles);
+    modesGroup = radios("Color scheme", "lab-mode", modes);
+    themes = radios("Theme in this browser", "lab-theme", ["Project", ...schemes]);
+    const portraits = document.createElement("label");
+    cast = document.createElement("select");
+    for (const style of styles) cast.add(new Option(style, style));
+    portraits.append("Cast", cast);
+    host.append(portraits);
     const label = document.createElement("label");
     contrast = document.createElement("input");
     contrast.type = "checkbox";
@@ -60,9 +74,11 @@
     host.append(label);
     apply(state);
     host.addEventListener("change", event => {
-      if (![scheme, mode, cast, contrast].includes(event.target)) return;
-      if (event.target === mode && scheme.value === "Project") scheme.value = "Zinc";
-      apply({scheme: scheme.value, mode: mode.value, cast: cast.value, contrast: contrast.checked});
+      const field = event.target;
+      if (![...themes, ...modesGroup, cast, contrast].includes(field)) return;
+      const mode = modesGroup.includes(field) ? field.value : state.mode;
+      const scheme = themes.includes(field) ? field.value : modesGroup.includes(field) && state.scheme === "Project" ? "Zinc" : state.scheme;
+      apply({scheme, mode, cast: cast.value, contrast: contrast.checked});
       try { localStorage.setItem(key, JSON.stringify(state)); } catch {}
     });
   }

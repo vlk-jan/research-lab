@@ -1628,7 +1628,6 @@ function prefsFields(d) {
   add("Schedule", "builder_evening", "Evening code review", "When the Builder reviews code on days without a proposal.", "time", "required");
   add("Schedule", "chatelaine_evening", "Daily log", "When the Chatelaine writes the daily log, in server time.", "time", "required");
   add("Privacy", "private", "Private project", "Limit this project to Claude. Clearing this allows other providers. Private words stay out of searches and commits. The private images restriction still applies.", "checkbox");
-  add("Appearance", "colors", "Color scheme", "Colors for pages, panels and the top bar.", ["current", "slate", "oak", "desk"]);
   add("Appearance", "screen_width", "Screenshot width", "Width in pixels for the Painter’s page captures.", "number", 'required min="600" max="4000"');
   add("Advanced", "port", "Server port", "Used the next time the server starts.", "number", 'required min="1024" max="65535"');
   add("Advanced", "commit_large_file_mb", "Large file threshold", "Mark larger files on the commit page, in MB.", "number", 'required min="0" step="any"');
@@ -1647,8 +1646,7 @@ function prefsFields(d) {
   return rows;
 }
 function prefsRow(r, i) {
-  const names = {chatgpt: "ChatGPT (Codex)", claude: "Claude", gemini: "Gemini", metacentrum: "MetaCentrum", "": "Provider default",
-    current: "Current neutral", slate: "Night slate", oak: "Lamp and oak", desk: "Lit desk"};
+  const names = {chatgpt: "ChatGPT (Codex)", claude: "Claude", gemini: "Gemini", metacentrum: "MetaCentrum", "": "Provider default"};
   const v = r.value ?? "", id = "prefs-input-" + i, attr = `id="${id}" aria-describedby="${id}-help"`;
   const value = r.type === "time" ? String(v).padStart(5, "0") : v;
   const control = r.type === "machines" ? `<div id="${id}">${v.map(m => prefsMachine(m)).join("")}<button type="button" data-add>Add machine</button></div>`

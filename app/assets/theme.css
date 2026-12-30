@@ -1,10 +1,10 @@
 /* Project palettes retain app.css's colors. Custom palettes share a tonal scale. */
-:root[data-colors="zinc"]  { --h: 265; --tint: .006; --accent: 255; }
-:root[data-colors="chat"]  { --h: 170; --tint: .004; --accent: 168; }
-:root[data-colors="grove"] { --h: 148; --tint: .023; --accent: 145; }
-:root[data-colors="ocean"] { --h: 242; --tint: .032; --accent: 231; }
-:root[data-colors="ember"] { --h: 46;  --tint: .022; --accent: 38; }
-:root[data-colors="iris"]  { --h: 298; --tint: .028; --accent: 295; }
+:root[data-colors="zinc"], #lab-appearance input[value="Zinc"] + span  { --h: 265; --tint: .006; --accent: 255; }
+:root[data-colors="chat"], #lab-appearance input[value="Chat"] + span  { --h: 170; --tint: .004; --accent: 168; }
+:root[data-colors="grove"], #lab-appearance input[value="Grove"] + span { --h: 148; --tint: .023; --accent: 145; }
+:root[data-colors="ocean"], #lab-appearance input[value="Ocean"] + span { --h: 242; --tint: .032; --accent: 231; }
+:root[data-colors="ember"], #lab-appearance input[value="Ember"] + span { --h: 46;  --tint: .022; --accent: 38; }
+:root[data-colors="iris"], #lab-appearance input[value="Iris"] + span  { --h: 298; --tint: .028; --accent: 295; }
 
 :root[data-theme="light"], :root[data-theme="desk"] { color-scheme: light; }
 :root[data-theme="desk"] :is(.bar, .side) { color-scheme: dark; }
@@ -68,11 +68,29 @@ html[data-cast-style="monogram"] .bar .pp.busy::before { outline: 2px solid var(
   box-shadow: 0 0 0 1px var(--rule);
 }
 [data-since], time { font-variant-numeric: tabular-nums; }
-#lab-appearance:not(:where([data-agent], [data-agent] *)) { display: flex; flex-wrap: wrap; align-items: end; gap: .8rem 1rem; margin-block: 1rem; }
-#lab-appearance:not(:where([data-agent], [data-agent] *)) label { display: grid; gap: .3rem; font: 500 13px var(--body); color: var(--fg2); }
-#lab-appearance:not(:where([data-agent], [data-agent] *)) label:last-child { display: flex; align-items: center; min-height: 36px; }
-#lab-appearance:not(:where([data-agent], [data-agent] *)) select { padding: .5rem; border: 1px solid var(--rule); border-radius: 7px; background: var(--panel); color: var(--fg); font: inherit; }
-#lab-appearance:not(:where([data-agent], [data-agent] *)) input { accent-color: var(--link); }
+#lab-appearance:not(:where([data-agent], [data-agent] *)) {
+  display: flex; flex-wrap: wrap; align-items: center; gap: .9rem 1.25rem; padding-block: 1rem;
+}
+#lab-appearance fieldset {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr)); gap: .5rem;
+  flex-basis: 100%; margin: 0; padding: 0; min-width: 0; border: 0;
+}
+#lab-appearance legend { font-weight: 600; padding: 0 0 .45rem; }
+#lab-appearance label { display: flex; align-items: center; gap: .55rem; font: 500 .9rem var(--body); color: var(--fg); }
+#lab-appearance fieldset label {
+  cursor: pointer; border: 1px solid var(--rule); border-radius: .65rem; background: var(--panel); padding: .6rem;
+}
+#lab-appearance fieldset label:hover { border-color: var(--fg3); }
+#lab-appearance fieldset label:has(:checked) { border-color: var(--link); background: var(--pop-hover); }
+#lab-appearance fieldset label:focus-within { outline: 2px solid var(--link); outline-offset: 2px; }
+#lab-appearance input { margin: 0; accent-color: var(--link); }
+#lab-appearance [name="lab-theme"] + span { flex: 1; }
+#lab-appearance [name="lab-theme"] + span::before {
+  content: ""; display: block; height: 2rem; margin-bottom: .4rem; border-radius: .3rem;
+  background: linear-gradient(110deg, oklch(25% var(--tint) var(--h)) 34%, oklch(70% .13 var(--accent)) 34% 64%, oklch(95% .02 var(--h)) 64%);
+  box-shadow: inset 0 0 0 1px var(--rule);
+}
+#lab-appearance [value="Project"] + span::before { background: linear-gradient(110deg, var(--fg) 34%, var(--link) 34% 64%, var(--bg) 64%); }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
 }

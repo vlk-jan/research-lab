@@ -36,7 +36,7 @@ global.document = {
   querySelectorAll: () => [{closest:()=>button, firstChild:{textContent:"Arithmancer"}}],
   createElement(tag) {
     const field = {append() {}, add() {}};
-    if (tag !== "label") fields.push(field);
+    if (tag === "input" || tag === "select") fields.push(field);
     return field;
   }
 };
@@ -48,17 +48,22 @@ agent = false;
 const mediaChange = handlers.change;
 handlers.DOMContentLoaded();
 assert.equal(button.dataset.initials, "AR");
-assert.equal(dataset.castStyle, "compact");
-const [scheme, mode, cast, contrast] = fields;
+assert.equal(dataset.castStyle, "portraits");
+const choice = value => fields.find(x => x.value === value);
+assert(choice("Project").checked);
+assert(choice("Dark").checked);
+const [cast, contrast] = fields.slice(-2);
 cast.value = "Monogram";
 handlers.change({target:cast});
 assert.equal(dataset.castStyle, "monogram");
 assert.equal(dataset.colors, "oak");
 
-scheme.value = "Grove";
-mode.value = "System";
+handlers.change({target: choice("Light")});
+assert(choice("Zinc").checked);
+assert.equal(dataset.theme, "light");
+handlers.change({target: choice("System")});
 contrast.checked = true;
-handlers.change({target: scheme});
+handlers.change({target: choice("Grove")});
 assert.equal(JSON.parse(saved).scheme, "Grove");
 assert.equal(dataset.theme, "light");
 system.matches = true;
@@ -67,20 +72,23 @@ assert.equal(dataset.theme, "dark");
 saved = JSON.stringify({scheme: "Ocean", mode: "Desk Hybrid"});
 handlers.storage({key: "lab-appearance"});
 assert.equal(dataset.theme, "desk");
-assert.equal(scheme.value, "Ocean");
+assert(choice("Ocean").checked);
 assert.equal(contrast.checked, false);
 handlers["lab-settings-mounted"]();
-assert.equal(fields.length, 4);
+assert.equal(fields.length, 13);
 host = {...host};
 handlers["lab-settings-mounted"]();
-assert.equal(fields.length, 8);
-assert.equal(fields[4].value, "Ocean");
-fields[6].value = "Portraits";
-handlers.change({target:fields[6]});
-assert.equal(dataset.castStyle,"portraits");
+assert.equal(fields.length, 26);
+assert(fields.slice(13).find(x => x.value === "Ocean").checked);
+fields.at(-2).value = "Compact";
+handlers.change({target:fields.at(-2)});
+assert.equal(dataset.castStyle,"compact");
 handlers["lab-project-colors"]({detail:"slate"});
 assert.equal(dataset.colors, "ocean");
+handlers.change({target:fields.slice(13).find(x => x.value === "Project")});
+assert.equal(dataset.colors, "slate");
 handlers["lab-project-colors"]({detail:"oak"});
+assert.equal(dataset.colors, "oak");
 
 saved = "{";
 handlers.storage({key: "lab-appearance"});
