@@ -70,6 +70,17 @@ class Hint(J.Base):
         self.assertIn("poolzlong of the same pool allows 4h", h)
         self.assertNotIn("poolzquick", h)
 
+    def test_shared_partition_uses_the_shortest_fitting_limit_on_suitable_hardware(self):
+        pools = dict(a=dict(gpu=True, limits=dict(poolz=DAY, first=8 * H)),
+                     b=dict(gpu=True, limits=dict(poolz=DAY, quick=4 * H)),
+                     cpu=dict(gpu=False, limits=dict(poolz=DAY, cpuonly=3 * H)),
+                     other=dict(gpu=True, limits=dict(elsewhere=DAY, unrelated=2 * H)))
+        with mock.patch.object(server, "STATUS", dict(hosts=dict(clx=dict(pools=pools)))):
+            for request, name in (("2 GPUs", "quick"), ("2 cores", "cpuonly")):
+                req = server.experiment.request_of(f"clx, partition poolz, {request}, 2 hours")
+                hint = server.partition_hint(dict(cost=dict(where="clx", request=req)))
+                self.assertIn(f"{name} of the same pool", hint)
+
     def test_approved_cost_has_no_hint(self):
         self.assertNotIn("poolzquick", self.box(approve=True))
 
