@@ -389,7 +389,8 @@ class OpenPoints(unittest.TestCase):
         page = server.shell("Test", "/" + PAGE, "")
         self.assertNotIn('<details class="mk-key"', page)
         bar = re.search(r'<header class="bar">.*?</header>', page, re.S).group(0)
-        self.assertIn('popovertarget="mk-key"', bar)
+        self.assertNotIn('popovertarget="mk-key"', bar)
+        self.assertIn('popovertarget="mk-key"', re.search(r'<aside class="side".*?</aside>', page, re.S)[0])
         key = re.search(r'<div id="mk-key" popover.*?</div>', page, re.S).group(0)
         with mock.patch.object(server, "exp_index", return_value={}):
             self.assertNotIn('popovertarget="mk-key"', server.shell("Test", "/", ""))

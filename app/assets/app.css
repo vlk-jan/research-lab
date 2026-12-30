@@ -436,8 +436,9 @@ details.lg { margin: 0; } details.lg > summary { list-style: none; } details.lg 
 .lb { display: flex; flex-direction: column; gap: 1px; padding: 1px 0 calc(.35 * var(--r)) calc(.55 * var(--r)); margin-left: calc(.7 * var(--r)); border-left: 1px solid var(--rule); }
 details.sg > summary { color: var(--fg2); font-weight: 400; }
 .nav-none { margin: calc(.2 * var(--r)) calc(.5 * var(--r)); font-size: calc(.78 * var(--r)); color: var(--fg3); }
-.side.filtering details.lg > .lb { display: flex !important; } .side [data-hide], .side [data-out], .side.filtering .ng:not([data-filtered]) .nav-options { display: none !important; }
-.nav-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .3em; padding: .35em .6em; font-size: .85em; }
+.side.filtering details.lg > .lb { display: flex !important; } .side [data-hide], .side [data-out] { display: none !important; }
+.nav-options:popover-open { display: grid; grid-template-columns: 1fr auto; gap: .55rem; width: min(18rem, 100vw - 1rem); padding: .8rem; }
+.nav-options select { grid-column: 1 / -1; }
 .nav-options select { min-width: 0; font: inherit; color: var(--fg); background: var(--card); border: 1px solid var(--rule); border-radius: .3em; padding: .25em; }
 .nav-options span { align-self: center; color: var(--fg3); }
 #nav-exps > .r.sub { padding-left: calc(.4 * var(--r)); }
@@ -1336,14 +1337,18 @@ a.xt-badge.need { text-decoration: none; cursor: pointer; } a.xt-badge.need:hove
 .exp-judge { margin: .9rem 0; padding: .7rem 1rem; border-left: 3px solid var(--k, var(--fg3)); background: color-mix(in srgb, var(--k, var(--fg3)) 7%, transparent); border-radius: 0 6px 6px 0; }
 .exp-judge.block { --k: var(--warn); } .exp-judge.notes { --k: var(--fg3); }
 .exp-judge h3 { margin: 0 0 .35rem; font-size: 1rem; } .exp-judge ul { margin: .2rem 0 .2rem 1.1rem; padding: 0; } .exp-judge li { margin: .2rem 0; } .exp-judge p { margin: .3rem 0 0; }
-#mk-key { box-sizing: border-box; width: min(25rem, 100vw - 2rem); max-height: calc(100dvh - 2rem); overflow: auto; padding: 1rem; border: 1px solid var(--rule); border-radius: 12px; box-shadow: 0 10px 28px var(--shadow); background: var(--bg); color: var(--fg); font-size: .9rem; }
+#mk-key { width: min(25rem, 100vw - 1rem); padding: 1rem; }
+#mk-key, .nav-options { position: fixed; inset: auto; margin: 0; box-sizing: border-box; max-height: calc(100dvh - 1rem); overflow: auto; overscroll-behavior: contain; border: 1px solid var(--rule); border-radius: 12px; box-shadow: 0 10px 28px var(--shadow); background: var(--bg); color: var(--fg); font-size: .9rem; }
 #mk-key section:not([hidden]) ~ section:not([hidden]) { margin-top: .9rem; padding-top: .9rem; border-top: 1px solid var(--rule); }
 #mk-key .iv-st, #mk-key .fd-lv { flex: 0 0 7rem; white-space: normal; }
 #mk-key .sr-h, #mk-key .sr-t { display: grid; place-items: center; width: 1.25rem; flex: none; padding: 0; border: 0; background: none; }
 #mk-key .sr-t.info { --k: var(--fg3); }
 #mk-key ul { list-style: none; margin: .7rem 0 0; padding: 0; } #mk-key li { display: flex; gap: .6rem; align-items: center; margin: .35rem 0; color: var(--fg2); }
-.bar [popovertarget=mk-key] { width: 32px; height: 32px; justify-content: center; border: 1px solid var(--rule); border-radius: 50%; }
-.bar.fit-tiny:has([popovertarget=mk-key]:not([hidden])) .brand { font-size: 0; } .bar.fit-tiny .brand span { font-size: .85rem; }
+.side .gh:has(.nav-tool) { gap: .28rem; padding-block: .32rem; padding-right: .4rem; }
+.gh .nav-tool { flex: none; width: 26px; height: 26px; display: grid; place-items: center; padding: 0; border-radius: 6px; background: transparent; color: var(--fg2); font: 600 .88rem/1 var(--body); }
+.gh .nav-tool:hover, .gh .nav-tool:focus-visible { background: var(--panel); color: var(--fg); }
+.ng[data-filtered] .nav-tool:not([popovertarget=mk-key]) { color: var(--link); background: var(--midbg); }
+.gh .nav-tool[hidden] { display: none; }
 
 /* Read-only actions on navigation, chat messages and selections. */
 body > .lab-context { position: fixed; z-index: 45; box-sizing: border-box; padding: .3rem; min-width: min(12rem, 90vw);

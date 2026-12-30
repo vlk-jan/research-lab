@@ -1139,7 +1139,7 @@ def nav_html(cur, X=None, marks=None):
     live = sorted(live, key=lambda e: (rank[e["state"]], -(e["launched"] or e["changed"])))[:5]
     if live:
         rows = "".join(nav_row(e, cur, "calm", sub=E(e.get("sline") or STATE_SHORT[e["state"]]) + " · " + E((L.get(placed(e)[0]) or {}).get("title") or "not in an investigation yet")) for e in live)
-        o.append(f'<section class="ng" id="nav-now" data-sec="now"><div class="gh">{mark("now")}<span>Now</span></div>{rows}</section>')
+        o.append(f'<section class="ng" id="nav-now" data-sec="now"><div class="gh">{mark("now")}<span>Now</span><i>{len(live)}</i></div>{rows}</section>')
 
     # The Investigations tab: one entry per investigation and nothing that unfolds. An entry is its square, its full
     # name (up to two lines) and one small line: the status word, the number of experiments, and what waits for the
@@ -1479,7 +1479,7 @@ if(o){document.body.classList.add("drawer-open","dw-"+s);}}catch(e){}
 var sf=document.querySelector("#side .side-full");if(sf){window.nbTab=function(k,keep){var bs=sf.querySelectorAll(".pv-tabs [data-tab]"),ok=false,i;for(i=0;i<bs.length;i++)if(bs[i].getAttribute("data-tab")===k)ok=true;if(!ok)return false;
 for(i=0;i<bs.length;i++){var on=bs[i].getAttribute("data-tab")===k;bs[i].setAttribute("aria-selected",on?"true":"false");bs[i].tabIndex=on?0:-1;if(on)sf.setAttribute("data-tab-i",i);}
 var ss=sf.querySelectorAll(".ng[data-sec]");for(i=0;i<ss.length;i++)ss[i].classList.toggle("tab-on",ss[i].getAttribute("data-sec")===k);sf.setAttribute("data-tab",k);
-var key=document.querySelector(".bar [popovertarget=mk-key]"),box=document.getElementById("mk-key");
+var key=document.querySelector("#side [popovertarget=mk-key]"),box=document.getElementById("mk-key");
 if(key&&box){
   var names=[];
   for(var section of box.children){
@@ -1491,6 +1491,8 @@ if(key&&box){
     }
     if(!section.hidden)names.push(section.querySelector("strong").textContent);
   }
+  var heading=sf.querySelector(".ng.tab-on > .gh");
+  if(heading&&key.parentNode!==heading)heading.append(key);
   key.hidden=!names.length;
   if(key.hidden){if(box.hidePopover&&box.matches(":popover-open"))box.hidePopover();}
   else{key.title=names.join(", ");key.setAttribute("aria-label",key.title);box.setAttribute("aria-label",key.title);}
@@ -1538,7 +1540,7 @@ def marks_popup(marks):
             for cls, word in sr_review_marks().items()))
     if not sections:
         return "", ""
-    return ('<button type="button" class="pb" popovertarget="mk-key" title="Marks" aria-label="Marks" hidden>?</button>',
+    return ('<button type="button" class="nav-tool" popovertarget="mk-key" title="Marks" aria-label="Marks" hidden>?</button>',
             '<div id="mk-key" popover role="region" aria-label="Marks">' + "".join(sections) + '</div>')
 
 
@@ -1588,14 +1590,14 @@ def shell(title, cur, body, toc=(), extra="", chat=None, page_marks=()):
 {nc(READ_JS)}
 </head>
 <body{f' class="chat-page" data-chat="{E(chat)}"' if chat else ""}><header class="bar"><button type="button" class="side-tog" data-side-tog title="Hide the panel ([)" aria-label="Hide the panel" aria-expanded="true" aria-controls="side">{mark("pane-l")}</button><a class="brand" href="/">Research <span>Lab</span></a>{'<span class="proj">' + html.escape(pname) + "</span>" if pname else ""}
-<span class="grow"></span>{key_button}<span id="need"></span>
+<span class="grow"></span><span id="need"></span>
 <button class="pb" id="working" data-open="work" type="button" title="Background work"></button><i class="sep"></i>
 <button class="pp round" data-open="news" type="button" style="--c:#7cc4ee" title="News and messages">{pic(face_of("herald", "herald"), 44)}<span class="badge" id="news-n" hidden></span><span class="pp-t">Herald<small id="news-s">no news</small></span></button>
 <button class="pp" id="pp-arch" data-open="archmage" type="button" style="--c:#8fb4ff" title="Talk with the Archmage, the main agent">{pic(face_of("main", "archmage"), 44)}<span class="shield" id="arch-shield" hidden></span><span class="pp-t">Archmage<small id="arch-s">talk</small></span></button>
-<button class="bar-mt" id="bar-mt" type="button" aria-expanded="false" aria-controls="bar-more" title="The advisors and the owl" aria-label="More: the advisors and the owl" hidden><span aria-hidden="true">•••</span></button><span class="bar-more" id="bar-more">{advisors_bar}<button class="pp round" data-open="owl" type="button" title="Ask the owl to explain something">{pic(face_of("owl", "owl"), 44)}<span class="pp-t">Owl<small>ask</small></span></button></span><button type="button" id="chat-tog" class="chat-tog" title="Show the chat (])" aria-label="Show the chat" aria-expanded="false" aria-controls="drawer">{mark("pane-r")}</button></header>{key}
+<button class="bar-mt" id="bar-mt" type="button" aria-expanded="false" aria-controls="bar-more" title="The advisors and the owl" aria-label="More: the advisors and the owl" hidden><span aria-hidden="true">•••</span></button><span class="bar-more" id="bar-more">{advisors_bar}<button class="pp round" data-open="owl" type="button" title="Ask the owl to explain something">{pic(face_of("owl", "owl"), 44)}<span class="pp-t">Owl<small>ask</small></span></button></span><button type="button" id="chat-tog" class="chat-tog" title="Show the chat (])" aria-label="Show the chat" aria-expanded="false" aria-controls="drawer">{mark("pane-r")}</button></header>
 <aside id="drawer" class="drawer" hidden><header><h2 id="drawer-t"></h2><span class="dw-b"><a id="drawer-note" href="/guide/notation.md" target="_blank" rel="noopener" hidden>Notation</a><a id="drawer-tab" target="_blank" rel="opener" hidden title="Open this chat in a tab of its own, for a second window or monitor"><span class="w">Own tab </span>↗</a><span id="drawer-size" class="nc-view" role="group" aria-label="Chat size"><button type="button" data-size="full">Full</button><button type="button" data-size="half">Half</button><button type="button" data-size="narrow">Narrow</button></span></span></header><div id="drawer-b"></div></aside>
 <div id="owl-sel" class="sel-menu" hidden><button type="button" data-sel="owl">{pic(face_of("owl", "owl"), 18, 'class="round" alt=""')}Ask the owl</button>{sel_more}</div>
-<div class="frame"><aside class="side" id="side">{side}</aside>{nc(PANEL_JS)}<main class="main{' wide' if not toc else ''}">{body}</main>{tocs}</div>
+<div class="frame"><aside class="side" id="side">{side}{key_button}{key}</aside>{nc(PANEL_JS)}<main class="main{' wide' if not toc else ''}">{body}</main>{tocs}</div>
 <script nonce="{n}" defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
 <script nonce="{n}" defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"></script>
 <script nonce="{n}">window.NB_CAST = {json.dumps(cast_client()).replace("<", "\\u003c")}; window.NB_LAB = {json.dumps(lab).replace("<", "\\u003c")};</script>

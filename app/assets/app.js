@@ -141,12 +141,11 @@ addEventListener("storage", e => {
     shortcuts = readShortcuts(); shortcutHints(); shortcutControls();
   }
 });
-if (marks) marks.addEventListener("toggle", e => {
-  if (e.newState === "closed") own(".bar [popovertarget=mk-key]").focus({preventScroll: true});
-});
+let sidePopup;
+if (marks) marks.addEventListener("toggle", () => anchorPanel(marks, own("#side [popovertarget=mk-key]")));
 addEventListener("keydown", e => {
   if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
-  if (e.key === "Escape" && marks?.matches(":popover-open")) return;   // leave the drawer as it is
+  if (e.key === "Escape" && sidePopup) return;   // leave the drawer as it is
   const editing = el => el && (/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) || el.isContentEditable);
   const action = !editing(e.target) && !editing(document.activeElement) && shortcutAction(e);
   if ((action === "search" || action === "alternate" || action === "commands") && $("nav-q")) {
@@ -1971,6 +1970,27 @@ function navMarks() {
     u.hidden = d.open || !inner.length; u.classList.toggle("p", p); u.title = inner.length ? `${inner.length} page${inner.length > 1 ? "s" : ""} changed since you last opened ${inner.length > 1 ? "them" : "it"}` + (p ? ", a reviewer ruled flag or return" : "") : "";
   });
 }
+// Position the native top-layer popup against the button even when the sidebar scrolls.
+function anchorPanel(panel, button) {
+  if (!panel.matches(":popover-open")) {
+    if (sidePopup?.panel === panel) sidePopup = null;
+    return;
+  }
+  sidePopup = {panel, button};
+  positionPanel();
+}
+function positionPanel() {
+  if (!sidePopup) return;
+  const {panel, button} = sidePopup, r = button.getBoundingClientRect();
+  if (!r.width || r.bottom <= 0 || r.top >= innerHeight) { panel.hidePopover(); return; }
+  const above = r.top - 14, below = innerHeight - r.bottom - 14;
+  const up = below < panel.scrollHeight + 2 && above > below;
+  panel.style.maxHeight = Math.max(0, up ? above : below) + "px";
+  panel.style.top = (up ? r.top - panel.offsetHeight - 6 : r.bottom + 6) + "px";
+  panel.style.left = Math.max(8, Math.min(innerWidth - panel.offsetWidth - 8, r.right - panel.offsetWidth)) + "px";
+}
+addEventListener("resize", positionPanel);
+addEventListener("scroll", positionPanel, true);
 function navOptions(section, lines) {
   const tab = section.dataset.sec, key = LAB.projectId && "nb-filter:" + LAB.projectId + ":" + tab, saved = key ? objGet(key) : {};
   const rows = [...section.querySelectorAll("a[data-facets]")].map(a =>
@@ -2024,7 +2044,15 @@ function navOptions(section, lines) {
   reset.type = "button"; reset.className = "quiet"; reset.textContent = "Reset";
   reset.setAttribute("aria-label", "Reset " + (tab === "questions" ? "investigation" : tab) + " filters and sort");
   reset.disabled = true;
-  bar.append(status, reset); section.querySelector(".gh").after(bar);
+  const heading = section.querySelector(".gh"), button = document.createElement("button");
+  const title = "Filter and sort " + (tab === "questions" ? "investigations" : tab);
+  button.type = "button"; button.className = "nav-tool";
+  button.innerHTML = '<svg aria-hidden="true" width="15" height="15" viewBox="0 0 16 16" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M1 3h14M4 8h8M7 13h2"/></svg>';
+  bar.id = "nav-filters-" + tab; bar.setAttribute("popover", "");
+  bar.setAttribute("role", "group"); bar.setAttribute("aria-label", title);
+  button.setAttribute("popovertarget", bar.id);
+  bar.addEventListener("toggle", () => anchorPanel(bar, button));
+  bar.append(status, reset); heading.append(button); heading.after(bar);
   const marker = $("tab-" + tab), label = marker?.title;
   let sorted = "", folds;
   function apply(save) {
@@ -2032,6 +2060,8 @@ function navOptions(section, lines) {
     const active = controls.filter(c => c.value).length;
     if (save && key) objPut(key, active ? f : {});
     reset.disabled = !active;
+    button.title = title + (active ? " · " + active + " active" : "");
+    button.setAttribute("aria-label", button.title);
     section.toggleAttribute("data-filtered", !!active);
     if (marker) {
       marker.toggleAttribute("data-filtered", !!active);

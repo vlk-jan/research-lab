@@ -79,13 +79,33 @@ class Navigation(unittest.TestCase):
             subprocess.run([sys.executable, __file__], env=dict(os.environ, LAB_DIR=lab, XDG_STATE_HOME=lab), check=True)
 
     @unittest.skipUnless(shutil.which("node"), "node is needed for the navigation handlers")
+    def test_panel_popups_follow_the_button_and_stay_in_view(self):
+        js = (APP / "app/assets/app.js").read_text()
+        handlers = js[js.index("function anchorPanel("):js.index("function navOptions(")]
+        subprocess.run(["node", "-e", handlers + """
+const assert = require("node:assert/strict"), innerWidth = 390, innerHeight = 600;
+function addEventListener() {}
+let sidePopup;
+const box = {style:{}, scrollHeight:310, offsetHeight:310, offsetWidth:300, matches:()=>true,
+  hidePopover(){ this.hidden=true; }};
+const rect = {right:215,width:24,top:100,bottom:124};
+anchorPanel(box, {getBoundingClientRect:()=>rect});
+assert.equal(box.style.top,"130px"); assert.equal(box.style.left,"8px");
+Object.assign(rect,{top:540,bottom:564,right:388});
+positionPanel();
+assert.equal(box.style.top,"224px"); assert.equal(box.style.left,"82px");
+rect.width=0; positionPanel(); assert(box.hidden);
+box.matches=()=>false; anchorPanel(box,null); assert(!sidePopup);
+"""], check=True)
+
+    @unittest.skipUnless(shutil.which("node"), "node is needed for the navigation handlers")
     def test_controls(self):
         js = (APP / "app/assets/app.js").read_text()
         handlers = js[js.index("function navOptions("):js.index("if (SIDE) {\n  // opening a page")]
         handlers += js[js.index("function navFilter("):js.index("// ---- the page of a line")]
         subprocess.run(["node", "-e", handlers + """
 const assert = require("node:assert/strict"), store = {}, objGet = k => store[k] || {}, objPut = (k,v) => store[k] = v;
-let FILTER_WAS = null, bar;
+let FILTER_WAS = null, bar, button;
 const LAB = {projectId:"one"}, marker = {title:"Experiments", setAttribute(){}, toggleAttribute(k,v){this.active=v;}};
 const query = {value:""}, $ = id => id === "nav-q" ? query : marker;
 function navMarks() {}
@@ -103,7 +123,7 @@ function panel(sec, fields) {
     setAttribute(k){this[k]=true;},removeAttribute(k){this[k]=false;},
     querySelector:sel=>sel==="summary"?summary:sel==="summary .t"?title:rows.find(r=>!r.hide),
     querySelectorAll:sel=>sel.includes("data-out")?rows.filter(r=>!r.out):rows};
-  const section = {dataset:{sec},items:[],append:parent.append,querySelector:sel=>sel===".gh"?{after(b){bar=b;}}:rows.find(r=>!r.hide&&!r.out),
+  const section = {dataset:{sec},items:[],append:parent.append,querySelector:sel=>sel===".gh"?{after(b){bar=b;},append(b){button=b;}}:rows.find(r=>!r.hide&&!r.out),
     toggleAttribute(k,v){this[k]=v;},hasAttribute(k){return this[k];},setAttribute(k){this[k]=true;},removeAttribute(k){this[k]=false;},
     querySelectorAll:sel=>sel.startsWith("a") ? rows : sec==="experiments"?[day]:[]};
   navOptions(section, [["q","Question"]]);
@@ -113,7 +133,10 @@ const field = name => bar.children.find(c=>c.name===name);
 function set(name,v) { const f=field(name); assert(f.children.some(o=>o.value===v)); f.value=v; bar.change(); }
 const ex = [{state:"failed",line:[],ch:10,changed:88},{state:"running",line:["q"],ch:42}];
 const {rows,section,parent,day,badge} = panel("experiments",ex);
+assert.equal(bar.id, "nav-filters-experiments");
+assert.equal(button.title, "Filter and sort experiments");
 set("line","q"); set("state","flight");
+assert.match(button.title, /2 active/);
 assert(day.open && marker.active); assert.equal(badge.textContent,1);
 set("state","ready"); assert(rows.every(r=>r.out));
 set("state","running"); set("sort","changed");

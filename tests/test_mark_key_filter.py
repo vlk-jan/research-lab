@@ -1,4 +1,4 @@
-"""The marks key in the top bar follows the chosen tab and stays on screen. Search still hides empty sections.
+"""The marks key by the sidebar count follows the chosen tab and stays on screen. Search still hides empty sections.
 
     python3 -m unittest discover -s tests        (from the top of the app; no model is called)
 
@@ -35,11 +35,11 @@ with mock.patch.dict(os.environ, {"PATH": "/usr/bin:/bin"}):   # no real claude
 
 DRIVE = """<script>(async () => {
   const wait = () => new Promise(r => setTimeout(r, 500));
-  await wait(); window.nbTab("experiments"); await wait();
-  const b = document.querySelector(".bar [popovertarget=mk-key]"), key = document.getElementById("mk-key");
+  await wait(); peekSide(true); window.nbTab("experiments"); await wait();
+  const b = document.querySelector("#nav-exps .gh [popovertarget=mk-key]"), key = document.getElementById("mk-key");
   const fits = el => { const r = el.getBoundingClientRect(); return r.width > 0 && r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight; };
   b.focus(); b.click(); await wait();
-  const opened = fits(b) && fits(key) && key.matches(":popover-open");
+  const opened = fits(b) && fits(key) && key.matches(":popover-open") && Math.abs(key.getBoundingClientRect().top - b.getBoundingClientRect().bottom - 6) < 1;
   b.click(); await wait();
   const closed = !key.matches(":popover-open") && document.activeElement === b;
   window.nbTab("library"); await wait();
@@ -116,7 +116,7 @@ class MarkKeyFilter(unittest.TestCase):
         update = server.PANEL_JS.split("var key=document", 1)[1].split("if(keep)", 1)[0]
         script = """
         const assert = require("node:assert/strict");
-        const button = {setAttribute(){}}, box = {setAttribute(){}, matches(){return true}, hidePopover(){this.closed=true}};
+        const sf = {querySelector:()=>({append:b=>b.moved=true})}, button = {setAttribute(){}}, box = {setAttribute(){}, matches(){return true}, hidePopover(){this.closed=true}};
         const document = {querySelector:()=>button, getElementById:()=>box};
         const square = {};
         function section(marks){return {dataset:{marks},querySelector:s=>s===".square"?square:{textContent:marks}};}
@@ -126,6 +126,7 @@ class MarkKeyFilter(unittest.TestCase):
         }
         assert.deepEqual(update("questions"),["questions"]);
         assert.deepEqual(update("now"),["experiments"]);
+        assert(button.moved);
         assert(square.hidden);
         assert.deepEqual(update("experiments"),["experiments"]);
         assert(!square.hidden);
