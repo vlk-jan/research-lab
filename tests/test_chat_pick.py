@@ -807,7 +807,9 @@ class ClaudeOnly(Served):
         super().setUp()
         kept = open(server.ARCH_FILE, encoding="utf-8").read() if os.path.exists(server.ARCH_FILE) else None
         self.addCleanup(lambda: cast.write_atomic(server.ARCH_FILE, kept) if kept is not None else os.path.exists(server.ARCH_FILE) and os.remove(server.ARCH_FILE))
-        server.arch_save({}); chat_pick.put("main", pick=None); self.addCleanup(chat_pick.put, "main", pick=None)
+        home = self.enterContext(tempfile.TemporaryDirectory(dir=server.STATE))
+        self.enterContext(mock.patch.object(chat_pick, "path", return_value=os.path.join(home, "chats.json")))
+        server.arch_save({})
         for p in (mock.patch.object(server, "agent_model", return_value="opus"), mock.patch.object(server, "arch_work"), mock.patch.object(server, "arch_archive")):
             p.start(); self.addCleanup(p.stop)
 

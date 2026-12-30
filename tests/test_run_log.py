@@ -215,7 +215,10 @@ class RunLog(unittest.TestCase):
         self.assertEqual([rec[k] for k in ("ruling", "turn", "sent_by", "via")], ["fine", "t1", "archmage", "turn:t1"])
 
     def test_a_turn_and_a_run_get_their_secret_and_lose_it(self):
+        import chat_pick
         import logbook
+        home = self.enterContext(tempfile.TemporaryDirectory(dir=project.STATE))
+        self.enterContext(mock.patch.object(chat_pick, "path", return_value=os.path.join(home, "chats.json")))
         seen = []
 
         def follow(cmd, env, run, *a):
