@@ -964,7 +964,7 @@ function navMarks() {
   const seen = objGet("nb-seen"), base = seenBase();
   SIDE.querySelectorAll("a[data-ch]").forEach(a => {
     const u = a.querySelector(".u"); if (!u) return;
-    const s = seen[a.getAttribute("href")] || base, p = +(a.dataset.pb || 0) > s, n = +a.dataset.ch > s;
+    const s = seen[decodeURIComponent(a.pathname)] || base, p = +(a.dataset.pb || 0) > s, n = +a.dataset.ch > s;
     u.hidden = !(p || n); u.classList.toggle("p", p);
     u.title = p ? "A reviewer ruled flag or return since you last opened this page" : n ? "Changed since you last opened it: a review ruled, a correction was added, or it was scored" : "";
   });
@@ -976,8 +976,9 @@ function navMarks() {
 }
 if (SIDE) {
   // opening a page marks it seen, with the time of its last change as the server gave it
-  const mine = SIDE.querySelector(`a[data-ch][href="${CSS.escape(decodeURIComponent(location.pathname))}"]`);
-  if (mine) { seenBase(); const sn = objGet("nb-seen"); sn[mine.getAttribute("href")] = Math.max(+mine.dataset.ch, +(mine.dataset.pb || 0), sn[mine.getAttribute("href")] || 0); objPut("nb-seen", sn); }
+  const current = decodeURIComponent(location.pathname);
+  const mine = [...SIDE.querySelectorAll("a[data-ch]")].find(a => decodeURIComponent(a.pathname) === current);
+  if (mine) { seenBase(); const sn = objGet("nb-seen"); sn[current] = Math.max(+mine.dataset.ch, +(mine.dataset.pb || 0), sn[current] || 0); objPut("nb-seen", sn); }
   navMarks();
   SIDE.addEventListener("toggle", e => { const d = e.target; if (!d.matches || !d.matches("details[data-k]")) return; if (d.dataset.prog) { delete d.dataset.prog; return; } const f = objGet("nb-fold"); f[d.dataset.k] = d.open; objPut("nb-fold", f); navMarks(); }, true);
   const showCur = () => { const vis = sel => [...SIDE.querySelectorAll(sel)].find(x => x.offsetParent), c = vis(".r.on") || vis(".side-full .tab-on details[data-cur] > summary"); if (c) c.scrollIntoView({block: "nearest"}); };   // the current page's row in the tab shown

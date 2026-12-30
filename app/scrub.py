@@ -190,6 +190,11 @@ def _style(v, res=False):
     return "; ".join(out)
 
 
+def path_url(path):
+    """Quote a plain file path once, before appending any query or fragment and escaping the HTML attribute."""
+    return urllib.parse.quote(path, safe="/")
+
+
 def _url(v, kind):
     """A link (kind "href"), a picture ("src") or a reference inside a drawing ("use") as it may stay, or None.
     Links: http, https, mailto, #id, or a path on the Lab; pictures: a path on the Lab or data:image/ of a raster type.

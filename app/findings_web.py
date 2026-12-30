@@ -515,13 +515,14 @@ def objection_li(slug, o, X, asked):
 
 def rests_html(d, X):
     """Each experiment as a chip (its short name and day, linked to its page), with its line of what it showed."""
+    import scrub
     rows = []
     for r in d["rests"]:
         t, day = exp_label(r["name"], X)
         e = X.get(r["name"])
         href = e["url"] if e else f"/experiments/{r['name']}/index.md"
         tip = (e or {}).get("title") or r["name"]
-        chip = f'<a class="fd-xchip" href="{E(href)}" title="{E(tip)}">{E(t)}<small>{E(day)}</small></a>'
+        chip = f'<a class="fd-xchip" href="{E(scrub.path_url(href))}" title="{E(tip)}">{E(t)}<small>{E(day)}</small></a>'
         rows.append(f'<li>{chip}<span>{S().md_inline(r["text"])}</span></li>')
     return f'<ul class="fd-rests">{"".join(rows)}</ul>' if rows else '<p class="muted">No experiment named yet.</p>'
 
