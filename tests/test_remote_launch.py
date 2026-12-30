@@ -75,6 +75,15 @@ class RemoteLaunch(J.Base):
             pass
         self.assertIsNone(remote.lookup(NAME, MACHINE))
 
+    def test_owner_can_see_what_withdrawal_revokes_without_repeating_the_path(self):
+        self.assertIsNone(self.approve())
+        self.start()
+        page = "".join(server.exp_header(NAME))
+        self.assertIn("Withdraw also revokes remote file access", page)
+        self.assertNotIn(FOLDER, page)
+        remote.invalidate(NAME)
+        self.assertNotIn("revokes remote file access", "".join(server.exp_header(NAME)))
+
     def test_only_the_actual_launch_and_approved_machine(self):
         self.assertIsNone(self.approve())
         self.assertIsNone(remote.lookup(NAME, MACHINE))

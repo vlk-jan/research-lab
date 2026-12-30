@@ -7717,6 +7717,10 @@ def exp_header(name, out=None):
                 '<span class="form-msg muted small"></span></div></div>')
     if click := withdrawal_click(name, ap, cut):
         token = approve_token(f"withdraw:{name}:{click['seal']}")
+        if click.get("remote"):
+            import remote_launch
+            if any(remote_launch.lookup(name, m) for m in machines_cfg()):
+                ask += '<p class="small">Withdraw also revokes remote file access for this launch. It leaves the running job alone.</p>'
         ask += (f'<div class="cform-f">{click["left"]} starts left under this approval. '
                 f'<button type="button" id="exp-withdraw" data-name="{E(name)}" data-token="{E(token)}">Withdraw</button><span class="form-msg"></span></div>')
     # ---- the Judge before a launch: his blocking points, and his notes to fix, which do not block
