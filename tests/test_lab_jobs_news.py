@@ -179,6 +179,19 @@ class LabJobsNews(unittest.TestCase):
         self.assertIn("failed", got[1][0]); self.assertIn("14 completed", got[1][0])
         self.assertEqual(len(server.STATUS["hosts"]["clusta"]["done"]), 14)
 
+    def test_machine_query_keeps_array_tasks_outside_the_card(self):
+        today = [(f"202_{i}", "COMPLETED") for i in range(1, 16)]
+        followed = [("202_0", "FAILED"), ("202_16", "COMPLETED"), ("203", "FAILED")] + today[:-1] + [("202_15", "REQUEUED")]
+        self.polls(CLUSTER, [slurm_text(["202_16"], today, follow=followed)], {"beta": launch("202", "clusta")})
+        with mock.patch.object(server, "machines_cfg", return_value=[CLUSTER]), mock.patch.object(server, "ssh") as ssh:
+            rows = server.machine_read(dict(state=server.STATE, machine="clusta", job="202"))["jobs"]
+            ssh.assert_not_called()
+        self.assertEqual(len(rows), 17)
+        self.assertEqual({r["id"]: r["state"] for r in rows}, {"202_0": "failed", "202_16": "running", "202_15": "requeued", **{i: "completed" for i, _ in today[:-1]}})
+        host = server.hosts_for_page()["clusta"]
+        self.assertEqual(len(host["done"]), 14)
+        self.assertNotIn("202_0", json.dumps(host))
+
     def test_cluster_unreadable_queue_row_one_message(self):
         """A queue answer that misses the job while its accounting says it runs is not its end."""
         bad = slurm_text(["x"], [("202", "RUNNING")])

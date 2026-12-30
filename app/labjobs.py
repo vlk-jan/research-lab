@@ -155,6 +155,8 @@ def mark(h, m, out="", p=None, launches=None, old=None):
                 h["lab"][k] = [n, j, m["label"]] + tag(k) + ["missing"]
     h["acct"].update(stale)
     h["ends"] = {k: v[3] for k, v in h["acct"].items()}
+    # machine.py needs every task of a job, including the ones that ended on earlier days.
+    h["job_states"] = {x["id"]: x["state"] for x in rows}
     h["done"] = h["done"][:14]
 
 

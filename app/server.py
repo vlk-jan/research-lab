@@ -529,6 +529,11 @@ def machine_data(h):
     return d
 
 
+def hosts_for_page():
+    """Keep the full Slurm accounting index out of the browser's regular status poll."""
+    return {name: {k: v for k, v in h.items() if k != "job_states"} for name, h in STATUS["hosts"].items()}
+
+
 def machine_read(q):
     """Use the same probe as the machine card. A request never starts an SSH connection."""
     name, job = q.get("machine"), q.get("job")
@@ -543,10 +548,18 @@ def machine_read(q):
         return dict(error="No successful check of this machine is available.")
     if job is None:
         return dict(checked=h["checked"], **machine_data(h))
-    rows = [j for j in h["jobs"] + h["done"] if labjobs.base(j["id"]) == job]
+    # Prefer the queue to a stale accounting entry. Keep full details for the rows shown on the card.
+    rows = {j["id"]: j for j in h["jobs"] if labjobs.base(j["id"]) == job}
+    states = h.get("job_states", {})
+    for j in h["done"]:
+        if labjobs.base(j["id"]) == job and (j["id"] not in states or states[j["id"]] == j.get("state")):
+            rows.setdefault(j["id"], j)
+    for i, state in states.items():
+        if labjobs.base(i) == job:
+            rows.setdefault(i, dict(id=i, state=state))
     if not rows:
         return dict(error="That job was absent from the last check. Its state is unknown.")
-    return dict(checked=h["checked"], jobs=rows)
+    return dict(checked=h["checked"], jobs=list(rows.values()))
 
 
 def machines_said():
@@ -12089,7 +12102,7 @@ class H(BaseHTTPRequestHandler):
             if path == "/api/status":
                 import runlist
                 with LOCK:
-                    return self.send(json.dumps(dict(STATUS, machines=machines_client(), agents=[dict(w, link=on_site(w.get("link"))) for w in work_file()], news=news_today(), digest=herald_view(nv := needs_view()), needs=nv, handed=needs_handed(), arch=dict(busy=ARCH_RUN["busy"], activity=ARCH_RUN["activity"], since=ARCH_RUN["since"], refused=arch_refused()), experiments=exp_running(), rules=rules_view(), cast_now=cast_now(), notices=private_notices(), advisors=advisors_now(), running=runlist.running(), now=time.time())), "application/json")
+                    return self.send(json.dumps(dict(STATUS, hosts=hosts_for_page(), machines=machines_client(), agents=[dict(w, link=on_site(w.get("link"))) for w in work_file()], news=news_today(), digest=herald_view(nv := needs_view()), needs=nv, handed=needs_handed(), arch=dict(busy=ARCH_RUN["busy"], activity=ARCH_RUN["activity"], since=ARCH_RUN["since"], refused=arch_refused()), experiments=exp_running(), rules=rules_view(), cast_now=cast_now(), notices=private_notices(), advisors=advisors_now(), running=runlist.running(), now=time.time())), "application/json")
             if path == "/api/archmage":
                 return self.send(json.dumps(arch_view(qs.get("thread", ["main"])[0])), "application/json")
             if path.startswith("/api/choices/"):   # the menu of a chat's box, asked for when it is opened: Codex is asked for its models
