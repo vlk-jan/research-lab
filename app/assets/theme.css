@@ -46,49 +46,27 @@
 }
 
 /* The narrow-screen strip still uses the app's --strip and the same panel toggles. */
-:root { --bar-height: 42px; --side: 252px; --display: var(--body); --face-size: 22px; }
-:root[data-cast-style="portraits"] { --face-size: 32px; }
-html { scroll-padding-top: var(--bar-height); }
+:root { --display: var(--body); --face-size: 44px; }
+:root[data-cast-style="compact"] { --face-size: 32px; }
 body { background: color-mix(in oklch, var(--bg) 95%, var(--fg)); }
-body > .bar {
-  --r: 16px; height: var(--bar-height); gap: 5px; padding-inline: 10px;
-  font-variant-numeric: tabular-nums;
-}
-.bar .brand { font-size: 14px; }
-.bar .proj { font-size: 13px; }
-.bar .sep { height: 22px; }
-.bar :is(.pp, .quest, .pb) { font-size: 12px; line-height: 1.15; gap: 6px; padding: 3px 6px; min-height: 32px; }
-.bar .pp-t small, .bar .pp.adv.wants .pp-t small { font: 500 11px/1.2 var(--body); }
-.bar .pp.adv.wants .pp-t small { color: var(--fg2); }
-html[data-cast-style] body > .bar :is(.pp, .quest) img {
-  width: var(--face-size); height: var(--face-size); border-width: 1px;
-}
+body > .bar { font-variant-numeric: tabular-nums; }
+.bar :is(.pp, .quest) img { width: var(--face-size); height: var(--face-size); }
+.bar.fit-small, .bar.fit-menu .bar-more { --face-size: 34px; }
 html[data-cast-style="monogram"] body > .bar .pp[data-initials] img { display: none; }
 html[data-cast-style="monogram"] .bar .pp[data-initials]::before {
   content: attr(data-initials); display: grid; place-items: center;
   width: var(--face-size); height: var(--face-size); border-radius: 6px;
   background: color-mix(in oklch, var(--c, var(--link)) 24%, var(--panel));
-  color: var(--fg); border: 1px solid var(--c, var(--rule)); font: 650 11px/1 var(--body);
+  color: var(--fg); border: 1px solid var(--c, var(--rule)); font: 650 .875rem/1 var(--body);
 }
 html[data-cast-style="monogram"] .bar .pp.busy::before { outline: 2px solid var(--mid); }
 .bar .quest .mark, .bar .pp.adv.wants .count, .prop button.adopt { color: #18181b; }
-html[data-cast-style] .bar :is(.pp, .quest) :is(.count, .badge, .shield, .mark) {
-  left: calc(var(--face-size) - 4px); top: -1px; min-width: 15px; height: 15px;
-  font-size: 10px; line-height: 15px; padding: 0 3px;
-}
-html[data-cast-style] .bar .pp:not(.wants) .count { top: auto; bottom: -1px; }
-.bar .quest .mark { width: 15px; animation: none; }
-.side, .drawer, .toc { top: var(--bar-height); }
-.toc { max-height: calc(100vh - var(--bar-height)); }
-.drawer :where(.owl, .adv-cols), .dw-full .arch-layout > nav { height: calc(100vh - var(--bar-height) - 5.5rem); }
-.side, .side .foot-set { --r: 16px; font-size: 13px; }
-.side :is(.r, .lh) { min-height: 30px; }
+.bar :is(.pp, .quest) :is(.count, .badge, .shield, .mark) { left: calc(var(--face-size) - 7px); }
 .main {
   margin: 10px -10px; padding: calc(2.2rem - 10px) 10px 5rem;
   border-radius: 10px; background: var(--bg);
   box-shadow: 0 0 0 1px var(--rule);
 }
-.prose { font: 15px/1.62 var(--body); }
 [data-since], time { font-variant-numeric: tabular-nums; }
 #lab-appearance:not(:where([data-agent], [data-agent] *)) { display: flex; flex-wrap: wrap; align-items: end; gap: .8rem 1rem; margin-block: 1rem; }
 #lab-appearance:not(:where([data-agent], [data-agent] *)) label { display: grid; gap: .3rem; font: 500 13px var(--body); color: var(--fg2); }

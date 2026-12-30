@@ -8,7 +8,7 @@ def page():
 
 def dialog():
     return """
-<dialog id="prefs-page" aria-labelledby="prefs-title">
+<dialog id="prefs-page" closedby="any" aria-labelledby="prefs-title">
   <header>
     <h1 id="prefs-title">Settings</h1>
     <span id="prefs-status" role="status" aria-live="polite">Checking the owner session…</span>
