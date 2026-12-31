@@ -348,8 +348,7 @@ def main(argv):
         if not files:
             why = (why or "The review inputs are missing or outside the allowed bundle.") + " Nothing was recorded."
         else:
-            cast.private_notice(cid, "gemini", prompt)
-            result = agy.agy_json(prompt, REVIEW_SCHEMA, s.get("model") or None, files=files, effort=s.get("effort"), strict=True, verify_bundle=verify)
+            result = agy.agy_json(prompt, REVIEW_SCHEMA, s.get("model") or None, files=files, effort=s.get("effort"), strict=True, verify_bundle=verify, notice_for=cid)
             tin, tout = result["tokens_in"], result["tokens_out"]
             why = result["error"]
             if not why and verify and not verify():

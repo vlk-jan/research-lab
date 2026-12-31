@@ -2056,8 +2056,7 @@ def herald_once():
         if family in ("claude", "gemini"):
             if family == "gemini":
                 import agy
-                castlib.private_notice("herald", family, prompt)
-                a = agy.agy_json(prompt, HERALD_SCHEMA, s.get("model"), timeout=300, effort=s.get("effort"))
+                a = agy.agy_json(prompt, HERALD_SCHEMA, s.get("model"), timeout=300, effort=s.get("effort"), notice_for="herald")
             else:
                 a = castlib.claude_json(prompt, HERALD_SCHEMA, s.get("model"), s.get("effort"), read=True, timeout=300)
             got = {d["key"]: d for d in (a["answer"] or {}).get("items", [])}
@@ -3832,10 +3831,9 @@ def advisor_gemini(cid, t, text, run):
               adv_prompt(cid, dict(t, started=False), text))
     schema = dict(type="object", additionalProperties=False, required=["answer", "proposal"],
                   properties=dict(answer=dict(type="string"), proposal=dict(type="string")))
-    castlib.private_notice(cid, "gemini", prompt)
     if run["stopped"]:
         return "Stopped."
-    result = agy.agy_json(prompt, schema, files=files, strict=True, timeout=240, advisor_run=run)
+    result = agy.agy_json(prompt, schema, files=files, strict=True, timeout=240, advisor_run=run, notice_for=cid)
     obj = result["answer"]
     if result["error"] or engine_run.bad(obj, schema) or not obj["answer"] or any(
             any(0xd800 <= ord(ch) <= 0xdfff for ch in value) for value in obj.values()):

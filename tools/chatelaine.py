@@ -593,8 +593,7 @@ def write_briefing(plain=False, *, direct=False):
             if her["family"] in ("claude", "gemini"):
                 if her["family"] == "gemini":
                     import agy
-                    cast.private_notice("herald", "gemini", prompt)
-                    a = agy.agy_json(prompt, None, s.get("model"), timeout=600, effort=s.get("effort"))
+                    a = agy.agy_json(prompt, None, s.get("model"), timeout=600, effort=s.get("effort"), notice_for="herald")
                 else:
                     a = cast.claude_json(prompt, None, s.get("model"), s.get("effort"), read=True, timeout=600)
                 text, why = a["answer"], ("she gave no answer: " + a["error"]) if a["error"] else None

@@ -24,18 +24,18 @@ SLOTS = threading.BoundedSemaphore(2)
 
 
 def run_json(prompt, schema, effort, second, timeout=900):
-    """One call in an empty folder, so that the model sees nothing of the project but what the prompt holds. ChatGPT
-    and MetaCentrum run through Codex; a family the Lab does not know, or any but Claude in a private project, calls nothing. second is
-    second_model() as the caller read it once, so that a batch is answered and credited by one model."""
+    """Make one call with only the supplied prompt in an empty folder. The batch keeps its chosen model,
+    but each call checks the current provider policy. Private words trigger a notice for ChatGPT,
+    MetaCentrum and Gemini without changing which providers are available."""
     with SLOTS:
         out = dict(answer=None, error=None, model=second["model"] or None, tokens_in=None, tokens_out=None)
         problem = cast.family_problem(second["family"], gemini_ok=True)   # asked at each call: the project may have become private since a batch began
         if problem:
             return dict(out, error=problem)
-        cast.private_notice("second-model", second["family"], prompt)
         if second["family"] == "gemini":
             import agy
-            return agy.agy_json(prompt, schema, second["model"] or None, timeout=timeout, effort=effort)
+            return agy.agy_json(prompt, schema, second["model"] or None, timeout=timeout, effort=effort, notice_for="second-model")
+        cast.private_notice("second-model", second["family"], prompt)
         if second["family"] == "claude":
             try:
                 return cast.claude_json(prompt, schema, second["model"], effort, timeout=timeout)

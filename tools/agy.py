@@ -81,7 +81,7 @@ def problem():
     return None if shutil.which("agy") else "agy (Gemini) is not installed on this computer."
 
 
-def _run(args, folder, timeout, run=None):
+def _run(args, folder, timeout, run=None, notice=None):
     env = {k: v for k, v in cast.codex_env(None).items() if not k.startswith(("LAB_", "CLAUDE")) and k not in ("PWD", "OLDPWD")}
     env["AGY_CLI_DISABLE_AUTO_UPDATE"] = "1"
     cmd = ["agy", *args]
@@ -93,6 +93,9 @@ def _run(args, folder, timeout, run=None):
                 run["proc"] = proc
                 if run["stopped"]:
                     proc.kill()
+            # A failed preflight, version check or process start sent no prompt.
+            if notice:
+                cast.private_notice(*notice)
             selector.register(proc.stdout, selectors.EVENT_READ)
             data = bytearray()
             while True:
@@ -126,7 +129,7 @@ def version():
     return "unknown"
 
 
-def agy_json(prompt, schema=None, model=None, files=(), timeout=900, *, effort=None, strict=False, advisor_run=None, verify_bundle=None):
+def agy_json(prompt, schema=None, model=None, files=(), timeout=900, *, effort=None, strict=False, advisor_run=None, verify_bundle=None, notice_for=None):
     """Return the same fields as cast.claude_json. P0-8 still needs to confirm live schema and sandbox behavior."""
     out = dict(answer=None, error=None, model="gemini", tokens_in=None, tokens_out=None)
     try:
@@ -156,7 +159,7 @@ def agy_json(prompt, schema=None, model=None, files=(), timeout=900, *, effort=N
                 return dict(out, error="Stopped.")
             if verify_bundle and not verify_bundle(folder):
                 return dict(out, error="The review inputs changed. Nothing was sent.")
-            r = _run(args, folder, timeout, advisor_run)
+            r = _run(args, folder, timeout, advisor_run, (notice_for, "gemini", prompt) if notice_for else None)
         result = next(results(r.stdout), {})
         usage = result.get("usage") or {}
         if usage:
@@ -188,8 +191,7 @@ def ask_owl(prompt, files, model, effort, *, running=None, ran=None):
     if running is not None:
         running.append(started)
     try:
-        cast.private_notice("owl", "gemini", prompt)
-        result = agy_json(prompt, model=model or None, files=files, timeout=240, effort=effort)
+        result = agy_json(prompt, model=model or None, files=files, timeout=240, effort=effort, notice_for="owl")
         if ran is not None:
             ran.update(family="gemini", model=model or result["model"])
         return result["answer"], result["error"]

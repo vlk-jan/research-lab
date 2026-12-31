@@ -58,6 +58,20 @@ print("1.6.3" if args == ["--version"] else Path({sm.ANSWER!r}).read_text())
 
 
 class Gemini(Base):
+    def test_private_notice_requires_a_started_prompt(self):
+        sm.private_words(["orchid"])
+        agy_answer("Sample answer.")
+        with tempfile.TemporaryDirectory(dir=sm.project.ROOT) as state, mock.patch.object(sm.cast, "STATE", state), mock.patch.object(sm.server, "STATE", state):
+            self.assertIn("Invalid Gemini model", agy.ask_owl("Explain orchid", [], "-invalid", None)[1])
+            self.assertEqual(sm.server.private_notices(), [])
+            with mock.patch.object(sm.cast, "provider_start", side_effect=OSError("could not start")):
+                self.assertTrue(agy.ask_owl("Explain orchid", [], None, None)[1])
+            self.assertEqual(sm.server.private_notices(), [])
+            self.assertEqual(agy.ask_owl("Explain orchid", [], None, None), ("Sample answer.", None))
+            notice, = sm.server.private_notices()
+            self.assertEqual((notice["who"], notice["provider"]), ("owl", "Gemini"))
+            self.assertNotIn("orchid", str(notice))
+
     def test_plan_and_bundle(self):
         agy_answer("ok")
         with tempfile.TemporaryDirectory(dir=sm.project.ROOT) as folder:
@@ -123,7 +137,11 @@ class SecondReading(Base, sm.ReadingCase):
         self.assertEqual((config["second_model"], problems), (choice, []))
         sm.private_words(["case"])
         with tempfile.TemporaryDirectory(dir=sm.project.ROOT) as state, mock.patch.object(sm.cast, "STATE", state), mock.patch.object(sm.server, "STATE", state):
+            import engines
             sm.second(choice)
+            rejected = engines.run_json("case", sm.server.SECOND_SCHEMA, "low", dict(choice, model="-invalid"))
+            self.assertIn("Invalid Gemini model", rejected["error"])
+            self.assertEqual(sm.server.private_notices(), [])
             agy_answer(dict(applies=[dict(id="fam-1", why="slow")]))
             self.assertEqual(self.read(), ({"fam-1": "slow"}, None))
             notice, = sm.server.private_notices()
