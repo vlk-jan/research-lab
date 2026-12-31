@@ -90,6 +90,33 @@ const fetch = async url => {
 """
         subprocess.run([NODE, "-e", code], check=True)
 
+    @unittest.skipUnless(NODE, "node is not installed")
+    def test_head_only_changes_follow_the_end_but_leave_a_reader_alone(self):
+        code = """
+const assert = require("node:assert/strict"), timers = [];
+const end = {top:0, scrollHeight:500, clientHeight:100, get scrollTop(){return this.top;},
+             set scrollTop(y){this.top = Math.min(y, this.scrollHeight - this.clientHeight);}};
+const box = {addEventListener(){}, contains:()=>false, querySelectorAll:()=>[], children:[]};
+const art = {isConnected:true, dataset:{run:"r1"}, querySelector:()=>box};
+const document = {scrollingElement:end, title:"A run", createElement:()=>({content:{children:[]}})};
+const own = () => ({set innerHTML(value){end.scrollHeight += 120;}});
+const sinceTick = () => {}, setTimeout = fn => timers.push(fn);
+const replies = [{live:true, head:"running", log:"", at:"a"}, {live:true, head:"stopping", log:null},
+                 {live:false, head:"done", log:null}];
+const fetch = async () => ({json:async () => replies.shift()});
+""" + JS[JS.index("const logEnd ="):].splitlines()[0] + JS[JS.index("function watchRun("):JS.index("// A file enters")] + """
+(async () => {
+  watchRun(art, false); await new Promise(setImmediate);
+  assert.equal(end.scrollTop, 0);
+  end.scrollTop = 100; await timers.shift()();
+  assert.equal(end.scrollTop, 100);
+  end.scrollTop = end.scrollHeight - end.clientHeight; await timers.shift()();
+  assert.equal(end.scrollTop, end.scrollHeight - end.clientHeight);
+  assert.equal(timers.length, 0);
+})().catch(err => {console.error(err); process.exitCode = 1;});
+"""
+        subprocess.run([NODE, "-e", code], check=True)
+
     def test_a_review_shows_its_engine_model_and_effort_once(self):
         review = dict(RULE, engine="codex", family="metacentrum", model="meta-<x>", effort="high", name="Review")
         for agents in ([], [dict(who="worker", status="running", name="Review", rule_run="r1")]):

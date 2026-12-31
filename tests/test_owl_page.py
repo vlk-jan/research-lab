@@ -103,7 +103,7 @@ class OwlPage(unittest.TestCase):
             js = f.read()
         part = lambda a, b: js[js.index(a):js.index(b)]  # noqa: E731
         code = ("const run = async (pathname, md) => { let sent = null; const window = md === undefined ? {} : {NB_MD: md}, location = {pathname}, box = {value: 'why?'}, $ = () => box;\n"
-                "let OWL = [], OWL_PICK = null, OWL_DRAFT = '', OWL_QUOTE = '', OWL_BUSY = false, OWL_GEN = 0; const owlQuote = () => {}, owlLog = () => {}, owlKeep = () => {}, answered = () => true, draftSet = (k, t) => t, draftGet = () => '', draftDrop = () => '';\n"
+                "let OWL = [], OWL_PICK = null, OWL_DRAFT = '', OWL_QUOTE = '', OWL_BUSY = false, OWL_GEN = 0, OWL_IMAGE = null, OWL_REV = 0; const owlQuote = () => {}, owlLog = () => {}, owlKeep = () => {}, answered = () => true, draftSet = (k, t) => t, draftGet = () => '', draftDrop = () => '';\n"
                 "const fetch = async (url, o) => { sent = JSON.parse(o.body).page; return {ok: true, json: async () => ({text: 't', html: 't'})}; };\n"
                 + part("const owlPage = ", "function owlLog(") + part("async function owlAsk()", "function owlBuild()") + "\nawait owlAsk(); return sent; };\n"
                 "(async () => { const out = []; for (const [p, md] of [['/owl%20folder/'], ['/owlm%C4%9Bsto/'], ['/findings/'], ['/experiments/e%201/index.md'], ['/'], ['/paper/p', 'papers/p.md']]) "

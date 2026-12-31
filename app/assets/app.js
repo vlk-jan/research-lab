@@ -622,7 +622,12 @@ function contextCopyFallback(text) {
   for (const type of ["pointerdown", "focusin", "scroll"]) document.addEventListener(type, away, true);
   for (const type of ["blur", "resize", "pagehide"]) addEventListener(type, () => dismiss());
 })();
-const logAfter = (l, follow, messages, path) => { contextMessages(l, messages, path); if (follow) l.scrollTop = l.scrollHeight; else if (!logEnd(l)) l.insertAdjacentHTML("beforeend", '<button type="button" class="quiet new-act">New activity ↓</button>'); };
+const logAfter = (l, follow, messages, path) => {
+  contextMessages(l, messages, path);
+  if (typeof window.renderMathInElement === "function") renderMathInElement(l, MATH_D);
+  if (follow) l.scrollTop = l.scrollHeight;
+  else if (!logEnd(l)) l.insertAdjacentHTML("beforeend", '<button type="button" class="quiet new-act">New activity ↓</button>');
+};
 document.addEventListener("scroll", e => { const l = e.target, b = l.classList && l.classList.contains("owl-log") && l.querySelector("button.new-act"); if (b && mine(b) && logEnd(l)) b.remove(); }, true);
 document.addEventListener("click", e => { const b = e.target.closest("button.new-act"); if (b && mine(b)) { const l = b.parentNode; b.remove(); l.scrollTop = l.scrollHeight; } });
 // The menu of provider, model and effort in the box of a chat (a <details class="pick">): what is picked holds for that conversation. get and set keep the pick,
@@ -758,7 +763,6 @@ function owlLog(sent) {
     + OWL.map(m => m.role === "you" ? `<div class="owl-q">${m.quote ? `<blockquote>${esc(m.quote)}</blockquote>` : ""}${m.pictured ? '<span class="why">Image attached for this question only</span>' : ""}${ownerText(m.text, owlQuestions.get(m))}</div>` : `<div class="owl-a${m.error ? " err" : ""}">${pic(CAST.owl ? CAST.owl.img : "owl", 30)}<div><div class="prose">${m.html || esc(m.text)}</div>${modelLine([FAMILY[m.family], m.model].filter(Boolean).join(" · "))}</div></div>`).join("")
     + (OWL_BUSY ? `<div class="owl-a">${pic(CAST.owl ? CAST.owl.img : "owl", 30)}<div class="muted">Reading…</div></div>` : "");
   logAfter(l, follow, OWL, "/chat/owl");
-  if (typeof window.renderMathInElement === "function") renderMathInElement(l, MATH_D);
 }
 function owlQuote() { const q = $("owl-quote"); if (q) { q.hidden = !OWL_QUOTE; q.innerHTML = OWL_QUOTE ? `<span>${esc(OWL_QUOTE.slice(0, 160))}${OWL_QUOTE.length > 160 ? "…" : ""}</span><button type="button" id="owl-unq" aria-label="Drop the selected passage">×</button>` : ""; if ($("owl-unq")) $("owl-unq").addEventListener("click", () => { OWL_QUOTE = ""; owlQuote(); }); } }
 // A paste stays in this tab's memory until Ask or Remove. No image bytes enter a draft, history or a later question.
@@ -831,7 +835,7 @@ async function owlAsk() {
   const t = $("owl-in"), typed = t.value, text = typed.trim() || (image ? "Explain this image." : ""); if (!text && !OWL_QUOTE) return;
   const history = OWL.filter(m => !m.error).map(m => ({role: m.role, text: m.text, family: m.family, model: m.model})), quote = OWL_QUOTE;
   if (image) { OWL_IMAGE = null; owlPreview(); }
-  const gen = OWL_GEN; OWL.push({role: "you", text: text || "Explain this passage.", quote, pictured: image ? true : undefined}); t.value = OWL_DRAFT = draftDrop("owl", typed); OWL_QUOTE = ""; OWL_BUSY = true; owlQuote(); owlLog(true);
+  const gen = OWL_GEN; OWL.push({role: "you", text: text || "Explain this passage.", automatic: !typed.trim(), quote, pictured: image ? true : undefined}); t.value = OWL_DRAFT = draftDrop("owl", typed); OWL_QUOTE = ""; OWL_BUSY = true; owlQuote(); owlLog(true);
   let failed = false;
   try {
     const r = await fetch("/api/ask", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({page: decodeURIComponent(location.pathname), selection: quote, question: text, history, pick, image})}), d = await r.json();
@@ -860,7 +864,9 @@ function owlBuild() {
   $("owl-in").value = OWL_DRAFT || (OWL_DRAFT = draftGet("owl")); $("owl-in").addEventListener("input", owlEdited);
   $("owl-in").addEventListener("paste", owlPaste); owlPreview();
   chatKeys($("owl-in"), owlAsk);
-  histKeys($("owl-in"), () => OWL.filter(m => m.role === "you" && m.text && !(m.quote && m.text === "Explain this passage.")).map(m => m.text));   // the owl stores that text for a quote sent alone
+  // Older session entries lack the automatic flag. Only those need the placeholder check.
+  histKeys($("owl-in"), () => OWL.filter(m => m.role === "you" && m.text &&
+    !(m.automatic ?? ((m.quote && m.text === "Explain this passage.") || (m.pictured && m.text === "Explain this image.")))).map(m => m.text));
   const unpick = OWL_MENU = pickMenu($("owl-form").querySelector(".pick"), "owl", () => OWL_PICK, p => { OWL_PICK = p; if (OWL_IMAGE?.image) { OWL_IMAGE.error = ""; owlPreview(); } owlKeep(); });
   $("owl-forget").addEventListener("click", () => { OWL = []; OWL_PICK = null; OWL_IMAGE = null; owlPreview(); OWL_GEN++; OWL_BUSY = false; owlKeep(); owlLog(); unpick(); });
   owlQuote(); owlLog();
@@ -1034,7 +1040,6 @@ function archLog(sent) {
     + (ARCH.busy ? `<div class="owl-a">${pic(CAST.main ? CAST.main.img : "archmage", 30)}<div>${ARCH.partial ? `<div class="prose muted">${ARCH.partial}</div>` : ""}${modelLine(ARCH.run_model)}${traceLive()}</div></div>` : "")
     + (ARCH.waiting || []).map(w => `<div class="owl-q waiting"><div class="why"><span class="pill warn">${w.verified === false ? "Unverified · resend to deliver" : "waiting"}</span> <button type="button" class="quiet" data-unwait="${esc(w.id || "")}" title="Take this message back; it has not been delivered">Remove</button></div>${w.via === "finish" ? `${esc(w.headline || "")}<details class="rule-text"><summary>The message</summary>${esc(w.text)}</details>` : ownerText(w.text, w.html)}</div>`).join("");
   logAfter(l, follow, ARCH.chat.concat(ARCH.busy ? [null] : [], ARCH.waiting || []), chatUrl("archmage"));
-  if (typeof window.renderMathInElement === "function") renderMathInElement(l, MATH_D);
   turnStop(ARCH.busy && ARCH.turn || "");   // the input is never locked: a message written during a turn waits and is delivered after it
   if ($("arch-in")) $("arch-in").placeholder = ARCH.busy ? "He is working; what you write now waits and is delivered when he is done…" : "Tell the Archmage what to do, or ask him…";
 }
@@ -1211,7 +1216,6 @@ function advLog(id, sent) {
       : `<div class="owl-a${m.error ? " err" : ""}">${m.hand ? handFace() : face}<div>${m.hand ? '<b class="small">A Hand · Fix draft</b>' : ""}<div class="prose">${m.html || esc(m.text)}</div>${modelLine([FAMILY[m.family], m.model !== m.family && m.model].filter(Boolean).join(" · "), m.seconds, m.handoff)}${traceHtml(m.trace, tk(m, i), TRACE_ASK || TRACE_OPEN.has(tk(m, i)), id, m.turn)}</div></div>`).join("")
     + (T.busy ? `<div class="owl-a">${T.hand ? handFace() : face}<div>${T.hand ? '<b class="small">A Hand · Drafting a fix</b>' : ""}${T.partial ? `<div class="prose muted">${T.partial}</div>` : ""}${modelLine(FAMILY[T.run_model] || T.run_model)}${live()}</div></div>` : "");
   logAfter(l, follow, T.chat, "/chat/" + id + "/" + T.id);
-  if (typeof window.renderMathInElement === "function") renderMathInElement(l, MATH_D);
   const q = $("adv-quote"); if (q) { q.hidden = !T.pending; q.innerHTML = T.pending ? `<span>${T.pending.quote ? esc(T.pending.quote.slice(0, 220)) + (T.pending.quote.length > 220 ? "…" : "") : ""}${T.pending.page ? `<i class="why">on ${esc(T.pending.page)}</i>` : ""}</span>` : ""; }
   turnStop(T.busy && T.turn || "", id, T.id);
   if ($("adv-title") && !$("adv-title-in")) $("adv-title").textContent = T.title;
@@ -1405,9 +1409,11 @@ const objGet = k => { try { const v = JSON.parse(localStorage.getItem(k) || "{}"
 const objPut = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
 // the drafts typed to the owl, the Archmage and the advisors, kept in this browser until sent or emptied; ponytail: the storage belongs to the address and port, so two projects of one name there share them
 const DKEY = typeof LAB.project === "string" ? "nb-drafts:" + LAB.project : null, advKey = (id, tid) => "adv:" + id + ":" + tid;
-const draftGet = k => { const v = DKEY && objGet(DKEY)[k]; return typeof v === "string" ? v : ""; };
-const draftSet = (k, text) => { if (DKEY) { const o = objGet(DKEY); delete o[k]; if (text.trim()) o[k] = text.slice(0, 20000); for (const x of Object.keys(o).slice(0, -30)) delete o[x]; objPut(DKEY, o); } return text; };
-const draftDrop = (k, sent) => { if (draftGet(k) === sent.slice(0, 20000)) draftSet(k, ""); return ""; };   // a send removes the kept text only when it is still what was sent: another tab may have kept newer text   // the oldest of more than 30 go
+// The storage limit counts UTF-16 units. Also repair drafts split by earlier versions.
+const draftPrefix = text => text.slice(0, 20000).replace(/[\uD800-\uDBFF]$/, "");
+const draftGet = k => { const v = DKEY && objGet(DKEY)[k]; return typeof v === "string" ? draftPrefix(v) : ""; };
+const draftSet = (k, text) => { if (DKEY) { const o = objGet(DKEY); delete o[k]; if (text.trim()) o[k] = draftPrefix(text); for (const x of Object.keys(o).slice(0, -30)) delete o[x]; objPut(DKEY, o); } return text; };
+const draftDrop = (k, sent) => { if (draftGet(k) === draftPrefix(sent)) draftSet(k, ""); return ""; };   // a send removes the kept text only when it is still what was sent: another tab may have kept newer text   // the oldest of more than 30 go
 // Consuming a command, like sending, removes only the text this tab saw.
 const draftInput = (k, e) => e.detail?.consumedSlash ? draftDrop(k, e.detail.consumedSlash) : draftSet(k, e.target.value);
 // Enter sends in the drawers. In the paper discussion only Ctrl/Cmd+Enter sends.
@@ -3245,7 +3251,8 @@ function watchRun(art, inline) {
     if (d) {
       const follow = inline ? !at || logEnd(end) : at && logEnd(end), top = end.scrollTop;   // the first answer leaves the reader at the top
       if (!inline && !at) { art.querySelector("h1").textContent = d.name; own("[data-run-task]").textContent = d.request; document.title = document.title.replace("A run", () => d.name); }
-      if (!inline && d.head !== head) own("[data-run-head]").innerHTML = head = d.head;
+      const headChanged = !inline && d.head !== head;
+      if (headChanged) own("[data-run-head]").innerHTML = head = d.head;
       if (d.log !== null) {
         const focus = document.activeElement, key = box.contains(focus) && focus.closest("details[data-f]")?.dataset.f;
         if (inline && !at) box.textContent = "";
@@ -3273,7 +3280,7 @@ function watchRun(art, inline) {
       });
       if (!inline && d.report) { art.insertAdjacentHTML("beforeend", d.report); math(art.lastElementChild); }
       if (inline && !d.live) art.querySelector("summary").textContent = d.state;
-      if (follow && (d.log !== null || d.report)) end.scrollTop = end.scrollHeight;
+      if (follow && (headChanged || d.log !== null || d.report)) end.scrollTop = end.scrollHeight;
       else if (inline && d.log !== null) end.scrollTop = top;
     }
     if (!d || d.live) setTimeout(tick, 2000);

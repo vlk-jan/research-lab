@@ -90,6 +90,29 @@ class KeptDraftReload(unittest.TestCase):
                 self.assertEqual(bool(result.get("missing")), body == '{"threads":[]}', body)
 
     @unittest.skipUnless(shutil.which("node"), "needs Node")
+    def test_draft_limit_keeps_whole_characters_on_reload_and_send(self):
+        with open(os.path.join(APP, "app", "assets", "app.js")) as f:
+            js = f.read()
+        script = 'const LAB = {project:"test"};\n' + js[js.index("const objGet ="):js.index("// Consuming a command")] + r"""
+const assert = require("node:assert/strict");
+let stored;
+const localStorage = {getItem:()=>stored, setItem:(_, v)=>stored=v};
+const prefix = "x".repeat(19999), text = prefix + "😀";
+assert.equal(draftSet("owl", text), text);
+assert.equal(JSON.parse(stored).owl, prefix);
+assert.equal(draftGet("owl"), prefix);
+draftDrop("owl", text);
+assert.equal(draftGet("owl"), "");
+const fits = prefix.slice(1) + "😀";
+draftSet("owl", fits + "more");
+draftDrop("owl", text);
+assert.equal(draftGet("owl"), fits);
+stored = JSON.stringify({owl:text.slice(0, 20000)});
+assert.equal(draftGet("owl"), prefix);
+"""
+        subprocess.run(["node", "-e", script], check=True)
+
+    @unittest.skipUnless(shutil.which("node"), "needs Node")
     def test_thread_refresh_leaves_topic_and_expanded_archive_alone(self):
         with open(os.path.join(APP, "app", "assets", "app.js")) as f:
             js = f.read()

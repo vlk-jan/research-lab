@@ -84,6 +84,22 @@ class LogFollow(unittest.TestCase):
         self.assertEqual(len(re.findall(r'closest\("button\.new-act"\); if \(b && mine\(b\)\)', JS)), 1)
         self.assertIn('l.querySelector("button.new-act"); if (b && mine(b) && logEnd(l))', JS)
 
+    @unittest.skipUnless(shutil.which("node"), "needs Node")
+    def test_math_layout_precedes_scroll_and_activity_checks(self):
+        script = JS[JS.index("const logAfter ="):JS.index('document.addEventListener("scroll"', JS.index("const logAfter ="))] + """
+const assert = require("node:assert/strict"), contextMessages = () => {}, MATH_D = {};
+const logEnd = l => l.scrollHeight - l.scrollTop - l.clientHeight < 60;
+const window = {renderMathInElement(l) { l.scrollHeight += 180; }}, renderMathInElement = window.renderMathInElement;
+const log = {scrollTop:0, scrollHeight:100, clientHeight:100, insertAdjacentHTML() { this.button = true; }};
+logAfter(log, true);
+assert.equal(log.scrollTop, 280);
+log.scrollTop = 180;
+logAfter(log, false);
+assert.equal(log.scrollTop, 180);
+assert.ok(log.button);
+"""
+        subprocess.run(["node", "-e", script], check=True)
+
     def test_a_log_follows_only_at_its_end_or_after_a_send(self):
         exe = os.environ.get("LAB_CHROMIUM")
         if not exe or not os.path.isfile(exe):

@@ -80,9 +80,36 @@ DRIVE = """<script>(async () => {
 class PromptHistory(unittest.TestCase):
     def test_the_script_has_the_helper_and_three_hooks(self):
         self.assertIn("const histKeys = (box, texts) =>", JS)
-        self.assertRegex(JS, r'histKeys\(\$\("owl-in"\), \(\) => OWL\.filter\(.*m\.role === "you".*Explain this passage\.')
+        self.assertRegex(JS, r'histKeys\(\$\("owl-in"\), \(\) => OWL\.filter\(.*m\.role === "you".*m\.text')
         self.assertRegex(JS, r'histKeys\(\$\("arch-in"\), \(\) => .*ARCH\.chat\.filter\(.*!m\.rule && !m\.via')
         self.assertRegex(JS, r'histKeys\(\$\("adv-in"\), \(\) => .*advSt\(id\)\.thread.*!m\.by')
+
+    @unittest.skipUnless(shutil.which("node"), "needs Node")
+    def test_owl_history_skips_only_automatic_attachment_questions(self):
+        script = JS[JS.index("async function owlAsk()"):JS.index("function owlBuild()")]
+        script += """
+const assert = require("node:assert/strict"), box = {}, $ = () => box, location = {pathname:"/"};
+const OWL = [{role:"you", pictured:true, text:"Explain this image."}], OWL_PICK = {family:"chatgpt"};
+let OWL_BUSY = false, OWL_IMAGE, OWL_QUOTE, OWL_DRAFT, OWL_REV = 0, OWL_GEN = 0, history;
+const owlQuote = () => {}, owlPreview = () => {}, owlLog = () => {}, owlKeep = () => {}, draftDrop = () => "";
+const fetch = async () => ({json:async () => ({text:"ok"})}), answered = () => true;
+const histKeys = (_, texts) => history = texts;
+""" + JS[JS.index('histKeys($("owl-in")'):JS.index('  const unpick = OWL_MENU')] + """
+(async () => {
+  for (const image of [true, false]) {
+    const prompt = image ? "Explain this image." : "Explain this passage.";
+    for (const text of [" ", prompt]) {
+      OWL_IMAGE = image ? {image:{}} : null;
+      OWL_QUOTE = image ? "" : "a quote";
+      box.value = text;
+      await owlAsk();
+      assert.equal(OWL.at(-2).text, prompt);
+    }
+  }
+  assert.deepEqual(history(), ["Explain this image.", "Explain this passage."]);
+})().catch(err => {console.error(err); process.exitCode = 1;});
+"""
+        subprocess.run(["node", "-e", script], check=True)
 
     @unittest.skipUnless(shutil.which("node"), "needs Node")
     def test_archmage_send_and_failed_draft_stay_with_the_selected_thread(self):
