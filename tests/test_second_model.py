@@ -997,6 +997,15 @@ class Engines(Base):
             self.assertEqual('model_provider="metacentrum"' in c["args"], key)
         self.assertEqual(len(calls()), 2)
 
+    def test_bad_usage_does_not_hide_codex_results_or_errors(self):
+        def event(count):
+            return json.dumps(dict(type="turn.completed", usage=dict(input_tokens=count, output_tokens=3)))
+        broken = ["[" * 2000, *(event(n) for n in (False, -1, 0.5, {}, "?", None))]
+        self.assertEqual(cast.codex_usage("\n".join(broken)), (None, None))
+        stream = "\n".join([event(12), *broken, event(0), '{"type":"turn.failed","message":"interrupted"}'])
+        self.assertEqual(cast.codex_usage(stream), (12, 6))
+        self.assertEqual(cast.codex_error(stream), "interrupted")
+
     def test_failed_codex_discards_valid_json_but_keeps_usage(self):
         import engines
         write(json.dumps(dict(derived="b = 2", agrees=True, reason="r")))

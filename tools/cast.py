@@ -318,12 +318,14 @@ def codex_usage(stdout):
     for ln in (stdout or "").splitlines():
         try:
             ev = json.loads(ln)
-        except ValueError:
+        except (ValueError, RecursionError):
             continue
         u = ev.get("usage") if isinstance(ev, dict) and ev.get("type") == "turn.completed" else None
         if isinstance(u, dict):
-            tin = (tin or 0) + int(u.get("input_tokens") or 0)
-            tout = (tout or 0) + int(u.get("output_tokens") or 0)
+            incoming, outgoing = u.get("input_tokens", 0), u.get("output_tokens", 0)
+            if all(type(n) is int and 0 <= n <= sys.maxsize for n in (incoming, outgoing)):
+                tin = (tin or 0) + incoming
+                tout = (tout or 0) + outgoing
     return tin, tout
 
 
@@ -333,7 +335,7 @@ def codex_error(stdout, stderr=""):
     for ln in (stdout or "").splitlines():
         try:
             ev = json.loads(ln)
-        except ValueError:
+        except (ValueError, RecursionError):
             continue
         if isinstance(ev, dict) and ev.get("type") in ("error", "turn.failed"):
             error = ev.get("error")
