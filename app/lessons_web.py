@@ -6,6 +6,7 @@ import urllib.parse
 
 import cast
 import seal
+import standing
 
 
 def lesson_links(text):
@@ -41,6 +42,9 @@ def suggestion(cid, lesson, mark):
     expected = seal.mark("lesson", cid, lesson)
     if not expected or not hmac.compare_digest(mark, expected):
         return ""
+    # A signed link can outlive an Add or Delete. Check the same line the owner would save.
+    if why := standing.lesson_problem(cid, " ".join(lesson.split())):
+        return f'<p id="lesson-suggestion">{html.escape(why)}</p>'
     text = html.escape(lesson)
     return (f'<p id="lesson-suggestion">Suggestion from a link. This lesson has not been added.</p><blockquote>{text}</blockquote>'
             f'<button type="button" class="vl" data-lesson="{text}">Copy to the lesson box</button>')

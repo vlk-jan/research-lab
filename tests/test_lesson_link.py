@@ -81,6 +81,27 @@ class LessonLink(unittest.TestCase):
             save.assert_called_once()
             self.assertIn(lesson, save.call_args.args[1])
 
+    def test_reopening_a_saved_suggestion_reflects_add_and_delete(self):
+        lesson = "Check  the totals again."
+        link = self.address("Lesson for audit: " + lesson)
+        path = "/api/cast/audit/lesson"
+        added, _ = self.request(path, dict(add=lesson), "owner")
+        entry = json.loads(added)["lessons"][-1]
+        try:
+            page, _ = self.request(link)
+            self.assertIn('id="lesson-suggestion">That lesson is already in the file.', page)
+            self.assertNotIn("Copy to the lesson box", page)
+        finally:
+            deleted, _ = self.request(path, dict(delete=entry), "owner")
+            self.assertTrue(json.loads(deleted).get("ok"), deleted)
+        self.assertIn("Copy to the lesson box", self.request(link)[0])
+
+    def test_hidden_characters_cannot_be_offered_for_copy(self):
+        link = self.address("Lesson for audit: Check\u200b totals.")
+        page, _ = self.request(link)
+        self.assertIn("a character that cannot be seen", page)
+        self.assertNotIn("Copy to the lesson box", page)
+
     def test_link_cannot_be_retargeted_or_reused_after_restart(self):
         link = self.address("Lesson for audit: Check totals.")
         for path in (link.split("&mark=")[0], link.replace("/audit", "/referee"), link.replace("totals", "averages"), link.replace("&mark=", "&mark=é")):
