@@ -1396,6 +1396,17 @@ class LabJobsNews(unittest.TestCase):
             self.assertEqual(got, [[]] * 4, (queue_ok, follow_ok))
             self.restart(); os.remove(self.file)
 
+    def test_incomplete_polls_neither_count_nor_erase_a_missing_job(self):
+        rec = launch("511", "clusta")
+        rec["launch"]["jobs"] = ["511", "512"]
+        gone = slurm_text(["512"], [], follow=[])
+        got = self.polls(CLUSTER, [slurm_text(["511", "512"], []), gone,
+                                   slurm_text(["512"], [], queue_ok=False), slurm_text(["512"], [], follow_ok=False),
+                                   gone], {"beta": rec})
+        self.assertEqual([len(g) for g in got], [0, 0, 0, 0, 1], got)
+        self.assertIn("job 511", got[-1][0])
+        self.assertIn("state unknown", got[-1][0])
+
     def test_missing_count_kept_across_a_restart(self):
         first, again = {"beta": launch("521", "clusta")}, {"beta": {"launch": {"t": NOW, "where": "clusta", "job": "522"}}}
         gone = slurm_text(["522"], [], follow=[])

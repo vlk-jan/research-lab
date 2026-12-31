@@ -151,9 +151,10 @@ def mark(h, m, out="", p=None, launches=None, old=None):
             h["acct"][k] = [n, j, m["label"], dict(collections.Counter(x["state"] for x in done)), list(dict.fromkeys(f for x in done for f in x.get("flags") or []))] + tag(k)
         else:   # neither the queue nor the accounting has it: once more, then its end is told as not known (current or left the record)
             seen = ((p or {}).get("lab") or {}).get(k, [])[3:]
-            if not answered:   # an empty answer of a cluster whose queue or accounting failed proves nothing: kept as it was
-                h["lab"][k] = [n, j, m["label"]] + ((seen or ["dropped"]) if k not in have else [])
-            elif seen == tag(k) + ["missing"]:
+            missing = seen == tag(k) + ["missing"]
+            if not answered:   # An incomplete check cannot count as a miss or erase a previous one.
+                h["lab"][k] = [n, j, m["label"]] + (seen if missing and not done else tag(k))
+            elif missing:
                 h["acct"][k] = [n, j, m["label"], {UNKNOWN: 1}, []] + tag(k)
             else:   # a relaunch after a check that missed it starts its count anew, as dropped
                 h["lab"][k] = [n, j, m["label"]] + tag(k) + ["missing"]
