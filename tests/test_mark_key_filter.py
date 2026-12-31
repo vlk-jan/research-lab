@@ -74,6 +74,8 @@ class MarkKeyFilter(unittest.TestCase):
         for level, definition in server.findings_web.LEVEL_DEF.items():
             self.assertIn(server.findings_web.SHAPES[level], key)
             self.assertIn(server.E(definition), key)
+        for label in server.findings_web.GONE.values():
+            self.assertIn(label, findings_key)
 
     def test_only_rows_with_an_investigation_square_add_it_to_the_key(self):
         lines = {"q": dict(id="q", title="Question", findings="findings/early.md")}
@@ -149,7 +151,7 @@ class MarkKeyFilter(unittest.TestCase):
     def test_bar_key_uses_work_origins_and_only_configured_machine_dots(self):
         with open(os.path.join(APP, "app", "assets", "app.js")) as f:
             js = f.read()
-        script = js[js.index("const WORDS ="):js.index("let S =")] + js[js.index("const sentMark ="):js.index("// The page of a job")] + """
+        script = js[js.index("const WORDS ="):js.index("let S =")] + js[js.index("const sentMark ="):js.index("const runPage =")] + """
         const assert = require("node:assert/strict"), esc = String, list = [], machines = () => list;
         assert(!barMarkRows().includes("dot free"));
         list.push({});

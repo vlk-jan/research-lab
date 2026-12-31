@@ -373,7 +373,7 @@ def level_mark(k, w, word=True, cls=""):
 
 def level_key():
     rows = [f'<li>{level_mark(k, label, cls="fd-key")}<span>{E(LEVEL_DEF[k])}</span></li>' for k, label in LEVELS.items()]
-    rows.append(f'<li>{level_mark("gone", GONE["withdrawn"], cls="fd-key")}<span>Taken back and kept with what took it back.</span></li>')
+    rows.append(f'<li>{level_mark("gone", GONE["withdrawn"], cls="fd-key")}<span>Taken back and kept with what took it back. The same mark covers {GONE["narrowed"]} and {GONE["overtaken"]}.</span></li>')
     return "".join(rows)
 
 
