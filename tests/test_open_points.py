@@ -536,6 +536,24 @@ class OpenPoints(unittest.TestCase):
         self.assertEqual(ownernote.problems(note), [])
         self.assertEqual(self.e()["state"], "audited")
 
+    def test_investigation_keeps_open_points_visible_after_audit(self):
+        self.rule("referee", "flag", dict(level="result"))
+        chip = dict(st="open", label="Test", note="", exps=[NAME])
+        chart = dict(rows=[dict(n="1", ask="Why?", when="", chips=[chip])], lanes=[])
+        for audited in (False, True):
+            if audited:
+                self.rule("audit", "fine")
+            experiments = {NAME: dict(self.e(), line="l1")}
+            with mock.patch.object(server, "exp_index", return_value=experiments), \
+                    mock.patch.object(server.lines, "load", return_value={"lines": [dict(id="l1", title="Test", state="open", question="Why?")]}), \
+                    mock.patch.object(server, "inv_read", return_value=None), \
+                    mock.patch.object(server, "shell", side_effect=lambda title, url, body, *a, **kw: body):
+                table, opened = server.line_page("l1").split("<h2>What is open</h2>")
+            detail = "the Judge: 1 point" + ("" if audited else "; not yet audited")
+            for part in (opened, table, server.inv_map_html(chart, experiments)):
+                self.assertIn(detail, part)
+                self.assertEqual("not yet audited" in part, not audited)
+
     def test_now_keeps_a_run_scored_today_with_a_point_open(self):
         self.rule("audit", "fine")
         self.rule("referee", "flag", dict(level="result"))

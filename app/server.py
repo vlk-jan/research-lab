@@ -918,6 +918,11 @@ def open_words(opened, audited):
     return ": " + ", ".join(f"{sr_the(n)}: {c} point{'s' if c != 1 else ''}" for n, c in opened) + ("" if audited else "; not yet audited")
 
 
+def experiment_mark_words(e):
+    state = "older" if e["older"] else e["state"]
+    return STATE_WORDS[state] + open_words(e.get("open"), e.get("audit") != "none")
+
+
 def outcome_text(outcome, partial):
     if not partial or outcome.startswith("Partial result · ") or outcome == "Partial result":
         return outcome
@@ -1061,7 +1066,7 @@ def nav_row(e, cur, cls="", tag="", sub=None, tip="", facets=""):
         sub = pill_raw("warn", "Partial result") + (sub or "").removeprefix("partial result")
     d = f'<span class="d">{sub}</span>' if sub else ""
     day = f' data-date="{eu_date(e["date"], year=False)}"' if e.get("date") else ""
-    return (f'<a class="r{on}{" " + cls if cls else ""}{" two" if sub else ""}" href="{E(path_url(e["url"]))}" title="{E(e["title"])} ({E(STATE_WORDS[st])}{E(open_words(e.get("open"), e.get("audit") != "none"))}){E(tip)}" data-t="{E(e["title"].lower())}" '
+    return (f'<a class="r{on}{" " + cls if cls else ""}{" two" if sub else ""}" href="{E(path_url(e["url"]))}" title="{E(e["title"])} ({E(experiment_mark_words(e))}){E(tip)}" data-t="{E(e["title"].lower())}" '
             f'data-ch="{e["changed"]:.0f}" data-pb="{e["problem_t"]:.0f}"{day} {facets}>{mark(st)}<span class="t">{E(e["title"])}</span><span class="x">{tag}<i class="u" hidden></i></span>{d}</a>')
 
 
@@ -8883,7 +8888,7 @@ def inv_map_html(m, X):
                         rows.append(f'<li><span class="muted">{E(name)}: no such experiment</span></li>')
                         continue
                     st = "older" if e["older"] else e["state"]
-                    rows.append(f'<li>{mark(st)}<div><a href="{E(path_url(e["url"]))}">{E(e["title"])}</a> <span class="muted small">{E(eu_date(e["date"], year=False))}</span>'
+                    rows.append(f'<li title="{E(experiment_mark_words(e))}">{mark(st)}<div><a href="{E(path_url(e["url"]))}">{E(e["title"])}</a> <span class="muted small">{E(eu_date(e["date"], year=False))}</span>'
                                 f'<p>{outcome_html(inv_answer(name, X), e.get("partial"))}</p></div></li>')
                 ps.append(f'<div class="inv-pan" id="{pid}" hidden><p class="inv-pan-h"><b>{E(c["label"])}</b> <span class="muted">· {INV_MARK_TXT[c["st"]]}</span></p><ul>{"".join(rows)}</ul></div>')
             else:
@@ -9644,13 +9649,13 @@ def line_page(lid):
             rep_h = f'<div class="muted small">repeats {E(e["repeats"])}</div>' if depth else ""
             # one line each; the question and the whole outcome are on the linked page
             rows.append(f'<tr class="{"rep" if depth else ""}"><td><a href="{E(path_url(e["url"]))}" title="{E(e["asked"])}">{E(clip(e["title"], 120))}</a>{role_h}{rep_h}{act}</td>'
-                        f'<td class="small">{outcome_html(one_line(e["outcome"], 160), e.get("partial"))}</td><td class="nowrap">{mark(st)} {E(STATE_SHORT[st])}</td><td class="nowrap">{aud}</td></tr>')
+                        f'<td class="small">{outcome_html(one_line(e["outcome"], 160), e.get("partial"))}</td><td class="nowrap" title="{E(experiment_mark_words(e))}">{mark(st)} {E(STATE_SHORT[st])}</td><td class="nowrap">{aud}</td></tr>')
         o.append('<table class="line-t"><tr><th>Experiment</th><th>How it ended</th><th>State</th><th>Audit</th></tr>' + "".join(rows) + "</table>"
                  '<p class="muted small">The question and the whole outcome of each are on its page.</p>')
     else:
         o.append('<p class="muted">No experiment page is under this investigation yet.</p>')
     # what is open: in flight, open flags, open items
-    inflight = [X[n] for n in names if X[n]["state"] in ("approval", "ready", "running", "ran") or X[n]["audit"] == "none"]
+    inflight = [X[n] for n in names if X[n]["state"] in ("approval", "ready", "running", "ran", "problems") or X[n]["audit"] == "none"]
     flags = {}   # each distinct flag once: id -> (flag, [(experiment, the put-off record for it or None)])
     for n in names:
         for fid in X[n]["flags"]:
@@ -9664,8 +9669,7 @@ def line_page(lid):
     if not (inflight or flags or items):
         o.append('<p class="muted">Nothing: no experiment of this investigation is in flight, no flag on them is open, and the open items name none of its pages.</p>')
     if inflight:
-        o.append("<ul>" + "".join(f'<li>{mark("older" if e["older"] else e["state"])} <a href="{E(path_url(e["url"]))}">{E(e["title"])}</a>: {E(STATE_WORDS["older" if e["older"] else e["state"]])}'
-                                  + (" (scored, not yet audited)" if e["audit"] == "none" and e["state"] != "scored" else "") + "</li>" for e in inflight) + "</ul>")
+        o.append("<ul>" + "".join(f'<li>{mark("older" if e["older"] else e["state"])} <a href="{E(path_url(e["url"]))}">{E(e["title"])}</a>: {E(experiment_mark_words(e))}</li>' for e in inflight) + "</ul>")
     def flag_row(f, on):
         """One flag on one line (id, title, on how many experiments); its text and its experiments open on a click."""
         off = [(n, po) for n, po in on if po]
