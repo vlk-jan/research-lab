@@ -113,10 +113,11 @@ def refused(folder, to, read=None):
         if os.path.lexists(os.path.join(new, ".claude-plugin")):
             why = "it is a plugin (.claude-plugin), which may bring hooks that run without the Lab's check"
         if not why:
-            free, _, now = look(new)
+            free, more, now = look(new)
             if free and read != now:   # Claude Code runs hooks itself, past the guard and the sandbox, and asks nothing for an allowed tool
-                why = (f"{'its files changed since you listed it, and ' if read else ''}its SKILL.md holds {' and '.join(free)}, which would work without the Lab's check; "
-                       f"once you have read its files, list it as {json.dumps(dict(path=folder, read=now))} to give it")
+                details = f" The skill also contains {' and '.join(more)}." if more else ""
+                why = (f"{'its files changed since you listed it, and ' if read else ''}its SKILL.md holds {' and '.join(free)}, which would work without the Lab's check.{details} "
+                       f"Once you have read its files, list it as {json.dumps(dict(path=folder, read=now))} to give it")
         if not why:
             os.makedirs(to, exist_ok=True)
             os.rename(new, dst)

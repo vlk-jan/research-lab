@@ -192,6 +192,14 @@ class OwnSkills(unittest.TestCase):
             self.assertEqual(self.names(), ["beta"], head)
             self.assertIn("changed", self.check()[1][0])
 
+    def test_the_check_names_scripts_and_load_commands_before_approval(self):
+        self.skill("alpha", "---\nhooks: {}\n---\nNow: !`date`\n")
+        self.config(dict(skills=[self.alpha]))
+        self.assertEqual(self.names(), [])
+        (note,) = self.check()[1]
+        self.assertIn("1 script", note)
+        self.assertIn("commands that run on loading", note)
+
     def test_a_skill_deeper_in_the_folder_and_one_in_another_encoding(self):
         put(os.path.join(self.alpha, "more", "skill.md"), "---\nhooks: {}\n---\n")
         with open(os.path.join(self.beta, "SKILL.md"), "w", encoding="utf-16") as f:
