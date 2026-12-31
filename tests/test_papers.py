@@ -787,6 +787,8 @@ class PaperRows(unittest.TestCase):
         self.assertIsNone(papers_web.row_text("    Paper: example"))
 
     def test_only_declarations_in_the_page_head_assign_a_paper(self):
+        for label in ("Paper", "Note on"):
+            self.assertIsNone(papers_web.row_text(f"# Maps\n\n## History <!-- generated -->\n\n{label}: old"))
         for example in ("# Paper: Maps", "> Paper: Maps", "- Paper: Maps", "<!-- Paper: Maps -->",
                         "<!--\nPaper: Maps\n-->", "<!-- hidden\nNote on: Maps\n-->", "Paper: Maps\n===="):
             with self.subTest(example=example):

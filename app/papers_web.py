@@ -244,11 +244,11 @@ def row_text(text):
             continue
         if line.startswith(("    ", "\t")):
             continue
+        if re.match(r" {0,3}##[ \t]+", line):
+            break
         if "<!--" in line:
             comment = "-->" not in line.rsplit("<!--", 1)[1]
             continue
-        if re.match(r" {0,3}##[ \t]+", line):
-            break
         line = line.strip()
         m = ROW.fullmatch(line) or ROW.fullmatch(_unmark(line))
         if not m or (i + 1 < len(lines) and re.fullmatch(r" {0,3}(?:=+|-+)\s*", lines[i + 1])):
