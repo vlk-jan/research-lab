@@ -790,7 +790,8 @@ let OWL_IMAGE = null, OWL_REV = 0, OWL_MENU = null;
 function owlEdited(e) {
   OWL_REV++;
   if (OWL_IMAGE?.retry) {
-    OWL_IMAGE = null; OWL_QUOTE = ""; owlPreview(); owlQuote();
+    if (OWL_QUOTE === OWL_IMAGE.retry.quote) { OWL_QUOTE = ""; owlQuote(); }
+    OWL_IMAGE = null; owlPreview();
   }
   OWL_DRAFT = draftInput("owl", e);
 }
@@ -802,7 +803,7 @@ function owlPreview() {
   if (x.preview) box.append(x.preview);
   const label = document.createElement("span");
   label.textContent = x.pending ? "Preparing image…" : x.error || (OWL_PICK?.family === "chatgpt"
-    ? (x.retry ? "Ask retries this image on ChatGPT. Editing the question removes the image and quote." : "Ask sends this image once to ChatGPT. Check it for private content.")
+    ? (x.retry ? "Ask retries this image on ChatGPT. Editing the question removes the image and its original quote." : "Ask sends this image once to ChatGPT. Check it for private content.")
     : "Choose ChatGPT to attach this image, or remove it to send text alone.");
   const drop = document.createElement("button"); drop.type = "button"; drop.textContent = "Remove";
   drop.onclick = () => { OWL_REV++; OWL_IMAGE = null; owlPreview(); };

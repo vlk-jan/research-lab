@@ -151,10 +151,13 @@ const event = {preventDefault(){},clipboardData:{files:[file]}};
   const forgotten = owlAsk(); OWL_GEN++; OWL_BUSY = false; release(); await forgotten; assert.equal(OWL_IMAGE,null);
   await owlPaste(event); OWL_QUOTE = "earlier"; text.value = "retry"; const resent = owlAsk(); release(); await resent;
   text.value = "new question"; owlEdited({target:text}); assert.equal(OWL_IMAGE,null); assert.equal(OWL_QUOTE,"");
+  await owlPaste(event); OWL_QUOTE = "earlier"; const failed = owlAsk(); release(); await failed;
+  OWL_QUOTE = "newly selected passage"; text.value = "about that passage"; owlEdited({target:text});
+  assert.equal(OWL_IMAGE,null); assert.equal(OWL_QUOTE,"newly selected passage");
   const pending = owlPaste(event); view.children.at(-1).onclick(); await pending;
   assert.equal(OWL_IMAGE,null);
   h.setUint32(16, 5000); await owlPaste(event); text.value="keep"; await owlAsk();
-  assert.equal(posts.length,8); assert.equal(text.value,"keep");
+  assert.equal(posts.length,9); assert.equal(text.value,"keep");
 })().catch(err=>{console.error(err); process.exitCode=1;});
 """
         subprocess.run(["node", "-e", script], check=True)
