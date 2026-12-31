@@ -551,6 +551,24 @@ class Page(unittest.TestCase):
         self.assertEqual((last["state"], last["live"]), ("done", False))
         self.assertIn("one plum.", last["log"]); self.assertIn("The report", last["report"]); self.assertIn("done", last["head"])
 
+    def test_interruption_refreshes_parallel_steps_even_when_the_stream_stops_growing(self):
+        jid = "j0123ab0"
+        self.queue(id=jid, kind="job", who="worker", status="running")
+        calls = [dict(type="tool_use", id=str(n), name=tool, input={}) for n, tool in enumerate(("Bash", "Read", "Bash", "Agent"))]
+        events = [dict(type="assistant", timestamp=100, message=dict(content=calls)),
+                  dict(type="user", timestamp=101, message=dict(content=[dict(type="tool_result", tool_use_id="2", content="ok")]))]
+        self.put(server.joblib.log_file(jid), "\n".join(map(json.dumps, events)))
+        live = self.ask(jid)
+        self.assertIn('data-since="100"', live["log"])
+        self.assertIn("Running 1 command, reading 1 file, ran 1 command", live["log"])
+        self.queue(id=jid, kind="job", who="worker", status="stopped", ended=time.time())
+        stopped = self.ask(jid, live["at"])
+        self.assertIsNotNone(stopped["log"])
+        line = stopped["log"].split("</summary>", 1)[0]
+        self.assertIn("Ran 1 command · No result for 1 command, 1 file, 1 helper", line)
+        self.assertNotIn("data-since", stopped["log"])
+        self.assertIsNone(self.ask(jid, stopped["at"])["log"])
+
     def test_a_long_stream_is_read_from_a_place_near_its_end(self):
         jid = "j0123ab0"
         self.queue(id=jid, kind="job", who="worker", name="Count", status="running")

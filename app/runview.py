@@ -163,9 +163,9 @@ def timeline(lines):
     return [r for r in rows if r["k"]]
 
 
-def summary(group, active=False):
+def summary(group, live=False):
     import server as S
-    actions, files = Counter(), set()
+    actions, missing, files = Counter(), Counter(), set()
 
     def failures(rows):
         for row in rows:
@@ -180,27 +180,38 @@ def summary(group, active=False):
         tool, done = r.get("tool"), r["result"] is not None
         if r.get("refused") or r["error"]:
             continue
-        elif tool == "Bash":
-            actions["ran" if done else "running", "command"] += 1
+        if tool == "Bash":
+            verb, noun = ("ran" if done else "running"), "command"
         elif tool in ("Read", "NotebookRead", "Write", "Edit", "NotebookEdit", "MultiEdit"):
             verb = ("read" if done else "reading") if tool in ("Read", "NotebookRead") else ("changed" if done else "changing")
+            noun = "file"
             if r.get("path"):
                 if (verb, r["path"]) in files:
                     continue
                 files.add((verb, r["path"]))
-            actions[verb, "file"] += 1
         elif tool in ("Grep", "Glob", "LS", "WebSearch"):
-            actions["ran" if done else "running", "web search" if tool == "WebSearch" else "file search"] += 1
+            verb, noun = ("ran" if done else "running"), ("web search" if tool == "WebSearch" else "file search")
         elif tool == "WebFetch":
-            actions["read" if done else "reading", "web page"] += 1
+            verb, noun = ("read" if done else "reading"), "web page"
         elif tool in ("Agent", "Task"):
-            actions["sent", "helper"] += 1
+            done = done or bool(r["state"])   # a start notification confirms dispatch even without the tool result
+            verb, noun = ("sent" if done else "sending"), "helper"
         else:
-            actions["used" if done else "using", "tool"] += 1
-    text = ", ".join(f"{verb} {n} {noun}" + ("" if n == 1 else "es" if noun.endswith("search") else "s") for (verb, noun), n in actions.items())
+            verb, noun = ("used" if done else "using"), "tool"
+        if not live and not done:
+            missing[noun] += 1
+        else:
+            actions[verb, noun] += 1
+
+    def count(n, noun):
+        return f"{n} {noun}" + ("" if n == 1 else "es" if noun.endswith("search") else "s")
+
+    text = ", ".join(f"{verb} {count(n, noun)}" for (verb, noun), n in actions.items())
+    if missing:
+        problems.append("No result for " + ", ".join(count(n, noun) for noun, n in missing.items()))
     start = group[0].get("start")
     end = max((r.get("end") or r.get("start") or 0) for r in group)
-    if active and start and any(r.get("task_live", r["result"] is None) and not r.get("refused") for r in group):
+    if live and start and any(r.get("task_live", r["result"] is None) and not r.get("refused") for r in group):
         problems.append(f'<span data-since="{start}"></span>')
     elif start and end > start:
         problems.append(S.f_dur(end - start))
@@ -228,7 +239,7 @@ def draw(rows, live=False):
                 while last + 1 < len(rows) and rows[last + 1]["k"] == "tool":
                     last += 1
                 active = " data-active open" if live and last == len(rows) - 1 else ""
-                out.append(f'<details class="rv-group" data-f="group:{f}"{active}><summary>{summary(rows[i:last + 1], bool(active))}</summary>')
+                out.append(f'<details class="rv-group" data-f="group:{f}"{active}><summary>{summary(rows[i:last + 1], live)}</summary>')
             cut = f'<p class="muted small">and {len(res) - MORE} more, which only the file of the events holds</p>' if res and len(res) > MORE else ""
             more = f'<details data-f="{f}r"><summary>the rest, {len(res) - CUT} characters</summary><pre class="chk-t">{E(res[CUT:MORE])}</pre>{cut}</details>' if res and len(res) > CUT else ""
             out.append(f'<details class="rv" data-f="{f}"><summary>{E(r["step"])}{" · " + E(r["description"]) if r.get("description") else ""}{" <code>" + E(r["what"]) + "</code>" if r["what"] else ""}{" " + S.pill_raw("bad", "refused" if r.get("refused") else "failed") if r["error"] or r.get("refused") else ""}'
@@ -308,7 +319,7 @@ def history_id(record, known=None):
 
 
 def parts(rid, at=""):
-    """name, request, state, live, at (the mark of the events: the file, its size and its time), head, log (None when the
+    """name, request, state, live, at (the mark of the events: the file, its size, its time and whether the run is live), head, log (None when the
     reader's own, of the mark at, is still the one to show) and report: the last three as HTML."""
     import runlist
     import server as S
@@ -329,7 +340,7 @@ def parts(rid, at=""):
             continue
         if not stat.S_ISREG(now.st_mode) or not now.st_size:   # the folder is written by agents: of a link nothing is told, and read_inside follows none
             continue
-        new = f"{now.st_ino:x}-{now.st_size:x}-{now.st_mtime_ns:x}"   # taken before the file is read: what is written meanwhile is shown the next time
+        new = f"{now.st_ino:x}-{now.st_size:x}-{now.st_mtime_ns:x}-{int(live)}"   # taken before the file is read: what is written meanwhile is shown the next time
         if new != at:
             # ponytail: the newest WINDOW bytes, parsed again each time the file has changed; to show a longer run whole, keep the parser's state per open run, as job_watch keeps a byte offset
             skip = -(-max(0, now.st_size - WINDOW) // STEP) * STEP
