@@ -350,7 +350,7 @@ def log_facts(folder):
     flat = "".join(lines)   # TeX breaks log lines at 79 characters
     pages = re.findall(r"Output written on .{0,200}?\((\d+) pages?,", flat)
     return {"truncated": len(b) > TAIL, "pages": pages[-1] if pages else None, "errors": [l for l in lines if ERROR.match(l)],
-            "cites": flat.count("LaTeX Warning: Citation"), "tail": lines[-40:]}
+            "cites": flat.count("LaTeX Warning: Citation ") + flat.count("Package natbib Warning: Citation "), "tail": lines[-40:]}
 
 
 class _References(HTMLParser):

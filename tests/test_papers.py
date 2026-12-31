@@ -588,6 +588,12 @@ class PaperPage(unittest.TestCase):
         self.put("main.log", "LaTeX Warning: Citation `a-very-long-key-that-makes-the-line-wrap-in-the-log' on page 1 \nundefined on input line 3.\n")   # TeX breaks a line at 79 characters
         self.assertEqual(papers_web.log_facts(self.a)["cites"], 1)
 
+    def test_dashboard_counts_natbib_warnings_without_counting_the_summary(self):
+        self.put("main.log", "Package natbib Warning: Citation `missing' on page 2 undefined on input line 3.\n"
+                 "LaTeX Warning: Citation `other' on page 1 undefined on input line 4.\n"
+                 "Package natbib Warning: There were undefined citations.\n")
+        self.assertIn("undefined citations 2.", self.get("/paper/a")[1])
+
     def test_log_on_page(self):
         self.put("main.log", "<script>alert(1)</script>\n! Bad <b>thing</b>.\nOutput written on main.pdf (3 pages, 1 bytes).\n")
         body = self.get("/paper/a")[1]
