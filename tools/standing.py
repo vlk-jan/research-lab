@@ -33,9 +33,9 @@ def files(cid, errors=None):
     c = cast.registry().get(cid) or {}
     also = c.get("also", [])
     names = [c[k] for k in ("instruction", "lessons", "agent") if c.get(k) is not None]
-    if isinstance(also, list):
-        names.extend(a.get("path") if isinstance(a, dict) else None for a in also)
-    if errors is not None and (not isinstance(also, list) or any(not isinstance(p, str) for p in names)):
+    extras = [a.get("path") if isinstance(a, dict) else None for a in also] if isinstance(also, list) else [None]
+    names.extend(extras)
+    if errors is not None and any(not isinstance(p, str) for p in names):
         errors.append(f"CAST {LABREL}/cast.json: {cid} has invalid instruction paths")
     if engines.off_claude({}, c):   # engine_run.py sends the agent body only
         if not isinstance(c.get("agent"), str):
@@ -46,6 +46,10 @@ def files(cid, errors=None):
     paths = [os.path.join(ROOT, p) for p in names if isinstance(p, str) and p]
     if str(c.get("subagent") or "").startswith("review-"):
         paths += [os.path.join(PAGES, "reviews", "briefs", "common.md"), os.path.join(PAGES, "guide", "writing.md")]
+    if cid == "herald":   # The morning briefing reads both fixed pages even with a custom cast.
+        paths += [os.path.join(PAGES, "guide", "briefs", "herald.md"), os.path.join(PAGES, "guide", "what-matters.md")]
+    if cid == "writer" and not any(isinstance(p, str) and p.endswith("/writer_chat.md") for p in extras):
+        paths.append(os.path.join(PAGES, "guide", "briefs", "writer_chat.md"))
     if c.get("kind") == "writer":   # in the system prompt of his chat, and named to him by write.py
         paths.append(os.path.join(PAGES, "guide", "writing.md"))
     # Non-Claude reviewer runs returned above. Only voices follow the provider fallback here.

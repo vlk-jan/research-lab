@@ -114,6 +114,18 @@ class Standing(unittest.TestCase):
             self.assertIn("error", server.cast_post("owl", "lesson", dict(add=lesson)))
             self.assertEqual(open(full, encoding="utf-8").read(), text)
 
+    def test_voice_briefs_used_even_when_not_listed_in_the_cast(self):
+        self.entry("herald", family="gemini", instruction="custom.md", also=[])
+        self.entry("writer", family="claude", also=[])
+        for cid, name in (("herald", "what-matters.md"), ("herald", "briefs/herald.md"), ("writer", "briefs/writer_chat.md")):
+            path = self.keep(os.path.join(project.PAGES, "guide", name))
+            cast.write_atomic(path, "Hidden" + ZW)
+            rel = os.path.relpath(path, project.ROOT)
+            self.assertEqual(self.names(cid).count(rel), 1)
+            self.assertTrue(any(f"HIDDEN {rel}:1:" in line for line in standing.problems()))
+        self.entry("writer", also=[dict(path="custom/writer_chat.md")])
+        self.assertNotIn(project.LABREL + "/pages/guide/briefs/writer_chat.md", self.names("writer"))
+
     def test_herald_on_fallback(self):
         agents = self.keep(os.path.join(project.ROOT, "AGENTS.md"))
         cast.write_atomic(agents, "Agents.\n")
