@@ -158,6 +158,30 @@ async function advPost(...args) { posts.push(args); return {thread:"abc", token:
 """
         subprocess.run(["node", "-e", script], check=True)
 
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_uncertain_fix_reloads_instead_of_repeating_the_request(self):
+        src = (Path(__file__).resolve().parents[1] / "app/assets/app.js").read_text()
+        start = src.index('all("[data-fix-point]')
+        handler = src[start:src.index("// ---- an experiment page,", start)]
+        script = """
+const assert = require("node:assert/strict"), msg = {classList:{add(){}}};
+let click, posts = 0, reloads = 0;
+const b = {dataset:{name:"exp",fixPoint:"1",token:"one"},addEventListener(k,f){click=f;},parentNode:{querySelector:()=>msg}};
+const all = () => [b], location = {reload(){reloads++;}};
+async function fetch() { posts++; throw Error("offline"); }
+""" + handler + """
+(async () => {
+  await click({currentTarget:b});
+  assert.match(msg.textContent, /check whether/i);
+  assert.match(b.textContent, /reload/i);
+  assert.equal(b.disabled,false);
+  await click({currentTarget:b});
+  assert.equal(posts,1);
+  assert.equal(reloads,1);
+})().catch(err => {console.error(err); process.exitCode = 1;});
+"""
+        subprocess.run(["node", "-e", script], check=True)
+
     def test_scoped_round(self):
         a, b = self.tokens()
         self.assertEqual(self.click(b, 1, allow=True, note="forged", request="forged"), 200)

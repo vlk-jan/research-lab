@@ -2359,14 +2359,22 @@ document.addEventListener("click", async e => {
 });
 all("[data-fix-point], #exp-fix").forEach(button => button.addEventListener("click", async e => {
   const b = e.currentTarget, m = b.parentNode.querySelector(".form-msg");
+  if (b.disabled) return;
+  if (b.dataset.reload) return location.reload();
   const point = b.dataset.fixPoint;
   if (point === undefined && $("exp-fix-allow").checked && !$("exp-fix-note").value.trim()) { m.textContent = "Write in the note what this round may change."; m.classList.add("bad"); return; }   // the server refuses it too
   b.disabled = true;
   const body = {token: b.dataset.token};
   if (point === undefined) Object.assign(body, {note: $("exp-fix-note").value, allow: $("exp-fix-allow").checked});
-  try { const d = await (await fetch("/api/experiment/" + encodeURIComponent(b.dataset.name) + (point === undefined ? "/fix" : "/fix-point/" + point), {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)})).json();
-    if (d.error) { m.textContent = d.error; m.classList.add("bad"); } else location.reload();   // the token is spent: the button stays off until the page is loaded again
-  } catch (err) { m.textContent = "The Lab's server did not answer."; m.classList.add("bad"); b.disabled = false; }
+  try {
+    const response = await fetch("/api/experiment/" + encodeURIComponent(b.dataset.name) + (point === undefined ? "/fix" : "/fix-point/" + point), {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+    const d = await response.json();
+    if (response.ok && d?.ok) return location.reload();
+    m.textContent = d?.error || "Check whether the Hand started before trying again.";
+  } catch (err) { m.textContent = "The Lab did not answer. Check whether the Hand started before trying again."; }
+  // The token may already be spent. Recheck the round before offering another request.
+  m.classList.add("bad");
+  b.textContent = "Reload experiment"; b.dataset.reload = "1"; b.disabled = false;
 }));
 // ---- an experiment page, "Steps and reviews": a tag (or the note of a stage) opens its finding under the block, one at
 // a time, and closes it on a second click; ?review=<key> opens one on load (numbers-traced, time, ...)
