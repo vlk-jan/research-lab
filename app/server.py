@@ -801,8 +801,9 @@ def open_points(revs):
     for r in latest_points(revs):
         who = r.get("who")
         m = re.fullmatch(r"/look/([A-Za-z0-9]+)", str(r.get("link") or ""))
-        c = checklib.load(m.group(1)) if m else None
-        if c:   # a round-2 copy (of) is the same problem as its round-1 finding; any answer of the owner settles it; while the check is open, a finding without a status waits
+        c = checklib.load(m.group(1)) if m and who == "viewer" else None
+        if c and c.get("kind") == "look" and c.get("who") == who and c.get("page") == r.get("page") and c.get("id") == m.group(1):
+            # A round-2 copy is the same problem as its original. Any owner answer settles it.
             n = sum(1 for f in c.get("findings") or [] if isinstance(f, dict) and not f.get("owner") and not f.get("of") and (look_owner(f) or c.get("state") not in ("closed", "failed") and not f.get("status")))
         else:
             n = int(r["ruling"] != "fine" and (ownernote.of(r, STATE) or {}).get("level") not in ("fine", "next"))
@@ -829,7 +830,7 @@ def audit_topic(name, run, st=None, note=None):
             or r.get("page") != f"experiments/{name}/index.md" or not castlib.lab_review(r)
             or not re.fullmatch(r"(?:rule|job|turn|thread):[A-Za-z0-9_-]{1,64}", str(r.get("via")))
             or r.get("status") != "done" or not 0 < scored <= rules.num(r.get("ended"))
-            or r.get("ruling") not in ("flag", "return") or str(r.get("link") or "").startswith("/look/")
+            or r.get("ruling") not in ("flag", "return")
             or [x for x in st["reviews"] if x.get("run") == run] != [r]
             or [x for x in castlib.log_read("audit") if isinstance(x, dict) and x.get("run") == run] != [r]):
         return None
@@ -850,7 +851,7 @@ def point_controls(name, revs, reg, st=None):
     rows = []
     for r in latest_points(revs):
         run, who = r.get("run"), r.get("who")
-        if not run or who == "viewer" or r["ruling"] == "fine" or str(r.get("link") or "").startswith("/look/"):
+        if not run or who == "viewer" or r["ruling"] == "fine":
             continue
         note = ownernote.of(r, STATE) or {}
         title = E((reg.get(who) or {}).get("name") or who) + (" · Consultation" if r.get("thread") else "")
@@ -888,7 +889,7 @@ def settle_point(handler, name, q):
         return dict(error="Refused: choose an open point and a valid level.")
     revs = experiment.reviews(f"experiments/{name}/index.md")
     r = next((r for r in latest_points(revs) if r.get("run") == run and r.get("who") == who), None)
-    if not r or r.get("who") == "viewer" or str(r.get("link") or "").startswith("/look/") or not open_points([r]):
+    if not r or r.get("who") == "viewer" or not open_points([r]):
         return dict(error="Refused: that point is no longer open. Reload the page.")
     try:
         ownernote.set_level(run, level, by="owner", review=r)

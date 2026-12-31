@@ -451,6 +451,35 @@ class OpenPoints(unittest.TestCase):
         self.rule("referee", "fine")
         self.assertEqual(self.e()["state"], "scored")
 
+    def test_a_link_to_the_painter_keeps_owner_actions_on_the_review_only(self):
+        cid = self.look([dict(k=1, kind="judgment", round=1, what="x")])
+        link = f"/look/{cid}"
+        before = checks.load(cid)
+        self.rule("viewer", "return", link=link)
+        run = self.rule("referee", "flag", link=link)
+        self.rule("skeptic", "flag", link=link)
+        cast.log_change("audit", self.tracker(), lambda r: dict(r, link=link))
+        with mock.patch.object(server.REQ, "browser", True, create=True):
+            body = server.exp_header(NAME)[0]
+        self.assertEqual(body.count('class="sr-settle"'), 3)
+        self.assertNotIn('class="sr-settle" data-who="viewer"', body)
+        self.assertIn("Discuss with the Duelist", body)
+        self.assertIn("Discuss with the Tracker", body)
+        self.assertTrue(self.settle(run, self.point_token(run))["ok"])
+        self.assertEqual(checks.load(cid), before)
+        self.assertEqual(server.open_points(experiment.reviews(PAGE)), {"viewer": 1, "skeptic": 1, "audit": 1})
+
+    def test_only_the_painters_own_check_on_this_page_replaces_a_ruling(self):
+        cid = self.look([dict(k=1, kind="judgment", round=1, what="x", owner="agreed")])
+        self.rule("audit", "fine")
+        self.rule("referee", "flag", link=f"/look/{cid}")
+        self.assertIn("the Judge: 1 point", self.title())
+        self.rule("referee", "fine")
+        self.rule("viewer", "return", link=f"/look/{cid}")
+        self.assertEqual(self.e()["state"], "audited")
+        checks.change(cid, lambda c: c.update(page="experiments/other/index.md"))
+        self.assertIn("the Painter: 1 point", self.title())
+
     def test_the_painter_counts_findings_the_owner_has_not_answered(self):
         f1 = dict(k=1, kind="fix", round=1, sent=True, status="still fails", what="x")
         f2 = dict(k=2, kind="fix", round=2, of=1, status="still fails", what="x")
