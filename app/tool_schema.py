@@ -55,9 +55,9 @@ TOOLS = {
         ruling=one(*experiment.RULINGS), reason=text(), verdict=text(), effect=text(), todo=text(), level=one(*ownernote.LEVELS), flag=many(text(**ID)), blocking=many(text()), to_fix=many(text()),
         saves=number(), model=text(100), tokens=number("integer"), tokens_in=number("integer"), tokens_out=number("integer"), cost=number())),
     "send_hand": ("send.py hand", None, "Queue a job for a Hand, or for another worker or reviewer (as), which the Lab runs on its own.", "name brief", {
-        "name": text(200, at=""), "brief": text(LONG, at=""), "model": one(*cast.CLAUDE_MODELS), "minutes": number(minimum=1, maximum=600), "task": one(*send.KINDS), "page": path(), "as": text(100), "anyway": YES}),
+        "name": text(200, at="", minLength=1), "brief": text(LONG, at="", minLength=20), "model": one(*cast.CLAUDE_MODELS), "minutes": number(minimum=1, maximum=600), "task": one(*send.KINDS), "page": path(), "as": text(100), "anyway": YES}),
     "send_continue": ("send.py continue", None, "Run the Hand of an ended job again, with what it did before.", "job message", dict(
-        job=text(at="", **ID), message=text(LONG, at=""), model=one(*cast.CLAUDE_MODELS), minutes=number(), page=path(), anyway=YES)),
+        job=text(at="", **ID), message=text(LONG, at="", minLength=1), model=one(*cast.CLAUDE_MODELS), minutes=number(), page=path(), anyway=YES)),
     "send_list": ("send.py list", None, "The jobs that run or wait, and those that ended today.", "", {}),
     "send_status": ("send.py status", None, "One job, with its final report once it ended.", "job", dict(job=text(at="", **ID))),
     "ask": ("ask.py", "--by", "Ask an advisor a question and wait for the answer, or fetch the answer of an earlier one (thread).", "advisor", dict(
@@ -82,7 +82,7 @@ TOOLS = {
     "look_finding": ("look.py finding", None, "The Painter records what she saw in a picture of a check.", "check kind picture region what", dict(
         check=text(at="", **ID), kind=one("right", "judgment"), picture=text(200), region=text(100, description="x,y,width,height in pixels"), what=text(), rule=text(), script=path(), of=number("integer"))),
     "propose_experiment": ("propose.py experiment", "--by", "Propose the smallest run that would settle a rival explanation.", "question bar minutes script page", dict(
-        question=text(), bar=text(), minutes=number(positive=True), script=path(), page=path(), rival=text())),
+        question=text(minLength=1), bar=text(minLength=1), minutes=number(positive=True), script=path(minLength=1), page=path(minLength=1), rival=text())),
     "propose_list": ("propose.py list", None, "The proposals for runs.", "", {}),
     "notation_check": ("notation.py check", None, "Check a new text of the notation page and compare it with the page; nothing is stored.", "text", DRAFT),
     "notation_propose": ("notation.py propose", "--by", "Store a new text of the notation page as a change set that waits for the owner.", "text why", dict(DRAFT, why=text(), title=text(200), keep=YES)),
@@ -102,7 +102,7 @@ TOOLS = {
     "experiment_stuck": ("experiment.py stuck", None, "Tell the owner that a point of the Judge needs a change only he allows.", "experiment text", dict(experiment=EXP, text=text(at=""))),
     "experiment_settle": ("experiment.py settle", None, "Do now what the Lab does every few seconds for a page that waits for its launch.", "experiment", dict(experiment=EXP)),
     "commit_finding": ("commit.py finding", None, "The Builder records a finding for the commit page.", "title where size results what", dict(
-        title=text(200, at=""), where=text(300), size=one(*commit.SIZES), results=YES_NO, what=text(), fix=text(), copies=YES)),
+        title=text(200, at="", minLength=1), where=text(300, minLength=1), size=one(*commit.SIZES), results=YES_NO, what=text(minLength=1), fix=text(), copies=YES)),
     "commit_findings": ("commit.py findings", None, "The findings of the Builder's latest run.", "", {}),
     "chatelaine_check": ("chatelaine.py check", None, "What is not in the fixed form on the page of open items.", "", {}),
     "chatelaine_list": ("chatelaine.py list", None, "The open items.", "", dict(old=YES)),
@@ -154,6 +154,8 @@ def wrong(v, s, name):
         return f"{name} is not a text of at most {s['maxLength']} characters"
     if re.search(r"[\x00-\x08\x0b-\x1f\ud800-\udfff]", v):
         return f"{name} holds a control character"
+    if "minLength" in s and len(v.strip()) < s["minLength"]:
+        return f"{name} cannot be blank" if s["minLength"] == 1 else f"{name} needs at least {s['minLength']} characters after trimming"
     if v[:1] == "-":
         return f"{name} begins with a dash, as an option does; begin it with another character"
     if v not in s.get("enum", [v]):
@@ -175,7 +177,14 @@ def problem(name, args):
     # The flag command interprets its first argument as a verb before trying an id.
     if name == "experiment_flag_close" and args["flag"] in ("add", "edit", "list"):
         return "flag names a subcommand instead of a flag id"
-    return next(filter(None, (wrong(v, fields[k], k) for k, v in args.items())), None)
+    for key, value in args.items():
+        if why := wrong(value, fields[key], key):
+            return why
+    if name == "work" and any(k in args for k in ownernote.FIELDS):
+        note = ownernote.make(*(args.get(k) for k in ownernote.FIELDS), args.get("flag"))
+        if errors := ownernote.problems(note):
+            return "Invalid ruling note: " + " ".join(errors)
+    return None
 
 
 def command_input(name, args, *, kind, who):

@@ -160,6 +160,25 @@ class ToolSchema(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "ruling"):
                 tool_schema.command_input("work", dict(status="done", name="Review", **extra), **turn)
 
+    def test_cli_text_bounds(self):
+        for name, keys in (("send_hand", "name brief"), ("send_continue", "message"),
+                           ("commit_finding", "title where what"), ("propose_experiment", "question bar script page")):
+            for key in keys.split():
+                with self.subTest(name=name, field=key):
+                    self.assertIn(key, tool_schema.problem(name, dict(SAMPLES[name][0], **{key: "  "})))
+        for length in (19, 20):
+            args = dict(name="Check", brief=" " + "x" * length + " ")
+            self.assertEqual(tool_schema.problem("send_hand", args) is None, length == 20)
+        self.assertEqual(tool_schema.input_schema("send_hand")["properties"]["brief"]["minLength"], 20)
+        self.assertIsNone(tool_schema.problem("commit_finding", dict(SAMPLES["commit_finding"][0], fix="")))
+
+    def test_work_uses_the_same_owner_note_rules_as_the_command(self):
+        work = SAMPLES["work"][0]
+        self.assertIn("at most 6", tool_schema.problem("work", dict(work, verdict="one two three four five six seven")))
+        self.assertIn("effect", tool_schema.problem("work", dict(work, effect="  ")))
+        self.assertIn("todo", tool_schema.problem("work", dict(status="done", name="Review", level="fine")))
+        self.assertIsNone(tool_schema.problem("work", dict(status="done", name="Review", ruling="fine")))
+
     def test_cli_numeric_bounds(self):
         for name, field, good, bad in (
             ("send_hand", "minutes", [1, 1.5, 600], [0, 0.9, 601]),
