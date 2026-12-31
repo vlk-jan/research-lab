@@ -193,6 +193,26 @@ class Timeline(unittest.TestCase):
         self.assertEqual(rows[0]["state"], "cancelled")
         self.assertEqual(runview.draw(rows, live=True).count("data-active open"), 1)
 
+    def test_bad_usage_does_not_hide_helper_status_or_neighboring_calls(self):
+        start = dict(type="system", subtype="task_started", task_id="t", tool_use_id="c0", is_backgrounded=True)
+        end = dict(type="system", subtype="task_notification", task_id="t", status="failed")
+        for tokens in ("bad", [12], True, -1):
+            with self.subTest(tokens=tokens):
+                done = dict(end, usage=dict(duration_ms=2000, total_tokens=tokens))
+                rows = runview.timeline([self.call(0), json.dumps(start), json.dumps(done), self.call(1)])
+                self.assertEqual([r["state"] for r in rows], ["failed, 2 s", ""])
+                self.assertTrue(rows[0]["error"])
+
+    def test_missing_and_repeated_task_ids_do_not_reassign_a_helper(self):
+        start = dict(type="system", subtype="task_started", task_id="t", tool_use_id="c0", is_backgrounded=True)
+        end = dict(type="system", subtype="task_notification", task_id="t", status="completed")
+        events = [start, dict(start, tool_use_id="c1"), end, start, dict(start, task_id=None, tool_use_id="c1"),
+                  dict(type="system", subtype="task_notification", status="failed")]
+        rows = runview.timeline([self.call(0), self.call(1), *map(json.dumps, events)])
+        self.assertEqual([r["state"] for r in rows], ["completed", ""])
+        self.assertFalse(rows[0]["task_live"])
+        self.assertFalse(rows[1]["error"])
+
     def test_helper_failure_survives_late_launch_result(self):
         start = dict(type="system", subtype="task_started", task_id="t", tool_use_id="c0")
         end = dict(type="system", subtype="task_notification", task_id="t", status="failed")

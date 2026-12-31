@@ -136,7 +136,10 @@ def timeline(lines):
                 row = calls[ev["tool_use_id"]]
                 row.update(refused=True, end=stamp(ev) or row.get("end"))
             elif st == "task_started" and ev.get("tool_use_id") in calls:
-                tasks[ev["task_id"]] = row = calls[ev["tool_use_id"]]
+                task = ev.get("task_id")
+                if not isinstance(task, str) or not task or task in tasks:
+                    continue
+                tasks[task] = row = calls[ev["tool_use_id"]]
                 if ev.get("is_backgrounded"):
                     row.update(task_live=True, end=None)
                 row["state"] = "started"; row["rows"].append(dict(k="state", text="started"))
@@ -149,11 +152,12 @@ def timeline(lines):
                 u = ev["usage"] if isinstance(ev.get("usage"), dict) else {}
                 row = tasks[ev["task_id"]]
                 duration = S.rules.num(u.get("duration_ms")) / 1000
+                tokens = S.rules.num(u.get("total_tokens"))
                 finished = stamp(ev)
                 if finished is None and row.get("start") and duration > 0:
                     finished = row["start"] + duration
                 row.update(task_live=False, end=finished, error=row["error"] or ev.get("status") == "failed")
-                row["state"] = str(ev.get("status") or "ended") + (f", {S.f_dur(duration)}" if duration > 0 else "") + (f", {S.f_tok(u['total_tokens'])} tokens" if u.get("total_tokens") else "")
+                row["state"] = str(ev.get("status") or "ended") + (f", {S.f_dur(duration)}" if duration > 0 else "") + (f", {S.f_tok(tokens)} tokens" if type(tokens) is int and tokens > 0 else "")
             elif t == "result":
                 tin, tout = S.claude_usage(ev)
                 S.f_tok(tin), S.f_tok(tout)   # a count that is no number: left out here, not an error of the page
