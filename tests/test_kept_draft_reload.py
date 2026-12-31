@@ -90,6 +90,29 @@ class KeptDraftReload(unittest.TestCase):
                 self.assertEqual(bool(result.get("missing")), body == '{"threads":[]}', body)
 
     @unittest.skipUnless(shutil.which("node"), "needs Node")
+    def test_thread_refresh_leaves_topic_and_expanded_archive_alone(self):
+        with open(os.path.join(APP, "app", "assets", "app.js")) as f:
+            js = f.read()
+        script = js[js.index("function advListHtml("):js.index("function advLog(")]
+        script += js[js.index("async function advLoad("):js.index("const PICKING =")] + """
+const assert = require("node:assert/strict");
+const a = {tid:null, list:null}, advSt = () => a, advHere = () => true, advOf = () => "writer";
+const CAST = {writer:{name:"Writer"}}, esc = s => s, dayOf = () => "", plural = () => "";
+const fetch = async () => ({json:async () => ({threads:[{archived:true}], discuss:[]})}), setTimeout = () => {};
+let updates = 0, archive = {open:true}, rendered;
+const choices = {querySelector:() => archive, set innerHTML(html) {rendered = html; updates++; archive = {open:false};}};
+const $ = id => id === "adv-choices" ? choices : null;
+(async () => {
+  await advLoad("writer");
+  await advLoad("writer");
+  assert.deepEqual([updates, archive.open], [1, true]);
+  assert.match(rendered, /<details>/);
+  assert.doesNotMatch(rendered, /adv-new-in/);
+})().catch(err => {console.error(err); process.exitCode = 1});
+"""
+        subprocess.run(["node", "-e", script], check=True)
+
+    @unittest.skipUnless(shutil.which("node"), "needs Node")
     def test_temporary_poll_failure_keeps_the_open_draft(self):
         with open(os.path.join(APP, "app", "assets", "app.js")) as f:
             js = f.read()
