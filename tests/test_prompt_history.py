@@ -173,6 +173,28 @@ assert.equal(controls["arch-title"].textContent,"Main");
 delete threads[0].review_count;
 archChoices(list,threads);
 assert(!list.innerHTML.includes("to review"));
+const ARCH = {threads}, button = controls["arch-archive"], layout = {};
+button.isConnected = true;
+controls["arch-list"] = list;
+let release;
+const archPost = () => new Promise(resolve => { release = resolve; });
+""" + JS[JS.index('$("arch-archive").onclick'):JS.index('$("arch-rename").onclick')] + r"""
+(async () => {
+  const request = button.onclick({currentTarget:button});
+  threads[0].busy = true;
+  archChoices(list,threads);
+  assert.equal(button.disabled,true);  // polling another thread must not unlock an in-flight click
+  assert.match(list.innerHTML, /<summary>.*working.*<\/summary>/);
+  threads[1].waiting = 1;
+  archChoices(list,threads);
+  release(null);
+  await request;
+  assert.equal(button.disabled,true);  // a waiting thread still cannot be archived
+  threads[1].archived = true;
+  archChoices(list,threads);
+  assert.equal(button.textContent,"Restore");
+  assert.equal(button.disabled,false);
+})().catch(err => {console.error(err); process.exitCode = 1;});
 """
         subprocess.run(["node", "-e", script], check=True)
 

@@ -1031,15 +1031,16 @@ function archSwitch(id) {
 }
 function archChoices(list, threads) {
   if (!list || !threads) return;
+  const current = threads.find(t => t.id === ARCH_ID);
+  if (!current) return;
+  const archive = $("arch-archive");
+  archive.disabled = !!archive.pending || (!current.archived && !!(current.busy || current.waiting));
   const choices = JSON.stringify(threads);
   if (list.dataset.n === choices) return;
   const initial = !list.dataset.n;
   list.dataset.n = choices;
-  const current = threads.find(t => t.id === ARCH_ID);
-  if (!current) return;
   if (!$("arch-title-in")) $("arch-title").textContent = current.title;
-  $("arch-archive").textContent = current.archived ? "Restore" : "Archive";
-  $("arch-archive").disabled = !current.archived && !!(current.busy || current.waiting);
+  archive.textContent = current.archived ? "Restore" : "Archive";
   $("arch-rename").disabled = false;
   const focus = list.contains(document.activeElement) && document.activeElement.dataset.chatId;
   const main = threads.find(t => t.id === "main");
@@ -1052,8 +1053,9 @@ function archChoices(list, threads) {
   };
   const open = list.querySelector("details")?.open ?? current.archived;
   const live = threads.filter(t => !t.archived), old = threads.filter(t => t.archived);
+  const activity = old.some(t => t.busy) ? " · working" : old.some(t => t.waiting) ? " · waiting" : "";
   list.innerHTML = `<h3>Threads</h3><ul class="adv-threads">${live.map(row).join("")}</ul>
-    ${old.length ? `<details${open ? " open" : ""}><summary>${plural(old.length, "archived thread")}${main?.archived ? " · Main" + review : ""}</summary><ul class="adv-threads">${old.map(row).join("")}</ul></details>` : ""}`;
+    ${old.length ? `<details${open ? " open" : ""}><summary>${plural(old.length, "archived thread")}${main?.archived ? " · Main" + review : ""}${activity}</summary><ul class="adv-threads">${old.map(row).join("")}</ul></details>` : ""}`;
   if (initial) list.querySelector(".on")?.scrollIntoView({block:"nearest"});
   if (focus) list.querySelector(`[data-chat-id="${focus}"]`)?.focus({preventScroll:true});
 }
@@ -1119,12 +1121,13 @@ function archBuild() {
   };
   $("arch-archive").onclick = async e => {
     const current = ARCH?.threads?.find(t => t.id === ARCH_ID);
-    if (!current) return;
     const b = e.currentTarget;
-    b.disabled = true;
+    if (!current || b.disabled) return;
+    b.pending = b.disabled = true;
     const d = await archPost("/api/archmage/archive", {thread: current.id, archived: !current.archived}, "ok");
     if (b.isConnected) {
-      b.disabled = false;
+      b.pending = false;
+      archChoices($("arch-list"), ARCH?.threads);
       if (d && !current.archived) layout.classList.add("browse");
     }
   };
