@@ -696,9 +696,11 @@ function pickMenu(box, id, get, set) {
       e.preventDefault(); body.querySelector('input[type="search"]').focus();
     } else if (e.target.type === "search" && (e.key === "ArrowDown" || e.key === "Enter")) {
       e.preventDefault();
-      const first = body.querySelector('.pick-models label:not([hidden]) input:enabled');
-      if (e.key === "Enter") first?.click();
-      first?.focus();
+      const matches = [...body.querySelectorAll('.pick-models label:not([hidden]) input:enabled')];
+      const query = e.target.value.trim().toLowerCase();
+      const choice = matches.find(input => input.value.toLowerCase() === query) || matches[0];
+      if (e.key === "Enter") choice?.click();
+      choice?.focus();
     } else if (e.key === "Enter") {
       e.preventDefault();
       if (e.target.type === "radio") e.target.click();

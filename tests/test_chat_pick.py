@@ -231,6 +231,15 @@ box.toggle().then(() => {
       assert.ok(box.open && body.onchange);
     }
   }
+  const selected = [];
+  const radio = value => ({value, click:()=>selected.push(value), focus:()=>selected.push("focus " + value)});
+  body.querySelectorAll = () => [radio(""), radio("opus")];
+  const search = (value, key) => box.keydown({key, target:{tagName:"INPUT", type:"search", value}, preventDefault(){}});
+  search(" Opus ", "Enter");
+  search("op", "ArrowDown");
+  body.querySelectorAll = () => [];
+  search("absent", "Enter");
+  assert.deepEqual(selected, ["opus", "focus opus", "focus "]);
   const time = euWhen(new Date(resets*1000));
   assert.equal(limits.textContent, "Last reported · <b>Weekly</b> · 0% left · resets " + time);
   assert.ok(!body.innerHTML.includes("<b>"));
