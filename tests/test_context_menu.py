@@ -553,6 +553,20 @@ class ContextMenu(unittest.TestCase):
         assert.equal(popup.style.top, "592px");  // neither side fits
         """)
 
+    def test_keyboard_quote_preserves_an_element_selection_anchor(self):
+        self.run_js("""
+        const main = controls[".main"] = element();
+        main.article = main; main.parentElement = document.body;
+        for (const anchorNode of [main, {parentElement:main}]) {
+          selection = {anchorNode, rangeCount:1, isCollapsed:false, toString:()=>"selected",
+                       getRangeAt:()=>({commonAncestorContainer:main,intersectsNode:n=>n===main})};
+          assert(key(document.body,"F10",{shiftKey:true}));
+          assert(choose("Copy quote with link"));
+          assert(choose("Quote to the owl"));
+          key(menu,"Escape");
+        }
+        """)
+
     def test_selected_prose_uses_only_lab_quote_buttons_and_the_original_selection(self):
         self.run_js("""
         const main=controls[".main"]=element(), text=element(), popup=controls["owl-sel"]=element();

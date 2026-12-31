@@ -585,8 +585,8 @@ function contextCopyFallback(text) {
     dismiss();
     if (!e.isTrusted || e.defaultPrevented || !keyboard && e.shiftKey) return;
     let selection = getSelection();
-    const target = keyboard && e.target === document.body && !selection?.isCollapsed
-      ? selection?.anchorNode?.parentElement : e.target;
+    const anchor = keyboard && e.target === document.body && !selection?.isCollapsed ? selection?.anchorNode : e.target;
+    const target = anchor?.closest ? anchor : anchor?.parentElement;
     if (!target?.closest) return;
     // Tabbing to another row can leave the previous text selection intact.
     if (keyboard && selection?.rangeCount === 1 && !selection.getRangeAt(0).intersectsNode(target)) selection = null;
