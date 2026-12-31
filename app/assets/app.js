@@ -2771,7 +2771,9 @@ function commandChoices(filter) {
     if (!name || !key) continue;
     add("Chat · " + name, () => {
       if (OPEN !== key) openDrawer(key);
-      if (OPEN === key) (own("#drawer-b textarea:enabled") || own("#drawer-b .adv-new input"))?.focus();
+      if (OPEN !== key) return;   // Another role opened in a separate tab.
+      if (key === "archmage") own(".arch-layout")?.classList.remove("browse");
+      (own("#drawer-b textarea:enabled") || own("#drawer-b .adv-new input"))?.focus();
     });
   }
   for (const a of SIDE.querySelectorAll(".ng:not(#nav-now) a.r[href]")) {

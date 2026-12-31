@@ -37,7 +37,7 @@ function type(s) { q.value = s; navFilter(s); }
 class Palette(unittest.TestCase):
     def test_chat_commands_use_the_existing_role_drawers(self):
         self.run_js("""
-        const field = element("TEXTAREA"), own = () => field;
+        const field = element("TEXTAREA"), own = sel => sel === ".arch-layout" ? null : field;
         for (const [open, name] of [["archmage", "Archmage"], ["adv:proof", "Arithmancer"], ["owl", "Owl"]]) {
           chats.push({dataset:{open}, querySelector:() => ({firstChild:{textContent:name}})});
           key("f"); type("> chat " + name); key("Enter");
@@ -48,6 +48,23 @@ class Palette(unittest.TestCase):
         openDrawer = () => count++;
         commandChoices("chat owl")[0].run();
         assert.equal(count, 0);
+        """)
+
+    def test_archmage_command_reveals_composer_from_thread_browser(self):
+        self.run_js("""
+        chats.push({dataset:{open:"archmage"}, querySelector:() => ({firstChild:{textContent:"Archmage"}})});
+        let browsing;
+        const layout = {classList:{remove(name) { if (name === "browse") browsing = false; }}};
+        const field = {...element("TEXTAREA"), value:"my draft", focus() { if (!browsing) document.activeElement = this; }};
+        const own = sel => sel === ".arch-layout" ? layout : field;
+        for (const previous of ["archmage", null]) {
+          OPEN = previous;
+          browsing = true;
+          key("f"); type("> chat archmage"); key("Enter");
+          assert.equal(document.activeElement, field);
+          assert.equal(field.value, "my draft");
+          field.blur();
+        }
         """)
 
     def run_js(self, actions):
