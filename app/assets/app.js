@@ -903,7 +903,15 @@ addEventListener("mouseup", e => {
     const sel = getSelection(), txt = sel ? sel.toString().trim() : "", main = own(".main");
     if (txt.length < 3 || !main || !sel.rangeCount || !main.contains(sel.anchorNode)) { b.hidden = true; return; }
     const r = sel.getRangeAt(0).getBoundingClientRect(); b.hidden = false; b.dataset.q = txt;
-    b.style.top = (scrollY + r.bottom + 6) + "px"; b.style.left = Math.max(8, Math.min(scrollX + r.left, innerWidth - b.offsetWidth - 12)) + "px";
+    const v = window.visualViewport || {offsetLeft: 0, offsetTop: 0, width: innerWidth, height: innerHeight};
+    b.style.maxWidth = Math.max(0, v.width - 16) + "px";
+    b.style.maxHeight = Math.max(0, v.height - 16) + "px";
+    const left = v.offsetLeft + 8, top = v.offsetTop + 8;
+    const rightmost = v.offsetLeft + v.width - b.offsetWidth - 8, lowest = v.offsetTop + v.height - b.offsetHeight - 8;
+    const above = r.top - b.offsetHeight - 6, below = r.bottom + 6;
+    const y = below > lowest && above >= top ? above : below;
+    b.style.left = scrollX + Math.max(left, Math.min(r.left, rightmost)) + "px";
+    b.style.top = scrollY + Math.max(top, Math.min(y, lowest)) + "px";
   }, 0);
 });
 document.addEventListener("click", async e => {

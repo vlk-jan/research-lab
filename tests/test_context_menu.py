@@ -531,6 +531,28 @@ class ContextMenu(unittest.TestCase):
         assert(!contextActions(paper.row,selection).some(a=>a.run));
         """)
 
+    def test_passage_menu_flips_and_stays_inside_the_visible_page(self):
+        handler = JS[JS.index('// Under a selected passage'):JS.index('document.addEventListener("click"', JS.index('// Under a selected passage'))]
+        self.run_js(handler + """
+        const main = controls[".main"] = element(), popup = controls["owl-sel"] = element();
+        const scrollX = 25, scrollY = 500, setTimeout = fn => fn();
+        const rect = {left:490, top:365, bottom:380};
+        selection = {anchorNode:main, rangeCount:1, getRangeAt:()=>({getBoundingClientRect:()=>rect}), toString:()=>"a passage"};
+        fire("mouseup",main,{button:0});
+        assert.equal(popup.style.top, "739px");  // above the selection, with a six pixel gap
+        assert.equal(popup.style.left, "417px");
+        window.visualViewport = {offsetLeft:40, offsetTop:60, width:140, height:160};
+        Object.assign(rect, {left:0, top:65, bottom:75});
+        fire("mouseup",main,{button:0});
+        assert.equal(popup.style.left, "73px");
+        assert.equal(popup.style.top, "581px");
+        assert.equal(popup.style.maxWidth, "124px");
+        assert.equal(popup.style.maxHeight, "144px");
+        Object.assign(rect, {top:5, bottom:330});
+        fire("mouseup",main,{button:0});
+        assert.equal(popup.style.top, "592px");  // neither side fits
+        """)
+
     def test_selected_prose_uses_only_lab_quote_buttons_and_the_original_selection(self):
         self.run_js("""
         const main=controls[".main"]=element(), text=element(), popup=controls["owl-sel"]=element();
