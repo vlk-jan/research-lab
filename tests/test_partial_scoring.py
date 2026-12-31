@@ -42,6 +42,16 @@ class Partial(J.Base):
         self.assertIn("42: 1 failed (42_7)", h)
         self.assertNotIn('id="exp-partial"', h)
 
+    def test_multi_job_partial_score_is_not_summarized_as_fully_scored(self):
+        X.change(lambda d: d[NAME]["launch"].update(jobs=["42", "43"], jobs_ended={"42": {"completed": 9}, "43": {"failed": 1}},
+                                                    missing_tasks={"43": {"failed": ["43_1"]}}))
+        me = self.request("Missing one task")
+        self.assertEqual(owner.score_report(me, dict(score=NAME, launch=self.t, surprises=[])), {"ok": True})
+        self.assertEqual(X.say(X.status(NAME)).splitlines()[0], "partial result")
+        page = "".join(server.exp_header(NAME))
+        self.assertIn('<span class="xt-badge ran"><i></i><b>Partial result</b>', page)
+        self.assertIn("43: 1 failed (43_1)", page)
+
     def test_earlier_attempt_keeps_partial_warning_and_task_ids(self):
         old = dict(self.ln, t=self.t - 600, exit_t=self.t - 590, job_ended=self.t - 580,
                    missing_tasks={"42": {"failed": ["42_7"]}})

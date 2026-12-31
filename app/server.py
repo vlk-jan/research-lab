@@ -4435,7 +4435,7 @@ def adv_post(cid, act, q, session=False):
 # shows it as a card, and only the owner's click on "Place on the page" changes the file. The Lab, not the model,
 # replaces the passage, after the guards of rw_refusal().
 WRITER = "writer"
-HAND_DRAFTS = {"editor", "audit", "maintainability"}
+HAND_DRAFTS = {"editor", "audit", "maintainability", "referee", "viewer"}
 FINDING_CHATS = {"viewer": "the Painter", "referee": "the Judge", "maintainability": "the Builder", "audit": "the Tracker", "editor": "the Scribe"}
 WRITER_BRIEF = os.path.join(PAGES, "guide", "briefs", "writer_chat.md")
 WRITER_FRAME = """You are run by the Research Lab, a local web app, as the Writer, in a chat with the owner of the project. Today is {date}.
@@ -7687,7 +7687,9 @@ def exp_header(name, out=None):
 
     # ---- the badge: the one line of state (experiment.state_line), the same words as on the front page and in `status`
     cap = lambda t: t[:1].upper() + t[1:]  # noqa: E731
-    if older:
+    if sline == "partial result":
+        badge = ("ran", "Partial result", f"{cnt[0]} of {cnt[1]} bars held" if cnt else "")
+    elif older:
         badge = ("todo", "Ran, not scored on the page", "") if not scored else ("scored", "Scored", f"{cnt[0]} of {cnt[1]} bars held" if cnt else "")
     elif sline.startswith("stuck: "):
         badge = ("stuck", "Stuck", "")

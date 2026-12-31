@@ -60,6 +60,36 @@ class FindingFix(J.Base):
     def discussion_tokens(self):
         return re.findall(r'data-judge-point="[0-9]+"[^>]*data-token="([^"]+)"', "".join(server.exp_header(J.NAME)))
 
+    def test_read_only_draft_does_not_start_a_judge_fix_round(self):
+        folder = self.enterContext(tempfile.TemporaryDirectory(dir=server.STATE))
+        self.enterContext(mock.patch.object(server, "ADV_DIR", folder))
+        self.enterContext(mock.patch.object(server, "ADV_RUNS", {}))
+        worker = self.enterContext(mock.patch.object(server.threading, "Thread"))
+        tid = self.discuss(self.discussion_tokens()[0])["thread"]
+        view = server.adv_thread_view("referee", tid, clicks=True)
+        request = dict(action="draft", thread=tid)
+        self.assertIn("error", self.discuss(view["send_token"], **request))
+        self.assertIn("error", self.discuss(view["hand_token"], session="", **request))
+        worker.assert_not_called()
+        self.assertTrue(self.discuss(view["hand_token"], **request)["ok"])
+        launch = worker.call_args.kwargs
+        answer = dict(answer="Try this.", err=None, model="sonnet", tin=1, tout=1, cost=0)
+        with mock.patch.object(server, "arch_guard", return_value=([], None)), \
+                mock.patch.object(server, "claude_follow", return_value=answer) as follow, \
+                mock.patch.object(server.castlib, "log_put"):
+            launch["target"](*launch["args"])
+        cmd = follow.call_args.args[0]
+        self.assertEqual(cmd[cmd.index("--tools") + 1], "Read,Grep,Glob")
+        self.assertIn("first <point>", cmd[cmd.index("-p") + 1])
+        self.assertNotIn("second point", cmd[cmd.index("-p") + 1])
+        current = server.adv_thread_view("referee", tid, clicks=True)
+        self.assertTrue(current["chat"][-1]["hand"])
+        logbook.JUDGE_POINTS.clear()
+        self.assertIn("error", self.discuss(current["hand_token"], **request))
+        worker.return_value.start.assert_called_once()
+        self.assertFalse(owner.fix_rounds(X, J.NAME))
+        self.assertFalse(X.load()[J.NAME].get("approval"))
+
     def test_discuss_one_authenticated_point(self):
         folder = self.enterContext(tempfile.TemporaryDirectory(dir=server.STATE))
         self.enterContext(mock.patch.object(server, "ADV_DIR", folder))

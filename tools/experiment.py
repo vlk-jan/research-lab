@@ -67,7 +67,7 @@ that the Archmage sent with `send.py hand --page <folder>` (or that names the fo
 
 `status` prints first the one line of state that the page and the front page show (state_line()): being prepared,
 waiting for the Judge, the Hand is answering the Judge (round n of 3), waiting for your approval, starting, running
-until HH:MM, ended, being scored, scored, or stuck: <sentence>. The owner gets an item only for: ready for your
+until HH:MM, ended, being scored, scored, partial result, or stuck: <sentence>. The owner gets an item only for: ready for your
 approval, stuck, and an approval cancelled because a bar or the cost changed (with what changed).
 
 `withdraw <page folder> "<reason>"` takes a page that was declared ready (and is not running and not scored) out of the
@@ -818,7 +818,7 @@ def state_line(st):
     if st.get("withdrawn") and not st["scored"]:
         return "withdrawn: " + (st["withdrawn"].get("reason") or "no reason given")
     if st["older"] or st["scored"] or st["scored_on_page"]:
-        return "scored"
+        return "partial result" if st.get("partial") else "scored"
     ln = st["launch"]
     if ln and not st["pending"]:
         if not st["ended"]:

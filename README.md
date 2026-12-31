@@ -128,7 +128,7 @@ Under **Steps and reviews**, choose **Fine** or **For next time** and press **Se
 
 When a reviewer uses Claude, **Discuss** also opens a read-only thread for a specific finding. Look for it beside a Judge’s pre-launch blocker, an open Tracker audit point, a Builder finding on the current commit proposal, or a finding on a closed Painter or Scribe check. Opening the thread costs no model turn. **Send** asks the reviewer about the quoted finding. The conversation cannot change files, issue a ruling or grant approval.
 
-In a Builder, Scribe or Tracker discussion, **Draft a fix with a Hand** starts a separate read-only Claude Sonnet run. It gets the finding and can read project files. It does not get the conversation or the message you are typing. Its suggestion appears in the thread for you to review. No files are edited and no changes are approved.
+In a Builder, Judge, Painter, Scribe or Tracker finding discussion, **Draft a fix with a Hand** starts a separate read-only Claude Sonnet run. It gets the finding and can read project files. It does not get the conversation or the message you are typing. Its suggestion appears in the thread for you to review. No files are edited and no changes are approved. A draft leaves the Judge’s fix rounds and the Painter’s finding status unchanged.
 
 If the finding changes, reopen it from its page. Your draft stays in the original thread. The Lab verifies Judge blockers and Builder findings during the current server session, so after a restart these two reviewers need to review again before you can discuss their findings.
 

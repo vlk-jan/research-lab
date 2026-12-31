@@ -107,6 +107,44 @@ advSend("viewer").then(() => {
 });
 """], check=True)
 
+    def test_hand_draft_is_read_only_and_separate_from_a_painter_fix(self):
+        tid = self.post(self.path, token=self.token(), k=1)["thread"]
+        view = server.adv_thread_view("viewer", tid, clicks=True)
+        token = view["hand_token"]
+        self.assertNotEqual(token, view["send_token"])
+        before = server.checklib.load(self.cid)
+        got = dict(answer="Increase label size.", err=None, model="sonnet", tin=1, tout=1, cost=0)
+        with mock.patch.object(server.rules, "put") as queue, \
+                mock.patch.object(server, "arch_guard", return_value=(["--guard"], None)) as guard, \
+                mock.patch.object(server, "claude_follow", return_value=got) as follow, \
+                mock.patch.object(server.castlib, "log_put"):
+            self.assertTrue(self.post("/api/advisor/viewer/draft", thread=tid, token=token)["ok"])
+            self.worker.return_value.start.assert_called_once()
+            launch = self.worker.call_args.kwargs
+            launch["target"](*launch["args"])
+            # Simulate an eligible figure so only the editing authorization is missing.
+            fresh = server.adv_thread_view("viewer", tid, clicks=True)["hand_token"]
+            with mock.patch.object(server, "painter_fix", return_value=("painter-fix:one", "Edit", "fig.py")) as fix:
+                self.assertIn("error", self.post(f"/api/check/look/{self.cid}/fix", k=1, token=fresh))
+                fix.assert_called_once()
+            queue.assert_not_called()
+        self.assertEqual(guard.call_args.args[1:3], ("reader", "reader"))
+        cmd = follow.call_args.args[0]
+        self.assertEqual(cmd[cmd.index("--tools") + 1], "Read,Grep,Glob")
+        self.assertIn("Small labels", cmd[cmd.index("-p") + 1])
+        answer = server.adv_thread_view("viewer", tid)["chat"][-1]
+        self.assertTrue(answer["hand"])
+        self.assertEqual(answer["text"], got["answer"])
+        self.assertEqual(server.checklib.load(self.cid), before)
+
+    def test_changed_finding_blocks_hand_draft(self):
+        tid = self.post(self.path, token=self.token(), k=1)["thread"]
+        token = server.adv_thread_view("viewer", tid, clicks=True)["hand_token"]
+        server.checklib.change(self.cid, lambda c: c["findings"][1].update(what="Changed"))
+        self.assertNotIn("hand_token", server.adv_thread_view("viewer", tid, clicks=True))
+        self.assertIn("error", self.post("/api/advisor/viewer/draft", thread=tid, token=token))
+        self.worker.assert_not_called()
+
     def test_only_send_runs_and_only_as_reader(self):
         tid = self.post(self.path, token=self.token(), k=1)["thread"]
         self.assertEqual(chat_pick.CHAT_FAMILIES["viewer"], ("claude",))
