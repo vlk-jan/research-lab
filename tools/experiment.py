@@ -1551,9 +1551,11 @@ def scan_code(name, st):
     return script, family, found, note
 
 
-def scan_reading(name):
+def scan_reading(name, ready_t=None):
     """The second look for flags, by a fast model that reads the script. Writes what it found into the record."""
     rd = (load().get(name) or {}).get("ready") or {}
+    if not rd or rd.get("done") or (ready_t is not None and (rd.get("t") != ready_t or rd.get("reading") != "pending")):
+        return
     have = {e["id"] for e in rd.get("flags") or [] if e.get("how") == "code"}   # a flag only imported, or not followed, is read for again
     got, note = cards.by_reading(rd.get("script"), [f for f in cards.open_flags() if f["id"] not in have]) if rd.get("script") else ({}, "the Setup names no script that is a file of the project")
 
@@ -1581,6 +1583,11 @@ def flag_items(name):
                       f"python3 {LABREL}/tools/experiment.py flag {f['id']} notnow \"<reason>\" --page {name}")
 
 
+def lab_runs_reading():
+    """True when the running Lab will start the reading check itself (an agent run or a live server)."""
+    return bool(os.environ.get("LAB_CALLER") and os.environ.get("LAB_PORT")) or rules.server_alive()
+
+
 def make_ready(name, argv, where=None, minutes=None, until_exit=False, sync=False, relaunch=False):
     """Store that the page is ready, with the start command if one is given, look for flags, and queue the Judge
     unless he has ruled "may launch" on this text. Returns the status afterwards."""
@@ -1601,7 +1608,7 @@ def make_ready(name, argv, where=None, minutes=None, until_exit=False, sync=Fals
     if rd["reading"] == "pending":
         if sync:
             scan_reading(name)
-        else:   # in the background, so that `ready` returns at once
+        elif not lab_runs_reading():   # in the background when no Lab runs; the running Lab starts it outside the sandbox
             subprocess.Popen([sys.executable, os.path.abspath(__file__), "flagscan", name], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                              start_new_session=True, env=dict(os.environ, LAB_DIR=os.path.join(ROOT, LABREL)))
     flag_items(name)

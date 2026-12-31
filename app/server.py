@@ -6771,6 +6771,8 @@ def rules_loop():
 # ------------------------------------------------------------------ experiments: the Lab starts a stored command, and passes on a "return"
 EXP_LOCK = threading.RLock()
 EXP_PROCS = {}   # folder name: the start command this server started and still follows
+EXP_SCANS = set()   # (experiment folder, ready t) whose reading check this server is running
+EXP_SCANS_LOCK = threading.Lock()
 RULE_RETURN = "a reviewer returned a run"
 
 
@@ -7080,6 +7082,56 @@ def exp_start_unknown(name, seen):
         experiment.change(put)
 
 
+def exp_reading_script(rd):
+    """The script of a ready record, strictly inside the project, or None."""
+    script = rd.get("script")
+    if not isinstance(script, str) or not script or "\0" in script:
+        return None
+    full = os.path.join(ROOT, script)
+    if not project.inside(full, ROOT) or os.path.realpath(full) == os.path.realpath(ROOT) or not os.path.isfile(full):
+        return None
+    return cards.script_of(script)
+
+
+def exp_reading(name, rd):
+    """Start the reading check for open flags once per pending ready record, outside exp_tick."""
+    if rd.get("reading") != "pending":
+        return False
+    t = rd.get("t")
+    if not exp_reading_script(rd):   # never call a provider on a script outside the project
+        note = "the script is not a file of the project" if rd.get("script") else "the Setup names no script that is a file of the project"
+
+        def put(d):
+            cur = (d.get(name) or {}).get("ready")
+            if cur and cur.get("t") == t and cur.get("reading") == "pending":
+                cur["reading"] = note
+        experiment.change(put)
+        return False
+    key = (name, t)
+    with EXP_SCANS_LOCK:
+        if key in EXP_SCANS:
+            return False
+        EXP_SCANS.add(key)
+
+    def run():
+        try:
+            experiment.scan_reading(name, ready_t=t)
+        except Exception as e:  # noqa: BLE001  never leave the check stuck pending or crash the thread
+            def fail(d):
+                cur = (d.get(name) or {}).get("ready")
+                if cur and cur.get("t") == t and cur.get("reading") == "pending":
+                    cur["reading"] = f"the reading check gave no answer: {e}"
+            try:
+                experiment.change(fail)
+            except Exception:  # noqa: BLE001
+                pass
+        finally:
+            with EXP_SCANS_LOCK:
+                EXP_SCANS.discard(key)
+    threading.Thread(target=run, daemon=True).start()
+    return True
+
+
 def exp_tick():
     """One look at every experiment; `serve` makes the first before it answers any request, so an approval it did not record is cut
     and offered again before any tool or click can use it."""
@@ -7092,6 +7144,7 @@ def exp_tick():
                 seal.CLICKS.pop(name, None)
             rd, ln = rec.get("ready"), rec.get("launch")
             if isinstance(rd, dict) and not rd.get("done"):
+                exp_reading(name, rd)
                 lab_launch(name)   # without a command it only settles an approval it cannot accept: cut first, so that settle offers it again in the same look
                 try:   # the Judge again on a changed text, the Hand that answers a "not yet", "stuck", the approval offered or cancelled
                     experiment.settle(name)
