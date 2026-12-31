@@ -65,8 +65,8 @@ def change(fn):
         out = fn(items)
         live = [i for i in items if i.get("status") in ("waiting", "running") or i.get("wake") not in (None, "told")]   # a report not yet told is never dropped
         past = [i for i in items if i not in live]
-        for i in past[:-KEEP]:   # an ended job leaves the queue only with its kept copy, even when job_close could not write it
-            if i.get("kind") == "job" and jobkeep.load(i.get("id")) is None:
+        for i in past[:-KEEP]:   # job_close saved the report before its delivery was recorded
+            if i.get("kind") == "job":
                 jobkeep.keep(i)
         past = past[-KEEP:]
         cast.write_atomic(FILE, json.dumps(sorted(past + live, key=lambda i: num(i.get("queued"))), indent=1, ensure_ascii=False) + "\n")

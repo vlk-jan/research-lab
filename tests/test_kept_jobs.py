@@ -95,6 +95,19 @@ class KeptJobs(unittest.TestCase):
         code, out, err = self.send("continue", "j1a2b3c5", "Another follow-up message for the Hand.")
         self.assertEqual(code, 0, err)
 
+    def test_rollover_keeps_the_final_delivery_state_and_note(self):
+        jid = "j0000a03"
+        self.close(jid)
+        rules.change(lambda items: items[0].update(wake="told", told_t=123, note="Reviewed in the chat."))
+        final = send.find(jid)
+        self.bury(final["queued"])
+        self.assertNotIn(jid, [i.get("id") for i in send.jobs()])
+        self.assertEqual(send.find(jid), final)
+        code, out, err = self.send("status", jid)
+        self.assertEqual(code, 0, err)
+        self.assertIn("Reviewed in the chat.", out)
+        self.assertIn("The old report.", out)
+
     def test_a_job_whose_kept_copy_was_lost_is_kept_when_it_leaves(self):
         self.close("j0000004")
         rules.change(lambda items: [i.update(wake="told") for i in items])
