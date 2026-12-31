@@ -1,5 +1,8 @@
 """Offline contract tests for the Lab's typed command inputs."""
+import ast
 import atexit
+import importlib
+import inspect
 import json
 import os
 import shutil
@@ -84,7 +87,39 @@ SAMPLES = {
 }
 
 
+def cli_parser(script):
+    """Compile just the parser declarations. No __main__ or command dispatch is run."""
+    module = importlib.import_module(script.removesuffix(".py"))
+    tree = ast.parse(inspect.getsource(module))
+    for block in tree.body:
+        if not isinstance(block, (ast.If, ast.FunctionDef)):
+            continue
+        start = None
+        for index, stmt in enumerate(block.body):
+            if not isinstance(stmt, ast.Assign) or not isinstance(stmt.value, ast.Call):
+                continue
+            call = ast.unparse(stmt.value.func)
+            if call == "argparse.ArgumentParser":
+                start = index
+            elif start is not None and call in ("ap.parse_args", "ap.parse_intermixed_args"):
+                declarations = ast.Module(body=block.body[start:index], type_ignores=[])
+                namespace = vars(module).copy()
+                exec(compile(declarations, module.__file__, "exec"), namespace)
+                return getattr(namespace["ap"], stmt.value.func.attr)
+    raise AssertionError(f"Could not isolate parser declarations for {script}")
+
+
 class ToolSchema(unittest.TestCase):
+    def test_examples_parse_with_the_actual_commands(self):
+        parsers = {}
+        for name, (args, _) in SAMPLES.items():
+            with self.subTest(name=name):
+                words, _ = tool_schema.command_input(name, args, kind="rule", who="speed")
+                script, *argv = words
+                if script not in parsers:
+                    parsers[script] = cli_parser(script)
+                parsers[script](argv)
+
     def test_examples_cover_every_tool(self):
         self.assertEqual(set(SAMPLES), set(tool_schema.TOOLS))
         for name, (args, expected) in SAMPLES.items():
@@ -111,7 +146,12 @@ class ToolSchema(unittest.TestCase):
         for who in ("", None, "outside/name"):
             with self.assertRaisesRegex(ValueError, "caller"):
                 tool_schema.command_input("work", dict(status="done", name="Review"), kind="rule", who=who)
-        turn = dict(kind="turn", who="referee")
+        for kind in (None, [], "", "owner", "advisor"):
+            with self.assertRaisesRegex(ValueError, "caller kind"):
+                tool_schema.command_input("send_list", {}, kind=kind, who="speed")
+        self.assertEqual(tool_schema.command_input("ask", dict(advisor="duelist", thread="t"), kind="thread", who="librarian"),
+                         (["ask.py", "duelist", "--thread=t", "--by=librarian"], ""))
+        turn = dict(kind="turn", who="main")
         self.assertEqual(tool_schema.command_input("work", dict(status="start", name="Review"), **turn),
                          (["work.py", "start", "Review"], ""))
         self.assertEqual(tool_schema.command_input("ask", dict(advisor="librarian", thread="thread01", wait=0), **turn),

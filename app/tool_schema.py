@@ -178,6 +178,8 @@ def command_input(name, args, *, kind, who):
     if why:
         raise ValueError(why)
     command, by, _, _, fields = TOOLS[name]
+    if kind not in ("turn", "thread", "job", "rule"):
+        raise ValueError("Unknown caller kind in the Lab's run record")
     if kind == "turn":
         # Helpers share the turn. Its identity cannot be used to attribute a ruling.
         if name == "work" and RULING.intersection(args):
