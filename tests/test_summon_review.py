@@ -175,6 +175,21 @@ class SummonReview(J.Base):
         self.assertIn("error", self.click(server.token_add(f"review:{NAME}:audit"), "audit")[1])
         self.assertEqual(len(rules.load()), 2)
 
+    def test_scoring_can_queue_a_review_between_the_page_check_and_the_click_write(self):
+        token = self.token("audit")
+        put = rules.put
+
+        def race(*args, **kwargs):
+            put("audit", X.RULE_AFTER, J.PAGE, "automatic review")
+            return put(*args, **kwargs)
+
+        with mock.patch.object(rules, "put", side_effect=race):
+            self.assertIn("error", self.click(token, "audit")[1])
+        self.assertEqual([i["because"] for i in rules.load()], [X.RULE_AFTER])
+        self.assertEqual(self.cell("audit")["word"], "queued")
+        J.finish_rule_runs()
+        self.assertEqual(self.click(self.token("audit"), "audit"), (200, dict(ok=True)))
+
     def test_the_first_look_of_the_judge_is_not_shown_as_queued(self):
         t = time.time() - 60
         server.castlib.log_put(server.castlib.record(run=server.castlib.new_run(), who="referee", name="Protocol check", page=J.PAGE, started=t, ended=t, status="done", ruling="may launch", reason="checked"))

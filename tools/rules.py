@@ -73,10 +73,11 @@ def change(fn):
     return out
 
 
-def put(who, because, page, request, delay=0, limit_s=None, file=None, model=None, profile=None, each=False, launch=None, retry_failed=False, fix_round=None):
+def put(who, because, page, request, delay=0, limit_s=None, file=None, model=None, profile=None, each=False, launch=None, retry_failed=False, fix_round=None, if_idle=False):
     """Queue one run. Nothing is added when the same reviewer already waits for the same page (and file) under the same rule;
     with each, only when he waits with the same request; with launch, when an entry for that launch is in the queue at all,
     except one refused before it started. With retry_failed an explicit request may also replace a failed or timed-out run.
+    With if_idle, a direct summons yields to any waiting or running review by this reviewer on this page.
     A waiting entry queued without a launch (by an earlier version) is bound to it (bind).
     model: the model for this run instead of the one on the character's page; profile: the guard's profile instead of "open"."""
     now = time.time()
@@ -88,6 +89,8 @@ def put(who, because, page, request, delay=0, limit_s=None, file=None, model=Non
         item["round"] = fix_round
 
     def add(items):
+        if if_idle and any(i.get("who") == who and i.get("page") == page and i.get("status") in ("waiting", "running") for i in items):
+            return None
         mine = [i for i in items if (i.get("who"), i.get("because"), i.get("page"), i.get("file")) == (who, because, page, file)]
         if launch is not None:
             for i in mine:
