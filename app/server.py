@@ -5704,7 +5704,7 @@ def rule_output(path):
         if ev.get("type") == "system" and ev.get("subtype") == "init":
             out["model"] = ev.get("model") or out["model"]
         elif ev.get("type") == "result":
-            out.update(cost_usd=event_cost(ev), answer=str(ev.get("result") or ""))
+            out.update(has_result=True, cost_usd=event_cost(ev), answer=str(ev.get("result") or ""))
             if ev.get("is_error"):
                 out["error"] = (out["answer"] or str(ev.get("subtype") or "ended with an error"))[:300]
             try:
@@ -5790,12 +5790,11 @@ def job_close(item, out, timeout, err):
     import work as worklib
     jid, now, got = item["id"], time.time(), rule_output(out)
     stopped = JOB_STOP.pop(jid, None) or item.get("stop")
-    has_result = any('"type":"result"' in ln.replace('": "', '":"') for ln in read_text(out).splitlines()[-5:])
     if stopped:
         status, why = "stopped", f"stopped by {stopped}"
     elif timeout:
         status, why = "ran out of time", f"stopped after {f_dur(rules.num(item.get('limit_s')))}, the limit of the job"
-    elif err or got.get("error") or not has_result:
+    elif err or got.get("error") or not got.get("has_result"):
         status = "failed"
         why = err or (f"Claude Code ended with an error: {got['error'][:200]}" if got.get("error") else failure_words(out, out + ".err", got, None))
     else:

@@ -56,14 +56,21 @@ class KeptJobs(unittest.TestCase):
         p = subprocess.run([sys.executable, os.path.join(APP, "tools", "send.py"), *args], env=dict(os.environ, LAB_DIR=project.LAB), capture_output=True, text=True)
         return p.returncode, p.stdout, p.stderr
 
-    def close(self, jid):
+    def close(self, jid, events=None):
         """A running job ended by job_close, as the server ends it."""
         rules.change(lambda items: items.append(self.job(jid, status="running", ended=None, seconds=None, wake=None)))
         out = os.path.join(send.DIR, jid + ".jsonl")
         os.makedirs(send.DIR, exist_ok=True)
-        cast.write_atomic(out, json.dumps(dict(type="result", result="The old report.")) + "\n")
+        cast.write_atomic(out, events if events is not None else json.dumps(dict(type="result", result="The old report.")) + "\n")
         self.addCleanup(lambda: [os.remove(f) for f in (out, send.report_file(jid), os.path.join(send.DIR, jid + ".json")) if os.path.exists(f)])
         server.job_close(send.find(jid), out, False, None)
+
+    def test_only_a_top_level_result_completes_the_job(self):
+        self.close("j1a2b3d1", '{"type":"assistant","data":{"type":"result"}}\n')
+        self.assertEqual(send.find("j1a2b3d1")["status"], "failed")
+        self.close("j1a2b3d2", '{"type" : "result","result":"All done."}\n' + '{}\n' * 6)
+        self.assertEqual(send.find("j1a2b3d2")["status"], "done")
+        self.assertEqual(send.find("j1a2b3d2")["report"], "All done.")
 
     def test_a_buried_job_is_still_found_and_continued(self):
         self.close("j1a2b3c4")
