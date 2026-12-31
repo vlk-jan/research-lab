@@ -59,12 +59,16 @@ const S = {digest:[item(0)]};
         code += part("const sayKey =", "const SHOT =")
         code += part("const onSite =", "function say(w")
         code += part("function say(w", "// Who started")
-        code += part("const unsavedMarks =", "// What needs you")
+        code += part("const jobAck =", "// What needs you")
         code += part("function inbox()", "// The Herald")
         code += part('document.addEventListener("click", e => { if (e.target.id !== "news-all"', "function render()")
         code += """
 newMessages();
 const quiet = SAYING;
+const slurms = () => [{name:"cluster"}];
+S.hosts = {cluster:{done:[{id:"12"}]}};
+store("nb-ack", ["job|cluster|12", "job|other|12", ...Array.from({length:200}, (_,i) => "old"+i)]);
+if (!store("nb-ack").includes("job|cluster|12") || store("nb-ack").includes("job|other|12")) throw Error("wrong job kept");
 S.digest = Array.from({length:250}, (_,i) => item(249-i));
 S.digest[0].link = "/report";
 newMessages();

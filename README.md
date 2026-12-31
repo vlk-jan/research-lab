@@ -89,9 +89,9 @@ The Archmage, the advisors, the Hands, the Searchers and the reviewers named abo
 
 Three keys of `lab.json` are about privacy, and each does one thing:
 
-- `"private": true` decides the provider: ChatGPT and MetaCentrum are not used for this project, only Claude.
-- `"private_images": true` stops the Lab: it does not start and calls no model, Claude included.
-- `"private_words": [...]` lists words that must not leave the machine through a web search or a commit message: the guard refuses a search or an address of any agent that holds one, the commit tool refuses such a message, and Codex runs without its own web search. It does not decide the provider: with it every provider can be chosen, and a fallback is taken as without it. When a character or the second model sends a prompt containing a listed word to ChatGPT, MetaCentrum or Gemini, a notice names the provider once per page. The notice omits the word.
+- `"private": true` limits the Lab to Claude. It blocks ChatGPT, MetaCentrum and Gemini.
+- `"private_images": true` stops the Lab from starting and blocks all model calls, including Claude.
+- `"private_words": [...]` blocks matching web searches, fetched addresses and Lab commit messages. A nonempty list disables Codex’s own web search. The list leaves provider choices and fallbacks unchanged. Prompts can still contain listed words. When a character or the second model sends such a prompt to ChatGPT, MetaCentrum or Gemini, a notice names the provider once per page and omits the word.
 
 In the owl’s chat, paste one PNG into the question box, explicitly choose ChatGPT (even if it is the default) and check the preview before pressing **Ask**. This sends the visible pixels once to ChatGPT through Codex. The clipboard file must be at most 8 MiB, 4096 pixels per side and 2,097,152 pixels overall. The Lab rebuilds a PNG without metadata, removes its temporary copy after the call and keeps no image in drafts or later questions. Text questions and answers still travel with the conversation. Remove or Forget clears a pending image. Private projects and other providers cannot send pasted images.
 

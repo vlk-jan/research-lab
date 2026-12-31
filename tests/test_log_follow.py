@@ -100,6 +100,31 @@ assert.ok(log.button);
 """
         subprocess.run(["node", "-e", script], check=True)
 
+    @unittest.skipUnless(shutil.which("node"), "needs Node")
+    def test_paper_discussion_follows_a_visible_composer_only_on_changes(self):
+        start = JS.index("  const draw = d => {   // the same markup as paper_msgs")
+        script = """
+const assert = require("node:assert/strict"), c = {}, box = {dataset:{}}, window = {}, send = {};
+let T = null, bottom = 700, scrolled = 0, renders = 0;
+const innerHeight = 720, form = {getBoundingClientRect: () => ({top:bottom-100,bottom}),
+  scrollIntoView(opts) { assert.equal(opts.block,"nearest"); scrolled++; }};
+const pic = () => "", when = () => "", esc = String, contextMessages = () => {};
+const log = {set innerHTML(html) { renders++; bottom += 400; }};
+""" + JS[start:JS.index("  const poll = async", start)] + """
+const update = d => { draw(d); T = d; };
+update({busy:true,chat:[]});
+assert.equal(scrolled,1);
+bottom = 700;
+update({busy:true,chat:[]});
+assert.equal(renders,1);
+bottom = 1000;
+update({busy:false,chat:[{role:"citations",text:"reply"}]});
+assert.equal(scrolled,1);
+assert.equal(renders,2);
+assert.equal(send.disabled,false);
+"""
+        subprocess.run(["node", "-e", script], check=True)
+
     def test_a_log_follows_only_at_its_end_or_after_a_send(self):
         exe = os.environ.get("LAB_CHROMIUM")
         if not exe or not os.path.isfile(exe):

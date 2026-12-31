@@ -1607,6 +1607,7 @@ shortcutHints();
 // ---- the party bar: who needs you, who is working, when the next job ends, news, the Archmage, the owl
 const hms = s => { if (!s) return 0; let d = 0; if (s.includes("-")) { d = +s.split("-")[0]; s = s.split("-")[1]; } const p = s.split(":").map(Number); while (p.length < 3) p.unshift(0); return d * 86400 + p[0] * 3600 + p[1] * 60 + p[2]; };
 const span = s => s < 90 ? Math.max(1, Math.round(s)) + " s" : s < 5400 ? Math.round(s / 60) + " min" : (s / 3600).toFixed(1) + " h";
+const jobAck = (m, j) => "job|" + m.name + "|" + j.id;
 const unsavedMarks = new Map();   // quota or storage denial must not bring a dismissed message straight back
 const store = (k, v) => {
   if (v === undefined) {
@@ -1618,7 +1619,9 @@ const store = (k, v) => {
     } catch (e) { return pending; }
   }
   // Today's inbox can exceed 200. Keep every current mark plus a bounded history.
-  const current = new Set(k === "nb-ack" ? [] : (S.digest || []).concat(S.agents || []).map(sayKey));
+  const current = new Set(k === "nb-ack"
+    ? slurms().flatMap(m => S.hosts[m.name].done.map(j => jobAck(m, j)))
+    : (S.digest || []).concat(S.agents || []).map(sayKey));
   const kept = v.filter((x, i) => i >= v.length - 200 || current.has(x));
   try {
     localStorage.setItem(k, JSON.stringify(kept));
@@ -1630,7 +1633,7 @@ const store = (k, v) => {
 // which takes it off the list too. Items older than a day are folded there and not counted on the marker.
 function needs() {
   const handed = new Set((S.handed || []).map(h => h.key)), ack = store("nb-ack").concat([...handed]), out = (S.needs || []).map(x => Object.assign({why: x.title ? x.title + (x.what ? ": " + x.what : "") : x.what}, x));
-  for (const m of slurms()) for (const j of S.hosts[m.name].done) { const key = "job|" + m.name + "|" + j.id;
+  for (const m of slurms()) for (const j of S.hosts[m.name].done) { const key = jobAck(m, j);
     if (j.lab && !/completed|cancel/.test(j.state) && !ack.includes(key)) out.push({who: "herald", title: `${j.name} on ${m.label}`, what: j.state.replace(/_/g, " "), why: `${j.name} on ${m.label}: ${j.state.replace(/_/g, " ")}`, level: "bad", open: "work", key, local: true, t: S.now, job: {name: j.name, state: j.state}}); }
   return out.sort((x, y) => (x.old ? 1 : 0) - (y.old ? 1 : 0) || (x.level === "bad" ? 0 : 1) - (y.level === "bad" ? 0 : 1) || (y.t || 0) - (x.t || 0));
 }
@@ -1855,7 +1858,7 @@ function prefsFields(d) {
   add("Schedule", "chatelaine_morning", "Morning review", "When the Chatelaine checks open items, in server time.", "time", "required");
   add("Schedule", "builder_evening", "Evening code review", "When the Builder reviews code on days without a proposal.", "time", "required");
   add("Schedule", "chatelaine_evening", "Daily log", "When the Chatelaine writes the daily log, in server time.", "time", "required");
-  add("Privacy", "private", "Private project", "Limit this project to Claude. Clearing this allows other providers. Private words stay out of searches and commits. The private images restriction still applies.", "checkbox");
+  add("Privacy", "private", "Private project", "Limit this project to Claude. Private words block matching web searches and Lab commit messages. Your selected provider can still receive them in prompts. Private images block all providers.", "checkbox");
   add("Appearance", "screen_width", "Screenshot width", "Width in pixels for the Painter’s page captures.", "number", 'required min="600" max="4000"');
   add("Advanced", "port", "Server port", "Used the next time the server starts.", "number", 'required min="1024" max="65535"');
   add("Advanced", "commit_large_file_mb", "Large file threshold", "Mark larger files on the commit page, in MB.", "number", 'required min="0" step="any"');
@@ -2927,6 +2930,9 @@ document.addEventListener("click", async e => {
   const c = CAST.citations || {name: "The Librarian", img: "librarian"}; let T = null;
   const when = t => euWhen(new Date(t * 1000));   // the same as eu_when in server.py
   const draw = d => {   // the same markup as paper_msgs in server.py
+    // This discussion scrolls with the paper. Keep selections intact on unchanged busy polls.
+    if (T && d.busy === T.busy && JSON.stringify(d.chat) === JSON.stringify(T.chat)) return;
+    const rect = form.getBoundingClientRect(), follow = rect.top >= 0 && rect.bottom < innerHeight + 60;
     const face = pic(c.img, 30, 'class="cface" alt=""');
     log.innerHTML = d.chat.map(m => m.role === "you"
       ? `<div class="pd-m you"><div class="pd-h"><b>You</b>${m.depth === "search" ? " · looked up again" : ""}<span>${when(m.t)}</span></div><div class="pd-b prose">${m.html || esc(m.text)}</div></div>`
@@ -2935,9 +2941,10 @@ document.addEventListener("click", async e => {
     contextMessages(log, d.chat, "/chat/citations/" + d.id);
     if (typeof window.renderMathInElement === "function") renderMathInElement(log, MATH_D);
     send.disabled = !!d.busy; box.dataset.busy = d.busy ? 1 : 0;
+    if (follow && form.getBoundingClientRect().bottom > innerHeight) form.scrollIntoView({block: "nearest"});
   };
   const poll = async () => { const tid = box.dataset.thread; if (!tid) return;
-    try { const d = await (await fetch(`/api/advisor/citations/thread/${tid}`)).json(); if (d.error) return; const was = T && T.busy; T = d; draw(d); if (d.busy) setTimeout(poll, 1500); else if (was) msg.textContent = ""; }
+    try { const d = await (await fetch(`/api/advisor/citations/thread/${tid}`)).json(); if (d.error) return; const was = T && T.busy; draw(d); T = d; if (d.busy) setTimeout(poll, 1500); else if (was) msg.textContent = ""; }
     catch (e) { setTimeout(poll, 5000); } };
   const ta = form.querySelector("textarea"), key = "paper:" + box.dataset.paper;   // the thread only exists after the first send
   if (!ta.value) ta.value = draftGet(key);
