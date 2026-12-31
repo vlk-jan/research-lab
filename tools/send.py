@@ -38,6 +38,7 @@ import uuid
 import cast
 import jobkeep
 import rules
+from jobkeep import read_kept
 from project import LABREL, STATE
 
 DIR = os.path.join(STATE, "jobs")
@@ -52,13 +53,6 @@ def log_file(jid):
 
 def report_file(jid):
     return os.path.join(DIR, jid + ".md")
-
-
-def read_kept(p):
-    """The text of a log or a report. The folder is written by agents: a link (a hard one too), or what is not a file of the folder, is not read."""
-    if os.path.islink(p) or not os.path.isfile(p) or os.stat(p).st_nlink != 1 or not os.path.realpath(p).startswith(os.path.realpath(DIR) + os.sep):
-        raise OSError("not a file of the jobs folder")
-    return open(p, encoding="utf-8", errors="replace").read()
 
 
 def given(jid):

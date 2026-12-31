@@ -129,6 +129,33 @@ class KeptJobs(unittest.TestCase):
         self.assertIsNone(next((i for i in rules.load() if i.get("id") == "j0000004"), None))
         self.assertEqual(send.find("j0000004")["status"], "done")
 
+    def test_a_linked_archive_cannot_supply_a_buried_job(self):
+        jid = "j0000a05"
+        os.makedirs(send.DIR, exist_ok=True)
+        path = os.path.join(send.DIR, jid + ".json")
+        with tempfile.TemporaryDirectory(dir=project.STATE) as folder:
+            outside = os.path.join(folder, "other.json")
+            cast.write_atomic(outside, json.dumps(self.job(jid)))
+            for link in (os.symlink, os.link):
+                with self.subTest(link=link.__name__):
+                    link(outside, path)
+                    try:
+                        self.assertIsNone(send.find(jid))
+                    finally:
+                        os.unlink(path)
+
+    def test_archive_cannot_follow_a_replaced_jobs_folder(self):
+        import jobkeep
+        with tempfile.TemporaryDirectory() as lab:
+            state = os.path.join(lab, "state")
+            jobs = os.path.join(state, "jobs")
+            os.mkdir(state)
+            os.symlink(lab, jobs)
+            with open(os.path.join(lab, "j0000a06.md"), "w") as f:
+                f.write("Outside the jobs folder")
+            with mock.patch.multiple(jobkeep, LAB=lab, DIR=jobs), self.assertRaises(OSError):
+                send.read_kept(os.path.join(jobs, "j0000a06.md"))
+
     def test_a_forged_kept_record_is_not_continued(self):
         import jobkeep
         good = self.job("j0000005", wake="told")
