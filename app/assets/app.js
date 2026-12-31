@@ -2240,8 +2240,24 @@ document.addEventListener("change", e => { const r = e.target; if (r.name !== "b
   try { localStorage.setItem("nb-bar", r.value); } catch (x) {}
   if (r.value === "auto") document.documentElement.dataset.bar = "auto"; else delete document.documentElement.dataset.bar;
   dispatchEvent(new Event("resize")); });
-document.addEventListener("click", e => { const g = e.target.closest("[data-goto]"); if (g && mine(g)) { e.preventDefault(); if (OPEN !== g.dataset.goto) { NEWS_BACK = OPEN === "news" ? g.dataset.goto : ""; openDrawer(g.dataset.goto); } } });
-document.addEventListener("click", e => { const b = e.target.closest("#drawer-back"); if (b && mine(b)) openDrawer("news"); });
+document.addEventListener("click", e => {
+  const g = e.target.closest("[data-goto]");
+  if (!g || !mine(g)) return;
+  e.preventDefault();
+  const toast = g.closest("#say");
+  if (toast) { toast.hidden = true; SAYING = null; }
+  if (OPEN === g.dataset.goto) return;
+  NEWS_BACK = OPEN === "news" && !toast ? g.dataset.goto : "";
+  openDrawer(g.dataset.goto);
+  if (NEWS_BACK) $("drawer-back")?.focus();
+});
+document.addEventListener("click", e => {
+  const b = e.target.closest("#drawer-back");
+  if (!b || !mine(b)) return;
+  const from = OPEN;
+  openDrawer("news");
+  all("#drawer-b [data-goto]").find(link => link.dataset.goto === from)?.focus();
+});
 $("drawer-size").addEventListener("click", e => { const b = e.target.closest("[data-size]"); if (b && OPEN) setSize(OPEN, b.dataset.size); });
 if ($("refresh")) $("refresh").addEventListener("click", () => load(true));
 if (PAGE_CHAT) { const cp = $("chat-page"); if (PAGE_CHAT === "archmage" && /^[a-f0-9]{16}$/.test(cp?.dataset.thread)) ARCH_ID = cp.dataset.thread; if (PAGE_CHAT.startsWith("adv:") && cp && cp.dataset.thread) advSt(PAGE_CHAT.slice(4)).tid = cp.dataset.thread; else if (PAGE_CHAT.startsWith("adv:")) advSt(PAGE_CHAT.slice(4)).tid = null; openDrawer(PAGE_CHAT); }

@@ -66,6 +66,29 @@ DRIVE = """<script>(async () => {
 
 class NewsViewLinks(unittest.TestCase):
     @unittest.skipUnless(shutil.which("node"), "needs Node")
+    def test_return_focus_and_notification_navigation(self):
+        start = JS.rindex('document.addEventListener("click"', 0, JS.index('const g = e.target.closest("[data-goto]")'))
+        script = """
+const assert = require("node:assert/strict"), clicks = [], document = {addEventListener(k,f){ clicks.push(f); }};
+let OPEN = "news", NEWS_BACK = "", SAYING = "reply", focus;
+const mine = () => true, openDrawer = target => { OPEN = target; };
+const back = {focus(){focus = "back";}}, box = {hidden:false};
+const $ = id => id === "drawer-back" ? back : box;
+const link = {dataset:{goto:"work"},focus(){focus = "source";},closest:()=>null};
+const all = () => [link];
+function click(g,b) { clicks.forEach(fn=>fn({target:{closest:s=>s==="[data-goto]" ? g : b},preventDefault(){}})); }
+""" + JS[start:JS.index('$("drawer-size").addEventListener', start)] + """
+click(link,null);
+assert.equal(focus,"back");
+click(null,back);
+assert.equal(focus,"source");
+click({...link,closest:()=>box},null);
+assert(box.hidden && !SAYING && !NEWS_BACK);
+assert.equal(OPEN,"work");
+"""
+        subprocess.run(["node", "-e", script], check=True)
+
+    @unittest.skipUnless(shutil.which("node"), "needs Node")
     def test_drawer_refresh_keeps_each_history_group_independent(self):
         script = """
 const assert = require("node:assert/strict"), S = {handed:[{handed:1}]}, CAST = {herald:{}};

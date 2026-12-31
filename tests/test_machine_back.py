@@ -60,7 +60,7 @@ DRIVE = """<script>(async () => {
 
 class MachineBack(unittest.TestCase):
     def test_the_script_sets_the_flag_in_the_goto_handler(self):
-        self.assertRegex(JS, r"NEWS_BACK = OPEN === \"news\" \?")
+        self.assertRegex(JS, r"NEWS_BACK = OPEN === \"news\" && !toast \?")
         self.assertIn("drawer-back", JS)
 
     @unittest.skipUnless(shutil.which("node"), "needs Node")
