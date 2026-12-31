@@ -124,9 +124,8 @@ def _publish(fd, work, name):
         raise
 
 
-def _bib_failure(work):
+def _bib_facts(data):
     """BibTeX can put many lines of statistics after the actual error."""
-    data = S().read_inside(str(work / "main.blg"), str(work), tail=TAIL)
     if not data:
         return None
     lines = data.decode("utf-8", "replace").splitlines()
@@ -190,7 +189,7 @@ def build(name):
                 if (work / log).exists():
                     _publish(fd, work, log)
             if failed_tool == "bibtex":
-                result["facts"] = _bib_failure(work)
+                result["facts"] = _bib_facts(S().read_inside(str(work / "main.blg"), str(work), tail=TAIL))
             elif (work / "main.log").exists():
                 result["facts"] = log_facts(folder)
             if error:
@@ -474,6 +473,11 @@ def page(name):
             summary += f'<pre class="bad">{E(lf["errors"][0][:512])}</pre>'
         errors = f'<pre>{E(chr(10).join(lf["errors"]))}</pre>' if lf["errors"] else ""
         log = f'<details><summary>The end of main.log</summary>{errors}<pre>{E(chr(10).join(lf["tail"]))}</pre></details>'
+    # A failed bibliography pass can leave a successful first TeX pass in main.log.
+    if "main.blg" in fs and fs["main.blg"] >= fs.get("main.log", 0):
+        bib = _bib_facts(read(os.path.join(folder, "main.blg"), TAIL))
+        if bib and bib["errors"]:
+            summary += f'<p><b>BibTeX messages</b> · {E(eu_when(fs["main.blg"]))}</p><pre>{E(chr(10).join(bib["errors"]))}</pre>'
     title, heading, body, later, toc = name, "", "", "", ()
     status = f'<p class="muted">No status page yet: a page under pages/{DIR} with the row <code>Paper: {E(name)}</code> in its head, such as pages/{DIR}/{E(name)}.md.</p>'
     if rel:

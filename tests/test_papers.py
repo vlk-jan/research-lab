@@ -196,6 +196,21 @@ sys.exit(1 if mode == "fail" else 0)
         self.assertNotIn("old header", json.dumps(result))
         self.assertLess(len(json.dumps(result)), 20000)
 
+    def test_reopened_page_shows_current_bibtex_diagnostics_only(self):
+        (self.paper / "main.tex").write_text("bib-fail")
+        self.assertIn("bibtex", papers_web.build("sample")["error"])
+        body = papers_web.page("sample")
+        self.assertIn("I couldn&#x27;t open database file &lt;refs&gt;.bib", body)
+        self.assertNotIn("<refs>", body)
+        self.assertNotIn("old header", body)
+        blg = self.paper / "main.blg"
+        os.utime(blg, (1, 1))
+        self.assertNotIn("database file", papers_web.page("sample"))
+        blg.unlink()
+        (self.paper / "other").write_text("Illegal secret")
+        blg.symlink_to("other")
+        self.assertNotIn("Illegal secret", papers_web.page("sample"))
+
     def test_bib_failure_without_log_ignores_old_files_and_first_tex_success(self):
         (self.paper / "main.tex").write_text("bib-no-log")
         (self.paper / "main.blg").write_text("I couldn't open OLD")
