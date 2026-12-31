@@ -157,6 +157,24 @@ class Standing(unittest.TestCase):
             self.assertEqual([p for p, _ in standing.files("owl")], before, path)
             self.assertEqual(standing.problems(), [], path)
 
+    def test_a_pipe_in_place_of_instructions_does_not_stall_the_check(self):
+        pipe = os.path.join(project.ROOT, "pipe.md")
+        os.mkfifo(pipe)
+        self.addCleanup(os.unlink, pipe)
+        command = "import standing, sys; assert standing.read(sys.argv[1]) is None"
+        subprocess.run([sys.executable, "-c", command, pipe], cwd=os.path.join(APP, "tools"), timeout=3, check=True)
+
+    def test_bad_cast_paths_do_not_hide_other_instructions(self):
+        self.entry("referee", family="chatgpt", agent=None)
+        self.entry("owl", instruction=42, also=[None, dict(path=["invalid"])])
+        rel = cast.registry()["owl"]["lessons"]
+        full = self.keep(os.path.join(project.ROOT, rel))
+        cast.write_atomic(full, "Remember" + ZW)
+        self.assertEqual(self.names("referee"), [])
+        lines = standing.problems()
+        self.assertIn(f"CAST {project.LABREL}/cast.json: owl has invalid instruction paths", lines)
+        self.assertTrue(any(f"HIDDEN {rel}:1:" in line for line in lines))
+
     def test_unknown_family_gives_a_row(self):
         self.entry("owl", family="gemini")
         self.assertTrue(self.names("owl"))

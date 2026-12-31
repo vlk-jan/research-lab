@@ -8,6 +8,7 @@
 """
 import os
 import re
+import stat
 import unicodedata
 
 import cast
@@ -19,17 +20,30 @@ LIMIT = 28000   # a tenth above the heaviest character of a fresh project: a new
 
 def read(path):
     try:
-        return open(path, encoding="utf-8", errors="replace").read() if any(inside(path, d) for d in OWN) else None   # a path of cast.json or a link that leads out of the project reads nothing
+        if not any(inside(path, d) for d in OWN):
+            return None
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        with os.fdopen(fd, encoding="utf-8", errors="replace") as f:
+            return f.read() if stat.S_ISREG(os.fstat(fd).st_mode) else None
     except OSError:
         return None
 
 
-def files(cid):
+def files(cid, errors=None):
     c = cast.registry().get(cid) or {}
-    if engines.off_claude({}, c):   # engine_run.py sends the body of the agent file and nothing else (project_doc_max_bytes=0)
-        text = read(os.path.join(ROOT, str(c.get("agent"))))
-        return [] if text is None else [(os.path.join(ROOT, c["agent"]), re.sub(r"\A---\n.*?\n---\n", "", text, flags=re.S))]
-    paths = [os.path.join(ROOT, p) for p in [c.get(k) for k in ("instruction", "lessons", "agent")] + [a.get("path") for a in c.get("also") or []] if p]
+    also = c.get("also", [])
+    names = [c[k] for k in ("instruction", "lessons", "agent") if c.get(k) is not None]
+    if isinstance(also, list):
+        names.extend(a.get("path") if isinstance(a, dict) else None for a in also)
+    if errors is not None and (not isinstance(also, list) or any(not isinstance(p, str) for p in names)):
+        errors.append(f"CAST {LABREL}/cast.json: {cid} has invalid instruction paths")
+    if engines.off_claude({}, c):   # engine_run.py sends the agent body only
+        if not isinstance(c.get("agent"), str):
+            return []
+        path = os.path.join(ROOT, c["agent"])
+        text = read(path)
+        return [] if text is None else [(os.path.realpath(path), re.sub(r"\A---\n.*?\n---\n", "", text, flags=re.S).strip())]
+    paths = [os.path.join(ROOT, p) for p in names if isinstance(p, str) and p]
     if str(c.get("subagent") or "").startswith("review-"):
         paths += [os.path.join(PAGES, "reviews", "briefs", "common.md"), os.path.join(PAGES, "guide", "writing.md")]
     if c.get("kind") == "writer":   # in the system prompt of his chat, and named to him by write.py
@@ -81,7 +95,7 @@ def hidden(text):
 def problems():
     out, seen = [], {}
     for cid in cast.registry():
-        got = files(cid)
+        got = files(cid, out)
         seen.update((p, read(p) or "") for p, _ in got)   # the whole file on disk, frontmatter too, so the line numbers are right
         size = sum(len(t) for _, t in got)
         if size > LIMIT:
