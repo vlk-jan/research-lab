@@ -1202,15 +1202,21 @@ const advFull = () => !!OPEN && sizeOf(OPEN) === "full";
 const dayOf = t => { const d = new Date(t * 1000), n = new Date(); return d.toDateString() === n.toDateString() ? d.toTimeString().slice(0, 5) : euDate(d, d.getFullYear() !== n.getFullYear()); };
 function advListHtml(id) {
   const a = advSt(id), L = a.list, c = CAST[id]; if (!L) return '<p class="muted">Loading…</p>';
-  const row = t => `<li><button type="button" class="th${t.id === a.tid ? " on" : ""}" data-thread="${esc(t.id)}"><b>${esc(t.title)}</b><span class="muted small">${t.busy ? '<i class="ring on"></i> working · ' : ""}${dayOf(t.updated)} · ${plural(t.n, "message")}</span></button></li>`;
+  const row = t => `<li><button type="button" class="th${t.id === a.tid ? " on" : ""}" data-thread="${esc(t.id)}"${t.id === a.tid ? ' aria-current="true"' : ""}><b>${esc(t.title)}</b><span class="muted small">${t.busy ? '<i class="ring on"></i> working · ' : ""}${dayOf(t.updated)} · ${plural(t.n, "message")}</span></button></li>`;
   const live = L.threads.filter(t => !t.archived), old = L.threads.filter(t => t.archived);
   return `${L.discuss.length ? `<h3>${plural(L.discuss.length, "thing")} to discuss</h3><ul class="adv-disc">${L.discuss.map(i => `<li><button type="button" class="th" data-discuss="${esc(i.id)}"><b>${esc(i.title)}</b><span class="muted small">${esc(i.when)}${i.page ? " · " + esc(i.page) : ""}</span></button></li>`).join("")}</ul>` : ""}
     <h3>Threads</h3>${live.length ? `<ul class="adv-threads">${live.map(row).join("")}</ul>` : id === "editor" ? "Choose a finding on an edit review." : id === "audit" ? "Choose an open audit point on an experiment." : id === "maintainability" ? "Choose a finding on the commit page." : id === "referee" ? "Choose a blocking point on an experiment." : id === "viewer" ? "Choose a finding on a look check." : `<p class="muted small">No thread yet. Name a topic above, or select a passage on a page and choose ${esc(c.name.replace(/^T/, "t"))} under it.</p>`}
-    ${old.length ? `<details><summary>${plural(old.length, "archived thread")}</summary><ul class="adv-threads">${old.map(row).join("")}</ul></details>` : ""}
+    ${old.length ? `<details${old.some(t => t.id === a.tid) ? " open" : ""}><summary>${plural(old.length, "archived thread")}</summary><ul class="adv-threads">${old.map(row).join("")}</ul></details>` : ""}
     <p class="muted small adv-foot"><a href="/cast/${id}">${esc(c.name)}'s page</a>: questions others asked, lessons, instruction, settings.</p>`;
 }
 function advLog(id, sent) {
   const a = advSt(id), T = a.thread, l = $("adv-log"), c = CAST[id]; if (!l || !T) return;
+  // Another tab can archive or restore the thread without changing any messages.
+  if ($("adv-arch")) {
+    $("adv-arch").textContent = T.archived ? "Restore" : "Archive";
+    $("adv-arch").disabled = T.id !== a.tid || !!$("adv-arch").pending;
+  }
+  if ($("adv-ren")) $("adv-ren").disabled = T.id !== a.tid;
   const stale = c.finding && !T.busy && !T.send_token;
   const drafting = a.handPending?.has(T.id);
   if ($("adv-send")) $("adv-send").disabled = !!(T.busy || stale || drafting);
@@ -1251,7 +1257,6 @@ function advLog(id, sent) {
   const q = $("adv-quote"); if (q) { q.hidden = !T.pending; q.innerHTML = T.pending ? `<span>${T.pending.quote ? esc(T.pending.quote.slice(0, 220)) + (T.pending.quote.length > 220 ? "…" : "") : ""}${T.pending.page ? `<i class="why">on ${esc(T.pending.page)}</i>` : ""}</span>` : ""; }
   turnStop(T.busy && T.turn || "", id, T.id);
   if ($("adv-title") && !$("adv-title-in")) $("adv-title").textContent = T.title;
-  if ($("adv-arch")) $("adv-arch").textContent = T.archived ? "Restore" : "Archive";
   if ($("adv-done")) $("adv-done").hidden = !T.discuss;
 }
 // Gemini accepts a request before it has an answer. Keep the draft until this exact turn succeeds.
@@ -1290,7 +1295,7 @@ async function advLoad(id) {
         a.list = L;
         choices.innerHTML = advListHtml(id);
         const archive = choices.querySelector("details");
-        if (archive && expanded) archive.open = true;
+        if (archive && expanded !== undefined) archive.open = expanded;
       }
     }
   } catch (e) {
@@ -1340,7 +1345,7 @@ async function advHand(id, tid, button) {
 function advBuild(id) {
   const a = advSt(id), tid = a.tid, c = CAST[id], full = advFull(), list = `<div id="adv-list" class="adv" data-adv-panel="${id}">${c.finding ? "" : `<form id="adv-new" class="adv-new"><input type="text" id="adv-new-in" placeholder="Topic of a new thread" autocomplete="off"><button type="submit">New thread</button></form>`}<div id="adv-choices">${advListHtml(id)}</div></div>`; $("drawer-t").textContent = c.name;
   if (!a.tid) { $("drawer-b").innerHTML = full ? `<div class="adv-cols">${list}<div class="adv-none">${c.finding ? "Choose a thread." : "Choose a thread, or start one."}</div></div>` : list; advLoad(id); return; }
-  const conv = `<div class="owl adv" data-adv-panel="${id}"><div class="adv-head"><button type="button" id="adv-back" title="All threads">‹ Threads</button><b id="adv-title"></b><span><button type="button" id="adv-done" class="quiet" hidden>Done</button><button type="button" id="adv-ren" class="quiet">Rename</button><button type="button" id="adv-arch" class="quiet">Archive</button></span></div>
+  const conv = `<div class="owl adv" data-adv-panel="${id}"><div class="adv-head"><button type="button" id="adv-back" title="All threads">‹ Threads</button><b id="adv-title"></b><span><button type="button" id="adv-done" class="quiet" hidden>Done</button><button type="button" id="adv-ren" class="quiet" disabled>Rename</button><button type="button" id="adv-arch" class="quiet" disabled>Archive</button></span></div>
     <div id="adv-log" class="owl-log"></div><div id="adv-quote" class="owl-quote" hidden></div>
     <form id="adv-form">${c.finding ? '<div hidden><button type="button" class="quiet" id="adv-hand" aria-describedby="adv-hand-note" disabled>Draft a fix with a Hand</button> <span class="small muted" id="adv-hand-note">Claude Sonnet · Read-only · No file edits</span></div>' : ""}<span id="adv-load-error" class="bad" role="status" hidden></span><div id="adv-once" hidden><button type="button" id="adv-gemini" disabled>Send once to Gemini</button>
       <span class="small muted" id="adv-scope"></span></div><textarea id="adv-in" rows="3" placeholder="${c.finding ? "Ask about this finding…" : id === "writer" ? "Ask what the page says, or name a passage that is unclear…" : id === "skeptic" ? "A conclusion to test, or a question about one…" : id === "proof" ? "Ask about a formula, a symbol, a derivation…" : "Ask what is known, what a work says, whether an idea is new…"}"></textarea><div class="owl-f"><details class="pick"></details><span><button type="button" id="adv-stop" hidden>Stop</button> <button type="submit" id="adv-send">Send</button></span></div><span class="form-msg" role="status"></span></form></div>`;
@@ -1360,10 +1365,20 @@ function advBuild(id) {
       if (PICKING[key] === now) { delete PICKING[key]; if (!d.error) put(); if (advHere(id, tid)) a.pickShow(!d.error); }
       return d.error ? d : null; }); });
   if ($("adv-back")) $("adv-back").addEventListener("click", () => advOpen(id, null));
-  $("adv-arch").addEventListener("click", async () => { const d = await advPost(id, "archive", {thread: tid, archived: !(a.thread && a.thread.archived)}); if (!advHere(id, tid)) return; if (d.error) return alert(d.error); advOpen(id, null); });
+  $("adv-arch").addEventListener("click", async e => {
+    const b = e.currentTarget;
+    if (b.pending || a.thread?.id !== tid) return;
+    b.pending = b.disabled = true;
+    const archived = !a.thread.archived;
+    const d = await advPost(id, "archive", {thread: tid, archived});
+    b.pending = b.disabled = false;
+    if (!b.isConnected || !advHere(id, tid)) return;
+    if (d.error) return alert(d.error);
+    if (archived) advOpen(id, null); else advLoad(id);
+  });
   $("adv-done").addEventListener("click", async () => { const T = a.thread; if (!T || T.id !== tid || !T.discuss) return; const d = await advPost(id, "discuss", {id: T.discuss}); if (!advHere(id, tid)) return; if (d.error) return alert(d.error); advLoad(id); });   // the item of the thread this head was drawn for: advLoad keeps no other thread under it
   $("adv-ren").addEventListener("click", () => {
-    const h = $("adv-title"); if ($("adv-title-in")) return; h.innerHTML = `<input type="text" id="adv-title-in" value="${esc(a.thread ? a.thread.title : "")}">`; const i = $("adv-title-in"); i.focus(); i.select();
+    const h = $("adv-title"); if ($("adv-title-in")) return; h.innerHTML = `<input type="text" id="adv-title-in" aria-label="Thread title" maxlength="100" value="${esc(a.thread ? a.thread.title : "")}">`; const i = $("adv-title-in"); i.focus(); i.select();
     const was = i.value;
     i.addEventListener("keydown", e => {
       if (e.key === "Escape") { e.stopPropagation(); i.value = was; }

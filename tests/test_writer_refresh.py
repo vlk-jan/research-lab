@@ -13,7 +13,8 @@ class WriterRefresh(unittest.TestCase):
         code = js[js.index("function advLog("):js.index("function settleGeminiDraft(")] + js[start:js.index('document.addEventListener("submit"', start)]
         setup = """
         const assert = require("node:assert/strict"), CAST = {writer:{}}, FAMILY = {}, window = {};
-        const log = {dataset:{}, querySelectorAll:()=>[]}, $ = id => id === "adv-log" ? log : null;
+        const log = {dataset:{}, querySelectorAll:()=>[]}, archive = {disabled:true}, rename = {disabled:true};
+        const $ = id => ({"adv-log":log, "adv-arch":archive, "adv-ren":rename})[id];
         const thread = {id:"t1", chat:[{}, {html:"same last reply"}]}, advSt = () => ({thread, tid:thread.id});
         let paints = 0, click, recovery = false;
         const alerts = [], alert = text => alerts.push(text);
@@ -31,6 +32,11 @@ class WriterRefresh(unittest.TestCase):
           advLog("writer");
         }
         poll("old", "aaa"); poll("old", "aaa"); assert.equal(paints, 1);
+        assert.equal(archive.textContent, "Archive");
+        assert(!archive.disabled && !rename.disabled);
+        thread.archived = true; poll("old", "aaa");
+        assert.equal(archive.textContent, "Restore");
+        assert.equal(paints, 1, "archive changes leave the conversation alone");
         poll("new", "aaa"); assert.match(log.innerHTML, />new</);
         poll("new", "bbb"); assert.match(log.innerHTML, /data-once="bbb"/);
         assert.equal(paints, 3);

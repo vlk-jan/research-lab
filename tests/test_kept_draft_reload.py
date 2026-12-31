@@ -113,6 +113,40 @@ assert.equal(draftGet("owl"), prefix);
         subprocess.run(["node", "-e", script], check=True)
 
     @unittest.skipUnless(shutil.which("node"), "needs Node")
+    def test_advisor_restore_keeps_draft_and_old_archive_cannot_close_reopened_thread(self):
+        with open(os.path.join(APP, "app", "assets", "app.js")) as f:
+            js = f.read()
+        script = js[js.index('  $("adv-arch").addEventListener'):js.index('  $("adv-done").addEventListener')] + """
+(async () => {
+  await click();
+  assert.equal(posts.length, 0);
+  a.thread = {id:tid, archived:true};
+  const restore = click();
+  assert(button.disabled);
+  await click();
+  assert.deepEqual(posts, [{thread:tid, archived:false}]);
+  complete({ok:true});
+  await restore;
+  assert(!button.disabled);
+  assert.deepEqual(actions, ["refresh"]);
+  a.thread = {id:tid, archived:false};
+  const archive = click();
+  button.isConnected = false;  // the user left and reopened this same thread
+  complete({ok:true});
+  await archive;
+  assert.deepEqual(actions, ["refresh"]);
+})().catch(err => {console.error(err); process.exitCode = 1});
+"""
+        setup = """
+const assert = require("node:assert/strict"), tid = "abc", id = "writer", a = {thread:null}, posts = [], actions = [];
+let click, complete;
+const button = {isConnected:true, addEventListener(_, cb) {click = () => cb({currentTarget:button});}}, $ = () => button;
+const advPost = (_, act, data) => new Promise(resolve => {posts.push(data); complete = resolve;});
+const advHere = () => true, advLoad = () => actions.push("refresh"), advOpen = () => actions.push("leave");
+"""
+        subprocess.run(["node", "-e", setup + script], check=True)
+
+    @unittest.skipUnless(shutil.which("node"), "needs Node")
     def test_thread_refresh_leaves_topic_and_expanded_archive_alone(self):
         with open(os.path.join(APP, "app", "assets", "app.js")) as f:
             js = f.read()
@@ -131,6 +165,10 @@ const $ = id => id === "adv-choices" ? choices : null;
   assert.deepEqual([updates, archive.open], [1, true]);
   assert.match(rendered, /<details>/);
   assert.doesNotMatch(rendered, /adv-new-in/);
+  a.tid = a.list.threads[0].id = "saved";
+  const selected = advListHtml("writer");
+  assert.match(selected, /<details open>/);
+  assert.match(selected, /data-thread="saved" aria-current="true"/);
 })().catch(err => {console.error(err); process.exitCode = 1});
 """
         subprocess.run(["node", "-e", script], check=True)
