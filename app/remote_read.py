@@ -107,7 +107,10 @@ def _save(name, basename, data):
                     os.mkdir(part, 0o700, dir_fd=fd)
             fd = os.open(part, flags, dir_fd=fd)
             stack.callback(os.close, fd)
-        out = os.open(basename, os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_WRONLY, 0o600, dir_fd=fd)
+        try:
+            out = os.open(basename, os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_WRONLY, 0o600, dir_fd=fd)
+        except FileExistsError:
+            return dict(error="The fetched destination already exists. Nothing was overwritten.")
         try:
             with os.fdopen(out, "wb") as stream:
                 stream.write(data)
@@ -142,7 +145,11 @@ def read(machine, q, caller_key):
             if machine not in server.machines_cfg() or remote_launch.lookup(name, machine, with_launch=True) != grant:
                 return dict(error="The approved launch changed during the read.")
             if kind == "log":
-                return dict(log=b"".join(data.splitlines(keepends=True)[-100:]).decode("utf-8", "replace"))
+                tail = b"".join(data.splitlines(keepends=True)[-100:])
+                text = tail.decode("utf-8", "replace")
+                if b"\0" in tail or text.encode("utf-8") != tail:
+                    return dict(log=text, warning="This preview contains null bytes or incomplete UTF-8. Use --fetch for the original bytes up to 4 MiB.")
+                return dict(log=text)
             return _save(name, Path(path).name, data)
     except (OSError, ValueError, subprocess.SubprocessError):
         return dict(error="Could not read or save this file within the allowed limits.")

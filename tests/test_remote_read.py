@@ -60,13 +60,23 @@ os.execv(sys.executable, [sys.executable, *args[1:]])
         self.assertEqual(result, dict(fetched="nested/lab/state/fetched/test-1/data.bin", bytes=2))
         dest = self.root / result["fetched"]
         (self.folder / "data.bin").write_bytes(b"other")
-        self.assertIn("error", self.read(fetch="data.bin"))
+        self.assertIn("already exists", self.read(fetch="data.bin")["error"])
         self.assertEqual(dest.read_bytes(), b"\0\xff")
         calls = [json.loads(line) for line in self.calls.read_text().splitlines()]
         self.assertEqual(len(calls), 3)
         self.assertTrue(all(call == calls[0] for call in calls))
         self.assertEqual(calls[0][-2:], ["first", remote_read.COMMAND])
         self.assertNotIn(str(self.folder), calls[0][-1])
+
+    def test_log_warns_when_text_preview_cannot_represent_the_result(self):
+        path = self.folder / "result"
+        for data in (b"partial\xff\n", b"a\0b"):
+            path.write_bytes(data)
+            result = self.read(log="result")
+            self.assertIn("--fetch", result["warning"])
+            self.assertEqual(result["log"], data.decode("utf-8", "replace"))
+        path.write_text("valid \ufffd\n")
+        self.assertEqual(self.read(log="result"), {"log": "valid \ufffd\n"})
 
     def test_no_contact(self):
         self.assertIn("error", logbook.post(dict(self.req, log="file"), ""))

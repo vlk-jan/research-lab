@@ -13,8 +13,8 @@ if __name__ == "__main__":
     parser.add_argument("machine", help="machine name from lab.json")
     parser.add_argument("job", nargs="?", help="job id, required for cluster status")
     files = parser.add_mutually_exclusive_group()
-    files.add_argument("--log", nargs=2, metavar=("EXPERIMENT", "PATH"), help="read the end of a log in the approved folder")
-    files.add_argument("--fetch", nargs=2, metavar=("EXPERIMENT", "PATH"), help="copy one result into the Lab's fetched folder")
+    files.add_argument("--log", nargs=2, metavar=("EXPERIMENT", "PATH"), help="preview the last 100 lines within the final 64 KiB as UTF-8")
+    files.add_argument("--fetch", nargs=2, metavar=("EXPERIMENT", "PATH"), help="copy up to 4 MiB of text or binary data without overwriting an existing result")
     args = parser.parse_args()
     request = dict(machine=args.machine)
     if args.log or args.fetch:
