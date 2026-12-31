@@ -398,6 +398,11 @@ class Broker(unittest.TestCase):
             self.assertEqual(server.writer_run(["Write."], {}).returncode, 1)
         self.assertEqual(len(ran), 1)
 
+    def test_a_log_error_is_not_a_provider_usage_limit(self):
+        self.limited("chatgpt", "claude", dict(codex="stream disconnected"))
+        with mock.patch.object(cast, "log_put", side_effect=OSError("disk usage limit reached")):
+            self.one_call("codex", "stream disconnected")
+
     def test_another_failure_is_not_written_again(self):
         self.limited("chatgpt", "claude", dict(codex="stream disconnected"))
         self.one_call("codex", "stream disconnected")

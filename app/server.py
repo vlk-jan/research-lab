@@ -10782,7 +10782,7 @@ def writer_run(argv, env, origin=None, by=None):
         return run("--by", by)
     r = run()
     m = re.match(r"The Writer( \(Claude\))? returned nothing: (.*)", r.stderr, re.S)   # only at the very start: a refusal of write.py itself repeats file names, which may read like this
-    said = " ".join(m.group(2).split()) if m else ""   # what the command line said
+    said = " ".join(m.group(2).partition("\n(log not written:")[0].split()) if m else ""   # a local log error cannot trigger a paid retry
     if r.returncode == 0 or not re.search(castlib.LIMIT_RX, said, re.I):
         return r
     w = castlib.registry().get("writer") or {}   # read now, with lab.json: the call took a while, and the settings may forbid the fallback since
