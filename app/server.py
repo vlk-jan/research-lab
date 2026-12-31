@@ -1942,7 +1942,7 @@ def ask_owl(page, selection, question, history, about=None, pick=None, ran=None,
     problem = castlib.family_problem(family)   # after all that is slow; of her page's provider too, which no pick was judged for
     if problem:   # said in her chat; no run is recorded, because nothing ran
         return None, problem
-    out = os.path.join(STATE, f"owl_{threading.get_ident()}.md")
+    import tempfile
     t0, r, status = time.time(), None, "failed"
     OWL_RUN.append(t0)
     try:
@@ -1951,9 +1951,11 @@ def ask_owl(page, selection, question, history, about=None, pick=None, ran=None,
             if text:
                 status = "done"
             return text, err
-        r = castlib.provider_text(["codex", "exec", "-s", "read-only", "--ephemeral", "--color", "never", "--json", "-C", ROOT, *castlib.codex_args("owl", s=s, family=family), "-o", out, "\n\n".join(parts)],
-                           family=family, notice=("owl", parts), timeout=240, env=castlib.codex_env(family))
-        text = open(out, encoding="utf-8").read().strip() if os.path.exists(out) else ""
+        with tempfile.TemporaryDirectory(dir=guard_home()) as folder:
+            out = os.path.join(folder, "answer.md")
+            r = castlib.provider_text(["codex", "exec", "-s", "read-only", "--ephemeral", "--color", "never", "--json", "-C", ROOT, *castlib.codex_args("owl", s=s, family=family), "-o", out, "\n\n".join(parts)],
+                               family=family, notice=("owl", parts), timeout=240, env=castlib.codex_env(family))
+            text = (read_inside(out, folder) or b"").decode("utf-8", "replace").strip() if r.returncode == 0 else ""
         if not text:
             return None, castlib.codex_error(r.stdout, r.stderr)
         status = "done"
@@ -1966,8 +1968,6 @@ def ask_owl(page, selection, question, history, about=None, pick=None, ran=None,
         return None, "No answer within four minutes."
     finally:
         OWL_RUN.remove(t0)
-        if image is None and os.path.exists(out):
-            os.remove(out)
         try:   # the log holds the time and the tokens only: her chats are not saved, so never the question or the answer
             tin, tout = castlib.codex_usage(r.stdout if r else "")
             castlib.log_put(castlib.record(run=castlib.new_run(), who="owl", name="Question", started=t0, ended=time.time(), status=status,
@@ -2060,7 +2060,6 @@ def herald_once():
             digests = herald_load(); digests.update(new)
             castlib.write_atomic(HERALD_FILE, json.dumps(digests, indent=1))
         return
-    sch, out = os.path.join(STATE, "herald_schema.json"), os.path.join(STATE, "herald_out.json")
     prompt = with_lessons("herald", brief("herald") + "\n\nTheir own statement of what matters, which you follow. Use \"now\" only when they must act or decide now. A finished check that leaves them no decision can wait.\n\n" + matters) + "\n\nItems:\n" + json.dumps(items, indent=1)
     got, r, a, run, t0 = {}, None, None, castlib.new_run(), time.time()
     HERALD_RUN.update(busy=True, since=t0, n=len(pend))
@@ -2073,16 +2072,20 @@ def herald_once():
                 a = castlib.claude_json(prompt, HERALD_SCHEMA, s.get("model"), s.get("effort"), read=True, timeout=300)
             got = {d["key"]: d for d in (a["answer"] or {}).get("items", [])}
         else:
-            json.dump(HERALD_SCHEMA, open(sch, "w"))
-            r = castlib.provider_text(["codex", "exec", "-s", "read-only", "--ephemeral", "--color", "never", "--json", "-C", ROOT, *castlib.codex_args("herald", s=s, family=family), "--output-schema", sch, "-o", out, prompt],
-                               family=family, notice=("herald", prompt), timeout=300, env=castlib.codex_env(family))
-            got = {d["key"]: d for d in json.load(open(out, encoding="utf-8")).get("items", [])}
+            import tempfile
+            import engines
+            with tempfile.TemporaryDirectory(prefix="lab-herald-") as folder:
+                sch, out = os.path.join(folder, "schema.json"), os.path.join(folder, "out.json")
+                with open(sch, "w", encoding="utf-8") as schema:
+                    json.dump(HERALD_SCHEMA, schema)
+                r = castlib.provider_text(["codex", "exec", "-s", "read-only", "--ephemeral", "--color", "never", "--json", "-C", ROOT, *castlib.codex_args("herald", s=s, family=family), "--output-schema", sch, "-o", out, prompt],
+                                          family=family, notice=("herald", prompt), timeout=300, env=castlib.codex_env(family))
+                answer = castlib.fits(engines.codex_output(r, out), HERALD_SCHEMA)
+                got = {d["key"]: d for d in (answer or {}).get("items", [])}
     except Exception:  # noqa: BLE001
         got = {}
     finally:
         HERALD_RUN.update(busy=False)
-        if family in castlib.CODEX_FAMILIES and os.path.exists(out):
-            os.remove(out)
     for w in pend:   # enforced here, after her answer, and not left to the prompt
         k, d = item_key(w), got.get(item_key(w))
         if d is None:

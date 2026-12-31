@@ -603,7 +603,9 @@ def write_briefing(plain=False, *, direct=False):
             else:
                 r = cast.provider_text(["codex", "exec", "-s", "read-only", "--ephemeral", "--color", "never", "--json", "-C", ROOT, *cast.codex_args("herald", s=s, family=her["family"]), "-o", out, prompt],
                                    family=her["family"], notice=("herald", prompt), timeout=600, env=cast.codex_env(her["family"]))
-                text = open(out, encoding="utf-8").read().strip() or None
+                if r.returncode == 0:
+                    with open(out, encoding="utf-8") as draft:
+                        text = draft.read().strip() or None
                 if not text:
                     why = "she gave no answer: " + cast.codex_error(r.stdout, r.stderr)
         except cast.ProviderBlocked as e:
@@ -611,7 +613,10 @@ def write_briefing(plain=False, *, direct=False):
         except subprocess.TimeoutExpired:
             why = "she did not answer within ten minutes"
         finally:
-            os.remove(out)
+            try:
+                os.remove(out)
+            except FileNotFoundError:
+                pass
             try:
                 tin, tout = (a["tokens_in"], a["tokens_out"]) if a else cast.codex_usage(r.stdout if r else "")
                 row = dict(run=cast.new_run(), who="herald", name="Morning briefing", asked=f"the briefing of {eu_date(day)}", started=t0,

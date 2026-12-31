@@ -47,6 +47,25 @@ class OwlImage(unittest.TestCase):
             self.assertEqual(h.send.call_args.kwargs.get("code"), 413)
             h.rfile.read.assert_not_called()
 
+    def test_text_answer_requires_a_successful_run_and_its_own_file(self):
+        for mode in ("failed", "linked", "ok"):
+            def answer(cmd, **kw):
+                out = Path(cmd[cmd.index("-o") + 1])
+                if mode == "linked":
+                    target = Path(self.dir, "other")
+                    target.write_text("unrelated")
+                    out.symlink_to(target)
+                else:
+                    out.write_text("draft")
+                return subprocess.CompletedProcess(cmd, int(mode == "failed"), stdout="", stderr="failed run")
+
+            self.provider.side_effect = answer
+            text, error = sv.ask_owl("", "", "What?", [], pick=dict(family="chatgpt"))
+            self.assertEqual((text, error), ("draft", None) if mode == "ok" else (None, "failed run"))
+            self.assertEqual(self.log.call_args.args[0]["status"], "done" if mode == "ok" else "failed")
+            cmd = self.provider.call_args.args[0]
+            self.assertFalse(Path(cmd[cmd.index("-o") + 1]).exists())
+
     def test_owner_only_fixed_attachment_cleaned_on_success(self):
         def answer(cmd, **kw):
             self.assertEqual(kw["family"], "chatgpt")
