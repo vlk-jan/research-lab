@@ -707,6 +707,7 @@ class PaperRows(unittest.TestCase):
 
     def dashboard(self):
         def shell(title, cur, body, toc, *a):
+            self.dashboard_ids = [key for key, name in toc]
             self.dashboard_toc = [name for key, name in toc]
             return body
 
@@ -735,6 +736,14 @@ class PaperRows(unittest.TestCase):
         self.assertLess(body.index("Long history."), body.index("<details><summary>The end of main.log"))
         self.assertLess(body.index("! Error &lt;tag&gt;"), body.index("Which baseline?"))
         self.assertLess(body.index("<details><summary>The end of main.log"), body.rindex("! Error &lt;tag&gt;"))
+
+    def test_dashboard_links_to_sections_without_a_markdown_title(self):
+        self.put("support-maps.md", "Paper: ral-support-maps\n\n## Background\n\n### Earlier work\n\nHistory.\n\n"
+                 "## Open **questions**\n\nWhich baseline?\n\n## Submission checklist\n\n- [ ] Collect data\n")
+        body = self.dashboard()
+        self.assertEqual(self.dashboard_toc, ["Open questions", "Submission checklist", "Background"])
+        for anchor in self.dashboard_ids:
+            self.assertIn(f'id="{anchor}"', body)
 
     def test_dashboard_surfaces_remaining_work_and_live_experiment_details(self):
         self.put("support-maps.md", "# Maps\n\nPaper: ral-support-maps\n\n## Background\n\nOld context.\n\n"

@@ -408,14 +408,17 @@ def _status(body):
     """Keep the original markup, including heading ids and checkboxes, in agent boxes. Move whole sections only."""
     sv = S()
     title, rest = sv.title_split(body)
-    first, later = [], []
+    first, later, sections = [], [], []
     dest = first
     for part in sv.agent_parts(rest):
         if re.match(r"<h2\b", part):
-            heading = html.unescape(re.sub("<[^>]+>", "", part)).strip().casefold()
-            dest = first if re.search(r"\b(status|open questions?|checklist|before submission|owner[’']?s? decisions?|text edits?|text to address|(?:data|experiments) (?:still )?needed)\b", heading) else later
+            heading = html.unescape(re.sub("<[^>]+>", "", part)).strip()
+            # Without an H1, render_md lists the first section's children instead of its peers.
+            if not title and (anchor := re.match(r'<h2\b[^>]*? id="([^"]+)"', part)):
+                sections.append((html.unescape(anchor[1]), heading))
+            dest = first if re.search(r"\b(status|open questions?|checklist|before submission|owner[’']?s? decisions?|text edits?|text to address|(?:data|experiments) (?:still )?needed)\b", heading.casefold()) else later
         dest.append(part)
-    return title, sv.agent_box("".join(first)), sv.agent_box("".join(later)) if later else ""
+    return title, sv.agent_box("".join(first)), sv.agent_box("".join(later)) if later else "", sections
 
 
 def page(name):
@@ -448,7 +451,9 @@ def page(name):
     if rel:
         try:
             body, toc, title = sv.render_md(rel)
-            heading, status, later = _status(body)
+            heading, status, later, sections = _status(body)
+            if sections:
+                toc = sections
             if later:
                 ids = re.findall(r'<h[1-6]\b[^>]*? id="([^"]*)"', status + later)
                 order = {html.unescape(key): i for i, key in enumerate(ids)}
