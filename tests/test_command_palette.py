@@ -19,7 +19,8 @@ function element(tagName) {
 }
 const body = element("BODY"), document = {activeElement: body, createElement: element};
 const q = element("INPUT"), list = element("DIV"), status = element("DIV"), toggle = element("BUTTON");
-const $ = id => ({"nav-q": q, "nav-commands": list, "nav-command-status": status, "chat-tog": toggle})[id];
+const more = {...element("BUTTON"), getAttribute(k) { return this[k]; }};
+const $ = id => ({"bar-mt": more, "nav-q": q, "nav-commands": list, "nav-command-status": status, "chat-tog": toggle})[id];
 const tab = {...element("BUTTON"), title: "Library", click() { this.clicked = true; }};
 const chats = [], all = () => chats;
 const links = [], mine = el => !el.agent, full = {querySelectorAll: () => []};
@@ -76,6 +77,21 @@ class Palette(unittest.TestCase):
         for (const page of ["settings", "manual"]) {
           key("f"); type(">" + page); key("Enter"); assert.equal(location.href, "/" + page);
         }
+        """)
+
+    def test_open_menus_keep_global_shortcuts_out_of_the_drawer(self):
+        self.run_js("""
+        const sizeOf = () => "half";
+        OPEN = "archmage";
+        more.setAttribute("aria-expanded", "true");
+        key("Escape"); assert.equal(OPEN, "archmage");
+        more.setAttribute("aria-expanded", "false");
+        sidePopup = {panel:element("DIV")};
+        key("f"); assert.equal(document.activeElement, body);
+        key("Escape"); assert.equal(OPEN, "archmage");
+        sidePopup = null;
+        key("Escape"); assert.equal(OPEN, null);
+        key("f"); assert.equal(document.activeElement, q);
         """)
 
     def test_existing_shortcuts_and_editing(self):

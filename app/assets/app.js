@@ -152,9 +152,10 @@ if (marks) marks.addEventListener("toggle", () => {
 });
 addEventListener("keydown", e => {
   if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
-  if (e.key === "Escape" && sidePopup) return;   // leave the drawer as it is
+  const popup = sidePopup || $("bar-mt")?.getAttribute("aria-expanded") === "true";
+  if (e.key === "Escape" && popup) return;   // close only the menu
   const editing = el => el && (/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) || el.isContentEditable);
-  const action = !editing(e.target) && !editing(document.activeElement) && shortcutAction(e);
+  const action = !popup && !editing(e.target) && !editing(document.activeElement) && shortcutAction(e);
   if ((action === "search" || action === "alternate" || action === "commands") && $("nav-q")) {
     e.preventDefault(); openFind();
     if (action === "commands" && $("nav-commands")?.hidden !== false) {
