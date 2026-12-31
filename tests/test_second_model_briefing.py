@@ -70,6 +70,8 @@ class Briefing(Base):
 
     def test_without_lessons_the_prompt_has_none(self):
         p = self.brief("claude", False)
+        brief = chatelaine.read_page(os.path.join(chatelaine.PAGES, "guide", "briefs", "herald.md"))
+        self.assertTrue(p.startswith(brief + "\n\nTheir own statement of what matters"))
         self.assertNotIn(MARK, p); self.assertNotIn("Lessons from earlier runs", p)
 
 

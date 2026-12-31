@@ -74,6 +74,10 @@ class Herald(Base):
         sm.server.herald_once()
         self.assertEqual([x["name"] for x in sm.calls()], ["agy", "agy"])
         self.assertNotIn("--model", sm.calls()[-1]["args"])
+        agy_answer("## Today")
+        with mock.patch.object(sm.cast, "lessons", return_value=["Lesson marker"]):
+            self.assertEqual(sm.chatelaine.write_briefing(direct=True)[1], "herald")
+        self.assertEqual(sm.calls()[-1]["args"][1].count("Lesson marker"), 1)
 
     def test_settings(self):
         sm.herald("claude")

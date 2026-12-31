@@ -584,7 +584,9 @@ def write_briefing(plain=False, *, direct=False):
     if not why:
         brief = read_page(os.path.join(PAGES, "guide", "briefs", "herald.md"))
         matters = read_page(os.path.join(PAGES, "guide", "what-matters.md")) or "(no page)"
-        prompt = brief + "\n\n" + cast.lessons_text("herald") + "\n\nTheir own statement of what matters, which you follow:\n\n" + matters + "\n\n" + BRIEFING_TASK + "\n\nThe facts (JSON):\n" + json.dumps(f, indent=1, ensure_ascii=False)
+        if lessons := cast.lessons_text("herald"):
+            brief += "\n\n" + lessons
+        prompt = brief + "\n\nTheir own statement of what matters, which you follow:\n\n" + matters + "\n\n" + BRIEFING_TASK + "\n\nThe facts (JSON):\n" + json.dumps(f, indent=1, ensure_ascii=False)
         fd, out = tempfile.mkstemp(suffix=".md"); os.close(fd)
         t0, r, a = time.time(), None, None
         try:
