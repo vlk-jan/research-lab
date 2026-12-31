@@ -6,6 +6,7 @@ output areas of their role.
 The stand-in for the command line, the Lab and the check of the settings are those of test_sandbox_hands.py. The last
 class runs commands under the lists with sandbox-exec, in a throwaway project; it is skipped elsewhere.
 """
+import fnmatch
 import json
 import os
 import shutil
@@ -164,10 +165,56 @@ class Lists(Readers):
 
     def test_a_name_the_sandbox_would_read_as_a_pattern(self):
         root = self.project("pattern")
-        open(os.path.join(root, "old[1].txt"), "w").close()
+        for rel in ("old[1].txt", "a?b.txt", "x*y.txt", "lab/pages/plot[2].png", "lab/pages/a?b.txt", "lab/pages/x*y.txt"):
+            open(os.path.join(root, rel), "w").close()
+        os.makedirs(os.path.join(root, "data[2026]"))
+        d = self.deny(root, "open")
+        for rel, pat in (("old[1].txt", "old?1?.txt"), ("a?b.txt", "a?b.txt"), ("x*y.txt", "x?y.txt"),
+                         ("lab/pages/plot[2].png", "lab/pages/plot?2?.png"), ("lab/pages/a?b.txt", "lab/pages/a?b.txt"),
+                         ("lab/pages/x*y.txt", "lab/pages/x?y.txt"), ("data[2026]", "data?2026?")):
+            full, full_pat = os.path.join(root, rel), os.path.join(root, pat)
+            self.assertIn(full_pat, d)
+            self.assertTrue(fnmatch.fnmatchcase(full, full_pat))
+        self.assertIn(os.path.join(root, "data?2026?", "**"), d)
+        # none of the widened pattern entries may match a writable area, an ancestor/descendant of one, or $TMPDIR
+        writable = [os.path.join(root, "lab", a) for a in server.output_areas("open")]
+        tmps = [os.path.realpath(p) for p in (tempfile.gettempdir(), f"/tmp/claude-{os.getuid()}")]
+        for entry in [x for x in d if "?" in x]:
+            ps = [s for s in entry.split(os.sep) if s and s != "**"]
+            for w in writable:
+                ws = [s for s in w.split(os.sep) if s]
+                self.assertFalse(all(fnmatch.fnmatchcase(b.lower(), a.lower()) for a, b in zip(ps, ws)), (entry, w))
+            for t in tmps:
+                ts = [s for s in t.split(os.sep) if s]
+                if len(ps) <= len(ts):
+                    self.assertFalse(all(fnmatch.fnmatchcase(b.lower(), a.lower()) for a, b in zip(ps, ts)), (entry, t))
+        self.assertTrue(server.sandbox_profile("hand", root, "lab", APP))   # his list does not name it
+
+    def test_a_pattern_that_would_close_a_writable_area_fails_closed(self):
+        # [*] in root widens to ???, which matches lab (an ancestor of lab/state and lab/pages/...)
+        for name, profile in (("[*]", "open"), ("L?b", "open"), ("lab/st*te", "open"), ("lab/pages/re?iews", "open"), ("lab/pages/rev*ews", "open"), ("lab/pages/index?md", "steward")):
+            with self.subTest(name=name, profile=profile):
+                root = self.project("collide-" + str(abs(hash((name, profile))) % 100000))
+                open(os.path.join(root, name), "w").close()
+                with self.assertRaisesRegex(ValueError, "pattern"):
+                    self.deny(root, profile)
+        # index?md does not collide with a reviewer's own areas, so a reviewer still starts
+        root = self.project("collide-steward-only")
+        open(os.path.join(root, "lab/pages/index?md"), "w").close()
+        self.assertIn(os.path.join(root, "lab/pages/index?md"), self.deny(root, "open"))
+        with self.assertRaisesRegex(ValueError, "pattern"):
+            self.deny(root, "steward")
+
+    def test_an_odd_name_on_a_lab_owned_path_still_fails_closed(self):
+        root = self.project("lab-odd")
+        other = os.path.join(TMP, "venv[1]")
+        os.makedirs(other); self.addCleanup(shutil.rmtree, other)
+        os.symlink(other, os.path.join(root, ".venv"))
         with self.assertRaisesRegex(ValueError, "pattern"):
             self.deny(root, "open")
-        self.assertTrue(server.sandbox_profile("hand", root, "lab", APP))   # his list does not name it
+        for args in ((os.path.join(TMP, "proj[1]"), "lab", APP), (root, "lab[1]", APP), (root, "lab", os.path.join(TMP, "app[1]"))):
+            with self.subTest(args=args), self.assertRaisesRegex(ValueError, "pattern"):
+                server.sandbox_profile("reader", *args, server.output_areas("open"))
 
     def test_only_on_macos(self):
         with mock.patch.object(sys, "platform", "linux"):
@@ -193,6 +240,13 @@ class Runs(Readers):
         for who, mine in (("example", ("reviews", "experiments")), ("steward", ("index.md",)), ("citations", ("library", "reviews")), ("proof", ("reviews",)), ("skeptic", ("reviews",))):
             with self.subTest(who=who):
                 self.confined(self.settings(server.rule_cmd(dict(id=cast.new_run(), who=who, request="check"), reg[who])), mine)
+
+    def test_rule_run_starts_with_odd_filenames(self):
+        odd = os.path.join(ROOT, "old[1].txt")
+        open(odd, "w").close(); self.addCleanup(os.remove, odd)
+        s = self.settings(server.rule_cmd(dict(id=cast.new_run(), who="editor", request="check"), cast.registry()["editor"]))
+        self.confined(s, ("reviews", "experiments"))
+        self.assertIn(os.path.join(ROOT, "old?1?.txt"), s["sandbox"]["filesystem"]["denyWrite"])
 
     def test_the_persons_own_sandbox_is_kept(self):
         self.user(dict(sandbox=dict(enabled=True, allowUnsandboxedCommands=True, filesystem=dict(disabled=True, denyWrite=["~/.example-own"]))))

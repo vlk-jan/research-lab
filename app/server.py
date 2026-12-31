@@ -3165,26 +3165,53 @@ def output_areas(profile):
     return ["state"] + [os.path.join("pages", p) for p in pages]
 
 
+PATTERN_CHAR = re.compile(r"[*?\[\]]")
+
+
+def confine_pattern(path, keep, roots):
+    """A path with *, ?, [ or ] turned into the narrowest glob that still matches it (? for each pattern character),
+    plus path/** when it is a folder. Raises ValueError when that pattern would close a writable area, an ancestor or
+    descendant of one, $TMPDIR or /dev/null — including by letter case, for macOS."""
+    import fnmatch
+    pat = PATTERN_CHAR.sub("?", path)
+    segs = lambda p: [s for s in os.path.normpath(p).split(os.sep) if s]  # noqa: E731
+    ps, ts = segs(pat), segs(path)
+    if len(ps) != len(ts) or not all(fnmatch.fnmatchcase(t, p) for p, t in zip(ps, ts)):
+        raise ValueError(f"{path} has *, ?, [ or ] in its path, which the sandbox reads as a pattern, so the run is not started; rename it")
+    for k in keep:
+        ks = segs(k)
+        # a project may itself live inside $TMPDIR: only an ancestor of or match on $TMPDIR closes it, not a file inside the project
+        above_root = any((r + os.sep).startswith(k.rstrip(os.sep) + os.sep) for r in roots)
+        if (len(ps) <= len(ks) if above_root else True) and all(fnmatch.fnmatchcase(b.lower(), a.lower()) for a, b in zip(ps, ks)):
+            raise ValueError(f"{path} has *, ?, [ or ] in its path, and a pattern for it would close {k}, so the run is not started; rename it")
+    return [pat, os.path.join(pat, "**")] if not os.path.islink(path) and os.path.isdir(path) else [pat]
+
+
 def confine(root, areas):
     """What a run that writes only in the areas is denied: every entry of the root, and of each folder on the way to an
     area, that does not lead to one. A link is denied itself, and what it names too unless that would close an area,
     $TMPDIR or /dev/null. A link to a folder above an area (the Lab's folder kept elsewhere in the project) is not on the
-    list: Claude Code follows the paths it is given, so its entry would close the areas."""
+    list: Claude Code follows the paths it is given, so its entry would close the areas. An entry whose name holds *, ?,
+    [ or ] is turned into a narrow glob when that misses every writable area, and refuses to start otherwise."""
     import tempfile
     # ponytail: a name made later in one of these folders is not on the list; an allow-list when Claude Code can close the working folder
     # Claude Code gives a sandboxed command a $TMPDIR of its own, /tmp/claude-<uid>
-    keep = [*areas, os.devnull, *(os.path.realpath(p) for p in (tempfile.gettempdir(), f"/tmp/claude-{os.getuid()}"))]
+    roots = list(dict.fromkeys((os.path.normpath(root), os.path.realpath(root))))
+    keep = list(dict.fromkeys(x for p in (*areas, os.devnull, tempfile.gettempdir(), f"/tmp/claude-{os.getuid()}") for x in (os.path.normpath(p), os.path.realpath(p))))
     deny, todo = [], [root]
     while todo:
-        for e in os.scandir(todo.pop()):
-            if e.path in areas:
-                continue
-            if e.is_dir(follow_symlinks=False) and any(a.startswith(e.path + os.sep) for a in areas):
-                todo.append(e.path); continue
-            real = os.path.realpath(e.path)
-            if e.is_symlink() and any(a.startswith(real.rstrip(os.sep) + os.sep) for a in areas):
-                continue
-            deny += [e.path] + ([] if any((k + os.sep).startswith(real.rstrip(os.sep) + os.sep) for k in keep) or any(real.startswith(a + os.sep) for a in areas) else [real])
+        with os.scandir(todo.pop()) as entries:
+            for e in entries:
+                if e.path in areas:
+                    continue
+                if e.is_dir(follow_symlinks=False) and any(a.startswith(e.path + os.sep) for a in areas):
+                    todo.append(e.path); continue
+                real = os.path.realpath(e.path)
+                if e.is_symlink() and any(a.startswith(real.rstrip(os.sep) + os.sep) for a in areas):
+                    continue
+                cand = [e.path] + ([] if any((k + os.sep).startswith(real.rstrip(os.sep) + os.sep) for k in keep) or any(real.startswith(a + os.sep) for a in areas) else [real])
+                for p in cand:
+                    deny += confine_pattern(p, keep, roots) if PATTERN_CHAR.search(p) else [p]
     return deny
 
 
@@ -3215,11 +3242,11 @@ def sandbox_profile(role, root, labrel, app, areas=()):
         temps = list(dict.fromkeys(os.path.realpath(p) for p in (tempfile.gettempdir(), f"/tmp/claude-{os.getuid()}")))
     # the kernel checks the real path, so each is given by it too. ~/.cache/uv is not opened: the Lab runs what lies there
     deny = list(dict.fromkeys(x for p in deny for x in (os.path.normpath(p), os.path.realpath(p))))
+    bad = next((p for p in deny + temps if PATTERN_CHAR.search(p)), None)
+    if bad:   # a Lab-owned or base path with a pattern character would not hold the folder it names
+        raise ValueError(f"{bad} has *, ?, [ or ] in its path, which the sandbox reads as a pattern, so the run is not started; rename it")
     if role == "reader":
         deny = list(dict.fromkeys(deny + confine(root, [os.path.normpath(os.path.join(root, labrel, a)) for a in areas])))
-    bad = next((p for p in deny + temps if re.search(r"[*?\[\]]", p)), None)
-    if bad:   # it would not hold the folder it names
-        raise ValueError(f"{bad} has *, ?, [ or ] in its path, which the sandbox reads as a pattern, so the run is not started; rename it")
     deny += [os.path.join(d, "**", p) for d in [root, *temps] for p in (".claude", ".claude/**")]   # patterns, on purpose: also in a folder made later, as guard.nested_claude
     return dict(sandbox=dict(enabled=True, failIfUnavailable=True, allowUnsandboxedCommands=False, filesystem=dict(disabled=False, denyWrite=deny), network=dict(allowLocalBinding=True)),
                 permissions=dict(deny=[f"Read({at})" for n in HOME_SECRETS for at in (f"~/{n}", f"~/{n}/**")] + [f"Read({at}/{n})" for at in ("**", "//**") for n in (".env", ".env.*", ".envrc")]))
