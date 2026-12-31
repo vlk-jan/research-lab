@@ -52,6 +52,13 @@ class DiscussReopen(unittest.TestCase):
         mine = [t for t in server.adv_state(self.cid)["threads"] if t.get("discuss") == self.item["id"]]
         self.assertEqual(len(mine), 1)
 
+    def test_invalid_archive_choice_leaves_the_conversation_open(self):
+        tid = self.click()["thread"]
+        for flag in ("false", None, 1):
+            result = server.adv_post(self.cid, "archive", dict(thread=tid, archived=flag))
+            self.assertIn("error", result)
+            self.assertFalse(server.adv_thread(server.adv_state(self.cid), tid).get("archived"))
+
     def test_archived_thread_comes_back(self):
         tid = self.click()["thread"]
         server.adv_post(self.cid, "archive", dict(thread=tid))

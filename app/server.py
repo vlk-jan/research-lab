@@ -4441,7 +4441,10 @@ def adv_post(cid, act, q, session=False):
             return dict(ok=True)
         return adv_change(cid, rename)
     if act == "archive":
-        adv_change(cid, lambda d: adv_thread(d, tid).update(archived=bool(q.get("archived", True))))
+        archived = q.get("archived", True)
+        if not isinstance(archived, bool):
+            return dict(error="Choose Archive or Restore.")
+        adv_change(cid, lambda d: adv_thread(d, tid).update(archived=archived))
         return dict(ok=True)
     if act == "adopt":   # the owner's click: the Lab writes the proposed line into the notation page. Nothing of the line comes from the request.
         if ADV_PROFILE.get(cid) != "arithmancer":
