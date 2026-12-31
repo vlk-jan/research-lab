@@ -2243,6 +2243,12 @@ if (CP) {
       else field.value = field.options ? ([...field.options].find(o => o.defaultSelected) || field.options[0]).value : field.defaultValue;
       return;
     }
+    if (result.now) {
+      const id = CP.dataset.cast;
+      CAST[id].now = result.now;
+      const refresh = id === "owl" ? OWL_MENU : id === "main" ? ARCH_SHOW : ADV[id]?.pickShow;
+      refresh?.();
+    }
     if (result.form) {
       f.nextElementSibling.remove();
       f.outerHTML = result.form;

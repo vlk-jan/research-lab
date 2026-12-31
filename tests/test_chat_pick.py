@@ -352,6 +352,7 @@ class Pick(Served):
         sm.fallback("owl", "claude")
         d = self.set_family("owl", "claude", model="gpt-x", effort="high", refresh=True)   # the form still holds the model of the old family
         self.assertTrue(d.get("ok"), d)
+        self.assertEqual(d["now"], self.get("/api/choices/owl")["default"])
         self.assertIn('data-was="claude"', d["form"])
         self.assertNotIn("Save settings", d["form"])
         her = cast.registry()["owl"]

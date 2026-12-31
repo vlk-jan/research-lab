@@ -48,7 +48,10 @@ class SettingsUI(unittest.TestCase):
         script = """
 const assert = require("node:assert/strict"), events = {}, mine = () => true, pressed = () => false;
 const addEventListener = (name, fn) => events[name] = fn, tell = (_, result) => !result.error;
-const CP = {addEventListener, querySelector: () => model};
+const CP = {addEventListener, querySelector: () => model, dataset:{cast:"owl"}};
+const CAST = {owl:{now:{family:"gemini",model:"old"}}};
+let shown;
+const OWL_MENU = () => shown = CAST.owl.now;
 const form = {dataset:{was:"gemini"}, isConnected:true, querySelectorAll:() => [model]};
 const model = {name:"model", value:"first", defaultValue:"old", closest:() => form, reportValidity:() => true};
 const sent = [];
@@ -67,7 +70,8 @@ const post = (_, body) => { sent.push(body.model); return new Promise(resolve =>
   release({}); await second;
   await new Promise(resolve => setTimeout(resolve, 10));
   assert.deepEqual(sent, ["first", "first", "latest"]);
-  release({}); await Promise.resolve();
+  release({now:{family:"gemini", model:"latest"}}); await Promise.resolve();
+  assert.equal(shown.model, "latest");
   assert.equal(model.defaultValue, "latest");
   events.beforeunload({preventDefault:() => assert.fail("stale warning")});
 })();

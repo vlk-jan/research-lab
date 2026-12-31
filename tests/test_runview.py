@@ -272,6 +272,8 @@ class Page(unittest.TestCase):
             end = self.ask(rid, d["at"])
             self.assertFalse(end["live"])
             self.assertIn("last\ufffd", end["log"])
+            self.put(log, "old failure\n# 2026-01-01 10:00:00 the Lab starts: retry\nnew output\n")
+            self.assertEqual(self.ask(rid)["log"], "<pre>new output</pre>")
             os.remove(log)
             os.symlink(server.project.CONFIG, log)
             self.assertNotIn("private_words", self.ask(rid)["log"])

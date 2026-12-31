@@ -5428,12 +5428,12 @@ def cast_post(cid, act, q):
             return dict(error="No such run.")
         return dict(ok=True, verdict=v)
     if act == "settings":
+        import chat_pick
         import engines
         new, was, family = {}, c.get("family"), None
         if "was" in q and q["was"] != str(was or "chatgpt"):   # the form was built for another provider: its model and effort were not chosen for this one
             return dict(error=CAST_CHANGED)
         if "family" in q and q["family"] != (was or "chatgpt"):
-            import chat_pick
             if cid not in engines.ANY_FAMILY:
                 return dict(error="The provider of this character cannot be chosen here.")
             problem = chat_pick.pick_problem(cid, dict(family=q["family"]))
@@ -5499,7 +5499,8 @@ def cast_post(cid, act, q):
         if (new or family) and not castlib.set_settings(cid, new, was, family):   # the checks above were for the provider it had
             return dict(error=CAST_CHANGED)
         saved = castlib.registry()[cid]
-        return dict(ok=True, settings=(saved.get("settings") or {}), agent_model=agent_model(c) if c.get("agent") else None,
+        return dict(ok=True, now=model_now(saved, chat=True) if cid in chat_pick.CHAT_FAMILIES and cid != "herald" else None,
+                    settings=(saved.get("settings") or {}), agent_model=agent_model(c) if c.get("agent") else None,
                     form=settings_html(saved) if family and q.get("refresh") else None)
     if act == "summon":
         text = str(q.get("text") or "").strip()
@@ -6802,8 +6803,8 @@ def exp_exited(name, code, t=None, over=False):
     news_add(ln.get("where") or "local", f"The start command of the experiment {name} ended after {took}" + (f" with code {code}." if code is not None else "; the Lab was not running then, so its code is not known.")
              + (" The run is recorded as ended." if ln.get("ended") else f" The run is recorded as ended when its {experiment.job_words(ln)} {'have' if len(experiment.job_ids(ln)) > 1 else 'has'} ended." if ln["follow"] else ""))
     if code not in (0, None) and not ln.get("owner_stop"):
-        raw = read_inside(os.path.realpath(experiment.run_log(name)), STATE, 600) or b""   # only the end, whatever bytes it holds
-        last = json.dumps(flat(" ".join(raw.decode("utf-8", "replace").splitlines()[-3:])), ensure_ascii=False)   # a program's output: quoted, on one line
+        tail = labjobs.launch_output(raw, fallback=raw)[-600:].encode("utf-8")[-600:].decode("utf-8", "replace")
+        last = json.dumps(flat(" ".join(tail.splitlines()[-3:])), ensure_ascii=False)   # a program's output: quoted, on one line
         experiment.item_wait(experiment.item_name(name, "Start command"), "main", f"experiments/{name}/index.md", "the start command of an experiment failed",
                              f"For the Archmage: the start command of {name} ended with code {code} after {took}. The last lines of its output: {last}")
 

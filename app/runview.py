@@ -68,7 +68,8 @@ def experiment_log(name, rec, at):
             '<p class="muted">Last 200 lines of the start command, up to 256 KiB. For a remote job this may show only its submission.</p>')
     log = None
     if mark != at:
-        text = "\n".join(raw.decode("utf-8", "replace").splitlines()[-200:])
+        text = raw.decode("utf-8", "replace")
+        text = "\n".join(S.labjobs.launch_output(text, fallback=text).splitlines()[-200:])
         log = f"<pre>{S.E(text)}</pre>" if text else '<p class="muted">No output to show.</p>'
     return dict(name=name, request=launch.get("command") or "", state=state, live=live, at=mark, head=head, log=log, report="")
 

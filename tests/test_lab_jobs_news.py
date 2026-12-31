@@ -333,11 +333,14 @@ class LabJobsNews(unittest.TestCase):
         self.addCleanup(server.experiment.change, lambda d: d.pop(name, None))
         os.makedirs(server.experiment.state_dir(name), exist_ok=True)
         with open(server.experiment.run_log(name), "w", encoding="utf-8", errors="surrogateescape") as f:
+            f.write("earlier attempt\n")
             f.write(f"# {time.strftime('%Y-%m-%d %H:%M:%S')} the Lab starts: rci submit train.sh\ncaf\udce9 boom\n")
         with mock.patch.object(server, "news_add") as news, mock.patch.object(server.experiment, "item_wait") as item:
             server.exp_exited(name, 1)
         self.assertEqual((news.call_count, item.call_count), (1, 1))
         self.assertIn("boom", item.call_args[0][4])
+        self.assertNotIn("earlier attempt", item.call_args[0][4])
+        self.assertNotIn("rci submit", item.call_args[0][4])
 
     def test_failed_start_log_tail_is_quoted_on_one_line(self):   # the program's output reaches the Archmage as a quotation, not as lines of the note
         name = self.NAME

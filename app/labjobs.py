@@ -209,14 +209,21 @@ HEADER = re.compile(r"^# \d{4}-\d\d-\d\d \d\d:\d\d:\d\d the Lab starts.*$", re.M
 JOB = re.compile(r"Submitted batch job (\d{1,20})(?: on cluster [\w.-]{1,40})?|[\w.-]{1,20}: job (\d{1,20})(?:\s.*)?|job (\d{1,20})|(\d{1,20})")
 
 
+def launch_output(text, *, fallback=""):
+    """Only output after the last launch marker. A bounded tail may omit the marker."""
+    start = None
+    for header in HEADER.finditer(text):
+        start = header.end() + 1
+    return text[start:] if start is not None else fallback
+
+
 def job_in_log(text, bare=True):
     """Among the first 20 non-empty lines after the last header, the id of every submit line ("Submitted batch job N", "job N",
     "<tool>: job N ..."), each once, else of the first that is only a number (not with bare=False): what `sbatch`, `rci submit` and
     `nohup ... & echo $!` print."""
     # ponytail: an agent may append to the run log, so a foreign id printed before the command ends is taken, and a loop's submits after
     # the 20 lines are not; a submit record from rci would replace this parse
-    heads = list(HEADER.finditer(text))
-    lines = [x.strip() for x in text[heads[-1].end():].splitlines() if x.strip()][:20] if heads else []
+    lines = [x.strip() for x in launch_output(text).splitlines() if x.strip()][:20]
     found = [m for m in map(JOB.fullmatch, lines) if m]
     ids = [next(g for g in m.groups() if g) for m in found if not m.group(0).isdigit()]
     return list(dict.fromkeys(ids)) or [m.group(0) for m in found if bare][:1]
