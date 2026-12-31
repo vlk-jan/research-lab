@@ -176,7 +176,9 @@ const machine = attrs => ({querySelectorAll:() => Object.entries({ssh:"a, b", ig
 assert.deepEqual(prefsMachineValue(machine()), {ssh:["a","b"],ignore_gpus:[2,4],partitions:["p"],gpu_cap:3,pools:{g:"GPU"}});
 assert.deepEqual(prefsMachineValue(machine({pools:"a=  GPU  \nb=  "})).pools, {a:"  GPU  ",b:"  "});
 assert.throws(() => prefsMachineValue(machine({pools:"a=b\na=c"})), e => e.field.dataset.machine === "pools");
-assert.throws(() => prefsMachineValue(machine({ignore_gpus:"bad"})), e => e.field.dataset.machine === "ignore_gpus");
+assert.deepEqual(prefsMachineValue(machine({ignore_gpus:"0, 63"})).ignore_gpus, [0, 63]);
+for (const ignore_gpus of ["bad", "1, 64", "-1", "1.5"])
+  assert.throws(() => prefsMachineValue(machine({ignore_gpus})), e => e.field.dataset.machine === "ignore_gpus");
 """
         subprocess.run(["node", "-e", script], check=True)
 

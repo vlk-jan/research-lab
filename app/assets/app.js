@@ -1939,7 +1939,7 @@ function prefsMachineValue(f) {
   const result = Object.fromEntries(pools);
   if (Object.keys(result).length !== pools.length) throw issue("pools", "Each pool name must occur only once.");
   const ignore = list(values.ignore_gpus);
-  if (ignore.some(x => !/^\d+$/.test(x))) throw issue("ignore_gpus", "GPU numbers must be whole numbers from 0 to 63.");
+  if (ignore.some(x => !/^\d+$/.test(x) || Number(x) > 63)) throw issue("ignore_gpus", "GPU numbers must be whole numbers from 0 to 63.");
   return {...values, ssh: list(values.ssh), partitions: list(values.partitions), gpu_cap: values.gpu_cap ? Number(values.gpu_cap) : null,
     ignore_gpus: ignore.map(Number), pools: result};
 }
