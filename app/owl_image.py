@@ -41,10 +41,10 @@ def answer(sv, parts, settings, pixels):
         with os.fdopen(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600), "wb") as f:
             f.write(pixels)
         cast = sv.castlib
-        args = cast.codex_args("owl", s=settings, family="chatgpt", prompt=parts)
+        args = cast.codex_args("owl", s=settings, family="chatgpt")
         cmd = ["codex", "exec", "-s", "read-only", "--ephemeral", "--color", "never", "--json", "-C", sv.ROOT,
                *args, "-c", 'model_provider="openai"', "--image", str(path), "-o", str(out), "-"]
-        r = cast.provider_text(cmd, family="chatgpt", timeout=240, env=cast.codex_env("chatgpt"), prompt="\n\n".join(parts))
+        r = cast.provider_text(cmd, family="chatgpt", notice=("owl", parts), timeout=240, env=cast.codex_env("chatgpt"), prompt="\n\n".join(parts))
         text = (sv.read_inside(str(out), folder, head=1 << 20) or b"").decode("utf-8", "replace").strip()
         if r.returncode or not text:
             return None, "No answer to the image. Choose a ChatGPT model that accepts images and paste it again.", r

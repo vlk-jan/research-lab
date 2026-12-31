@@ -390,12 +390,12 @@ if __name__ == "__main__":
                 sys.exit("The Writer (Claude) returned nothing: " + (err or "no answer"))
             print(f"(written by {model})", file=sys.stderr)
         else:
-            args = cast.codex_args("writer", a.effort, me["settings"], family if own else "chatgpt", prompt)
+            args = cast.codex_args("writer", a.effort, me["settings"], family if own else "chatgpt")
             if not own and "-m" in args:   # a Claude model named for the Writer is not one Codex knows
                 i = args.index("-m"); del args[i:i + 2]
             r = cast.provider_text(["codex", "exec", "-s", "read-only", "--ephemeral", "--color", "never", "--json", "-C", ROOT, *args, "-o", tmp, "-" if external else prompt],
                                family=family if own else "chatgpt", timeout=900, env=cast.codex_env(family if own else "chatgpt"),
-                               prompt=prompt if external else None, before_start=verify)
+                               prompt=prompt if external else None, notice=("writer", prompt), before_start=verify)
             # A failed turn can leave a partial draft in the output file.
             text = Path(tmp).read_text(encoding="utf-8").strip() if r.returncode == 0 else ""
             model, (tin, tout) = (cast.codex_model("writer", me["settings"]) if own else None) or label, cast.codex_usage(r.stdout)   # Codex does not say which model it chose

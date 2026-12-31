@@ -1012,6 +1012,10 @@ class Engines(Base):
             ask("claude")
             self.assertEqual(server.private_notices(), [])
             private(False)
+            with mock.patch.object(cast, "provider_start", side_effect=OSError("could not start")):
+                for family in ("chatgpt", "metacentrum"):
+                    self.assertTrue(ask(family)["error"])
+            self.assertEqual(server.private_notices(), [])
             for family in ("chatgpt", "metacentrum"):
                 self.assertIsNone(ask(family)["error"])
             notices = server.private_notices()
@@ -1063,6 +1067,9 @@ class Voices(Base):
         self.assertEqual(server.private_notices(), [])
         herald("chatgpt", cid="owl"); write("Hello.")
         server.ask_owl("", "", "another question", [])
+        with mock.patch.object(cast, "provider_start", side_effect=cast.ProviderBlocked("blocked at launch")):
+            server.ask_owl("", "", "PRIKLAD", [])
+            self.assertTrue(server.writer_codex("system", "PRIKLAD", "chatgpt", {}, {}, "turn")["err"])
         self.assertEqual(server.private_notices(), [])
         server.ask_owl("", "", "PRIKLAD", [])
         notice, = server.private_notices()

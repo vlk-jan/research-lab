@@ -258,12 +258,11 @@ def private_notice(cid, family, prompt):
             pass   # a broken list blocks web searches, never a provider
 
 
-def codex_args(cid, effort=None, s=None, family=None, prompt=None):
+def codex_args(cid, effort=None, s=None, family=None):
     if s is None:   # a caller that chose the family passes it and its settings, so both come from one reading
         family, s = family_now(registry().get(cid) or {})
     elif family is None:   # settings alone would lose the provider, and a MetaCentrum character's text would go to OpenAI
         raise ValueError("codex_args: settings were passed without their family")
-    private_notice(cid, family, prompt)
     out, model, eff = [], str(s.get("model") or ""), effort or s.get("effort")
     out += ["-c", 'model_provider="metacentrum"'] if family == "metacentrum" else []   # a provider of that name in ~/.codex/config.toml, which reads METACENTRUM_API_KEY
     if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", model):   # a name that begins with a dash would be an option
@@ -417,11 +416,15 @@ def provider_start(family, cmd, *, before_start=None, **kwargs):
         os.close(folder)
 
 
-def provider_text(cmd, *, family, env, cwd=None, prompt=None, timeout=None, before_start=None):
-    """One synchronous provider request. Never hold the launch locks while sending or waiting."""
+def provider_text(cmd, *, family, env, cwd=None, prompt=None, timeout=None, before_start=None, notice=None):
+    """One synchronous provider request. Never hold the launch locks while sending or waiting.
+    notice=(role, text) covers prompts passed by argument as well as standard input."""
     with provider_start(family, cmd, before_start=before_start, cwd=cwd, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                         stdin=subprocess.DEVNULL if prompt is None else subprocess.PIPE) as proc:
         try:
+            if notice:
+                role, text = notice
+                private_notice(role, family, text)
             out, err = proc.communicate(prompt, timeout=timeout)
         except BaseException:
             proc.kill()

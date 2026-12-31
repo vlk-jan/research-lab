@@ -361,8 +361,8 @@ def main(argv):
         try:
             with open(sch, "w") as f:
                 json.dump(REVIEW_SCHEMA, f)
-            r = cast.provider_text(["codex", "exec", "-s", "read-only", "-c", "mcp_servers={}", "-c", "project_doc_max_bytes=0", "--ephemeral", "--color", "never", "--json", "-C", ROOT, *cast.codex_args(cid, s=s, family=family, prompt=prompt), "--output-schema", sch, "-o", out,
-                                prompt], family=family,
+            r = cast.provider_text(["codex", "exec", "-s", "read-only", "-c", "mcp_servers={}", "-c", "project_doc_max_bytes=0", "--ephemeral", "--color", "never", "--json", "-C", ROOT, *cast.codex_args(cid, s=s, family=family), "--output-schema", sch, "-o", out,
+                                prompt], family=family, notice=(cid, prompt),
                                env={k: v for k, v in os.environ.items() if k not in ("LAB_CALLER", "LAB_PORT")})   # the secret by which the Lab knows this run is for its tools below
             os.environ.pop("METACENTRUM_API_KEY", None)   # for Codex only, not for the Lab's tools below
             tin, tout = cast.codex_usage(r.stdout)

@@ -35,7 +35,6 @@ def run_json(prompt, schema, effort, second, timeout=900):
         if second["family"] == "gemini":
             import agy
             return agy.agy_json(prompt, schema, second["model"] or None, timeout=timeout, effort=effort, notice_for="second-model")
-        cast.private_notice("second-model", second["family"], prompt)
         if second["family"] == "claude":
             try:
                 return cast.claude_json(prompt, schema, second["model"], effort, timeout=timeout)
@@ -50,7 +49,7 @@ def run_json(prompt, schema, effort, second, timeout=900):
             # the prompt goes in on standard input ("-"): an argument shows in ps and may hold 128 KB only
             r = cast.provider_text(["codex", "exec", "-s", "read-only", "--ephemeral", "--skip-git-repo-check", "--color", "never", "--json", "-C", d, *(["-m", second["model"]] if second["model"] else []), "-c", f'model_reasoning_effort="{effort}"',
                                 *(["-c", 'model_provider="metacentrum"'] if second["family"] == "metacentrum" else []), *cast.codex_web(),
-                                "--output-schema", sch, "-o", path, "-"], family=second["family"], prompt=prompt, timeout=timeout, cwd=d, env=env)
+                                "--output-schema", sch, "-o", path, "-"], family=second["family"], prompt=prompt, notice=("second-model", prompt), timeout=timeout, cwd=d, env=env)
             got, (tin, tout) = cast.fits(json.load(open(path, encoding="utf-8")), schema), cast.codex_usage(r.stdout)
             return dict(out, answer=got, tokens_in=tin, tokens_out=tout, error=None if got is not None else "the answer did not have the form that was asked for")
         except cast.ProviderBlocked as e:

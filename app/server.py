@@ -1939,8 +1939,8 @@ def ask_owl(page, selection, question, history, about=None, pick=None, ran=None,
             if text:
                 status = "done"
             return text, err
-        r = castlib.provider_text(["codex", "exec", "-s", "read-only", "--ephemeral", "--color", "never", "--json", "-C", ROOT, *castlib.codex_args("owl", s=s, family=family, prompt=parts), "-o", out, "\n\n".join(parts)],
-                           family=family, timeout=240, env=castlib.codex_env(family))
+        r = castlib.provider_text(["codex", "exec", "-s", "read-only", "--ephemeral", "--color", "never", "--json", "-C", ROOT, *castlib.codex_args("owl", s=s, family=family), "-o", out, "\n\n".join(parts)],
+                           family=family, notice=("owl", parts), timeout=240, env=castlib.codex_env(family))
         text = open(out, encoding="utf-8").read().strip() if os.path.exists(out) else ""
         if not text:
             return None, castlib.codex_error(r.stdout, r.stderr)
@@ -2062,8 +2062,8 @@ def herald_once():
             got = {d["key"]: d for d in (a["answer"] or {}).get("items", [])}
         else:
             json.dump(HERALD_SCHEMA, open(sch, "w"))
-            r = castlib.provider_text(["codex", "exec", "-s", "read-only", "--ephemeral", "--color", "never", "--json", "-C", ROOT, *castlib.codex_args("herald", s=s, family=family, prompt=prompt), "--output-schema", sch, "-o", out, prompt],
-                               family=family, timeout=300, env=castlib.codex_env(family))
+            r = castlib.provider_text(["codex", "exec", "-s", "read-only", "--ephemeral", "--color", "never", "--json", "-C", ROOT, *castlib.codex_args("herald", s=s, family=family), "--output-schema", sch, "-o", out, prompt],
+                               family=family, notice=("herald", prompt), timeout=300, env=castlib.codex_env(family))
             got = {d["key"]: d for d in json.load(open(out, encoding="utf-8")).get("items", [])}
     except Exception:  # noqa: BLE001
         got = {}
@@ -3981,9 +3981,10 @@ def writer_codex(system, prompt, family, s, run, turn):
     fd, out = tempfile.mkstemp(prefix="lab-writer-", suffix=".md"); os.close(fd)
     try:
         proc = castlib.provider_start(family, ["codex", "exec", "-s", "read-only", "--ephemeral", "--color", "never", "--json", "-c", "mcp_servers={}", "-c", "project_doc_max_bytes=0", "-C", ROOT,
-                                 *castlib.codex_args(WRITER, s=s, family=family, prompt=[system, prompt]), "-o", out, "-"], cwd=ROOT, env=castlib.codex_env(family), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                 *castlib.codex_args(WRITER, s=s, family=family), "-o", out, "-"], cwd=ROOT, env=castlib.codex_env(family), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 encoding="utf-8", errors="replace", start_new_session=True)
         run.update(proc=proc, turn=turn, model=model)
+        castlib.private_notice(WRITER, family, [system, prompt])
         if run.get("stopped"):   # Stop came before there was a process to signal
             threading.Thread(target=stop_group, args=(proc.pid,), daemon=True).start()
         said, side = proc.communicate(system + "\n\nIn this chat you read and search the files with shell commands that only read; Read, Grep and Glob are not offered.\n\n" + prompt)
