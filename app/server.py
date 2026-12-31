@@ -321,7 +321,9 @@ def probe_slurm(out, names=None):
             job.pop("array")
     nodes = {}   # one line per node and partition: a node listed by several partitions is one node
     for ln in b.get("nodes", []):
-        p = [x.strip(" ") for x in ln.rstrip(" ").removesuffix("|").split("|")]   # remove sinfo padding, keep control characters for validation
+        p = [x.strip(" ") for x in ln.split("|")]   # remove sinfo padding, keep control characters for validation
+        if len(p) == 8 and not p[-1]:
+            p.pop()   # optional delimiter after Time; a blank seventh field is the time itself
         if len(p) != 7 or not re.fullmatch(r"\d{1,9}/\d{1,9}/\d{1,9}/\d{1,9}", p[3]) or not "|".join(p[:6]).isprintable():
             skipped += 1; continue
         # a GPU count that is not a number (N/A) or usage missing for a node with GPUs is not read as all free

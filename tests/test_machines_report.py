@@ -368,6 +368,28 @@ class MachinesReport(unittest.TestCase):
             d = r["pools"]["vendor_modelz_longname"]
             self.assertEqual((r["skipped"], d["free"], d["nodes"], d["limits"]), (1, 5, 1, dict(poolx=None)), t)
 
+    def test_empty_last_field_without_a_trailing_separator_keeps_capacity(self):
+        missing = NODE.removesuffix("4:00:00|")
+        for suffix, skipped, seconds in (("", 1, None), ("   ", 1, None), ("infinite", 0, None), ("59:59", 0, 3599)):
+            r = server.probe_slurm(sample((missing + suffix,)))
+            self.assertIn("vendor_modelz_longname", r["pools"], suffix)
+            d = r["pools"]["vendor_modelz_longname"]
+            self.assertEqual((r["skipped"], d["free"], d["limits"]), (skipped, 5, dict(poolx=seconds)))
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_card_orders_exact_limits_before_unknown_and_unlimited(self):
+        nodes = [NODE.replace("poolx", name).replace("4:00:00", limit) for name, limit in
+                 (("plain", "1:00:00"), ("free", "infinite"), ("fast", "59:59"), ("absent", ""))]
+        h = server.probe_slurm(sample(nodes, jobs=["#queue-ok"]))
+        server.labjobs.mark(h, dict(kind="slurm", label="Cluster"), launches=[])
+        with open(os.path.join(server.ASSETS, "app.js")) as f:
+            js = f.read()
+        script = 'const document = {addEventListener(){}}, esc = String, bar = () => "", ago = () => "", plural = String;\n'
+        script += next(line for line in js.splitlines() if line.startswith("const dur = "))
+        script += js[js.index("const MSTOP ="):js.index("function workItems()")]
+        page = subprocess.check_output(["node", "-e", script + f'console.log(slurmDetail({json.dumps(h)}, 0, "clus"))'], text=True)
+        self.assertIn("fast 59min 59s, plain 1h, absent, free</div>", page)
+
     def test_command_asks_for_the_time_limit(self):
         self.assertIn("Time:|", server.SLURM_CMD)
 
