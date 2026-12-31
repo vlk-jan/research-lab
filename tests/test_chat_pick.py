@@ -185,6 +185,13 @@ pick = {family:"chatgpt",model:"",effort:""}; refresh(true);
 assert.equal(box.firstChild["aria-label"], "ChatGPT · default model");
 pick = null;
 box.toggle().then(() => {
+  for (const flags of [{isComposing:true}, {keyCode:229}, {defaultPrevented:true}]) {
+    for (const key of ["Escape", "Enter"]) {
+      box.keydown({key, target:{tagName:"INPUT", type:"text"}, ...flags,
+                   preventDefault(){ assert.fail("picker intercepted text composition"); }});
+      assert.ok(box.open && body.onchange);
+    }
+  }
   const time = euWhen(new Date(resets*1000));
   assert.equal(limits.textContent, "Last reported · <b>Weekly</b> · 0% left · resets " + time);
   assert.ok(!body.innerHTML.includes("<b>"));

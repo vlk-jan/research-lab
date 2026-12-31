@@ -677,12 +677,13 @@ function pickMenu(box, id, get, set) {
     return `<label${provider ? ` title="${esc(more ? text + ": " + more : label)}"` : ""}><input type="radio" name="${name}" value="${esc(value)}"${value === cur ? " checked" : ""}${why ? " disabled" : ""}>${provider ? providerMark(value) : ""}<span>${esc(label)}</span></label>`;
   };
   box.addEventListener("keydown", e => {
+    if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
     if (e.key === "Escape" && box.open) {
       e.preventDefault(); e.stopPropagation();
       body.onchange = null;   // blurring a cancelled custom model must not select it
       box.open = false; sum.focus();
     }
-    if (e.isComposing || e.target.tagName !== "INPUT") return;
+    if (e.target.tagName !== "INPUT") return;
     if (e.target.name === "model" && e.key === "ArrowRight") {
       e.preventDefault(); body.querySelector(".pick-efforts :checked")?.focus();
     } else if (e.target.name === "effort" && e.key === "ArrowLeft") {
