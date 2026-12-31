@@ -140,7 +140,8 @@ def mark(h, m, out="", p=None, launches=None, old=None):
         for k, v in ((p or {}).get("lab") or {}).items():
             if k.startswith("mark:"):
                 h["lab"].setdefault(k, v)
-    h["done"] = [j for j in h["done"] if j["state"] not in ("running", "pending")]
+    live_ids = {j["id"] for j in live}   # a requeued task may still have an older terminal row
+    h["done"] = [j for j in h["done"] if j["state"] in TERMINAL and j["id"] not in live_ids]
     h["acct"] = {}
     for k, n, j in launches:
         done = [x for x in rows if base(x["id"]) == base(j)]

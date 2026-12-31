@@ -299,18 +299,23 @@ def probe_slurm(out, names=None):
     import machine_stop
     b = blocks(out)
     jobs, skipped, lost = [], 0, set()   # skipped: lines of the answer that could not be read; lost: the job of each such row of the queue, "" when its id could not be read
+    counts = collections.Counter()
     for ln in b.get("jobs", []):
         p = ln.split("|")
         i = labjobs.base(p[0]) if len(p) > 1 else ""   # an id with nothing after it may be cut short
         p[1:-8] = ["|".join(p[1:-8])] if len(p) > 10 else p[1:-8]   # a "|" in the job's name: no other field can hold one
-        if len(p) != 10 or not i:
+        if len(p) != 10 or not i or not p[2].strip():
             skipped += 1; lost.add(i); continue
         jobs.append(dict(id=p[0], name=p[1], state=p[2].lower(), elapsed=p[3], limit=p[4], partition=p[5], gres=p[6].replace("gres/", ""), cpus=p[7], mem=p[8], where=p[9]))
+        state = jobs[-1]["state"]
         if "_[" in p[0]:
-            if jobs[-1]["state"] == "pending" and machine_stop.waiting_tasks(p[0]):
-                jobs[-1]["array"] = True
-            else:   # a cut array bitmap cannot be counted as one waiting task
-                skipped += 1; lost.add(i)
+            tasks = machine_stop.waiting_tasks(p[0])
+            if state != "pending" or not tasks:   # a cut array bitmap cannot be counted as one waiting task
+                skipped += 1; lost.add(i); continue
+            jobs[-1]["array"] = True
+            counts[state] += tasks
+        else:
+            counts[state] += 1
     for job in jobs:
         if job.get("array") and ("queue-ok" not in b or "" in lost or labjobs.base(job["id"]) in lost):
             job.pop("array")
@@ -399,19 +404,23 @@ def probe_slurm(out, names=None):
     done = done[::-1]   # newest first; app/labjobs.py keeps the ended ones and the 14 shown
     f = probe_slurm("#done\n" + "\n".join(b["follow"])) if "follow" in b else dict(done=[], unread=unread)   # the followed jobs' accounting (probe_cmd), read as today's is
     skipped += f.get("skipped", 0)   # a job whose row stays unreadable has no end: the card says that there is such a row
-    run = sum(j["state"] == "running" for j in jobs)
+    run, waiting = counts.pop("running", 0), counts.pop("pending", 0)
+    summary = [f"{run} of my jobs running"] if run else []
+    if waiting:
+        summary.append(f"{waiting} waiting")
+    summary.extend(f"{count} {state}" for state, count in sorted(counts.items()))
     free_g = sum(d["free"] for d in pools.values())
     dot = "mine" if jobs else ("free" if free_g else "other")
-    say = (f"{run} of my jobs running" + (f", {len(jobs) - run} waiting" if len(jobs) > run else "")) if jobs else (f"{free_g} GPUs free" if free_g else "no GPU free")
+    say = ", ".join(summary) if jobs else (f"{free_g} GPUs free" if free_g else "no GPU free")
     answered = "queue-ok" in b and "follow-ok" in b   # both the queue and the followed jobs' accounting answered: a job neither has is gone
     in_use = sum(int(count) for j in jobs if j["state"] == "running"
                  for count in re.findall(r"(?:^|,)gpu:(?:[\w.-]+:)?([0-9]{1,9})(?=,|$)", j["gres"]))
     complete = "queue-ok" in b and not lost
-    state = f"{run} of my jobs running" if run else "jobs waiting" if jobs else "no jobs of mine"
+    state = say if jobs else "no jobs of mine"
     if not complete:
         state = "incomplete queue"
         if jobs:
-            say += " (incomplete queue)"
+            say = say + " (incomplete queue)" if say else state
     return dict(ok=True, jobs=jobs, pools=pools, done=done, follow=f["done"], unread=f["unread"] | lost, queue_complete=complete, answered=answered, skipped=skipped, dot=dot, say=say, state=state, gpus_in_use=in_use)
 
 

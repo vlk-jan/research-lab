@@ -167,6 +167,28 @@ class MachinesReport(unittest.TestCase):
         jobs = server.probe_slurm(sample(done=rows))["done"]
         self.assertEqual({j["id"]: j["max_gb"] for j in jobs}, {"12_1": 2, "12_2": 4})
 
+    def test_queue_summary_counts_array_tasks_and_distinguishes_suspended_jobs(self):
+        rows = [f"{i}|train|{state}|0:00|1:00|gpu|gpu:1|4|16G|node" for i, state in
+                [("11_[1-5:2%2]", "PENDING"), ("12", "SUSPENDED"), ("13", "RUNNING")]]
+        h = server.probe_slurm(sample(jobs=rows + ["#queue-ok"]))
+        self.assertEqual(h["say"], "1 of my jobs running, 3 waiting, 1 suspended")
+        single = server.probe_slurm(sample(jobs=[rows[1], "#queue-ok"]))
+        self.assertIn("suspended", single["state"])
+        self.assertNotIn("waiting", single["say"])
+        cut = server.probe_slurm(sample(jobs=[rows[0].replace("1-5:2%2", "1-5,..."), "#queue-ok"]))
+        self.assertIn("incomplete queue", cut["say"])
+        self.assertNotIn("1 waiting", cut["say"])
+        missing = server.probe_slurm(sample(jobs=[rows[1].replace("SUSPENDED", ""), "#queue-ok"]))
+        self.assertFalse(missing["queue_complete"])
+
+    def test_only_ended_tasks_count_toward_the_last_fourteen(self):
+        rows = [f"{i}|train|{state}|00:10:00|01:00:00|8G||1|00:05:00|poolx"
+                for i, state in [("11_0", "COMPLETED"), ("11_1", "FAILED"), ("12", "REQUEUED"), ("13", "SUSPENDED")]]
+        h = server.probe_slurm(sample(jobs=["11_1|train|RUNNING|0:00|1:00|gpu|gpu:1|4|16G|node", "#queue-ok"], done=rows))
+        server.labjobs.mark(h, dict(kind="slurm", label="Cluster"), launches=[])
+        self.assertEqual([j["id"] for j in h["done"]], ["11_0"])
+        self.assertEqual(h["job_states"]["13"], "suspended")
+
     def test_only_running_gpu_resources_count_toward_my_gpus(self):
         rows = [f"{i}|train|{state}|0:00|1:00|gpu|{gres}|4|16G|node" for i, state, gres in (
             (11, "RUNNING", "gres/gpu:a100:2,gres/gpu:h100:1,gres/scratch:50"),
