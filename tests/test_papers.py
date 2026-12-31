@@ -54,7 +54,7 @@ class PapersDirectory(unittest.TestCase):
                 self.assertIsNone(papers_web.tex_program("bibtex"))
 
     def test_dashboard_shows_review_status_for_partial_results_at_each_folder_url(self):
-        for state in ("problems", "scored", "audited"):
+        for state in ("problems", "scored", "audited", "ready", "approval"):
             item = dict(title="Sweep", url="/experiments/sweep/index.md", state=state,
                         sline="partial result", partial="One task failed")
             with mock.patch.object(server, "exp_index", return_value={"sweep": item}), \
@@ -62,7 +62,9 @@ class PapersDirectory(unittest.TestCase):
                 for suffix in ("", "/", "/index.md"):
                     body = papers_web._related("paper", [], f'<a href="/experiments/sweep{suffix}#results">See results</a>')
                     self.assertIn('href="/experiments/sweep/index.md"', body)
-                    self.assertIn(f"Partial result · {server.STATE_WORDS[state]}", body)
+                    self.assertIn(server.pill_raw("warn", "Partial result"), body)
+                    self.assertIn(server.STATE_WORDS[state], body)
+                    self.assertEqual(body.lower().count("partial result"), 1)
                 self.assertEqual(papers_web._related("paper", [], '<a href="/experiments/sweep-other">Other</a>'), "")
 
     def test_invalid_folders_use_the_default(self):

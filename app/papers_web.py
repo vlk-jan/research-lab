@@ -371,7 +371,8 @@ class _References(HTMLParser):
 def _cards(heading, rows):
     if not rows:
         return ""
-    links = "".join(f'<a href="{E(url)}"><b>{E(title)}</b><span>{E(state)}</span></a>' for url, title, state in rows)
+    outcome = S().outcome_html
+    links = "".join(f'<a href="{E(url)}"><b>{E(title)}</b><span>{outcome(state, partial)}</span></a>' for url, title, state, partial in rows)
     return f'<section class="paper-links"><h2>{heading}</h2><div>{links}</div></section>'
 
 
@@ -387,9 +388,9 @@ def _related(name, notes, body):
         linked.update((item.get("line"), item.get("also")))   # confirmed links, never a proposed placement
         state = sv.STATE_WORDS[item["state"]]
         live = item.get("sline") or ""
-        if live.startswith(("withdrawn: ", "ended: ", "running until ", "stuck: ")) or (live and item["state"] == "ready"):
+        if live.startswith(("withdrawn: ", "ended: ", "running until ", "stuck: ")) or (live and live != "partial result" and item["state"] == "ready"):
             state = live
-        experiments.append((url, item["title"], sv.outcome_text(state, item.get("partial"))))
+        experiments.append((url, item["title"], state, item.get("partial")))
     for line in sv.lines.load()["lines"]:
         lid = line["id"]
         if not isinstance(lid, str) or not re.fullmatch(r"[a-z0-9-]+", lid):
@@ -398,8 +399,8 @@ def _related(name, notes, body):
         inv = sv.inv_read(lid)
         attached = inv and (sv.path_url("/" + inv["rel"]) in paths or row_text(inv["text"]) == ("Paper", name))
         if lid in linked or url in paths or attached:
-            investigations.append((url, line["title"], sv.inv_status_word(line)))
-    cards = [(sv.path_url("/" + rel), sv.title_of(os.path.join(sv.PAGES, rel)), rel[len(DIR) + 1:]) for rel in notes]
+            investigations.append((url, line["title"], sv.inv_status_word(line), None))
+    cards = [(sv.path_url("/" + rel), sv.title_of(os.path.join(sv.PAGES, rel)), rel[len(DIR) + 1:], None) for rel in notes]
     return _cards("Investigations", investigations) + _cards("Experiments", experiments) + _cards("Notes", cards)
 
 
