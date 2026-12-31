@@ -51,7 +51,7 @@ def fixture():
     lines = [dict(id="q", title="Question", state="closed", findings="findings/result.md"),
              dict(id="p", title="Proposal", state="proposed")]
     e = dict(url="/experiments/2026-01-03-a/index.md", title="Run", date="2026-01-03", line="q", also="p",
-             state="failed", older=False, repeats=None, launched=0, scored=0, changed=17, edited=42, problem_t=0)
+             state="problems", partial="Some data missing", older=False, repeats=None, launched=0, scored=1, scored_today=False, changed=17, edited=42, problem_t=0)
     with (patch.object(sv.lines, "load", return_value={"lines": lines}), patch.object(sv, "inv_wait_n", return_value=0),
           patch.object(sv, "inv_read", side_effect=lambda q: {"main_q": "Question", "sec": lambda _: "**Concluded.**"} if q == "q" else None),
           patch.object(sv, "read_plain", wraps=sv.read_plain) as reads,
@@ -82,7 +82,7 @@ def fixture():
     for i in range(len(refs)):
         assert data(f"/library/ref{i}.md")["use"] == ["Investigation"], i
     assert data("/library/angled.md")["use"] == ["Paper"]
-    assert data(e["url"]) == dict(state="failed", line=["q", "p"], changed=42)
+    assert data(e["url"]) == dict(state="problems", partial=True, line=["q", "p"], changed=42)
     assert data("/line/q")["filed"] == "Closed" and data("/line/p")["filed"] == "Suggested"
     assert data("/line/q")["state"] == "Concluded" and data("/line/p")["state"] == "Suggested"
     assert "data-move-from" not in panel
@@ -183,6 +183,13 @@ navFilter(""); assert(!day.open && !rows[0].hide && !rows[0].out);
 set("state","failed");
 assert(panel("experiments",ex).rows[1].out);
 LAB.projectId="two"; assert(!panel("experiments",ex).rows[1].out);
+const results = panel("experiments", [{state:"problems",partial:true,line:["q"]}, {state:"problems",line:[]}, {state:"audited",partial:true,line:[]}]);
+set("partial","partial");
+assert.deepEqual(results.rows.map(r=>r.out),[false,true,false]);
+set("state","problems");
+assert.deepEqual(results.rows.map(r=>r.out),[false,true,true]);
+bar.children.at(-1).click();
+assert(results.rows.every(r=>!r.out));
 const notes = panel("library",[{topic:["A","B"],use:["Paper"],depth:"Full text",year:2001},
   {topic:[],use:["Unknown"],depth:"Fetch summary",year:2026}]);
 set("depth","Fetch summary"); assert(notes.rows[0].out && !notes.rows[1].out); set("depth","");

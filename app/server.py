@@ -1139,7 +1139,7 @@ def research_tabs(X, L, hue, cur, cur_name, marks=None):
         for n, depth in with_repeats(names, X):
             e = X[n]
             q = placed(e)[0]
-            facets = nav_data(state=e["state"], changed=max(e["changed"], e.get("edited", 0)), line=[lid for lid in placed(e)[:2] if lid in L])
+            facets = nav_data(state=e["state"], partial=bool(e.get("partial")), changed=max(e["changed"], e.get("edited", 0)), line=[lid for lid in placed(e)[:2] if lid in L])
             if e.get("withdraw"):
                 facets += ' data-withdraw="1"'
             if len(open_lines) > 1 and e["line"] in open_lines:

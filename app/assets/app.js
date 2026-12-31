@@ -2629,6 +2629,7 @@ function navOptions(section, lines) {
       select("state", "Experiment state", "All states", [["flight", "In flight"], ["approval", "Needs approval"], ["ready", "Ready"], ["running", "Running"],
         ["problems", "Has a point open"], ["audited", "Audited"], ["failed", "Failed"], ["notstarted", "Not started"],
         ["ran", "Ran"], ["scored", "Scored"], ["older", "Older record"]]);
+      if (rows.some(r => r.partial)) select("partial", "Result completeness", "All results", [["partial", "Partial results"]]);
       select("sort", "Sort experiments", "Newest by day", [["changed", "Recently changed"]]);
     } else {
       select("state", "Finding state", "All states", ["Confirmed", "Unconfirmed", "Unknown"]);
@@ -2676,6 +2677,7 @@ function navOptions(section, lines) {
     let count = 0;
     for (const r of rows) {
       const show = (!f.state || (f.state === "flight" ? ["approval", "ready", "running", "ran"].includes(r.state) : r.state === f.state || r.filed === f.state))
+        && (!f.partial || r.partial)
         && (!f.line || (f.line === "?" ? !r.line.length : r.line.includes(f.line)))
         && (!f.topic || (f.topic === "?" ? !r.topic.length : r.topic.includes(f.topic.slice(1))))
         && (!f.use || r.use.includes(f.use)) && (!f.depth || r.depth === f.depth)
