@@ -317,6 +317,7 @@ class FixButton(J.Base):
             self.assertTrue(note, "the reason is a muted note")
             self.assertIn("&lt;b&gt;x&lt;/b&gt;" if word == "Withdrawn" else "y" * 100, note.group(1))
             self.assertNotIn("<b>x</b>", h)
+            self.assertNotIn('data-k="why"', h)   # a stop or withdrawal does not imply a launch without approval
         with mock.patch.object(X, "state_line", lambda st: 'stuck: the Judge still rules "not yet" after three rounds today'):
             h = self.head()
         self.assertIn('<span class="xt-badge stuck"><i></i><b>Stuck</b></span>', h)
