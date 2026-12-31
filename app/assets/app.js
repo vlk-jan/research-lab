@@ -289,18 +289,23 @@ function say(w, rest = []) {   // rest: the keys of what waits beside it, never 
   const byline = w.headline ? c.name : c.job + (c.plain ? "" : " review");
   b.innerHTML = `${pic(c.img, 28, 'alt=""')}<div class="say-h"><b>${esc(w.headline || c.name)}</b><span>${esc(byline)}${src ? " · from " + esc(src.name) : ""}${/fail/.test(w.status || "") ? " · did not finish" : ""}</span></div>
     <button type="button" id="say-x">Close</button><p id="say-t" role="status"></p>
-    <div class="say-f">${rest.length ? `<a href="#" data-goto="news">and ${rest.length} more in the inbox</a>` : ""}${onSite(w.link) ? `<a href="${esc(w.link)}">Read the report</a>` : ""}</div>`;
+    <div class="say-f">${rest.length ? `<a href="#" data-goto="${w.who === "main" ? "work" : "news"}">and ${rest.length} more in ${w.who === "main" ? "Background work" : "the inbox"}</a>` : ""}${onSite(w.link) ? `<a href="${esc(w.link)}">Read the report</a>` : ""}</div>`;
   $("say-t").textContent = w.say;
   $("say-x").addEventListener("click", () => { b.hidden = true; SAYING = null; newMessages(); });
 }
 // What rises in the message box: what the Herald judged "now" and needs the owner, and long replies of the Archmage. It never queues:
-// the newest is shown, and the others count as seen with it and wait in the inbox.
+// the newest is shown, and the others remain available in News or Background work.
 const asSay = d => ({key: d.key, who: "herald", source: d.source, headline: d.headline, say: d.text, link: d.link, ended: d.t, importance: d.importance, needs_you: d.needs_you, raw: d.raw, group: d.group, gkey: d.gkey});
 function newMessages() {
   if (SAYING || !S) return;
   const s = new Set(seen().concat(store("nb-read"))), [d, ...rest] = (S.digest || []).filter(x => x.importance === "now" && x.needs_you && !s.has(x.key));   // the newest comes first
-  const w = d ? asSay(d) : (S.agents || []).find(a => a.who === "main" && a.say && a.ended && !s.has(sayKey(a)) && OPEN !== "archmage");
-  if (w) say(w, rest.map(x => x.key));
+  if (d) return say(asSay(d), rest.map(x => x.key));
+  if (OPEN === "archmage") return;
+  const replies = (S.agents || []).filter(a => a.who === "main" && a.say && a.ended && !s.has(sayKey(a)));
+  if (replies.length) {
+    replies.sort((a, b) => b.ended - a.ended);
+    say(replies[0], replies.slice(1).map(sayKey));
+  }
 }
 // Who started a piece of work: a small mark ("A" the Archmage, "§" a rule; none when you asked for it yourself) and the reason in words.
 const sentMark = w => w.sent_by === "archmage" ? `<span class="corner" title="Sent by the Archmage">A</span>` : w.sent_by === "rule" ? `<span class="corner rule" title="Started by a rule${w.because ? ": " + esc(w.because) : ""}">§</span>`

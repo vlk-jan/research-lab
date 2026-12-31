@@ -99,6 +99,16 @@ if (mode === "normal") {
   onStorage({key:"nb-read", oldValue:data["nb-read"]});
   if (box.hidden || SAYING !== "k251") throw Error("other tab closed a replay");
 }
+box.close();
+CAST.main = {name:"Archmage"};
+S.agents = [2, 5, 3].map(ended => ({who:"main", name:"reply", started:ended-1, ended, say:"reply " + ended}));
+newMessages();
+if (box.textContent !== "reply 5" || !box.innerHTML.includes('data-goto="work"')) throw Error("missing latest reply or work link");
+box.close();
+if (SAYING) throw Error("older replies queued another alert");
+S.agents.push({who:"main", name:"reply", started:6, ended:7, say:"fresh"});
+newMessages();
+if (box.textContent !== "fresh") throw Error("later reply suppressed");
 """
         for mode in ("normal", "blocked", "full"):
             with self.subTest(mode=mode):
