@@ -122,6 +122,31 @@ assert(field.focused);
         subprocess.run(["node", "-e", script], check=True)
 
     @unittest.skipUnless(shutil.which("node"), "needs Node")
+    def test_search_does_not_replace_the_chosen_settings_page(self):
+        script = CODE[CODE.index("  function showSection("):CODE.index("  function changed()")] + """
+const assert = require("node:assert/strict"), direct = false, rows = [], read = () => {}, prefsSplit = () => false;
+const query = {}, $ = id => id === "prefs-query" ? query : {};
+const sections = ["General", "Machines", "Advanced"].map(id => ({
+  link:{hash:"#"+id, setAttribute(){}, removeAttribute(){}},
+  querySelector:() => ({id, textContent:id}), querySelectorAll:() => [{dataset:{}, textContent:""}]
+}));
+const editor = {querySelectorAll:() => sections,
+                querySelector:s => sections.find(x => s.includes(x.link.hash)).link};
+let selected = "Advanced";
+function search(value, expected) {
+  query.value = value; filter();
+  assert.deepEqual(sections.filter(x => !x.hidden).map(x => x.link.hash), expected);
+}
+search("machine", ["#Machines"]);
+search("no such setting", []);
+search("", ["#Advanced"]);
+search("a", ["#Advanced"]);
+showSection("Machines");
+search("", ["#Machines"]);
+"""
+        subprocess.run(["node", "-e", script], check=True)
+
+    @unittest.skipUnless(shutil.which("node"), "needs Node")
     def test_only_changed_values_are_sent_and_untrusted_values_stay_text(self):
         script = "const " + ESC + CODE.split("(function projectSettings()")[0] + "\nconst data = " + json.dumps(DATA) + ";\n" + r"""
 const assert = require("node:assert/strict");
@@ -199,6 +224,7 @@ assert(JSON.parse(localStorage["nb-shortcuts"]).search === "", "disable shortcut
 bindings.querySelector("[data-reset-keys]").click();
 assert(!localStorage["nb-shortcuts"] && bindings.querySelector("select").value === "f", "reset shortcuts");
 input(q, "");
+assert(page() === "Advanced", "clearing search returns to the chosen page");
 const byLabel = text => [...document.querySelectorAll("label[for]")].find(el => el.textContent === text).control;
 const toggle = byLabel("Separate run limits"), shared = byLabel("Shared run limit"), hands = byLabel("Hand run limit");
 assert(hands.disabled && !shared.disabled && !toggle.checked, "shared mode");

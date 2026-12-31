@@ -2008,7 +2008,7 @@ function prefsPatch(rows, marks, read) {
   function filter() {
     const split = prefsSplit(rows, read);
     const words = $("prefs-query").value.toLowerCase().trim().split(/\s+/);
-    let count = 0, first;
+    let count = 0, shown;
     for (const section of editor.querySelectorAll("section")) {
       const h = section.querySelector("h2");
       let any = false;
@@ -2020,12 +2020,12 @@ function prefsPatch(rows, marks, read) {
         item.hidden = inactive || !words.every(w => text.includes(w));
         if (!item.hidden) { any = true; count++; }
       }
-      if (any) first ||= h.id;
+      // A search result is temporary until the owner picks another page.
+      if (any && (!shown || h.id === selected)) shown = h.id;
       editor.querySelector('a[href="#' + h.id + '"]').hidden = !any;
     }
-    if (![...editor.querySelectorAll("nav a:not([hidden])")].some(a => a.hash === "#" + selected)) selected = first;
     for (const section of editor.querySelectorAll("section")) {
-      const id = section.querySelector("h2").id, current = selected === id;
+      const id = section.querySelector("h2").id, current = shown === id;
       section.hidden = !current;
       const link = editor.querySelector('a[href="#' + id + '"]');
       if (current) link.setAttribute("aria-current", "page");
