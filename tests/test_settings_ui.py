@@ -102,6 +102,26 @@ assert(closing);
         subprocess.run(["node", "-e", script], check=True)
 
     @unittest.skipUnless(shutil.which("node"), "needs Node")
+    def test_invalid_setting_can_be_reached_from_another_filtered_page(self):
+        script = CODE[CODE.index("  function warn("):CODE.index("  function filter()")]
+        script += CODE[CODE.index("  function save()"):CODE.index("  function schedule(")]
+        script += """
+const assert = require("node:assert/strict"), direct = false, query = {value:"gpu"}, $ = () => query;
+const field = {closest:() => ({querySelector:() => ({id:"prefs-advanced", textContent:"Advanced"})}),
+               validationMessage:"Too large", focus() { this.focused = true; }};
+const editor = {querySelector:() => field}, error = {scrollIntoView(){}, append(_, b){ this.button = b; }};
+const document = {createElement:() => ({})}, changed = () => ({});
+let timer, marks = {}, busy = false, dirty = true, closing = true, selected = "prefs-machines";
+function filter() { assert.equal(selected, "prefs-advanced"); assert.equal(query.value, ""); }
+save();
+assert.equal(error.textContent, "Advanced · Too large");
+assert(!closing && !field.focused && query.value === "gpu");
+error.button.onclick();
+assert(field.focused);
+"""
+        subprocess.run(["node", "-e", script], check=True)
+
+    @unittest.skipUnless(shutil.which("node"), "needs Node")
     def test_only_changed_values_are_sent_and_untrusted_values_stay_text(self):
         script = "const " + ESC + CODE.split("(function projectSettings()")[0] + "\nconst data = " + json.dumps(DATA) + ";\n" + r"""
 const assert = require("node:assert/strict");
@@ -130,8 +150,8 @@ assert.ok(html.includes("&lt;script&gt;"));
 const machine = attrs => ({querySelectorAll:() => Object.entries({ssh:"a, b", ignore_gpus:"2, 4", partitions:"p", gpu_cap:"3", pools:"g=GPU", ...attrs}).map(([machine,value])=>({dataset:{machine},value}))});
 assert.deepEqual(prefsMachineValue(machine()), {ssh:["a","b"],ignore_gpus:[2,4],partitions:["p"],gpu_cap:3,pools:{g:"GPU"}});
 assert.deepEqual(prefsMachineValue(machine({pools:"a=  GPU  \nb=  "})).pools, {a:"  GPU  ",b:"  "});
-assert.throws(() => prefsMachineValue(machine({pools:"a=b\na=c"})));
-assert.throws(() => prefsMachineValue(machine({ignore_gpus:"bad"})));
+assert.throws(() => prefsMachineValue(machine({pools:"a=b\na=c"})), e => e.field.dataset.machine === "pools");
+assert.throws(() => prefsMachineValue(machine({ignore_gpus:"bad"})), e => e.field.dataset.machine === "ignore_gpus");
 """
         subprocess.run(["node", "-e", script], check=True)
 
@@ -186,6 +206,10 @@ toggle.click();
 assert(shared.disabled && !hands.disabled && hands.value === "4", "separate mode");
 input(hands, "17");
 assert(!$("prefs-form").checkValidity(), "enforce maximum");
+input(q, "gpu");
+$("prefs-form").requestSubmit();
+$("prefs-error").querySelector("button").click();
+assert(document.activeElement === hands && !q.value && page() === "Advanced", "reveal invalid setting");
 discard = false;
 toggle.click();
 assert(toggle.checked && hands.value === "17" && $("prefs-changes").textContent, "keep pending limits");

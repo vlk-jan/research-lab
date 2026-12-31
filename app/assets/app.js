@@ -1837,18 +1837,20 @@ function prefsMachine(m, added = false) {
     <button class="quiet" type="button" data-remove aria-label="Remove ${esc(m.name || "new machine")}">Remove machine</button></fieldset>`;
 }
 function prefsMachineValue(f) {
-  const values = Object.fromEntries([...f.querySelectorAll("[data-machine]")].map(x => [x.dataset.machine, ["label", "pools"].includes(x.dataset.machine) ? x.value : x.value.trim()]));
+  const inputs = [...f.querySelectorAll("[data-machine]")];
+  const issue = (name, message) => Object.assign(new Error(message), {field: inputs.find(x => x.dataset.machine === name)});
+  const values = Object.fromEntries(inputs.map(x => [x.dataset.machine, ["label", "pools"].includes(x.dataset.machine) ? x.value : x.value.trim()]));
   const list = v => v.split(/[\s,]+/).filter(Boolean);
   const pools = values.pools.split("\n").filter(x => x.trim()).map(x => {
     const pair = x.split("=");
     pair[0] = pair[0].trim();
-    if (pair.length !== 2 || !pair[0] || !pair[1]) throw new Error("Write each pool on a separate line as name=label.");
+    if (pair.length !== 2 || !pair[0] || !pair[1]) throw issue("pools", "Write each pool on a separate line as name=label.");
     return pair;
   });
   const result = Object.fromEntries(pools);
-  if (Object.keys(result).length !== pools.length) throw new Error("Each pool name must occur only once.");
+  if (Object.keys(result).length !== pools.length) throw issue("pools", "Each pool name must occur only once.");
   const ignore = list(values.ignore_gpus);
-  if (ignore.some(x => !/^\d+$/.test(x))) throw new Error("GPU numbers must be whole numbers from 0 to 63.");
+  if (ignore.some(x => !/^\d+$/.test(x))) throw issue("ignore_gpus", "GPU numbers must be whole numbers from 0 to 63.");
   return {...values, ssh: list(values.ssh), partitions: list(values.partitions), gpu_cap: values.gpu_cap ? Number(values.gpu_cap) : null,
     ignore_gpus: ignore.map(Number), pools: result};
 }
@@ -1935,10 +1937,25 @@ function prefsPatch(rows, marks, read) {
   let version = 0, rows = [], marks, busy = false, dirty = false, editorHtml = "";
   const row = i => editor.querySelector('[data-index="' + i + '"]');
   const read = (r, i) => prefsValue(r, $("prefs-input-" + i));
-  function warn(text) {
+  function warn(text, field) {
     error.hidden = !text;
     error.textContent = text;
+    if (field) {
+      const jump = document.createElement("button");
+      jump.type = "button"; jump.className = "quiet"; jump.textContent = "Show setting";
+      jump.onclick = () => {
+        $("prefs-query").value = "";
+        showSection(field.closest("section").querySelector("h2").id);
+        field.focus();
+      };
+      error.append(" ", jump);
+    }
     if (text) error.scrollIntoView({block: "nearest"});
+  }
+  function showSection(id) {
+    selected = id;
+    filter(); $("prefs-form").scrollTop = 0;
+    if (direct && location.protocol !== "file:") history.replaceState(null, "", "#" + id);
   }
   function filter() {
     const split = prefsSplit(rows, read);
@@ -1973,7 +1990,7 @@ function prefsPatch(rows, marks, read) {
     if (!marks) return;
     let problem;
     const patch = prefsPatch(rows, marks, (r, i) => {
-      try { return read(r, i); } catch (e) { problem = e.message; return undefined; }
+      try { return read(r, i); } catch (e) { problem = e; return undefined; }
     });
     const n = patch.changed.length;
     dirty = !!n;
@@ -2018,9 +2035,9 @@ function prefsPatch(rows, marks, read) {
     const invalid = editor.querySelector("input:invalid, select:invalid, textarea:invalid");
     if (problem || invalid) {
       closing = false;
-      const item = problem ? editor.querySelector(".prefs-hosts") : invalid;
-      const group = item.closest("section")?.querySelector("h2").textContent;
-      warn((group ? group + " · " : "") + (problem || invalid.validationMessage));
+      const item = problem?.field || invalid;
+      const group = item?.closest("section")?.querySelector("h2").textContent;
+      warn((group ? group + " · " : "") + (problem?.message || invalid.validationMessage), item);
       return;
     }
     request(body);
@@ -2111,9 +2128,7 @@ function prefsPatch(rows, marks, read) {
   editor.addEventListener("click", e => {
     const link = e.target.closest(".prefs-index nav a");
     if (link && mine(link)) {
-      e.preventDefault(); selected = link.hash.slice(1);
-      filter(); $("prefs-form").scrollTop = 0;
-      if (direct && location.protocol !== "file:") history.replaceState(null, "", link.hash);
+      e.preventDefault(); showSection(link.hash.slice(1));
       return;
     }
     const b = e.target.closest("button");
