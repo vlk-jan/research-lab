@@ -900,6 +900,13 @@ def launch_check(text, remote):
     paths = [e[3:] for e in raw.decode("utf-8", "replace").split("\0") if e]   # to be shown, so never surrogateescape
     fold = commit_queue.folds(ROOT)
     text = text.casefold() if fold else text
+    # Keep literal argv paths too. Setup prose can have unmatched quotes.
+    for line in text.splitlines():
+        if any(c in line for c in ("\\", "'", '"')):
+            try:
+                text += "\n" + "\n".join(shlex.split(line))
+            except ValueError:
+                pass
     roots = "|".join(re.escape(x.casefold() if fold else x) for x in {ROOT, os.path.realpath(ROOT)})
     whole = re.sub(rf"(?<![\w./-])(?:{roots})/", "", re.sub(r"[\w./-]+", lambda m: os.path.normpath(m.group()), text))   # each path as git writes it: from the top of the project, without ./
     bases = {os.path.basename(x.rstrip("./")) for x in re.findall(r"[\w./-]+", text)}

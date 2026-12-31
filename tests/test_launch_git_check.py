@@ -226,6 +226,15 @@ class GitCheck(J.Base):
                 self.assertIn("Approve and start anyway", h)
                 self.assertNotIn("exp-git", self.box("local"))
 
+    def test_shell_escapes_in_a_command_name_the_changed_input(self):
+        path = "data/owner's split.csv"
+        self.write(path)
+        for command in (r"python train.py --split=data/owner\'s\ split.csv",
+                        """python train.py --split 'data/owner'"'"'s split.csv'"""):
+            with self.subTest(command=command):
+                h = self.box(argv=("sh", "-c", command), setup=SETUP + "\n- owner's data")
+                self.assertIn(f"<li>{server.E(path)}</li>", self.note(h))
+
     def test_a_literal_argument_with_an_apostrophe_names_the_changed_file(self):
         path = "data/owner's split.csv"
         self.write(path)
