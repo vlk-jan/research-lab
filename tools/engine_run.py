@@ -253,7 +253,7 @@ def bundle_files(c, item, body=None):
         if not isinstance(page, str) or not agy.allowed(Path(page)):
             return []
         if re.fullmatch(r"experiments/[^/]+/?", page):
-            page = page.rstrip("/") + "/index.md"
+            page = experiment.page_of(page)
         if not page.endswith(".md"):
             return []
         paths.append(pages / page)

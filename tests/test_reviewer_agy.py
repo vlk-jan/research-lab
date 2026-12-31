@@ -355,6 +355,13 @@ class Reviewer(Base):
         self.assertEqual(json.loads(args[args.index("--json-schema") + 1]), engine_run.REVIEW_SCHEMA)
         self.assertCountEqual(call["files"], [*self.briefs, self.item["file"], f"{sm.project.LABREL}/pages/{self.item['page']}"])
 
+    def test_experiment_pages_and_folder_aliases_match_the_work_log(self):
+        for page in ("experiments/index.md", "experiments/test", "experiments/test/", "experiments/test/index.md"):
+            with self.subTest(page=page):
+                files = engine_run.bundle_files(self.c, dict(page=page))
+                expected = engine_run.experiment.page_of(page)
+                self.assertEqual(files, [*self.briefs, f"{sm.project.LABREL}/pages/{expected}"])
+
     def test_unrelated_or_sensitive_paths(self):
         for f in ("unrelated.md", "credentials.md", "token.txt", ".GiT/config", "private.key", "secrets.env"):
             if f.startswith("."):
