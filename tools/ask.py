@@ -35,6 +35,7 @@ import cast
 import project
 import rules
 
+MAX_MESSAGE = 20000
 DEPTHS = ("shelf", "search", "survey")
 
 
@@ -88,6 +89,8 @@ if __name__ == "__main__":
     if a.thread is None:
         if not a.question or not a.question.strip():
             ap.error("give the question in quotes")
+        if len(a.question.strip()) > MAX_MESSAGE:
+            ap.error(f"Shorten the question to {MAX_MESSAGE:,} characters or fewer.")
         if int(os.environ.get("LAB_ASK_DEPTH") or 0) >= 1:
             sys.exit("This run is itself a consultation, and a consultation cannot start another. Say in your answer what should be asked.")
         if os.environ.get("LAB_ADVISOR") == cid:

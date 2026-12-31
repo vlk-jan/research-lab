@@ -178,6 +178,15 @@ class ConsultRow(unittest.TestCase):
     def points(self):
         return server.open_points(experiment.reviews(PAGE))
 
+    def test_oversized_messages_never_start_a_thread_or_send_a_prefix(self):
+        text = "🔬" * 20001
+        with mock.patch.object(server, "adv_new") as new, mock.patch.object(server, "adv_start") as start:
+            for action in ("ask", "paper", "send"):
+                reply = server.adv_post("citations", action, dict(text=text, question=text), session=True)
+                self.assertIn("20,000", reply["error"])
+            new.assert_not_called()
+            start.assert_not_called()
+
     def test_the_page_is_an_existing_page_of_the_project(self):
         self.page()
         with mock.patch.object(server, "adv_start", return_value=None) as start:

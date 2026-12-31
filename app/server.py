@@ -4435,20 +4435,24 @@ def adv_post(cid, act, q, session=False):
             if err:
                 return dict(error=err, thread=t["id"])
         return dict(ok=True, thread=t["id"])
+    if act in ("paper", "ask", "send"):
+        from ask import MAX_MESSAGE
+        text = str(q.get("question" if act == "ask" else "text") or "").strip()
+        if len(text) > MAX_MESSAGE:
+            return dict(error=f"Shorten the message to {MAX_MESSAGE:,} characters or fewer. Nothing was sent.")
     if act == "paper":   # the box at the end of a note of the Library: the one thread of that paper, made at its first message
         page = os.path.normpath(str(q.get("page") or "").lstrip("/")).replace(os.sep, "/")
         if cid != LIBRARIAN or not re.fullmatch(r"library/[^/]+\.md", page) or page.lower() == "library/index.md" or not os.path.exists(os.path.join(PAGES, page)) or not inside(os.path.join(PAGES, page), PAGES):
             return dict(error="There is no such note in the Library.")
-        text = str(q.get("text") or "").strip()
         if not text:
             return dict(error="The message is empty.")
         t = lib_threads().get(page) or adv_new(cid, "Paper: " + lib_note(page)["title"], page=page, paper=page)
-        err = adv_start(cid, t["id"], text[:20000], depth=q.get("depth"), owner_chat=session)
+        err = adv_start(cid, t["id"], text, depth=q.get("depth"), owner_chat=session)
         return dict(error=err, thread=t["id"]) if err else dict(ok=True, thread=t["id"])
     if act == "ask":   # tools/ask.py: a consultation, in a thread of its own
         if cid not in castlib.advisors():   # the route is open without the session: the Writer's chat is the owner's
             return dict(error="Only an advisor can be consulted this way.")
-        text, depth, by = str(q.get("question") or "").strip(), q.get("depth"), re.sub(r"[^a-z]", "", str(q.get("by") or "terminal").lower())[:20] or "terminal"
+        depth, by = q.get("depth"), re.sub(r"[^a-z]", "", str(q.get("by") or "terminal").lower())[:20] or "terminal"
         if (by == "you" or "owner" in by) and not session:   # the row and the advisor would take it for the owner's own question
             return dict(error="Only the owner asks as “you”, in the advisor's chat on the Lab's page. Leave out --by, or give your id of the cast.")
         if not text:
@@ -4459,7 +4463,7 @@ def adv_post(cid, act, q, session=False):
             if experiment.page_text(page) is None:
                 return dict(error=f"There is no page {str(q['page'])[:200]} under pages/.")
         t = adv_new(cid, text[:80], kind="consult", by=by, depth=depth if depth in ADV_DEPTH else None, page=page)
-        err = adv_start(cid, t["id"], text[:20000], by=by, consult=True)
+        err = adv_start(cid, t["id"], text, by=by, consult=True)
         if err:
             adv_change(cid, lambda d: d["threads"].remove(adv_thread(d, t["id"])))
             return dict(error=err)
@@ -4472,11 +4476,10 @@ def adv_post(cid, act, q, session=False):
     if adv_thread(adv_state(cid), tid) is None:
         return dict(error="There is no such thread.")
     if act == "send":
-        text = str(q.get("text") or "").strip()
         if not text:
             return dict(error="The message is empty.")
         accepted = {}
-        err = adv_start(cid, tid, text[:20000], owner_chat=session, shown=q, accepted=accepted)
+        err = adv_start(cid, tid, text, owner_chat=session, shown=q, accepted=accepted)
         return dict(error=err) if err else dict(ok=True, thread=tid, **accepted)
     if act == "pick":   # the menu in the box: the provider, model and effort of this thread; null is the default
         import chat_pick

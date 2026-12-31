@@ -61,7 +61,7 @@ TOOLS = {
     "send_list": ("send.py list", None, "The jobs that run or wait, and those that ended today.", "", {}),
     "send_status": ("send.py status", None, "One job, with its final report once it ended.", "job", dict(job=text(at="", **ID))),
     "ask": ("ask.py", "--by", "Ask an advisor a question and wait for the answer, or fetch the answer of an earlier one (thread).", "advisor", dict(
-        advisor=ADVISOR, question=text(LONG, at=""), depth=one(*ask.DEPTHS), page=path(), wait=number("integer", maximum=540), thread=text(**ID))),
+        advisor=ADVISOR, question=text(ask.MAX_MESSAGE, at="", minLength=1), depth=one(*ask.DEPTHS), page=path(), wait=number("integer", maximum=540), thread=text(**ID))),
     "discuss_add": ("discuss.py add", "--by", "Put something on an advisor's list of things to discuss with the owner.", "advisor title about", dict(
         advisor=ADVISOR, title=text(200, at=""), about=text(LONG), page=path())),
     "discuss_list": ("discuss.py list", None, "The things to discuss that are open, or all.", "", dict(advisor=ADVISOR, all=YES)),
