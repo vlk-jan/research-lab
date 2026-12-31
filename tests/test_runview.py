@@ -114,6 +114,18 @@ class Timeline(unittest.TestCase):
         self.assertIn("failed.txt", line)
         self.assertEqual(page.count('class="rv"'), len(ops))
 
+    def test_group_distinguishes_pending_work_and_preserves_command_descriptions(self):
+        calls = [dict(type="tool_use", id=str(n), name=name, input=data) for n, (name, data) in enumerate([
+            ("Grep", dict(pattern="red")), ("Glob", dict(pattern="*.md")), ("WebSearch", dict(query="fruit")),
+            ("Bash", dict(command="cat fruit", description="Check <fruit>")), ("Read", dict(file_path="fruit")),
+            ("Agent", dict(description="Count the pears"))])]
+        results = [dict(type="tool_result", tool_use_id=str(n), content="ok") for n in range(3)]
+        lines = [json.dumps(dict(type=role, message=dict(content=blocks))) for role, blocks in (("assistant", calls), ("user", results))]
+        page = runview.draw(runview.timeline(lines), live=True)
+        self.assertIn("Ran 2 file searches, ran 1 web search, running 1 command, reading 1 file", page.split("</summary>", 1)[0])
+        self.assertIn("Check &lt;fruit&gt; <code>cat fruit</code>", page)
+        self.assertEqual(page.count("Count the pears"), 1)
+
     def test_current_group_timing_and_refusal(self):
         lines = [json.dumps({"type": "assistant", "timestamp": "2026-01-02T03:04:05Z",
                              "message": {"content": [{"type": "tool_use", "name": "Write", "id": "i", "input": {"file_path": "<b>.md"}}]}}),

@@ -118,6 +118,9 @@ def timeline(lines):
                         i = b.get("input") or {}
                         what = next((i[k] for k in ("command", "file_path", "notebook_path", "pattern", "query", "url", "path", "description") if i.get(k)), "")
                         calls[b["id"]] = row = dict(k="tool", id=b["id"], tool=str(b.get("name")), start=stamp(ev), step=S.joblib.step_words(b.get("name"), i), what=" ".join(str(what).split())[:300], result=None, error=False, state="", rows=[])
+                        desc = i.get("description")
+                        if isinstance(desc, str) and desc.strip() and desc != what:
+                            row["description"] = " ".join(desc.split())[:300]
                         path = i.get("file_path") or i.get("notebook_path") or i.get("path")
                         if isinstance(path, str) and path:
                             row["path"] = path   # the shortened display text can hide distinct paths
@@ -174,23 +177,27 @@ def summary(group, active=False):
 
     problems = list(failures(group))
     for r in group:
-        tool = r.get("tool")
+        tool, done = r.get("tool"), r["result"] is not None
         if r.get("refused") or r["error"]:
             continue
         elif tool == "Bash":
-            actions["ran", "command"] += 1
+            actions["ran" if done else "running", "command"] += 1
         elif tool in ("Read", "NotebookRead", "Write", "Edit", "NotebookEdit", "MultiEdit"):
-            verb = "read" if tool in ("Read", "NotebookRead") else "changed" if r["result"] is not None else "changing"
+            verb = ("read" if done else "reading") if tool in ("Read", "NotebookRead") else ("changed" if done else "changing")
             if r.get("path"):
                 if (verb, r["path"]) in files:
                     continue
                 files.add((verb, r["path"]))
             actions[verb, "file"] += 1
+        elif tool in ("Grep", "Glob", "LS", "WebSearch"):
+            actions["ran" if done else "running", "web search" if tool == "WebSearch" else "file search"] += 1
+        elif tool == "WebFetch":
+            actions["read" if done else "reading", "web page"] += 1
         elif tool in ("Agent", "Task"):
             actions["sent", "helper"] += 1
         else:
-            actions["used", "tool"] += 1
-    text = ", ".join(f"{verb} {n} {noun}{'s' if n != 1 else ''}" for (verb, noun), n in actions.items())
+            actions["used" if done else "using", "tool"] += 1
+    text = ", ".join(f"{verb} {n} {noun}" + ("" if n == 1 else "es" if noun.endswith("search") else "s") for (verb, noun), n in actions.items())
     start = group[0].get("start")
     end = max((r.get("end") or r.get("start") or 0) for r in group)
     if active and start and any(r.get("task_live", r["result"] is None) and not r.get("refused") for r in group):
@@ -224,7 +231,7 @@ def draw(rows, live=False):
                 out.append(f'<details class="rv-group" data-f="group:{f}"{active}><summary>{summary(rows[i:last + 1], bool(active))}</summary>')
             cut = f'<p class="muted small">and {len(res) - MORE} more, which only the file of the events holds</p>' if res and len(res) > MORE else ""
             more = f'<details data-f="{f}r"><summary>the rest, {len(res) - CUT} characters</summary><pre class="chk-t">{E(res[CUT:MORE])}</pre>{cut}</details>' if res and len(res) > CUT else ""
-            out.append(f'<details class="rv" data-f="{f}"><summary>{E(r["step"])}{" <code>" + E(r["what"]) + "</code>" if r["what"] else ""}{" " + S.pill_raw("bad", "refused" if r.get("refused") else "failed") if r["error"] or r.get("refused") else ""}'
+            out.append(f'<details class="rv" data-f="{f}"><summary>{E(r["step"])}{" · " + E(r["description"]) if r.get("description") else ""}{" <code>" + E(r["what"]) + "</code>" if r["what"] else ""}{" " + S.pill_raw("bad", "refused" if r.get("refused") else "failed") if r["error"] or r.get("refused") else ""}'
                        f'{" <span class=muted>" + E(r["state"]) + "</span>" if r["state"] else ""}</summary>{draw(r["rows"], live and not r["state"].startswith(("completed", "failed", "stopped")))}'
                        + ('<p class="muted small">No result in the events.</p>' if res is None else f'<pre class="chk-t">{E(res[:CUT])}</pre>{more}' if res else '<p class="muted small">The result holds no text.</p>') + "</details>")
             if i == last:
