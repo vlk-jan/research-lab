@@ -886,13 +886,14 @@ def push_state(end=None):
 
 def launch_check(text, remote):
     """What git says before a launch, for the approval box: dict(files, others, proposal, ahead, upstream, detached, error).
-    files are the changed paths that text (the Setup, the start command, the script) or the waiting proposal names, at
+    files are the changed paths that text (the Setup, the start command, the script) or any waiting proposal names, at
     most 20: first a path text names itself, then one that ends a longer path in text, then the proposal's, then a file that only has the name of one in text; others
     counts the rest; ahead, upstream and detached (HEAD is on no branch) only for a run on another machine, as of the last
     fetch. The page waits at most 10 seconds for all of it."""
     end = time.monotonic() + 10
-    p = commit_queue.read(load())["proposal"]
-    r = dict(files=[], others=0, proposal=bool(p), ahead=None, upstream=None, detached=False, error=None)
+    queue = commit_queue.read(load())
+    pending = [queue["proposal"], *queue["next"]] if queue["proposal"] else []
+    r = dict(files=[], others=0, proposal=bool(pending), ahead=None, upstream=None, detached=False, error=None)
     code, raw, err = git("status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames", timeout=max(0, end - time.monotonic()))
     if code != 0:
         return dict(r, error=unanswered(code, err))
@@ -910,7 +911,7 @@ def launch_check(text, remote):
             return 0
         if "/" in y and y in whole and re.search(r"(?<=/)" + end, whole):   # as the project lies on another machine, or in a folder the command goes to
             return 1
-        if any(commit_queue.under(x, i, fold) for i in (p or {}).get("include") or []):
+        if any(commit_queue.under(x, i, fold) for p in pending for i in p["include"] or []):
             return 2
         return 3 if os.path.basename(y) in bases or (y in text and re.search(r"(?<![\w.-])" + end, text)) else 4
     named = sorted((x for x in paths if rank(x) < 4), key=rank)

@@ -7820,7 +7820,9 @@ def exp_header(name, out=None):
                 shown += f'<p class="small">Not covered by file checks: {E(", ".join(uncovered))}</p>'
         where = str(rd.get("where") or "local")
         remote = where.lower() not in ("local", "laptop")
-        g = commitlib.launch_check("\n".join(str(x or "") for x in (st["setup_text"], st["command"], rd.get("script"))), remote)
+        # Shell quoting in the displayed command can split a literal path at an apostrophe.
+        args = rd["argv"] if st["command"] else ()
+        g = commitlib.launch_check("\n".join(str(x or "") for x in (st["setup_text"], *args, rd.get("script"))), remote)
         no_up = remote and not g["error"] and not g["upstream"]
         git_note = ""
         if g["files"] or g["others"] or g["proposal"] or g["ahead"] or no_up or g["error"]:   # said, never held: the Lab cannot know what the project's start script refuses

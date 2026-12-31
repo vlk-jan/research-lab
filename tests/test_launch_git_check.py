@@ -179,9 +179,22 @@ class GitCheck(J.Base):
         self.write("lib/util.py")
         p, why = C.propose("msg", include=["lib/util.py"])
         self.assertTrue(p, why)
+        self.write("config/second.yaml")
+        p, why = C.propose("second", include=["config"], after=True)
+        self.assertTrue(p, why)
         n = self.note(self.box())
         self.assertIn("<li>lib/util.py</li>", n)
+        self.assertIn("<li>config/second.yaml</li>", n)
         self.assertIn("A commit proposal waits", n)
+
+    def test_proposal_without_named_files_leaves_unrelated_changes_in_others(self):
+        self.write("other.txt")
+        p, why = C.propose("msg")
+        self.assertTrue(p, why)
+        result = C.launch_check("", False)
+        self.assertTrue(result["proposal"])
+        self.assertEqual(result["files"], [])
+        self.assertGreaterEqual(result["others"], 1)
 
     def test_a_name_no_file_can_have_in_the_proposal_keeps_the_button(self):
         with open(C.FILE, "w") as f:
@@ -197,6 +210,12 @@ class GitCheck(J.Base):
             self.assertNotIn("exp-git", self.box(here))
         self.git("branch", "--unset-upstream")
         self.assertIn("no upstream", self.note(self.box("clx")))
+
+    def test_a_literal_argument_with_an_apostrophe_names_the_changed_file(self):
+        path = "data/owner's split.csv"
+        self.write(path)
+        h = self.box(argv=("python", "train.py", "--split", path))
+        self.assertIn(f"<li>{server.E(path)}</li>", self.note(h))
 
     def test_a_file_name_is_escaped(self):
         self.write("a<b>.py")
