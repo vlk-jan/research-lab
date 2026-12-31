@@ -117,6 +117,18 @@ const fetch = async () => ({json:async () => replies.shift()});
 """
         subprocess.run([NODE, "-e", code], check=True)
 
+    def test_hand_draft_shows_its_own_model_and_stop_route(self):
+        turn = dict(kind="advisor", id="draft1", who="viewer", name="Hand draft · Figure",
+                    state="running", hand=True, model="sonnet",
+                    stop=dict(route="/api/advisor/viewer/stop", body=dict(thread="t", turn="draft1")))
+        for agents in ([], [dict(who="viewer", turn="draft1", name="Chat", status="running")]):
+            out = drawn([turn], agents)
+            self.assertEqual(out.count("Claude · sonnet"), 1)
+            self.assertEqual(out.count(">Hand draft · Figure</span>"), 1)
+            self.assertIn("hand_white", out)
+            self.assertIn("/api/advisor/viewer/stop", out)
+            self.assertEqual(len(live([turn], agents)), 1)
+
     def test_a_review_shows_its_engine_model_and_effort_once(self):
         review = dict(RULE, engine="codex", family="metacentrum", model="meta-<x>", effort="high", name="Review")
         for agents in ([], [dict(who="worker", status="running", name="Review", rule_run="r1")]):

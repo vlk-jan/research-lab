@@ -136,6 +136,26 @@ class Palette(unittest.TestCase):
         PAGE_CHAT = "archmage"; key("f"); type("> news"); key("Enter"); assert.equal(OPEN, "work");
         """)
 
+    def test_clicking_a_tab_command_keeps_the_folded_panel_open(self):
+        start = JS.index('document.addEventListener("click"', JS.index('e.target.closest("[data-strip]")'))
+        self.run_js("""
+        let outside;
+        document.addEventListener = (_, fn) => outside = fn;
+        SIDE.classList.contains = () => false;
+        """ + JS[start:JS.index("  const hook =", start)] + """
+        key("f"); type("> tab lib");
+        const row = list.children[0];
+        row.onclick();
+        assert(!list.children.includes(row));
+        // Closing the palette removed the clicked row before the event reached document.
+        row.closest = () => null;
+        outside({target:row, composedPath:()=>[row, list, SIDE, document]});
+        assert.equal(document.activeElement, tab);
+        assert(peek);
+        outside({target:row, composedPath:()=>[body, document]});
+        assert(!peek);
+        """)
+
     def test_commands_can_reach_pages_hidden_by_saved_filters(self):
         self.run_js("""
         links.push({filtered:true, getAttribute: () => "/line/b", querySelector: () => ({textContent:"Hidden project"})});

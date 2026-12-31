@@ -237,9 +237,11 @@ function workItems() {
       return r.kind === "chat" && a.who === "main" && a.name === "Archmage" && !a.ended;
     };
     const w = live.filter(a => a.kind === "agent" && its(a)).pop();   // the newest comes first: the run's own entry, not one of a helper it sent
-    const reviewerModel = r.engine && [r.engine === "codex" ? (r.family === "metacentrum" ? "MetaCentrum" : "ChatGPT") + " through Codex" : r.family, r.model, r.effort && "effort " + r.effort].filter(Boolean).join(" · ");
+    const provider = r.hand ? "Claude" : r.engine === "codex" ? (r.family === "metacentrum" ? "MetaCentrum" : "ChatGPT") + " through Codex" : r.family;
+    const reviewerModel = (r.hand || r.engine) && [provider, r.model, r.effort && "effort " + r.effort].filter(Boolean).join(" · ");
+    if (w && r.hand) Object.assign(w, {who: "worker", name: r.name});
     if (w) Object.assign(w, {inspect, sinceRun: r.since, step: r.step, children: kids, chat_turn, reviewerModel, run_stop: r.stop, status: r.state === "stopping" ? r.state : w.status});
-    else if (r.stop || ((r.kind === "job" || r.kind === "rule" || r.kind === "advisor" || (chat_turn && r.state === "stopping" && r.who === "main") || kids.length) && CAST[r.who] && !(S.agents || []).some(its))) live.push({inspect, sinceRun: r.since, children: kids, reviewerModel, run_stop: r.stop, kind: "agent", who: r.who, name: r.name || r.because || (r.kind === "advisor" ? CAST[r.who]?.name || r.who : "a Hand"), status: r.state, job: r.kind === "job" && r.id, rule_run: r.kind === "rule" && r.id, chat_turn, since: typeof r.since === "number" ? ago(r.since) : "", started: r.since, note: r.step || "", task: r.task, sent_by: r.sent_by, because: r.because});
+    else if (r.stop || ((r.kind === "job" || r.kind === "rule" || r.kind === "advisor" || (chat_turn && r.state === "stopping" && r.who === "main") || kids.length) && CAST[r.who] && !(S.agents || []).some(its))) live.push({inspect, sinceRun: r.since, children: kids, reviewerModel, run_stop: r.stop, kind: "agent", who: r.hand ? "worker" : r.who, name: r.name || r.because || (r.kind === "advisor" ? CAST[r.who]?.name || r.who : "a Hand"), status: r.state, job: r.kind === "job" && r.id, rule_run: r.kind === "rule" && r.id, chat_turn, since: typeof r.since === "number" ? ago(r.since) : "", started: r.since, note: r.step || "", task: r.task, sent_by: r.sent_by, because: r.because});
   }
   return {live, done, idle};
 }
@@ -2542,14 +2544,17 @@ function navOptions(section, lines) {
   reset.setAttribute("aria-label", "Reset " + (tab === "questions" ? "investigation" : tab) + " filters and sort");
   reset.disabled = true;
   const heading = section.querySelector(".gh"), button = document.createElement("button");
-  const title = "Filter and sort " + (tab === "questions" ? "investigations" : tab);
+  const noun = tab === "questions" ? "investigations" : tab, title = "Filter and sort " + noun;
+  const empty = document.createElement("p");
+  empty.className = "nav-none"; empty.hidden = true;
+  empty.textContent = "No " + (tab === "library" ? "library entries" : noun) + " match these filters.";
   button.type = "button"; button.className = "nav-tool";
   button.innerHTML = '<svg aria-hidden="true" width="15" height="15" viewBox="0 0 16 16" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M1 3h14M4 8h8M7 13h2"/></svg>';
   bar.id = "nav-filters-" + tab; bar.setAttribute("popover", "");
   bar.setAttribute("role", "group"); bar.setAttribute("aria-label", title);
   button.setAttribute("popovertarget", bar.id);
   bar.addEventListener("toggle", () => anchorPanel(bar, button));
-  bar.append(status, reset); heading.append(button); heading.after(bar);
+  bar.append(status, reset); heading.append(button); heading.after(bar, empty);
   const marker = $("tab-" + tab), label = marker?.title;
   let sorted = "", folds;
   function apply(save) {
@@ -2599,6 +2604,7 @@ function navOptions(section, lines) {
       }
     }
     if (!expand) folds = null;
+    empty.hidden = count > 0;
     status.textContent = count ? count + " of " + rows.length : "No matches";
     if (save) {
       if (FILTER_WAS) navFilter($("nav-q").value);
@@ -2640,7 +2646,7 @@ if (SIDE) {
   });
   SIDE.addEventListener("click", e => { const b = e.target.closest("[data-strip]"); if (!b) return; if (sideClosed() && wideScreen() && b.dataset.strip !== "nav-q") setSide(true); else peekSide(true); const t = $(b.dataset.strip); if (t && t.dataset.sec && typeof window.nbTab === "function") window.nbTab(t.dataset.sec, true); if (b.dataset.strip === "nav-q") openFind(); else if (t) { SIDE.querySelector(".side-full").scrollTop = 0; showCur(); } });
   document.addEventListener("click", e => {
-    if (e.target.closest("#side")) return;
+    if (e.composedPath().includes(SIDE)) return;   // A selected command has already removed its row.
     if (SIDE.classList.contains("commands")) closeFind();
     peekSide(false);
   });

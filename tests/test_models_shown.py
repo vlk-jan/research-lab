@@ -49,6 +49,14 @@ class Shown(unittest.TestCase):
         self.assertIn("another", server.model_words(c, []))
         self.assertNotIn("Codex", server.model_words(c, []))
 
+    def test_hand_draft_names_the_worker_but_stops_the_host_thread(self):
+        for cid in server.HAND_DRAFTS:
+            self.member("chatgpt", cid)
+            server.ADV_RUNS["t"] = dict(busy=True, who=cid, turn="turn", hand=True)
+            row = next(r for r in runlist.running() if r["id"] == "turn")
+            self.assertEqual((row["who"], row["model"], row["hand"]), (cid, server.FIX_MODEL, True))
+            self.assertEqual(row["stop"], dict(route=f"/api/advisor/{cid}/stop", body=dict(thread="t", turn="turn")))
+
     def test_writer_chat_names_only_the_model_reported_by_the_run(self):
         self.member("chatgpt", "writer")
         chat = server.ADV_RUNS["t"] = dict(busy=True, who="writer", turn="turn")

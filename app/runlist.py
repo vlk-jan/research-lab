@@ -83,14 +83,15 @@ def fill(out):
         if r.get("busy"):
             c = reg.get(r.get("who")) or {}
             t = S.adv_thread(S.adv_state(r["who"]), tid) or {}
-            current = r.get("model")
+            hand = r["who"] in S.HAND_DRAFTS and r.get("hand") is True
+            current = r.get("model") or (S.FIX_MODEL if hand else None)
             if not current and r["who"] != S.WRITER:
                 current = (r.get("pick") or {}).get("model") or model(S, c)
             turn = r.get("turn") or r.get("log")
-            title = "Hand draft · " + t.get("title", "") if r.get("hand") else t.get("title")
+            title = "Hand draft · " + t.get("title", "") if hand else t.get("title")
             out.append(row("advisor", turn, r["who"], title, r.get("since"), state="stopping" if r.get("stopped") else "running",
                            stop=None if r.get("stopped") else stop_for("advisor", turn, r["who"], tid),
-                           step=r.get("activity") or None, model=current, children=helpers(r.get("trace"))))
+                           step=r.get("activity") or None, model=current, children=helpers(r.get("trace")), hand=hand))
     for i in S.rules.load():
         if isinstance(i, dict) and i.get("status") in ("waiting", "running"):
             if not isinstance(i.get("id"), str) or not S.rules.ID.fullmatch(i["id"]) or not isinstance(i.get("who"), str):
@@ -126,7 +127,7 @@ def fill(out):
             or next((r for r in out if w.get("turn") and r["kind"] in ("chat", "advisor") and r["id"] == w["turn"] and r["who"] == w.get("who")), None) \
             or next((r for r in out if r["kind"] == "experiment" and str(w.get("name") or "").endswith(": " + r["id"])), None)   # "Approval: <name>" and the like
         if hit:
-            hit.update(name=w.get("name") or hit["name"], step=hit["step"] or w.get("note"), task=w.get("task") or hit["task"])
+            hit.update(name=hit["name"] if hit.get("hand") else w.get("name") or hit["name"], step=hit["step"] or w.get("note"), task=w.get("task") or hit["task"])
         else:
             out.append(row("work", w.get("run"), w.get("who"), w.get("name"), w.get("started"), state="waiting" if w.get("status") == "waiting" else "running",
                            step=w.get("note"), task=w.get("task"), sent_by=w.get("sent_by"), because=w.get("because"), page=w.get("page")))

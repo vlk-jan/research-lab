@@ -142,7 +142,7 @@ function panel(sec, fields) {
     setAttribute(k){this[k]=true;},removeAttribute(k){this[k]=false;},
     querySelector:sel=>sel==="summary"?summary:sel==="summary .t"?title:rows.find(r=>!r.hide),
     querySelectorAll:sel=>sel.includes("data-out")?rows.filter(r=>!r.out):rows};
-  const section = {dataset:{sec},items:[],append:parent.append,querySelector:sel=>sel===".gh"?{after(b){bar=b;},append(b){button=b;}}:rows.find(r=>!r.hide&&!r.out),
+  const section = {dataset:{sec},items:[],append:parent.append,querySelector:sel=>sel===".gh"?{after(b,empty){bar=b;section.empty=empty;},append(b){button=b;}}:rows.find(r=>!r.hide&&!r.out),
     toggleAttribute(k,v){this[k]=v;},hasAttribute(k){return this[k];},setAttribute(k){this[k]=true;},removeAttribute(k){this[k]=false;},
     querySelectorAll:sel=>sel.startsWith("a") ? rows : sec==="experiments"?[day]:[]};
   navOptions(section, [["q","Question"]]);
@@ -158,7 +158,9 @@ set("line","q"); set("state","flight");
 assert.match(button.title, /2 active/);
 assert(day.open && marker.active); assert.equal(badge.textContent,1);
 set("state","ready"); assert(rows.every(r=>r.out));
-set("state","running"); set("sort","changed");
+assert.equal(section.empty.hidden, false);
+assert.match(section.empty.textContent, /No experiments match/);
+set("state","running"); assert(section.empty.hidden); set("sort","changed");
 assert(rows[0].out && !rows[1].out); assert.deepEqual(section.items,[rows[0],rows[1],day]);
 assert(!day["data-out"] && day["data-flat"]);
 assert(!store["nb-filter-experiments"] && store["nb-filter:one:experiments"]);
@@ -191,14 +193,21 @@ onSeen({key:"nb-shortcuts"}); assert(first.unread);
 onSeen({key:"nb-seen"});
 assert(findings.rows.every(r=>r.out));
 assert.equal(bar.children.at(-2).textContent,"No matches");
+assert.equal(findings.section.empty.hidden, false);
 assert.equal(field("unread").value,"Unread");
 assert.equal(store["nb-filter:two:findings"], saved);
 set("unread",""); assert(findings.rows.every(r=>!r.out));
+assert(findings.section.empty.hidden);
 const questions = panel("questions",[{state:"Suggested"},{state:"Concluded",filed:"Closed"},{state:"Concluded"},{state:"Suggested",filed:"Suggested"}]);
 set("state","Suggested"); assert.deepEqual(questions.rows.map(r=>r.out),[false,true,true,false]);
 set("state","Closed"); assert.deepEqual(questions.rows.map(r=>r.out),[true,false,true,true]);
 set("state","Concluded"); assert.deepEqual(questions.rows.map(r=>r.out),[true,false,false,true]);
 set("state","Open"); assert(questions.rows.every(r=>r.out));
+const restored = panel("questions",[{state:"Closed"}]);
+assert.equal(restored.section.empty.hidden,false);
+assert.match(restored.section.empty.textContent, /No investigations match/);
+bar.children.at(-1).click(); assert(restored.section.empty.hidden);
+assert.equal(panel("now",[]).section.empty, undefined);
 """], check=True)
 
 
