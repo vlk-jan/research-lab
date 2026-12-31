@@ -2782,7 +2782,7 @@ function findAll(text) {
 }
 // A leading > in the same box offers navigation only. Page titles are text, never commands or HTML.
 function commandChoices(filter) {
-  const rows = [], seen = new Set(), words = filter.trim().toLowerCase().split(/\s+/);
+  const rows = [], pages = new Map(), counts = new Map(), words = filter.trim().toLowerCase().split(/\s+/);
   const add = (title, run) => { if (words.every(w => title.toLowerCase().includes(w))) rows.push({title, run}); };
   if (!PAGE_CHAT) for (const [key, title] of [["work", "Background work"], ["needs", "Needs you"], ["news", "Herald · News"]]) {
     add(title, () => { if (OPEN !== key) openDrawer(key); $("chat-tog").focus(); });
@@ -2805,8 +2805,12 @@ function commandChoices(filter) {
   }
   for (const a of SIDE.querySelectorAll(".ng:not(#nav-now) a.r[href]")) {
     const path = a.getAttribute("href"), title = a.querySelector(".t")?.textContent.trim();
-    if (!title || !mine(a) || seen.has(path) || !onSite(path)) continue;
-    seen.add(path); add("Page · " + title, () => { location.href = path; });
+    if (!title || !mine(a) || pages.has(path) || !onSite(path)) continue;
+    pages.set(path, title);
+    counts.set(title, (counts.get(title) || 0) + 1);
+  }
+  for (const [path, title] of pages) {
+    add("Page · " + title + (counts.get(title) > 1 ? " · " + path : ""), () => { location.href = path; });
   }
   return rows;
 }

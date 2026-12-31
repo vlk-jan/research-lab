@@ -216,6 +216,17 @@ class Palette(unittest.TestCase):
         assert.equal(location.href, "/line/b");
         """)
 
+    def test_same_title_pages_show_distinct_searchable_paths(self):
+        self.run_js("""
+        for (const path of ["/line/a", "/line/b", "/line/b"]) {
+          links.push({getAttribute: () => path, querySelector: () => ({textContent:"Sweep"})});
+        }
+        key("f"); type("> sweep");
+        assert.deepEqual(list.children.map(row => row.textContent), ["Page · Sweep · /line/a", "Page · Sweep · /line/b"]);
+        type("> sweep /line/b"); key("Enter");
+        assert.equal(location.href, "/line/b");
+        """)
+
     def test_only_local_page_rows_and_no_html(self):
         self.run_js("""
         for (const path of ["/line/a", "/line/a", "//evil", "javascript:alert(1)", "/api/run/1", "/%61pi/x", "/owner", "/line/fake"]) {
