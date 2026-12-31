@@ -7269,6 +7269,9 @@ def sr_shown(mine):
     not hide the ruling before it, and a consultation does not hide a harsher ruling of a review, nor its "fine" a review
     that failed after it."""
     if mine and mine[-1].get("ended"):
+        for row in reversed(mine):
+            if row.get("thread") and not row.get("ended"):  # sr_reviews already excluded interrupted turns
+                return row
         mine = sorted((x for x in mine if x.get("ended")), key=lambda x: x["ended"])
     r = mine[-1] if mine else None
     ruled = next((x for x in reversed(mine) if x.get("ruling")), r) if r and r.get("ended") and not r.get("ruling") else r

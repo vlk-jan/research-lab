@@ -216,6 +216,16 @@ class ConsultRow(unittest.TestCase):
         server.ADV_RUNS["gone"] = dict(busy=True, turn="another run"); self.addCleanup(server.ADV_RUNS.pop, "gone")
         self.assertIsNone(self.tag("Formulas"))   # nor when its thread is used again
 
+    def test_a_later_completed_review_does_not_hide_a_live_consultation(self):
+        self.page()
+        turn = cast.new_run()
+        self.review(None, started=time.time() - 10, ended=None, status="running", thread="active", run=turn)
+        self.review("flag")
+        with mock.patch.dict(server.ADV_RUNS, active=dict(busy=True, turn=turn)):
+            self.assertEqual(self.tag("Second opinion")["word"], "running")
+            self.assertEqual(self.points(), {"skeptic": 1})
+        self.assertEqual(self.tag("Second opinion")["word"], "flag")
+
     def test_without_a_ruling_line_nothing_is_guessed(self):
         self.page()
         answer = "The claim stands with two named limits."
