@@ -65,6 +65,28 @@ DRIVE = """<script>(async () => {
 
 
 class NewsViewLinks(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("node"), "needs Node")
+    def test_drawer_refresh_keeps_each_history_group_independent(self):
+        script = """
+const assert = require("node:assert/strict"), S = {handed:[{handed:1}]}, CAST = {herald:{}};
+let toggle;
+const document = {addEventListener(k, fn) { if (k === "toggle") toggle = fn; }};
+const needs = () => [{old:true}], inbox = () => [{importance:"skip"}], store = () => [], machines = () => [];
+const mine = () => true, esc = String, pic = () => "", whenWords = pic, leadsTo = pic, plural = pic, sayKey = pic, onSite = () => false;
+""" + JS[JS.index("function needsDetail()"):JS.index("function inbox()")] + JS[JS.index("const NEWS_OPEN"):JS.index('document.addEventListener("toggle"', JS.index("function newsDetail"))] + """
+for (const name of ["older", "handed", "minor"]) {
+  const draw = () => needsDetail() + newsDetail();
+  const fold = {dataset:{drawerFold:name}, open:true, matches:s=>s.includes("data-drawer-fold")};
+  toggle({target:fold});
+  assert.ok(draw().includes('data-drawer-fold="' + name + '" open'));
+  assert.equal(draw().split(" open>").length, 2);
+  fold.open = false; toggle({target:fold});
+  assert.ok(!draw().includes(" open>"));
+}
+"""
+        subprocess.run(["node", "-e", script], check=True)
+
+
     def test_the_script_links_the_two_views_and_returns_to_the_one_opened_from(self):
         i = JS.index("function newsDetail")
         self.assertIn('data-goto="needs"', JS[i:i + 6000])

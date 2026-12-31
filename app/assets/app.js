@@ -1691,8 +1691,8 @@ function needsDetail() {
   const hd = S.handed || [], hrow = h => { const c = CAST[h.who] || CAST.herald; return `<li><span class="face">${pic(c.img, 28)}</span><div class="w-h"><b>${esc(h.title || c.name)}</b><span class="pill mid">handed ${esc(new Date(h.handed * 1000).toTimeString().slice(0, 5))}</span></div><div class="muted small">${esc(c.name)} · ${esc(h.what || "")}</div></li>`; };
   return (PACKAGE_MESSAGE ? `<div role="status"><pre>${esc(PACKAGE_MESSAGE)}</pre><button type="button" class="quiet" data-install-clear>Close</button></div>` : "")
     + (fresh.length ? `<ul class="work">${fresh.map(row).join("")}</ul>` : '<p class="muted">Nothing new waits for you.</p>')
-    + (old.length ? `<details><summary>${plural(old.length, "item")} older than a day</summary><ul class="work">${old.map(row).join("")}</ul></details>` : "")
-    + (hd.length ? `<details class="nd-handed"${ND_HANDED_OPEN ? " open" : ""}><summary>Handed to the Archmage <span class="muted small">(${hd.length} today, latest ${esc(new Date(hd[0].handed * 1000).toTimeString().slice(0, 5))})</span></summary><ul class="work">${hd.map(hrow).join("")}</ul></details>` : "")
+    + (old.length ? `<details data-drawer-fold="older"${drawerFolds.has("older") ? " open" : ""}><summary>${plural(old.length, "item")} older than a day</summary><ul class="work">${old.map(row).join("")}</ul></details>` : "")
+    + (hd.length ? `<details class="nd-handed" data-drawer-fold="handed"${drawerFolds.has("handed") ? " open" : ""}><summary>Handed to the Archmage <span class="muted small">(${hd.length} today, latest ${esc(new Date(hd[0].handed * 1000).toTimeString().slice(0, 5))})</span></summary><ul class="work">${hd.map(hrow).join("")}</ul></details>` : "")
     + '<p class="muted small">Dismiss only takes an item off this list; Have it finished sends it to the Archmage as your message, to find what was left undone and finish it.</p>';
 }
 let PACKAGE_BUSY = "", PACKAGE_MESSAGE = "";
@@ -1729,8 +1729,13 @@ document.addEventListener("click", async e => {
   else { try { const d = await (await fetch("/api/needs/dismiss", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({key: b.dataset.dismiss})})).json(); if (d.error) { alert(d.error); b.disabled = false; return; } } catch (err) { b.disabled = false; return; } }
   if (S) removeNeed(b.dataset.dismiss); render();
 });
-let ND_HANDED_OPEN = false;   // the folded group "Handed to the Archmage" stays as the owner left it when the list is drawn again
-document.addEventListener("toggle", e => { if (e.target.matches && e.target.matches("details.nd-handed") && mine(e.target)) ND_HANDED_OPEN = e.target.open; }, true);
+const drawerFolds = new Set();
+document.addEventListener("toggle", e => {
+  const d = e.target;
+  if (!d.matches?.("details[data-drawer-fold]") || !mine(d)) return;
+  if (d.open) drawerFolds.add(d.dataset.drawerFold);
+  else drawerFolds.delete(d.dataset.drawerFold);
+}, true);
 document.addEventListener("click", async e => {   // "Have it finished": the item goes to the Archmage as the owner's message and leaves the list
   const b = e.target.closest("[data-finish]"); if (!b || !mine(b)) return; e.preventDefault(); if (b.disabled) return; b.disabled = true; b.textContent = "Sending…";
   const it = needs().find(x => x.key === b.dataset.finish);
@@ -1768,7 +1773,7 @@ function newsDetail() {
   const unread = items.filter(m => !read.includes(sayKey(m))).length;
   return '<p class="news-links"><button type="button" class="quiet" data-goto="needs">Needs you</button> <button type="button" class="quiet" data-goto="work">Background work</button></p>' + (machines().length ? `<h3>Machines</h3><div class="mrow">${machines().map(m => { const h = H[m.name]; return `<button type="button" class="st" data-goto="${esc(mKey(m.name))}"><i class="dot ${dotOf(h)}"></i>${esc(m.label)}<span class="muted small">${esc(h && h.ok ? h.say : WORDS[dotOf(h)])}</span></button>`; }).join("")}</div>` : "") + `
     <div class="news-top"><h3>Today</h3>${unread ? `<button type="button" id="news-all" class="quiet">Mark all read (${unread})</button>` : ""}</div>${gl.length ? gl.map(grp).join("") : '<p class="muted">The Herald has nothing for you today.</p>'}
-    ${minor.length ? `<details><summary>${minor.length} left out as minor</summary><ul class="work">${minor.map(row).join("")}</ul></details>` : ""}
+    ${minor.length ? `<details data-drawer-fold="minor"${drawerFolds.has("minor") ? " open" : ""}><summary>${minor.length} left out as minor</summary><ul class="work">${minor.map(row).join("")}</ul></details>` : ""}
     <p class="muted small">She decides by <a href="/guide/what-matters.md">what matters to me</a>.</p>`;
 }
 document.addEventListener("toggle", e => { const d = e.target; if (!d.matches || !d.matches("details.news-g") || !mine(d)) return;
