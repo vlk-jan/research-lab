@@ -93,6 +93,8 @@ def fill(out):
                            step=r.get("activity") or None, model=current, children=helpers(r.get("trace"))))
     for i in S.rules.load():
         if isinstance(i, dict) and i.get("status") in ("waiting", "running"):
+            if not isinstance(i.get("id"), str) or not S.rules.ID.fullmatch(i["id"]) or not isinstance(i.get("who"), str):
+                continue  # a malformed queue key must not hide the rest of the running work
             job = i.get("kind") == "job"
             live = S.JOB_LIVE.get(i.get("id")) or {}
             stop = i.get("stop") or S.JOB_STOP.get(i.get("id"))

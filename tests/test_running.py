@@ -233,6 +233,14 @@ class Running(unittest.TestCase):
         server.ARCH_RUN.update(busy=True, activity="", since=time.time(), turn="t1")
         self.assertEqual([r["kind"] for r in runlist.running()], ["chat"])
 
+    def test_malformed_queue_ids_do_not_hide_later_runs(self):
+        cast.write_atomic(rules.FILE, json.dumps([
+            dict(id=["j1"], kind="job", who="worker", status="running"),
+            dict(id="r1", who={}, status="running"),
+            dict(id="j1234567", kind="job", who="worker", status="running"),
+            dict(id="r2", who="maintainability", status="running")]))
+        self.assertEqual([(r["kind"], r["id"]) for r in runlist.running()], [("job", "j1234567"), ("rule", "r2")])
+
     def test_the_status_answer_survives_entries_that_are_not_records(self):
         now = time.time()
         cast.write_atomic(rules.FILE, json.dumps(["not an entry", 3, dict(id="r1", who="maintainability", because="a rule", status="waiting", queued=now)]))
