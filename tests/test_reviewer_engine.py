@@ -261,6 +261,15 @@ class OnCodex(unittest.TestCase):
         # Codex does not say which model it chose: the run is named by its family
         self.assertEqual(next(r for r in cast.log_read("referee") if r.get("rule_run") == it["id"])["model"], "chatgpt")
 
+    def test_nonzero_exit_cannot_record_a_valid_launch_ruling(self):
+        self.family("referee", "chatgpt")
+        with open(os.path.join(BIN, "codex"), "a") as f:
+            f.write('print(json.dumps(dict(type="turn.failed", error=dict(message="interrupted"))))\nsys.exit(1)\n')
+        it, calls = self.run_rule("referee", answer(ruling="may launch", blocking=[], report_file="", report=""))
+        self.assertEqual([c["name"] for c in calls], ["codex"])
+        self.assertEqual(it["status"], "failed")
+        self.assertFalse(any(w.get("rule_run") == it["id"] for w in work.load()))
+
     def test_not_yet_without_blocking_fails_and_retries(self):
         self.family("referee", "chatgpt")
         it, calls = self.run_rule("referee", answer(blocking=[], report_file="", report=""))

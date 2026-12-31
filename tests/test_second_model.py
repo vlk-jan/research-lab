@@ -997,6 +997,19 @@ class Engines(Base):
             self.assertEqual('model_provider="metacentrum"' in c["args"], key)
         self.assertEqual(len(calls()), 2)
 
+    def test_failed_codex_discards_valid_json_but_keeps_usage(self):
+        import engines
+        write(json.dumps(dict(derived="b = 2", agrees=True, reason="r")))
+        with open(os.path.join(BIN, "codex"), "a") as f:
+            f.write('print(json.dumps(dict(type="turn.completed", usage=dict(input_tokens=12, output_tokens=3))))\n'
+                    'print(json.dumps(dict(type="turn.failed", error=dict(message="interrupted"))))\nsys.exit(1)\n')
+        with mock.patch.dict(os.environ, {"METACENTRUM_API_KEY": "k"}):
+            for family in ("chatgpt", "metacentrum"):
+                result = engines.run_json("p", server.SECOND_SCHEMA, "low", dict(family=family, model=""))
+                self.assertIsNone(result["answer"])
+                self.assertEqual(result["error"], "interrupted")
+                self.assertEqual((result["tokens_in"], result["tokens_out"]), (12, 3))
+
     def test_second_model_notice_names_only_the_selected_provider(self):
         import engines
         private_words(["Příklad"])

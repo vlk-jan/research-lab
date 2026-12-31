@@ -367,8 +367,8 @@ def main(argv):
             os.environ.pop("METACENTRUM_API_KEY", None)   # for Codex only, not for the Lab's tools below
             tin, tout = cast.codex_usage(r.stdout)
             try:
-                got = json.load(open(out, encoding="utf-8"))
-            except (OSError, ValueError):
+                got = engines.codex_output(r, out)
+            except (OSError, ValueError, subprocess.CalledProcessError):
                 why = cast.codex_error(r.stdout, r.stderr)
             else:
                 why = record(cid, item, got)
