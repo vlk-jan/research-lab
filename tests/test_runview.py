@@ -172,6 +172,17 @@ class Timeline(unittest.TestCase):
             self.assertIn("20 s", line)
             self.assertNotIn("data-since", line)
 
+    def test_group_timing_when_a_refusal_or_helper_has_no_tool_result(self):
+        call = json.dumps(dict(json.loads(self.call(0)), timestamp=100))
+        denied = json.dumps(dict(type="system", subtype="permission_denied", tool_use_id="c0", timestamp=107))
+        start = json.dumps(dict(type="system", subtype="task_started", task_id="t", tool_use_id="c0", is_backgrounded=True))
+        end = json.dumps(dict(type="system", subtype="task_notification", task_id="t", status="completed", usage=dict(duration_ms=120000)))
+        for events, duration in (([call, denied], "7 s"), ([call, start, end], "2 min")):
+            with self.subTest(duration=duration):
+                line = runview.draw(runview.timeline(events), live=True).split("</summary>", 1)[0]
+                self.assertIn(duration, line)
+                self.assertNotIn("data-since", line)
+
     def test_helper_activity_uses_notifications_instead_of_progress_wording(self):
         start = dict(type="system", subtype="task_started", task_id="t", tool_use_id="c0", is_backgrounded=True)
         progress = dict(type="system", subtype="task_progress", task_id="t", description="completed setup, reading files")
