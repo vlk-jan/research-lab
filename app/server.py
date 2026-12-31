@@ -3979,7 +3979,13 @@ def writer_prompt(t, text, family):
     keeps nothing and is told the whole conversation each time."""
     before = t["chat"][:-1]
     since = min(t["seen"], len(before)) if family == "claude" and t.get("started") else 0
-    prompt = adv_prompt(WRITER, dict(t, started=since > 0, quote=None if any(m["role"] == "you" for m in before) else t.get("quote")), text)   # the passage goes with the first message
+    first = next((i for i, m in enumerate(before) if m["role"] == "you"), None)
+    if first is not None and not since and t.get("quote") and not before[first].get("quote"):
+        # Older threads stored the selection only on the thread. Restore it in
+        # the handoff alongside the original question, leaving saved chat alone.
+        before[first] = dict(before[first], quote=t["quote"][:6000])
+        t = dict(t, chat=before + t["chat"][-1:])
+    prompt = adv_prompt(WRITER, dict(t, started=since > 0, quote=t.get("quote") if first is None else None), text)
     return advisor_history(WRITER, t, prompt, since)
 
 
@@ -3987,11 +3993,11 @@ def advisor_history(cid, t, prompt, since):
     import handoff
     # Linux takes an argument of 128 KB at most, and Claude is given the prompt as one.
     told, kept, total = handoff.history_text(t["chat"][:-1], since, f"{LABREL}/state/advisors/{cid}.json, thread {t['id']}",
-                                            min(64000, 120000 - len(prompt.encode("utf-8"))), speaker="Writer" if cid == WRITER else "advisor")
+                                            min(64000, 120000 - len(prompt.encode("utf-8")) - 2), speaker="Writer" if cid == WRITER else "advisor")
     if not total:
         return prompt, None
     n, s = f"{kept} of {total}" if kept < total or not since else str(kept), "" if total == 1 else "s"
-    return told + "\n\n" + prompt, f"caught up on {n} message{s}" if since else f"given {n} earlier message{s} as text"
+    return (told + "\n\n" if told else "") + prompt, f"caught up on {n} message{s}" if since else f"given {n} earlier message{s} as text"
 
 
 def writer_codex(system, prompt, family, s, run, turn):
@@ -4012,7 +4018,8 @@ def writer_codex(system, prompt, family, s, run, turn):
             threading.Thread(target=stop_group, args=(proc.pid,), daemon=True).start()
         said, side = proc.communicate(system + "\n\nIn this chat you read and search the files with shell commands that only read; Read, Grep and Glob are not offered.\n\n" + prompt)
         with open(out, encoding="utf-8", errors="replace") as f:
-            answer = f.read().strip()
+            # A failed command can leave a partial draft in the output file.
+            answer = f.read().strip() if proc.returncode == 0 else ""
         tin, tout = castlib.codex_usage(said)
         got.update(answer=answer, err=None if answer else castlib.codex_error(said, side), model=model, tin=tin, tout=tout)
     except castlib.ProviderBlocked as e:

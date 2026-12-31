@@ -645,6 +645,28 @@ class WriterChat(Served):
         m, c = self.say("And Q4?", "A4.", (150, 16))
         self.assertEqual((self.flag(c, "-p"), "handoff" in m), ("And Q4?", False))
 
+    def test_failed_codex_output_is_not_an_answer_or_part_of_the_next_handoff(self):
+        self.pick("chatgpt")
+        with open(os.path.join(sm.BIN, "codex"), "w", encoding="utf-8") as f:
+            f.write(sm.STUB + 'print(json.dumps(dict(type="turn.failed", error=dict(message="interrupted"))))\nsys.exit(1)\n')
+        m, _ = self.say("First request", "Partial draft")
+        self.assertTrue(m.get("error"), m)
+        self.assertIn("interrupted", m["text"])
+        self.assertEqual(cast.log_read("writer")[-1]["status"], "failed")
+        self.pick("claude")
+        prompt = self.flag(self.say("Try again", "Done")[1], "-p")
+        self.assertIn("First request", prompt)
+        self.assertNotIn("Partial draft", prompt)
+
+    def test_codex_recovers_a_legacy_passage_on_the_original_question(self):
+        self.change(chat=[dict(role="you", text="First request"), dict(role="advisor", text="Earlier reply")])
+        self.pick("chatgpt")
+        _, call = self.say("Next question", "Done")
+        prompt = call["prompt"]
+        self.assertEqual(prompt.count("MARKED WORDS"), 1)
+        self.assertLess(prompt.index("MARKED WORDS"), prompt.index("First request"))
+        self.assertNotIn("quote", self.thread()["chat"][0])
+
     def test_a_thread_begun_on_chatgpt_goes_on_in_a_new_session_of_claude(self):
         self.pick("chatgpt"); m, c = self.say("What is Q1?", "A1.")
         self.assertNotIn("handoff", m); self.assertEqual(m["model"], "chatgpt")

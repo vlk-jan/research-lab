@@ -70,6 +70,13 @@ class History(unittest.TestCase):
         self.assertNotIn("m4.", text)
         self.order(text, "m5.", "m6.", "m7.", "m8.")
 
+    def test_even_the_header_must_fit(self):
+        chat = [you("one"), he("two")]
+        for budget in (-1, 0, 100):
+            self.assertEqual(history_text(chat, budget=budget), ("", 0, 2))
+        text = history_text(chat)[0]
+        self.assertEqual(history_text(chat, budget=len(text.encode()))[1:], (2, 2))
+
     def test_the_budget_counts_bytes(self):
         for n in (1000, 3000, 9000):
             text, kept, total = history_text([you("příliš žluťoučký kůň 数学 " * 20) if i % 2 else he("ěščřž " * 30) for i in range(30)], budget=n)
