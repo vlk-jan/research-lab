@@ -197,6 +197,7 @@ def build(name):
                 result["error"] = error
             else:
                 _publish(fd, work, "main.pdf")
+                result["published"] = True
     except OSError:
         result["error"] = "Could not read the paper, run TeX or publish its output. Check files and permissions."
     except ValueError as exc:

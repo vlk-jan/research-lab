@@ -35,6 +35,7 @@ const own = () => b, mine = () => true, pressed = () => false, location = {reloa
 let reply;
 async function fetch(url, opts) {
   calls.push([url,opts.method,JSON.parse(opts.body)]);
+  if (reply instanceof Error) throw reply;
   return {ok:true, json:async () => reply};
 }
 """ + code + """
@@ -47,7 +48,12 @@ async function fetch(url, opts) {
   assert.equal(status.textContent,"TeX failed"); assert(!b.disabled && !log.hidden);
   assert(log.textContent.includes("<img>") && log.textContent.includes("tail")); assert(!location.done);
   reply={steps:[{tool:"pdflatex",code:0}],facts:null};
-  await click(); assert.deepEqual(calls[1][2],{once:"next"}); assert(location.done && b.disabled);
+  await click(); assert.deepEqual(calls[1][2],{once:"next"});
+  assert(!location.done && b.disabled); assert.match(status.textContent,/did not confirm/);
+  b.disabled=false; reply=new Error("connection lost"); await click();
+  assert(!location.done && b.disabled && log.hidden); assert.match(status.textContent,/did not confirm/);
+  b.disabled=false; reply={published:true,steps:Array(3).fill({tool:"pdflatex",code:0})};
+  await click(); assert(location.done && b.disabled); assert.match(status.textContent,/PDF rebuilt/);
   b.disabled=false; location.done=false; reply={error:"Refused"};
   await click(); assert(!location.done && b.disabled && log.hidden); assert.match(status.textContent,/Reload/);
 })();

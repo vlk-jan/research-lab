@@ -2616,8 +2616,12 @@ own(".paper-build button[data-paper-build]")?.addEventListener("click", async e 
       method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({once: b.dataset.once})
     });
     const d = await response.json();
-    if (response.ok && !d.error && d.steps?.length && d.steps.every(step => step.code === 0)) { location.reload(); return; }
-    status.textContent = d.error || "The PDF build failed.";
+    if (response.ok && d.published === true && !d.error && d.steps?.length && d.steps.every(step => step.code === 0)) {
+      status.textContent = "PDF rebuilt. Reload to see the updated page.";
+      location.reload();
+      return;
+    }
+    status.textContent = d.error || "The Lab did not confirm the build.";
     if (d.once) { b.dataset.once = d.once; b.disabled = false; }
     else status.textContent += " Reload the page before trying again.";
     const tail = d.facts?.tail || [];
