@@ -46,7 +46,7 @@ REVIEW_SCHEMA = dict(type="object", additionalProperties=False,
                                      to_fix=dict(type="array", items=_S), say=_S, report_file=_S, report=_S, findings=dict(type="array", items=FINDING)))
 
 NO_TOOLS = ("You run without the Lab's tools and change no file: do not call work.py, commit.py or any other command. "
-            "Read what you need, then give your whole answer once, in the JSON schema you are given; leave empty what does not apply.")
+            "Read what you need, then give your whole answer once, in the JSON schema you are given; give a reason for every ruling and leave empty what does not apply.")
 
 
 def run(argv, env=None):
@@ -74,9 +74,13 @@ def bad(v, s, at="the answer"):
     if type(v) is not str or len(v) > n:
         return f"{at} is not a text of at most {n} characters"
     # a control character fails the tools later (NUL) or hides in the page; a blank text is neither given nor empty
-    if re.search(r"[\x00-\x08\x0b-\x1f]", v) or v and not v.strip() or not v.strip() and at.endswith((".title", ".where", ".what")):
-        return f"{at} is blank or holds a control character"
+    if re.search(r"[\x00-\x08\x0b-\x1f\ud800-\udfff]", v) or v and not v.strip() or not v.strip() and at.endswith((".title", ".where", ".what")):
+        return f"{at} is blank or holds an invalid character"
     return None if v in s.get("enum", [v]) else f"{at} is not one of {', '.join(map(repr, s['enum']))}"
+
+
+def builder_report_required(cid, item):
+    return cid == "maintainability" and item.get("because") in (commit.RULE_COMMIT, commit.RULE_DAILY)
 
 
 def record(cid, item, answer):
@@ -89,6 +93,8 @@ def record(cid, item, answer):
     note = [a[k] for k in ownernote.FIELDS] if a else []
     if a and not a["ruling"] and cid != "steward":
         why = "the answer has no ruling"
+    elif a and a["ruling"] and not a["reason"]:
+        why = "the ruling needs a reason"
     elif a and a["ruling"] in experiment.BEFORE and cid != "referee":
         why = f"only the Judge rules {a['ruling']!r}"
     elif a and (a["blocking"] or a["to_fix"]) and a["ruling"] not in experiment.BEFORE:
@@ -99,6 +105,8 @@ def record(cid, item, answer):
         why = "the note for the owner is not kept: " + " ".join(ownernote.problems(ownernote.make(*note)))
     elif a and bool(a["report"]) != bool(a["report_file"]):
         why = "a report needs a file name, and a file name a report"
+    elif a and builder_report_required(cid, item) and not a["report"]:
+        why = "a queued Builder review needs a report and a file name"
     rel = answer["report_file"] if not why else ""
     folder, _, name = rel.rpartition("/")
     exp = experiment.name_of(item.get("page"))
@@ -339,6 +347,8 @@ def main(argv):
     if not why:
         body = reviewer_body(path)
         prompt = "\n\n".join([body, item["request"], NO_TOOLS])
+        if builder_report_required(cid, item):
+            prompt += " Supply the Markdown report in report and a new path under reviews/ in report_file."
     if not why and gemini:
         import agy
         if cid == "maintainability":

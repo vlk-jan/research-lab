@@ -248,6 +248,21 @@ class Reviewer(Base):
             self.assertEqual(self.preview(), ([], "Project became private."))
         self.assertEqual(sm.calls(), [])
 
+    def test_queued_builder_must_supply_a_report_before_recording(self):
+        self.builder()
+        report = Path(sm.project.PAGES, "reviews", self.item["id"] + "-maintainability.md")
+        self.addCleanup(report.unlink, missing_ok=True)
+        with mock.patch.object(engine_run, "run", return_value=None) as tool:
+            self.invoke(1, "maintainability")
+            tool.assert_not_called()
+        agy_answer(dict(self.answer, report_file="reviews/" + report.name, report="# Builder review"))
+        def work(argv, env):
+            self.assertIn("--link=/reviews/" + report.name, argv)
+            sm.cast.log_put(sm.cast.record(run=sm.cast.new_run(), rule_run=env["LAB_RULE_RUN"], who="maintainability", status="done", ended=time.time()))
+        with mock.patch.object(engine_run, "run", work):
+            self.invoke(0, "maintainability")
+        self.assertEqual(report.read_text(), "# Builder review")
+
     def test_builder_gets_only_the_current_proposal(self):
         self.builder()
         Path(sm.project.ROOT, "unrelated.md").write_text("Changed elsewhere")
@@ -370,7 +385,7 @@ class Reviewer(Base):
         self.assertEqual(sm.calls(), [])
 
     def test_invalid_answer_is_never_repaired(self):
-        for bad in (dict(extra=1), dict(findings=[{}]), dict(blocking=[12]), dict(report_file="../unsafe.md", report="x")):
+        for bad in (dict(extra=1), dict(reason=""), dict(reason="bad\ud800"), dict(report_file="reviews/bad.md", report="bad\udfff"), dict(findings=[{}]), dict(blocking=[12]), dict(report_file="../unsafe.md", report="x")):
             agy_answer(dict(self.answer, **bad))
             with mock.patch.object(engine_run, "run") as tool:
                 self.invoke(1)
