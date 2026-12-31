@@ -213,6 +213,17 @@ function fetch(url, opts) {
     assert.equal(document.activeElement, box);
     assert.equal(box.next.isConnected, false);
     const before = calls.length;
+    input("@typo.txtt");
+    const typo = box.next;
+    input("@typo.txt", "deleteContentBackward");
+    assert(!typo.isConnected);
+    assert(box.next.isConnected);
+    assert.equal(box.next.controls[1].textContent, "Preview typo.txt");
+    for (const extra of [{keyCode:229}, {isComposing:true}, {altKey:true}, {metaKey:true}, {shiftKey:true}]) {
+      events.keydown({target:box, isTrusted:true, ctrlKey:true, code:"Space", ...extra,
+                      preventDefault(){throw Error("intercepted another shortcut");}});
+    }
+    assert.equal(calls.length, before);
     input('Read @"docs/my note.md"');
     const panel = box.next, show = panel.controls[1];
     show.click({isTrusted:false});
@@ -247,6 +258,11 @@ function fetch(url, opts) {
       finish(); await new Promise(setImmediate);
       assert.equal(pending.controls.length, 3);
     }
+    input("@shortcut.txt");
+    events.keydown({target:box, isTrusted:true, ctrlKey:true, code:"Space", preventDefault(){}});
+    assert.deepEqual(calls.at(-1), ["/api/chat-file", "shortcut.txt"]);
+    escape(box, true);
+    finish(); await new Promise(setImmediate);
     input("@stale.txt");
     const stale = box.next;
     stale.controls[1].click({isTrusted:true});

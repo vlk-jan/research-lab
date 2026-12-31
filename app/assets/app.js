@@ -3521,10 +3521,10 @@ function watchRun(art, inline) {
   document.addEventListener("input", e => {
     if (!composer(e.target)) return;
     reset(e.target);
-    if (e.isTrusted && !pressed() && !e.isComposing && e.inputType === "insertText") offer(e.target, false);
+    if (e.isTrusted && !pressed() && !e.isComposing && ["insertText", "deleteContentBackward", "deleteContentForward"].includes(e.inputType)) offer(e.target, false);
   });
   document.addEventListener("keydown", e => {
-    if (!e.isTrusted || pressed() || e.isComposing) return;
+    if (!e.isTrusted || pressed() || e.isComposing || e.keyCode === 229) return;
     if (e.defaultPrevented) {
       // Send and history can replace the draft without an input event.
       if (["Enter", "ArrowUp", "ArrowDown"].includes(e.key)) reset(e.target);
@@ -3543,7 +3543,7 @@ function watchRun(art, inline) {
     }
     if (!composer(e.target)) return;
     if (e.key === "Enter") reset(e.target);
-    if (e.ctrlKey && e.code === "Space" && !e.repeat) { e.preventDefault(); offer(e.target, true); }
+    if (e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey && e.code === "Space" && !e.repeat) { e.preventDefault(); offer(e.target, true); }
   });
   document.addEventListener("submit", e => {
     const box = e.target.querySelector?.("textarea");
