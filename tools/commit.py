@@ -885,7 +885,7 @@ def push_state(end=None):
 
 
 def launch_check(text, remote):
-    """What git says before a launch, for the approval box: dict(files, others, proposal, ahead, upstream, detached, error).
+    """What git says before a launch, for the approval box: dict(files, others, proposal, ahead, upstream, detached, local_upstream, error).
     files are the changed paths that text (the Setup, the start command, the script) or any waiting proposal names, at
     most 20: first a path text names itself, then one that ends a longer path in text, then the proposal's, then a file that only has the name of one in text; others
     counts the rest; ahead, upstream and detached (HEAD is on no branch) only for a run on another machine, as of the last
@@ -893,7 +893,7 @@ def launch_check(text, remote):
     end = time.monotonic() + 10
     queue = commit_queue.read(load())
     pending = [queue["proposal"], *queue["next"]] if queue["proposal"] else []
-    r = dict(files=[], others=0, proposal=bool(pending), ahead=None, upstream=None, detached=False, error=None)
+    r = dict(files=[], others=0, proposal=bool(pending), ahead=None, upstream=None, detached=False, local_upstream=False, error=None)
     code, raw, err = git("status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames", timeout=max(0, end - time.monotonic()))
     if code != 0:
         return dict(r, error=unanswered(code, err))
@@ -918,6 +918,8 @@ def launch_check(text, remote):
     r.update(files=named[:20], others=len(paths) - len(named[:20]))
     if remote:
         ps = push_state(end)
+        if ps.get("remote") == ".":
+            return dict(r, local_upstream=True)
         r.update(ahead=ps.get("ahead"), upstream=ps.get("upstream"), detached=not ps["branch"] and not ps.get("failed"), error=ps.get("failed"))
         if r["upstream"] and r["ahead"] is None:
             r["error"] = "git did not count the commits that are not pushed"

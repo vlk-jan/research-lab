@@ -211,6 +211,21 @@ class GitCheck(J.Base):
         self.git("branch", "--unset-upstream")
         self.assertIn("no upstream", self.note(self.box("clx")))
 
+    def test_local_tracking_branch_cannot_confirm_a_remote_launch(self):
+        self.git("branch", "local-base")
+        self.git("branch", "--set-upstream-to=local-base")
+        for ahead in (False, True):
+            with self.subTest(ahead=ahead):
+                if ahead:
+                    self.write("run.py"); self.commit()
+                h = self.box("clx")
+                note = self.note(h)
+                self.assertIn("tracks a local branch", note)
+                self.assertIn("the run on clx", note)
+                self.assertNotIn("not pushed", note)
+                self.assertIn("Approve and start anyway", h)
+                self.assertNotIn("exp-git", self.box("local"))
+
     def test_a_literal_argument_with_an_apostrophe_names_the_changed_file(self):
         path = "data/owner's split.csv"
         self.write(path)

@@ -7950,6 +7950,9 @@ def exp_header(name, out=None):
         args = rd["argv"] if st["command"] else ()
         g = commitlib.launch_check("\n".join(str(x or "") for x in (st["setup_text"], *args, rd.get("script"))), remote)
         no_up = remote and not g["error"] and not g["upstream"]
+        if no_up:
+            reason = ("The repository is on no branch (a detached HEAD)" if g["detached"] else
+                      "The branch tracks a local branch" if g["local_upstream"] else "The branch has no upstream")
         git_note = ""
         if g["files"] or g["others"] or g["proposal"] or g["ahead"] or no_up or g["error"]:   # said, never held: the Lab cannot know what the project's start script refuses
             n, a = g["others"], g["ahead"]
@@ -7958,7 +7961,7 @@ def exp_header(name, out=None):
                         + (f'<p>{"and " if g["files"] else ""}{n} other changed file{"s" if n != 1 else ""} in the repository.</p>' if n else "")
                         + ('<p>A commit proposal waits on <a href="/commit">/commit</a>.</p>' if g["proposal"] else "")
                         + (f'<p>{a} commit{"s" if a != 1 else ""} on this branch {"are" if a != 1 else "is"} not pushed (as of the last fetch); the run on {E(where)} uses what is pushed.</p>' if a else "")
-                        + (f"<p>{'The repository is on no branch (a detached HEAD)' if g['detached'] else 'The branch has no upstream'}, so the Lab cannot tell whether the run on {E(where)} sees this commit.</p>" if no_up else "")
+                        + (f"<p>{reason}, so the Lab cannot tell whether the run on {E(where)} sees this commit.</p>" if no_up else "")
                         + (f'<p>The Lab could not read git status: {E(g["error"])}.</p>' if g["error"] else "")
                         + '<p class="muted small">The Lab does not hold the launch for this; a start command that checks the tree may refuse to run.</p></div>')
             shown += git_note
