@@ -51,6 +51,8 @@ const setInterval = () => { throw Error("toast must display the whole message im
 const box = {style:{setProperty(){}}, classList:{toggle(){},remove(){},add(){}},
              addEventListener(_, fn){this.close = fn}}, $ = () => box;
 const document = {addEventListener(_, fn){this.markAll = fn}};
+let onStorage;
+const addEventListener = (name, fn) => { if (name === "storage") onStorage = fn; };
 const item = i => ({key:"k"+i, importance:"now", needs_you:i>0, text:"message "+i});
 const S = {digest:[item(0)]};
 """
@@ -84,6 +86,15 @@ S.digest.unshift({...item(251), link:"/api/run/x"});
 newMessages();
 if (box.innerHTML.includes("Read the report")) throw Error("unsafe report link");
 console.log(JSON.stringify({quiet, first, more, closed, left, next:SAYING, unread:unread()}));
+if (mode === "normal") {
+  const oldValue = data["nb-read"];
+  data["nb-read"] = JSON.stringify([...store("nb-read"), "k251"]);
+  onStorage({key:"nb-read", oldValue});
+  if (!box.hidden || SAYING) throw Error("other tab left the alert open");
+  say(inbox()[0]);
+  onStorage({key:"nb-read", oldValue:data["nb-read"]});
+  if (box.hidden || SAYING !== "k251") throw Error("other tab closed a replay");
+}
 """
         for mode in ("normal", "blocked", "full"):
             with self.subTest(mode=mode):

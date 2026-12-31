@@ -1717,6 +1717,19 @@ function newsDetail() {
 document.addEventListener("toggle", e => { const d = e.target; if (!d.matches || !d.matches("details.news-g") || !mine(d)) return;
   if (d.open) { NEWS_OPEN.add(d.dataset.g); const keys = inbox().filter(m => (m.gkey || "other") === d.dataset.g).map(sayKey); if (markNewsRead(keys)) setTimeout(() => { if (S) render(); }, 1500); } else NEWS_OPEN.delete(d.dataset.g); }, true);
 document.addEventListener("click", e => { if (e.target.id !== "news-all" || !mine(e.target)) return; markNewsRead(inbox().map(sayKey)); render(); });
+addEventListener("storage", e => {
+  if (!S || e.key !== "nb-read") return;
+  if (SAYING && store("nb-read").includes(SAYING)) {
+    let before;
+    try { before = JSON.parse(e.oldValue); } catch {}
+    // Keep an explicitly replayed message open when another tab reads unrelated news.
+    if (!Array.isArray(before) || !before.includes(SAYING)) {
+      $("say").hidden = true;
+      SAYING = null;
+    }
+  }
+  render();
+});
 const shownNotices = new Set();
 function providerNotices() {
   for (const {who, provider, t} of S.notices || []) {
@@ -2368,7 +2381,10 @@ if ($("cm-form") || $("cm-push")) {
   const save = $("cm-save"), single = $("cm-commit"), series = $("cm-series"), busy = single?.disabled;
   const boxes = all("#cm-msg, .cm-next textarea");
   const changed = box => box.value !== box.defaultValue;
-  let pending = false, seriesSpent = false;
+  let pending = false, seriesSpent = false, messagesApplied = false;
+  window.addEventListener("beforeunload", e => {
+    if (!messagesApplied && boxes.some(changed)) { e.preventDefault(); e.returnValue = true; }
+  });
   const refresh = () => {
     if (pending || !save) return;
     save.disabled = !boxes.some(changed);
@@ -2395,6 +2411,7 @@ if ($("cm-form") || $("cm-push")) {
       if (d.once) $("cm-form").dataset.once = d.once;   // a press that committed nothing gets a new one-time token
       if (d.error) { say(b, d.error, true); lockMessages(false); return; }
       $("cm-done").innerHTML = `<div class="cm-ok"><p><span class="pill good">committed</span> <code>${esc(d.short)}</code> ${esc(d.summary)}</p><pre class="mono small">${esc(d.stat || "")}</pre>${d.message ? `<pre class="mono small">${esc(d.message)}</pre>` : ""}<p class="small">${d.files.length} file${d.files.length > 1 ? "s" : ""} in the commit.${d.message ? " A hook or git's own cleanup changed the message; the commit holds it as below." : ""} The page reloads in a moment to show what is left and the Push step.</p>${d.note ? `<p class="small cm-warn-t">${esc(d.note)}</p>` : ""}</div>`;
+      messagesApplied = true;
       say(b, ""); setTimeout(() => location.reload(), d.message || d.note ? 10000 : 2500);
     } catch (err) { say(b, "The Lab's server did not answer.", true); lockMessages(false); }
   });
@@ -2405,7 +2422,7 @@ if ($("cm-form") || $("cm-push")) {
       try {
         const d = await (await fetch("/api/commit/messages", {method: "POST", headers: {"Content-Type": "application/json"},
           body: JSON.stringify({token: $("cm-form").dataset.token, once: save.dataset.once, messages: boxes.map(box => box.value)})})).json();
-        if (d.ok) return location.reload();
+        if (d.ok) { messagesApplied = true; return location.reload(); }
         say(save, d.error || "Could not save. Reload the page.", true);
         if (!d.once) return;
         save.dataset.once = d.once;

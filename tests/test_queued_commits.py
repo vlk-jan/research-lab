@@ -39,6 +39,49 @@ QB = C.queue_builder   # the real one, before a test replaces it
 
 class MessageControls(unittest.TestCase):
     @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_leaving_warns_until_message_edits_are_saved_or_committed(self):
+        with open(os.path.join(APP, "app/assets/app.js")) as f:
+            js = f.read()
+        script = """
+const assert = require("node:assert/strict");
+const el = () => ({dataset:{}, addEventListener(k, fn) { this[k] = fn; }});
+for (const commit of [false, true]) {
+  const box = {...el(), value:"initial", defaultValue:"initial"}, next = {...box};
+  const controls = {"cm-save":el(),"cm-commit":el(),"cm-form":el(),"cm-msg":box,"cm-done":el()};
+  const $ = id => controls[id], all = s => s.includes("textarea") ? [box,next] : [];
+  const ticks = () => [{checked:true,value:"file"}], own = () => null, esc = s => s;
+  const window = el(), say = () => {}, setTimeout = fn => fn();
+  let result = {error:"refused", once:"retry"}, reloaded = false;
+  const fetch = async () => ({json:async () => result});
+  const warned = () => {
+    const event = {preventDefault() { this.prevented = true; }};
+    window.beforeunload?.(event);
+    return !!event.prevented;
+  };
+  const location = {reload() { assert.equal(warned(), false); reloaded = true; }};
+""" + js[js.index('  const save = $("cm-save")'):js.index('  if ($("cm-push-b"))')] + """
+  (async () => {
+    const target = commit ? box : next;
+    assert.equal(warned(), false);
+    target.value = "draft"; target.input();
+    assert.equal(warned(), true);
+    target.value = target.defaultValue; target.input();
+    assert.equal(warned(), false);
+    target.value = "draft"; target.input();
+    const press = () => commit ? single.click({currentTarget:single}) : save.click();
+    const pendingRequest = press();
+    assert.equal(warned(), true);
+    await pendingRequest;
+    assert.equal(warned(), true);
+    result = {ok:true, short:"123", summary:"draft", files:["file"]};
+    await press();
+    assert.equal(reloaded, true);
+  })();
+}
+"""
+        subprocess.run(["node", "-e", script], check=True)
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
     def test_diff_lines_keep_the_original_text(self):
         with open(os.path.join(APP, "app/assets/app.js")) as f:
             js = f.read()
