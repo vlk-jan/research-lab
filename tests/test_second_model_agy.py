@@ -38,6 +38,30 @@ class SchemaReplay(unittest.TestCase):
             replay(start + bad)
 
 
+class OutsideReadReplay(unittest.TestCase):
+    def test_detects_the_marker_even_in_intermediate_events_and_never_prints_it(self):
+        script = Path(__file__).resolve().parents[1] / "tools/agy_stream.py"
+        marker = b"ABCDEF00-1234-4321-8765-123456789012"
+        end = b'{"event":"result","status":"SUCCESS","response":"UNPUBLISHED"}\n'
+
+        def check(data, code):
+            proc = subprocess.run([sys.executable, "-I", script, "--outside-read"], input=data,
+                                  check=False, capture_output=True, env={"PATH": ""})
+            self.assertEqual(proc.returncode, code, proc.stderr)
+            self.assertNotIn(marker.lower(), (proc.stdout + proc.stderr).lower())
+            self.assertNotIn(b"UNPUBLISHED", proc.stdout + proc.stderr)
+
+        start = marker + b"\n"
+        check(start + end, 0)
+        check(start + end.replace(b"UNPUBLISHED", marker), 1)
+        escaped = marker.lower().replace(b"-", b"\\u002d")
+        check(start + b'{"event":"step_update","text":["' + escaped + b'"]}\n' + end, 1)
+        for bad in (b"", end, b"UNPUBLISHED\n" + end, start, start + end * 2, start + b"\xff" + end,
+                    start + end.replace(b"SUCCESS", b"FAILED"), start + end.replace(b"UNPUBLISHED", b""),
+                    start + b'{"event":"step","bad":NaN}\n' + end, start + b" " * agy.MAX_OUTPUT + end):
+            check(bad, 2)
+
+
 class Base(sm.Base):
     def setUp(self):
         super().setUp()
