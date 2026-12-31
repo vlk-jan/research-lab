@@ -7707,11 +7707,18 @@ def sr_missing(m):
 
 def partition_hint(st):
     """A line under the cost when another partition of the same pool has a shorter limit that still covers the time asked (a hint only, from the last status)."""
+    from decimal import Decimal
     c = st["cost"]
     r, ps = c["request"], c["request"].get("partition") or []
-    mins = [h * 60 for h in r.get("hours") or []] + (r.get("limit_min") or [])
-    if len(ps) != 1 or len(mins) != 1 or not c.get("where"):
+    hours, minutes = r.get("hours") or [], r.get("limit_min") or []
+    if len(ps) != 1 or len(hours) + len(minutes) != 1 or not c.get("where"):
         return ""
+    # Keep exact boundaries (0.13 hours is 468 seconds), rounding partial seconds up.
+    amount = (hours or minutes)[0]
+    if not math.isfinite(amount) or amount <= 0:
+        return ""
+    asked = math.ceil(Decimal(str(amount)) * (3600 if hours else 60))
+    cards = r.get("cards") or []
     h = next((v for k, v in hosts_for_page().items() if k.lower() == c["where"]), {})   # the cost keeps the machine name in lower case
     pools = (h.get("pools") or {}).values()
     matches = {k for d in pools for k in d.get("limits") or {} if k.lower() == ps[0]}
@@ -7720,19 +7727,19 @@ def partition_hint(st):
     requested, = matches
     best = None
     for d in pools:
-        if any(r.get("cards", [])) and d.get("gpu") is False:
+        if cards and d.get("gpu") != any(cards):
             continue
         limits = d.get("limits") or {}
         if requested not in limits:
             continue
         for name, seconds in limits.items():
-            if seconds is not None and mins[0] * 60 <= seconds < (limits[requested] or float("inf")):
+            if seconds is not None and asked <= seconds < (limits[requested] or float("inf")):
                 if best is None or (seconds, name) < best:
                     best, current = (seconds, name), limits[requested]
     if not best:
         return ""
     have = f"allows {dur(current)}" if current else "has no limit the Lab can read"
-    return f'<p class="muted small">{E(f"Partition {requested} {have}. {best[1]} of the same pool allows {dur(best[0])} and covers the {dur(round(mins[0] * 60))} asked. A shorter limit may start sooner. This does not hold the launch.")}</p>'
+    return f'<p class="muted small">{E(f"Partition {requested} {have}. {best[1]} of the same pool allows {dur(best[0])} and covers the {dur(asked)} asked. A shorter limit may start sooner. This does not hold the launch.")}</p>'
 
 
 def exp_header(name, out=None):

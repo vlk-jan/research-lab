@@ -96,6 +96,24 @@ class Hint(J.Base):
                 hint = server.partition_hint(dict(cost=dict(where="clx", request=req)))
                 self.assertIn(f"{name} of the same pool", hint)
 
+    def test_cpu_only_setup_avoids_gpu_shortcut(self):
+        pools = dict(gpu=dict(gpu=True, limits=dict(poolz=DAY, accel=3 * H)),
+                     cpu=dict(gpu=False, limits=dict(poolz=DAY, plain=5 * H)))
+        with mock.patch.object(server, "hosts_for_page", return_value=dict(clx=dict(pools=pools))):
+            for spec, candidate in (("CPU only", "plain"), ("no GPUs", "plain"), ("1 GPU", "accel")):
+                req = server.experiment.request_of(f"clx, partition poolz, {spec}, 2 hours")
+                hint = server.partition_hint(dict(cost=dict(where="clx", request=req)))
+                self.assertIn(f"{candidate} of the same pool", hint)
+
+    def test_walltime_boundaries(self):
+        pools = dict(pool=dict(gpu=False, limits=dict(poolz=DAY, quick=468)))
+        with mock.patch.object(server, "hosts_for_page", return_value=dict(clx=dict(pools=pools))):
+            for spec, fits in (("0.13 hours", True), ("time limit 7.8 minutes", True),
+                               ("0.13001 hours", False), ("0 hours", False), ("time limit 0 min", False)):
+                req = server.experiment.request_of(f"clx, partition poolz, {spec}")
+                hint = server.partition_hint(dict(cost=dict(where="clx", request=req)))
+                self.assertEqual("quick of the same pool" in hint, fits, spec)
+
     def test_approved_cost_has_no_hint(self):
         self.assertNotIn("poolzquick", self.box(approve=True))
 
