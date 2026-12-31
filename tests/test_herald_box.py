@@ -33,6 +33,28 @@ const fetch = async () => ({json:async()=>({ok:true})});
 """
         subprocess.run(["node", "-e", code], check=True)
 
+    def test_restoring_an_open_group_does_not_read_new_arrivals(self):
+        js = (Path(__file__).resolve().parents[1] / "app/assets/app.js").read_text()
+        start = js.index("const NEWS_OPEN")
+        code = """
+const assert = require("node:assert/strict"), read = [], items = [{key:"first"}, {key:"minor", importance:"skip"}];
+const mine = () => true, inbox = () => items, sayKey = m => m.key;
+const document = {addEventListener(_, fn){this.toggle = fn}};
+const markNewsRead = keys => {read.push(...keys); return false;};
+const group = open => ({target:{open, matches:()=>true, dataset:{g:"other"}}});
+""" + js[start:js.index('document.addEventListener("click", e => { if (e.target.id !== "news-all"', start)] + """
+document.toggle(group(true));
+assert.deepEqual(read, ["first"]);
+items.push({key:"arrived"});
+// Polling or a storage event in another tab rebuilt the drawer with <details open>.
+document.toggle(group(true));
+assert.deepEqual(read, ["first"]);
+document.toggle(group(false));
+document.toggle(group(true));
+assert.deepEqual(read, ["first", "first", "arrived"]);
+"""
+        subprocess.run(["node", "-e", code], check=True)
+
     def test_digest(self):
         js = (Path(__file__).resolve().parents[1] / "app/assets/app.js").read_text()
 

@@ -1821,7 +1821,13 @@ function newsDetail() {
     <p class="muted small">She decides by <a href="/guide/what-matters.md">what matters to me</a>.</p>`;
 }
 document.addEventListener("toggle", e => { const d = e.target; if (!d.matches || !d.matches("details.news-g") || !mine(d)) return;
-  if (d.open) { NEWS_OPEN.add(d.dataset.g); const keys = inbox().filter(m => (m.gkey || "other") === d.dataset.g).map(sayKey); if (markNewsRead(keys)) setTimeout(() => { if (S) render(); }, 1500); } else NEWS_OPEN.delete(d.dataset.g); }, true);
+  const group = d.dataset.g;
+  if (!d.open) { NEWS_OPEN.delete(group); return; }
+  if (NEWS_OPEN.has(group)) return;   // Polling and reads in other tabs rebuild <details open>, firing toggle again.
+  NEWS_OPEN.add(group);
+  const keys = inbox().filter(m => m.importance !== "skip" && (m.gkey || "other") === group).map(sayKey);
+  if (markNewsRead(keys)) setTimeout(() => { if (S) render(); }, 1500);
+}, true);
 document.addEventListener("click", e => { if (e.target.id !== "news-all" || !mine(e.target)) return; markNewsRead(inbox().map(sayKey)); render(); });
 addEventListener("storage", e => {
   if (!S || e.key !== "nb-read") return;
