@@ -159,6 +159,19 @@ setImmediate(() => {
   assert.equal(saved["arch:repair"], " repair draft ");
   archSwitch("repair");
   assert.equal(box.value, " repair draft ");
+  PICKING["arch:repair"] = Promise.resolve(true);
+  archSend();
+  assert.ok(ARCH.busy);
+  box.value = ARCH_DRAFT = "second";
+  archSend();
+  assert.deepEqual(ARCH.waiting, [{text:"second"}]);
+  box.value = ARCH_DRAFT = "newer edit";
+  setImmediate(() => {
+    assert.equal(ARCH.busy, false);
+    assert.deepEqual(ARCH.chat, []);
+    assert.deepEqual(ARCH.waiting, []);
+    assert.equal(box.value, "newer edit");
+  });
 });
 """
         subprocess.run(["node", "-e", script], check=True)

@@ -1102,10 +1102,24 @@ async function archLoad() { const id = ARCH_ID, seq = ++ARCH_SEQ;
     ARCH = d; archLog(); } catch (e) {} clearTimeout(ARCH_T); if (OPEN === "archmage") ARCH_T = setTimeout(archLoad, ARCH && (ARCH.busy || (ARCH.jobs || []).length || (ARCH.waiting || []).length) ? 2000 : 8000); }
 async function archPost(url, body, has, agent) { try { const r = await fetch(url, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body || {}), agent}), d = await r.json(); if (d.error) alert(d.error); return answered(r, d, has) ? d : null; } catch (e) {} finally { archLoad(); } }   // the answer, or nothing when it is no success
 function archSend() { const t = $("arch-in"), typed = t.value, text = typed.trim(), ag = pressed(), id = ARCH_ID, key = archDraftKey(id), pick = ARCH && ARCH.pick || null; if (!text || ARCH === false) return; t.value = ARCH_DRAFT = draftDrop(key, typed);
-  if (ARCH && (ARCH.busy || (ARCH.threads || []).some(t => t.busy || t.waiting) || (ARCH.waiting || []).some(w => w.verified !== false))) { ARCH.waiting = (ARCH.waiting || []).concat([{text}]); archLog(true); }
-  else if (ARCH) { ARCH.chat.push({role: "you", text}); ARCH.busy = true; ARCH.since = ARCH.activity_t = Date.now() / 1000; ARCH.activity = ""; ARCH.partial = ""; archLog(true); }
+  const thread = ARCH, message = {text};
+  if (thread) {
+    if (thread.busy || (thread.threads || []).some(t => t.busy || t.waiting) || (thread.waiting || []).some(w => w.verified !== false)) {
+      thread.waiting = (thread.waiting || []).concat(message);
+    } else {
+      message.role = "you"; thread.chat.push(message); thread.busy = true;
+      thread.since = thread.activity_t = Date.now() / 1000; thread.activity = ""; thread.partial = "";
+    }
+    archLog(true);
+  }
   Promise.resolve(PICKING[key]).then(no => no ? null : archPost("/api/archmage", archBody(id, {text, pick}), "chat", ag)).then(d => {
-    if (d || (id === ARCH_ID ? ARCH_DRAFT : archDrafts.get(id))) return;
+    if (d) return;
+    if (thread && ARCH === thread) {   // Never roll back a newer poll or another conversation.
+      if (message.role) { thread.chat = thread.chat.filter(m => m !== message); thread.busy = false; }
+      else thread.waiting = thread.waiting.filter(w => w !== message);
+      archLog();
+    }
+    if (id === ARCH_ID ? ARCH_DRAFT : archDrafts.get(id)) return;
     if (!draftGet(key)) draftSet(key, typed);
     if (id !== ARCH_ID) { archDrafts.set(id, typed); return; }
     ARCH_DRAFT = typed;
@@ -1341,9 +1355,12 @@ async function advSend(id, gemini = false) {
     Object.assign(shown, {gemini: true, page: th.gemini.page});
   }
   if (!gemini) { t.value = ""; a.draft[tid] = draftDrop(advKey(id, tid), typed); }
-  a.thread.chat.push(Object.assign({role: "you", text}, a.thread.pending || {})); a.thread.pending = null; a.thread.busy = true; a.thread.since = Date.now() / 1000; a.thread.activity = ""; a.thread.partial = ""; a.thread.trace = []; advLog(id, true);
+  const pending = th.pending, message = Object.assign({role: "you", text}, pending || {});
+  th.chat.push(message); th.pending = null; a.thread.busy = true; a.thread.since = Date.now() / 1000; a.thread.activity = ""; a.thread.partial = ""; a.thread.trace = []; advLog(id, true);
   const ag = pressed(), d = await PICKING[advKey(id, tid)] || await advPost(id, "send", {thread: tid, text, ...shown}, ag), here = advHere(id, tid), m = here && own("#adv-form .form-msg"); if (m) { m.textContent = d.error || ""; m.classList.toggle("bad", !!d.error); }   // below Send, where advLoad does not wipe it
   if (d.error) {   // late: the panel may have been built again, the owner may have typed more or left; newer text wins
+    // A failed refresh must not leave the unsent message in the conversation.
+    if (th.chat.at(-1) === message) { th.chat.pop(); th.pending = pending; }
     th.busy = false; if (!gemini && !a.draft[tid]) { a.draft[tid] = typed; if (!draftGet(advKey(id, tid))) draftSet(advKey(id, tid), typed); const n = here && $("adv-in"); if (n && !n.value) n.value = typed; }
     if (here) advLog(id);
   } else if (gemini && d.turn) (a.geminiPending ||= Object.create(null))[tid] = {turn: d.turn, typed};

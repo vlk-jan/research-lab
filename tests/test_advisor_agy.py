@@ -30,6 +30,18 @@ let state;
 """ + code + """
 (async () => {
   const key = advKey("proof","tid"), typed = " draft ", success = {role:"advisor", family:"gemini", turn:"new"};
+  for (const gemini of [true, false]) {
+    const pending = {quote:"selected"}, previous = {role:"advisor",text:"earlier"};
+    state = {tid:"tid", draft:{tid:draftSet(key, typed)}, thread:{chat:[previous], pending, gemini:{}}};
+    box.value = typed;
+    PICKING[key] = Promise.resolve({error:"Selection changed"});
+    await advSend("proof", gemini);
+    delete PICKING[key];
+    assert.deepEqual(state.thread.chat, [previous]);
+    assert.equal(state.thread.pending, pending);
+    assert.equal(box.value, typed);
+    assert.equal(state.thread.busy, false);
+  }
   for (const mode of ["success","failed","stopped","edited","cleared","other tab"]) {
     box.value = typed;
     state = {tid:"tid", draft:{tid:draftSet(key, typed)}, thread:{chat:[], gemini:{}}};
