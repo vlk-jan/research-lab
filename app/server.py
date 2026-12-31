@@ -1085,7 +1085,7 @@ def library_data(note, topics, investigations):
     cites = library.section(note["text"], "Which of our pages cite it")
     refs = set()
     for path in re.findall(
-            rf"(?:^|[\s(\x60])(?:/|(?:\.\./)+)?(?:{re.escape(LABREL)}/)?(?:pages/)?((?:papers?|investigations|line|experiments|findings?)/[^\s)\x60#?]+)", cites, re.M):
+            rf"(?:^|[\s(\x60]|\]\([ \t]*<)(?:/|(?:\.\./)+)?(?:{re.escape(LABREL)}/)?(?:pages/)?((?:papers?|investigations|line|experiments|findings?)/[^\s)>\x60#?]+)", cites, re.M):
         path = urllib.parse.unquote(path.rstrip(".,;:")).rstrip("/")
         if re.fullmatch(r"experiments/[^/]+", path):
             path += "/index.md"

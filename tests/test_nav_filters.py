@@ -42,9 +42,12 @@ def fixture():
     (pages / "findings/result.md").write_text("# Result\n```finding\nshort: Result\nlevel: tentative\n```\n")
     (pages / "findings/new.md").write_text("# New\n```finding\nshort: New\nlevel: established\n```\n"
                                            "## What it rests on\n```rests\n2026-01-03-a | text\n```\n")
-    for i, link in enumerate(["/finding/new", "experiments/2026-01-03-a/index.md.", "experiments/2026-01-03-a/",
-                              f"{sv.LABREL}/pages/experiments/2026-01-03-a"]):
+    refs = ["/finding/new", "experiments/2026-01-03-a/index.md.", "experiments/2026-01-03-a/",
+            f"{sv.LABREL}/pages/experiments/2026-01-03-a", '[Run](<../experiments/2026-01-03-a/index.md> "run")',
+            "[Question](</line/q#results>)", "[Result](<../findings/%72esult.md>)"]
+    for i, link in enumerate(refs):
         (pages / f"library/ref{i}.md").write_text(f"## Which of our pages cite it\n{link}")
+    (pages / "library/angled.md").write_text("## Which of our pages cite it\n[Paper](</paper/method>) [External](<https://example.org/line/q>)")
     lines = [dict(id="q", title="Question", state="closed", findings="findings/result.md"),
              dict(id="p", title="Proposal", state="proposed")]
     e = dict(url="/experiments/2026-01-03-a/index.md", title="Run", date="2026-01-03", line="q", also="p",
@@ -76,8 +79,9 @@ def fixture():
     assert a["depth"] == "Unknown" and b["depth"] == "Abstract only"
     assert a["topic"] == ['A & "B"'] and b["topic"] == ["Two"]
     assert a["use"] == b["use"] == ["Not cited"]
-    for i in range(4):
+    for i in range(len(refs)):
         assert data(f"/library/ref{i}.md")["use"] == ["Investigation"], i
+    assert data("/library/angled.md")["use"] == ["Paper"]
     assert data(e["url"]) == dict(state="failed", line=["q", "p"], changed=42)
     assert data("/line/q")["filed"] == "Closed" and data("/line/p")["filed"] == "Suggested"
     assert data("/line/q")["state"] == "Concluded" and data("/line/p")["state"] == "Suggested"
