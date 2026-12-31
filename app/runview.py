@@ -113,13 +113,17 @@ def timeline(lines):
                         into.append(row); nest[b["id"]] = (row["rows"], depth + 1) if depth < DEEP else (into, depth)
                     elif t == "user" and b.get("type") == "tool_result" and b.get("tool_use_id") in calls:
                         row = calls[b["tool_use_id"]]
-                        row.update(result=S.result_text(b), error=row["error"] or bool(b.get("is_error")), end=stamp(ev))
+                        row.update(result=S.result_text(b), error=row["error"] or bool(b.get("is_error")))
+                        if "task_live" not in row:   # a background call's result only acknowledges launch
+                            row["end"] = stamp(ev)
                         if row["error"] and "Refused by the Lab" in row["result"]:
                             row["refused"] = True
             elif st == "permission_denied" and ev.get("tool_use_id") in calls:
                 calls[ev["tool_use_id"]]["refused"] = True
             elif st == "task_started" and ev.get("tool_use_id") in calls:
                 tasks[ev["task_id"]] = row = calls[ev["tool_use_id"]]
+                if ev.get("is_backgrounded"):
+                    row.update(task_live=True, end=None)
                 row["state"] = "started"; row["rows"].append(dict(k="state", text="started"))
             elif st == "task_progress" and ev.get("task_id") in tasks:
                 row = tasks[ev["task_id"]]
@@ -127,7 +131,7 @@ def timeline(lines):
             elif st == "task_notification" and ev.get("task_id") in tasks:
                 u = ev.get("usage") or {}
                 row = tasks[ev["task_id"]]
-                row.update(end=stamp(ev), error=row["error"] or ev.get("status") == "failed")
+                row.update(task_live=False, end=stamp(ev), error=row["error"] or ev.get("status") == "failed")
                 row["state"] = str(ev.get("status") or "ended") + (f", {S.f_dur(u['duration_ms'] / 1000)}" if u.get("duration_ms") else "") + (f", {S.f_tok(u['total_tokens'])} tokens" if u.get("total_tokens") else "")
             elif t == "result":
                 tin, tout = S.claude_usage(ev)
@@ -178,7 +182,7 @@ def summary(group, active=False):
     text = ", ".join(f"{verb} {n} {noun}{'s' if n != 1 else ''}" for (verb, noun), n in actions.items())
     start = group[0].get("start")
     end = max((r.get("end") or r.get("start") or 0) for r in group)
-    if active and start and any(r["result"] is None and not r.get("refused") and not r.get("end") for r in group):
+    if active and start and any(r.get("task_live", r["result"] is None) and not r.get("refused") for r in group):
         problems.append(f'<span data-since="{start}"></span>')
     elif start and end > start:
         problems.append(S.f_dur(end - start))

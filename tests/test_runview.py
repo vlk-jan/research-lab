@@ -148,6 +148,18 @@ class Timeline(unittest.TestCase):
             self.assertIn(word, line)
         self.assertNotIn("<file>", line)
 
+    def test_background_timing_uses_completion_instead_of_launch_acknowledgement(self):
+        def event(line, t):
+            return json.dumps(dict(json.loads(STREAM.splitlines()[line]), timestamp=t))
+
+        call, start, ack, done = event(4, 100), event(5, 101), event(6, 102), event(11, 120)
+        pending = runview.draw(runview.timeline([call, start, ack]), live=True)
+        self.assertIn('data-since="100"', pending)
+        for events in ([call, start, ack, done], [call, start, done, ack]):
+            line = runview.draw(runview.timeline(events), live=True).split("</summary>", 1)[0]
+            self.assertIn("20 s", line)
+            self.assertNotIn("data-since", line)
+
     def test_helper_failure_survives_late_launch_result(self):
         start = dict(type="system", subtype="task_started", task_id="t", tool_use_id="c0")
         end = dict(type="system", subtype="task_notification", task_id="t", status="failed")
