@@ -3054,6 +3054,7 @@ document.addEventListener("click", async e => {
   const c = CAST.citations || {name: "The Librarian", img: "librarian"}; let T = null;
   const when = t => euWhen(new Date(t * 1000));   // the same as eu_when in server.py
   const draw = d => {   // the same markup as paper_msgs in server.py
+    send.disabled = !!d.busy; box.dataset.busy = d.busy ? 1 : 0;
     // This discussion scrolls with the paper. Keep selections intact on unchanged busy polls.
     if (T && d.busy === T.busy && JSON.stringify(d.chat) === JSON.stringify(T.chat)) return;
     const rect = form.getBoundingClientRect(), follow = rect.top >= 0 && rect.bottom < innerHeight + 60;
@@ -3064,12 +3065,26 @@ document.addEventListener("click", async e => {
       + (d.busy ? `<div class="pd-m adv busy">${face}<div class="pd-h"><i class="ring on"></i><b>${esc(c.name)} is reading…</b></div></div>` : "");
     contextMessages(log, d.chat, "/chat/citations/" + d.id);
     if (typeof window.renderMathInElement === "function") renderMathInElement(log, MATH_D);
-    send.disabled = !!d.busy; box.dataset.busy = d.busy ? 1 : 0;
     if (follow && form.getBoundingClientRect().bottom > innerHeight) form.scrollIntoView({block: "nearest"});
   };
-  const poll = async () => { const tid = box.dataset.thread; if (!tid) return;
-    try { const d = await (await fetch(`/api/advisor/citations/thread/${tid}`)).json(); if (d.error) return; const was = T && T.busy; draw(d); T = d; if (d.busy) setTimeout(poll, 1500); else if (was) msg.textContent = ""; }
-    catch (e) { setTimeout(poll, 5000); } };
+  const poll = async () => {
+    const tid = box.dataset.thread;
+    if (!tid) return;
+    try {
+      const d = await (await fetch(`/api/advisor/citations/thread/${tid}`)).json();
+      if (d.error) {
+        msg.textContent = d.error;
+        if (d.missing) { send.disabled = false; box.dataset.thread = ""; box.dataset.busy = "0"; return; }
+        setTimeout(poll, 5000);
+        return;
+      }
+      draw(d); T = d; msg.textContent = "";
+      if (d.busy) setTimeout(poll, 1500);
+    } catch (e) {
+      msg.textContent = "Could not refresh the discussion. Retrying…";
+      setTimeout(poll, 5000);
+    }
+  };
   const ta = form.querySelector("textarea"), key = "paper:" + box.dataset.paper;   // the thread only exists after the first send
   if (!ta.value) ta.value = draftGet(key);
   ta.addEventListener("input", e => draftInput(key, e));

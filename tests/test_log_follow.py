@@ -125,6 +125,28 @@ assert.equal(send.disabled,false);
 """
         subprocess.run(["node", "-e", script], check=True)
 
+    @unittest.skipUnless(shutil.which("node"), "needs Node")
+    def test_paper_poll_recovers_from_a_temporary_failure_and_stops_on_missing(self):
+        start = JS.index("  const poll = async", JS.index("// the same markup as paper_msgs"))
+        script = """
+const assert = require("node:assert/strict"), box = {dataset:{thread:"t1"}}, msg = {}, send = {disabled:true};
+let T, response, timer, renders = 0;
+const fetch = async () => ({json:async () => response}), draw = () => renders++;
+const setTimeout = (fn, delay) => {timer = [fn, delay];};
+""" + JS[start:JS.index("  const ta = form.querySelector", start)] + """
+(async () => {
+  response = {error:"Retrying"}; await poll();
+  assert.equal(msg.textContent, "Retrying"); assert.deepEqual(timer, [poll, 5000]);
+  assert.ok(send.disabled);
+  response = {busy:true}; await timer[0]();
+  assert.equal(msg.textContent, ""); assert.deepEqual(timer, [poll, 1500]);
+  timer = null; response = {error:"Gone", missing:true}; await poll();
+  assert.equal(timer, null); assert.equal(msg.textContent,"Gone"); assert.equal(renders,1);
+  assert.equal(send.disabled,false); assert.equal(box.dataset.thread,"");
+})().catch(e=>{console.error(e); process.exitCode = 1;});
+"""
+        subprocess.run(["node", "-e", script], check=True)
+
     def test_a_log_follows_only_at_its_end_or_after_a_send(self):
         exe = os.environ.get("LAB_CHROMIUM")
         if not exe or not os.path.isfile(exe):
