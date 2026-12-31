@@ -418,6 +418,19 @@ class OpenPoints(unittest.TestCase):
         self.rule("referee", "return")
         self.assertIn("error", self.settle(later, stale))
 
+    def test_settlement_rejects_an_edited_point_on_both_pages(self):
+        import papers_web
+        run = self.rule("referee", "flag", NOTE)
+        experiment_token = self.point_token(run)
+        with mock.patch.object(server.REQ, "browser", True, create=True):
+            body = papers_web._open_reviews([(NAME, "/" + PAGE, "Run")])
+        paper_token = re.search(r'data-token="([^"]+)"', body)[1]
+        cast.log_change("referee", run, lambda old: dict(old, owner_note=dict(NOTE, verdict="Check the revised measurements.")))
+        for token in (experiment_token, paper_token):
+            self.assertIn("error", self.settle(run, token))
+        self.assertEqual(self.e()["state"], "problems")
+        self.assertTrue(self.settle(run, self.point_token(run))["ok"])
+
     def test_settlement_identifies_the_point_even_without_a_prior_note(self):
         for note, point in ((NOTE, NOTE["verdict"]), (None, "Check &lt;units&gt;")):
             run = self.rule("referee", "flag", note)

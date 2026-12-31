@@ -891,7 +891,7 @@ def point_controls(name, revs, reg, st=None):
                 if not point or point == "Settled.":
                     point = r.get("reason") or r["ruling"]
                 rows.append(f'<p class="muted">{title} · {E(point)} · Settled by you on {E(eu_when(r["level_time"]))} · {ownernote.LEVELS[note["level"]]}</p>')
-        elif tok := approve_token(f"settle:{name}:{who}:{run}"):
+        elif tok := approve_token("settle:" + point_topic(name, r, note)):
             what = E(note.get("verdict") or r.get("reason") or r["ruling"])
             discuss = ""
             key = None
@@ -911,13 +911,14 @@ def point_controls(name, revs, reg, st=None):
 
 def settle_point(handler, name, q):
     who, run, level = q.get("who"), q.get("run"), q.get("level")
-    err = approve_refusal(handler, f"settle:{name}:{who}:{run}", q.get("token"))
+    revs = experiment.reviews(f"experiments/{name}/index.md")
+    r = next((r for r in latest_points(revs) if r.get("run") == run and r.get("who") == who), None)
+    # A reviewer may revise the same run while either the paper or experiment page is open.
+    err = approve_refusal(handler, "settle:" + point_topic(name, r, ownernote.of(r, STATE) or {}), q.get("token"))
     if err:
         return dict(error=err)
     if level not in ("fine", "next") or not isinstance(run, str) or not run:
         return dict(error="Refused: choose an open point and a valid level.")
-    revs = experiment.reviews(f"experiments/{name}/index.md")
-    r = next((r for r in latest_points(revs) if r.get("run") == run and r.get("who") == who), None)
     if not r or r.get("who") == "viewer" or not open_points([r]):
         return dict(error="Refused: that point is no longer open. Reload the page.")
     try:
