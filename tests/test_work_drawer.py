@@ -30,12 +30,12 @@ JOB = {"kind": "job", "id": "j1", "who": "worker", "name": "Plot it", "state": "
 RULE = {"kind": "rule", "id": "r1", "who": "worker", "state": "running"}
 
 
-def drawn(running, agents=()):
+def drawn(running, agents=(), rules=()):
     """The drawer's HTML, with a stand-in for the portraits only."""
     if not NODE:
         raise unittest.SkipTest("node is not installed: what app.js builds was not run")
     cast = {"main": dict(name="The Archmage", img="m"), "worker": dict(name="A Hand", img="w"), "librarian": dict(name="The Librarian", img="l", tier="advisor")}
-    code = (f"const window = {{NB_CAST: {json.dumps(cast)}}}, LAB = {{}}, machines = () => [], pic = (s, w) => `<img ${{s}} ${{w}}>`, S = {{hosts: {{}}, agents: {json.dumps(list(agents))}, running: {json.dumps(running)}}};\n"
+    code = (f"const window = {{NB_CAST: {json.dumps(cast)}}}, LAB = {{}}, machines = () => [], pic = (s, w) => `<img ${{s}} ${{w}}>`, S = {{hosts: {{}}, rules: {json.dumps(list(rules))}, agents: {json.dumps(list(agents))}, running: {json.dumps(running)}}};\n"
             + "const " + JS[JS.index("esc = s =>"):JS.index("const bar =")] + JS[JS.index("const mins ="):].split("\n")[0] + "\nconst store = () => [], location = {search: ''};\n"
             + JS[JS.index("function workItems"):JS.index("let SAYING")] + JS[JS.index("const onSite"):JS.index("function say(w")] + JS[JS.index("const sentMark"):JS.index("// One way of judging")]
             + "\nconsole.log(workDetail());")
@@ -208,7 +208,10 @@ const fetch = async () => ({json:async () => replies.shift()});
         entry = {"who": "worker", "name": "n", "run": "w1"}
         self.assertIn('href="/run/j1"', drawn([], [dict(entry, job="j1", status="done")]))
         self.assertIn('href="/run/r1"', drawn([], [dict(entry, rule_run="r1", status="failed")]))
-        for w in (dict(entry, rule_run="r1", status="done"), dict(entry, job="../api/x", status="running"), dict(entry, status="running")):   # its events are gone, no id of the Lab, no run
+        finished = dict(entry, rule_run="r1", status="done")
+        self.assertIn('href="/run/r1"', drawn([], [finished], [dict(id="r1", status="done")]))
+        self.assertNotIn('href="/run/r1"', drawn([], [finished], [dict(id="r2", status="done")]))
+        for w in (dict(entry, rule_run="r1", status="done"), dict(entry, job="../api/x", status="running"), dict(entry, status="running")):   # no queue record, no id of the Lab, no run
             self.assertNotIn('href="/run', drawn([], [w]))
 
     def test_a_turn_leads_to_its_page(self):

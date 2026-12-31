@@ -314,8 +314,8 @@ function barMarkRows() {
     + '<li>! means something needs you. The Herald counts unread news. Advisor counts mark things to discuss.</li>'
     + origins + (machines().length ? `<li><span>Machine dots in News<br>${dots}</span></li>` : "");
 }
-// The page of a job, a rule run or a turn of a chat (app/runview.py): the events of a rule run that ended well are not kept, so it has none. The id is an agent's text: only one of the Lab's form is a link.
-const runPage = (job, rule, status) => { const id = job || (/done/.test(status) ? "" : rule); return typeof id === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(id) ? "/run/" + id : ""; };
+// Successful reviews still have an activity page while their queue record is available.
+const runPage = (job, rule, status) => { const id = job || (status === "done" && !(S.rules || []).some(r => r.id === rule) ? "" : rule); return typeof id === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(id) ? "/run/" + id : ""; };
 // A helper inside a run, under its parent. It has no Stop: only the parent can be stopped.
 const kid = c => `<li>${CAST[c.who] ? pic(faceOf(c), 24, 'alt=""') : '<span class="ico">◇</span>'}<div>${esc(c.who || c.sub ? helperName(c) : "In the background")}${c.name ? ": " + esc(c.name) : ""}${c.state === "waiting" ? ' <span class="pill warn">waiting</span>' : ""}
     <div class="muted small">${[typeof c.since === "number" ? mins(c.since) : "", c.step ? mdi(c.step) : ""].filter(Boolean).join(" · ")}</div></div></li>`;
