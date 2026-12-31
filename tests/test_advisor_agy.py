@@ -151,6 +151,14 @@ print("test" if args == ["--version"] else json.dumps(dict(event="result", statu
             assert "Original passage" in claude_turn()[2]
             chat = server.adv_thread_view(cid, tid)["chat"]
             assert [i for i, m in enumerate(chat) if m.get("quote") or m.get("page")] == [0]
+            # Older threads stored the passage on the thread alone.
+            tid = server.adv_new(cid, page="sample.md", quote="Legacy passage", started=True,
+                                 chat=[dict(role="you", text="First question"), dict(role="advisor", text="Old reply")])["id"]
+            assert send()["ok"]
+            prompt = json.loads(calls.read_text().splitlines()[-1])[0][1]
+            assert prompt.count("Legacy passage") == 1
+            assert prompt.index("Legacy passage") < prompt.index("First question") < prompt.index("Old reply")
+            assert not any(m.get("quote") for m in server.adv_thread_view(cid, tid)["chat"])
             # The entire prompt travels as one argument. Keep the current question whole,
             # skipping oversized history entries even when the character count would fit.
             tid = server.adv_new(cid, page="sample.md", chat=[

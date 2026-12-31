@@ -3854,6 +3854,19 @@ def advisor_bundle(cid, t):
     return files, None
 
 
+def handoff_selection(t, before):
+    """Attach a legacy thread selection to its original question in the handoff copy only."""
+    if not t.get("quote"):
+        return t
+    for i, m in enumerate(t["chat"][:before]):
+        if m["role"] == "you":
+            chat = t["chat"].copy()
+            if not m.get("quote"):
+                chat[i] = dict(m, quote=t["quote"][:6000])
+            return dict(t, chat=chat, quote=None)
+    return t
+
+
 def advisor_gemini(cid, t, text, run):
     import agy
     import chat_pick
@@ -3866,18 +3879,14 @@ def advisor_gemini(cid, t, text, run):
     page = t.get("page")
     if page != run["page"]:
         return "The thread or page changed or cannot be shared."
-    # Older threads may only have the passage on the thread. Otherwise it belongs
-    # to the first question in history, not to the current request.
-    quote = t.get("quote")
-    if quote and any(m["role"] == "you" and m.get("quote") == quote for m in t["chat"]):
-        quote = None
-    request = adv_prompt(cid, dict(t, started=False, quote=quote), text)
+    context = handoff_selection(t, len(t["chat"]))
+    request = adv_prompt(cid, dict(context, started=False), text)
     intro = (f"Read only the advisor brief and any page in this bundle: {files}. No consultations, searches or changes. "
              "Return answer and proposal as text, with an empty proposal if none.\n")
     # agy takes one prompt argument. Reserve space for the request before choosing
     # whole messages, excluding earlier command arguments and tool output.
     budget = 120000 - len((intro + "\n" + request).encode("utf-8"))
-    history, kept, total = handoff.history_text([dict(m, trace=None) for m in t["chat"]],
+    history, kept, total = handoff.history_text([dict(m, trace=None) for m in context["chat"]],
                                                 budget=min(64000, budget), speaker="advisor")
     if len(history.encode("utf-8")) > budget:
         return "The request and thread context are too long for Gemini. Nothing was sent."
@@ -4005,15 +4014,11 @@ def writer_prompt(t, text, family):
     """What the Writer's provider is told for the newest message of the thread t: (the prompt, what the answer's line says
     of the earlier messages, or None). Claude knows what its session holds and is told only what was said since; Codex
     keeps nothing and is told the whole conversation each time."""
-    before = t["chat"][:-1]
-    since = min(t["seen"], len(before)) if family == "claude" and t.get("started") else 0
-    first = next((i for i, m in enumerate(before) if m["role"] == "you"), None)
-    if first is not None and not since and t.get("quote") and not before[first].get("quote"):
-        # Older threads stored the selection only on the thread. Restore it in
-        # the handoff alongside the original question, leaving saved chat alone.
-        before[first] = dict(before[first], quote=t["quote"][:6000])
-        t = dict(t, chat=before + t["chat"][-1:])
-    prompt = adv_prompt(WRITER, dict(t, started=since > 0, quote=t.get("quote") if first is None else None), text)
+    before = len(t["chat"]) - 1
+    since = min(t["seen"], before) if family == "claude" and t.get("started") else 0
+    if not since:
+        t = handoff_selection(t, before)
+    prompt = adv_prompt(WRITER, dict(t, started=since > 0), text)
     return advisor_history(WRITER, t, prompt, since)
 
 
