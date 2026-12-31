@@ -104,6 +104,21 @@ class Stand(unittest.TestCase):
     def arm(self):
         open(ARM, "w").close()
 
+    def test_failed_claude_drops_answers_but_keeps_usage_and_limit_errors(self):
+        event = dict(type="result", is_error=False, result="Partial draft", structured_output={"ok": True},
+                     modelUsage={"claude-test": dict(inputTokens=8, cacheReadInputTokens=2, outputTokens=4)})
+        schema = dict(type="object", required=["ok"], properties=dict(ok=dict(type="boolean")))
+        for shape, stderr in ((None, "notice\nUsage limit reached"), (schema, "")):
+            failed = subprocess.CompletedProcess([], 3, json.dumps(event), stderr)
+            with self.subTest(schema=shape), mock.patch.object(cast, "provider_text", return_value=failed):
+                got = cast.claude_json("Question", shape)
+                self.assertIsNone(got["answer"])
+                self.assertEqual((got["model"], got["tokens_in"], got["tokens_out"]), ("claude-test", 10, 4))
+                self.assertEqual(got["error"], "Usage limit reached" if stderr else "Claude exited with status 3.")
+        event.update(is_error=True, result="Usage limit reached")
+        with mock.patch.object(cast, "provider_text", return_value=subprocess.CompletedProcess([], 1, json.dumps(event), "noise")):
+            self.assertEqual(cast.claude_json("Question")["error"], "Usage limit reached")
+
     def test_claude_json_read_runs_under_the_guard(self):
         got = cast.claude_json("Say a word.", read=True, timeout=60)
         self.assertIsNone(got["answer"])   # the stand-in did not start the guard: its answer is dropped

@@ -59,6 +59,7 @@ if os.environ.get("FAKE_CHILD") == "1":   # a step that started a program of its
 print(json.dumps(dict(type="assistant", message=dict(content=[]))), flush=True)
 time.sleep(float(os.environ.get("FAKE_SLEEP", "30")))
 print(json.dumps(dict(type="result", is_error=False, result="done")), flush=True)
+sys.exit(int(os.environ.get("FAKE_CHAT_EXIT", "0")))
 """
 UNARMED = "could not be switched on"
 RUNS = os.path.join(project.STATE, "runs")
@@ -517,6 +518,13 @@ class Kept(unittest.TestCase):
         for i in range(n):
             p = os.path.join(folder, f"old{i}.jsonl")
             open(p, "w").close(); os.utime(p, (1e9 + i, 1e9 + i))
+
+    def test_failed_exit_overrides_a_successful_stream_result(self):
+        os.environ["FAKE_CHAT_EXIT"] = "9"
+        got = self.turn()
+        self.assertEqual(got["answer"], "")
+        self.assertIn("status 9", got["err"])
+        self.assertEqual(got["model"], "claude-fake-1")
 
     def test_only_live_structured_usage_reaches_the_provider_menu(self):
         import chat_pick

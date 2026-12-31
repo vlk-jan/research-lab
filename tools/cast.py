@@ -581,6 +581,8 @@ def claude_json(prompt, schema=None, model=None, effort=None, read=False, timeou
         return dict(out, error=(text or str(ev.get("subtype") or said or "it ended with an error"))[:300])
     if not armed and (text or ev.get("structured_output") is not None):   # Claude Code did not load the guard: what it read is not known, so the answer is not used
         return dict(out, error="the Lab's check of the steps could not be switched on")
+    if r.returncode:   # A result printed before a failed exit may be a partial draft.
+        return dict(out, error=(said or f"Claude exited with status {r.returncode}.")[:300])
     if not schema:
         return dict(out, answer=text or None, error=None if text else (said or "the answer was empty")[:300])
     got = ev.get("structured_output")

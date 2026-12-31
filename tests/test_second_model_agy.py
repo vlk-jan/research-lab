@@ -139,6 +139,18 @@ class Gemini(Base):
         agy_answer(dict(answer=5))
         self.assertTrue(agy.agy_json("Q", schema)["error"])
 
+    def test_nonzero_exit_discards_successful_result_but_keeps_usage(self):
+        with Path(sm.BIN, "agy").open("a", encoding="utf-8") as stub:
+            stub.write('if args != ["--version"]: sys.exit(7)\n')
+        schema = {"type": "object", "required": ["answer"], "properties": {"answer": {"type": "string"}}}
+        for shape, strict in ((None, False), (schema, False), (schema, True)):
+            with self.subTest(schema=shape, strict=strict):
+                agy_answer({"answer": "draft"} if shape else "draft")
+                result = agy.agy_json("Q", shape, strict=strict)
+                self.assertIsNone(result["answer"])
+                self.assertIn("exit 7", result["error"])
+                self.assertEqual((result["tokens_in"], result["tokens_out"]), (28539, 2213))
+
     def test_failures(self):
         agy_answer("not an answer", "FAILED")
         self.assertIn("FAILED", agy.agy_json("Q")["error"])

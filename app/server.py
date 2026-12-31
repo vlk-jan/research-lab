@@ -3017,9 +3017,13 @@ def claude_follow(cmd, env, run, trace, notes, unarmed):
                 except Exception:  # noqa: BLE001  counts of another form: the answer stands without them
                     pass
         proc.wait()
-        if not answer and not err:
-            err = (proc.stderr.read() or "no answer").strip().splitlines()[-1][:300] if proc.returncode else (run["partial"] and None)
-            answer = answer or run["partial"]
+        if proc.returncode and not err:
+            detail = proc.stderr.read().strip()
+            err = detail.splitlines()[-1][:300] if detail else f"Claude exited with status {proc.returncode}."
+            answer = ""
+        elif not answer and not err:
+            answer = run["partial"]
+            err = None if answer else "Claude gave no answer."
     except castlib.ProviderBlocked as e:
         err = str(e)
     except FileNotFoundError:
