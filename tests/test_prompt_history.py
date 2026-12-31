@@ -86,6 +86,29 @@ class PromptHistory(unittest.TestCase):
         self.assertRegex(JS, r'histKeys\(\$\("adv-in"\), \(\) => .*advSt\(id\)\.thread.*!m\.by')
 
     @unittest.skipUnless(shutil.which("node"), "needs Node")
+    def test_forget_exits_owl_history_and_preserves_the_unsent_draft(self):
+        script = JS[JS.index("const histKeys ="):JS.index("function sizeOf(")] + """
+const assert = require("node:assert/strict");
+let OWL, OWL_PICK, OWL_IMAGE, OWL_GEN = 0, OWL_BUSY;
+const box = {value:"draft", selectionStart:5, selectionEnd:5, addEventListener(name, fn){this[name] = fn;},
+             setSelectionRange(i,j){this.selectionStart=i; this.selectionEnd=j;}};
+const $ = () => box, owlPreview = () => {}, owlKeep = () => {}, owlLog = () => {}, unpick = () => {};
+histKeys(box, () => OWL);
+""" + JS[JS.index('  $("owl-forget").addEventListener'):JS.index('  owlQuote(); owlLog();', JS.index('  $("owl-forget").addEventListener'))] + """
+for (const edited of [false, true]) {
+  OWL = ["older", "newer"];
+  box.keydown({key:"ArrowUp",preventDefault(){}});
+  assert.equal(box.value, "newer");
+  if (edited) box.value = "edited";
+  box.click();
+  assert.equal(box.value, edited ? "edited" : "draft");
+  assert(!box._h);
+  box.keydown({key:"ArrowUp",preventDefault(){assert.fail("forgotten messages recalled");}});
+}
+"""
+        subprocess.run(["node", "-e", script], check=True)
+
+    @unittest.skipUnless(shutil.which("node"), "needs Node")
     def test_owl_history_skips_only_automatic_attachment_questions(self):
         script = JS[JS.index("async function owlAsk()"):JS.index("function owlBuild()")]
         script += """

@@ -897,7 +897,12 @@ function owlBuild() {
   histKeys($("owl-in"), () => OWL.filter(m => m.role === "you" && m.text &&
     !(m.automatic ?? ((m.quote && m.text === "Explain this passage.") || (m.pictured && m.text === "Explain this image.")))).map(m => m.text));
   const unpick = OWL_MENU = pickMenu($("owl-form").querySelector(".pick"), "owl", () => OWL_PICK, p => { OWL_PICK = p; if (OWL_IMAGE?.image) { OWL_IMAGE.error = ""; owlPreview(); } owlKeep(); });
-  $("owl-forget").addEventListener("click", () => { OWL = []; OWL_PICK = null; OWL_IMAGE = null; owlPreview(); OWL_GEN++; OWL_BUSY = false; owlKeep(); owlLog(); unpick(); });
+  $("owl-forget").addEventListener("click", () => {
+    const box = $("owl-in");
+    if (box._h?.shown === box.value) box.value = box._h.draft;
+    box._h = null;
+    OWL = []; OWL_PICK = null; OWL_IMAGE = null; owlPreview(); OWL_GEN++; OWL_BUSY = false; owlKeep(); owlLog(); unpick();
+  });
   owlQuote(); owlLog();
 }
 // Under a selected passage: ask the owl, discuss with the Arithmancer, ask the Librarian.
