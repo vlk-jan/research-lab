@@ -310,6 +310,34 @@ class Broker(unittest.TestCase):
         self.assertIn(CLAUDE_LIMIT, d["err"])
         self.assertEqual([c["name"] for c in calls()], ["codex", "claude"])
         self.assertEqual(len(server.news_today()), 1)
+        say = server.news_today()[0]["say"]
+        self.assertIn("Claude fallback failed", say)
+        self.assertIn(say, d["err"])
+        self.assertNotIn(CLAUDE_LIMIT, say)   # keep the second provider's diagnostics with the caller
+
+    def test_fallback_timeout_reports_both_outcomes_without_retrying(self):
+        self.limited("chatgpt", "claude", dict(codex=CODEX_LIMIT))
+        real = subprocess.run
+
+        def run(cmd, **kw):
+            if "--by" in cmd:
+                raise subprocess.TimeoutExpired(cmd, 1000)
+            return real(cmd, **kw)
+
+        with mock.patch.object(server.subprocess, "run", run):
+            _, d = self.post(dict(task="Write.", quiet=True))
+        self.assertEqual((d["code"], d["out"]), (1, ""))
+        self.assertIn(CODEX_LIMIT, d["err"])
+        self.assertIn("Claude fallback timed out", d["err"])
+        self.assertEqual([n["say"] for n in server.news_today()], [d["err"].strip()])
+
+    def test_unavailable_news_keeps_the_fallback_draft(self):
+        self.limited("chatgpt", "claude", dict(codex=CODEX_LIMIT))
+        with mock.patch.object(server, "news_add", side_effect=OSError("disk full")):
+            r = server.writer_run(["--quiet", "Write."], server.writer_env())
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "Claude text."))
+        self.assertIn("could not update News", r.stderr)
+        self.assertIn("Claude fallback succeeded", r.stderr)
 
     def test_a_setting_made_before_the_second_call_forbids_chatgpt(self):
         real = subprocess.run

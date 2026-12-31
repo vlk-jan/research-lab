@@ -10919,10 +10919,20 @@ def writer_run(argv, env, origin=None, by=None):
     if not by or fb == ran or (ran == "claude") != bool(m.group(1)):   # he was on his fallback already, also when the answer about Codex kept here is a minute old
         return r
     name = dict(claude="Claude", chatgpt="ChatGPT", metacentrum="MetaCentrum")
-    why = f"The Writer's {name[ran]} is over its usage limit ({said}), so the Lab writes once with {name[fb]}, the fallback in cast.json."
-    news_add("local", why)
-    r = run("--by", by, LAB_WRITER_FALLBACK="1")   # write.py asks again whether the fallback is allowed, right before it calls it. ponytail: an agent waits 1000 s for both calls; a limit is answered in seconds, a slow one would need a shared time limit
-    r.stderr = why + "\n" + r.stderr
+    # Report the outcome once, after write.py has checked the fallback again. A settings change can still refuse it.
+    try:
+        r = run("--by", by, LAB_WRITER_FALLBACK="1")
+        outcome = "failed" if r.returncode else "succeeded"
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        outcome = "timed out" if isinstance(exc, subprocess.TimeoutExpired) else "could not run"
+        r = subprocess.CompletedProcess([sys.executable, WRITE_TOOL, "--by", by, *argv], 1, "", "")
+    why = f"The Writer's {name[ran]} hit its usage limit ({said[:600]}). The {name[fb]} fallback {outcome}."
+    try:
+        news_add("local", why)
+    except OSError:
+        why += " The Lab could not update News."
+    # Keep both the explanation and the last diagnostics within writer_post's response limit.
+    r.stderr = why + "\n" + r.stderr[-(3999 - len(why)):]
     return r
 
 
