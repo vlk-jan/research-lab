@@ -156,6 +156,10 @@ os.execv(sys.executable, [sys.executable, *shlex.split(sys.argv[-1])[1:]])
         log = dict(query, log="train.log")
         key = logbook.give("roundtrip", "job", "hand")["LAB_CALLER"]
         self.addCleanup(logbook.drop, "roundtrip")
+        for wrong in (dict(machine=self.machine["label"]), dict(machine=self.machine["ssh"][0]),
+                      dict(experiment="other-run"), dict(log=str(root / "run" / "train.log"))):
+            self.assertIn("error", logbook.post(dict(log, **wrong), key))
+        self.assertFalse((root / "calls").exists())
         self.assertEqual(logbook.post(log, key), {"log": "ok\n" * 100})
         result = logbook.post(dict(query, fetch="data.bin"), key)
         dest = Path(J.LAB) / "state" / "fetched" / J.NAME / "data.bin"

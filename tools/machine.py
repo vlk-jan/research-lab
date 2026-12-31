@@ -6,7 +6,10 @@ import runlog
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, epilog=(
+        "For --log and --fetch, use the machine name in lab.json, the experiment folder name, "
+        "and a file path relative to the remote folder approved for this launch. "
+        "For example, machine.py cluster --log sweep logs/train.txt. Omit the job id."))
     parser.add_argument("machine", help="machine name from lab.json")
     parser.add_argument("job", nargs="?", help="job id, required for cluster status")
     files = parser.add_mutually_exclusive_group()
