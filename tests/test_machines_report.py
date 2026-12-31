@@ -220,6 +220,20 @@ class MachinesReport(unittest.TestCase):
         self.assertEqual(d["parts"], sorted("poolx" + s for s in SUFFIXES))
         self.assertEqual(r["say"], "5 GPUs free")
 
+    def test_shared_node_out_of_service_on_either_row_is_not_free(self):
+        down = NODE.replace("poolx", "poolxfast").replace("mix", "down*")
+        for rows in ((NODE, down), (down, NODE)):
+            d = server.probe_slurm(sample(rows))["pools"]["vendor_modelz_longname"]
+            self.assertEqual(d["parts"], ["poolx", "poolxfast"])
+            self.assertEqual((d["nodes"], d["out"], d["free"], d["total"], d["cores_free"]), (1, 1, 0, 0, 0))
+
+    def test_invalid_core_counts_cannot_inflate_a_pool(self):
+        row = "cpuy|cy01|idle|0/8/0/8|(null)|gpu:0|4:00:00|"
+        bad = row.replace("cy01", "cy02").replace("0/8/0/8", "0/80/0/8")
+        r = server.probe_slurm(sample((row, bad)))
+        d = r["pools"]["cpuy"]
+        self.assertEqual((r["skipped"], d["nodes"], d["cores"], d["cores_free"]), (1, 1, 8, 8))
+
     def test_cpu_pool_counts_cores(self):
         d = server.probe_slurm(sample(POOLS))["pools"]["cpuy"]
         self.assertEqual((d["gpu"], d["cores"], d["cores_free"], d["nodes"], d["out"]), (False, 256, 128, 2, 0))

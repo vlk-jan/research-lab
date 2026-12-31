@@ -318,7 +318,11 @@ def probe_slurm(out, names=None):
         # a GPU count that is not a number (N/A) or usage missing for a node with GPUs is not read as all free
         if ("gpu:" in p[4] and "gpu:" not in p[5]) or not all(re.fullmatch(r"gpu:(?:[^:]*:)?\d{1,9}", e) for e in re.findall(r"gpu:[^,(]*", p[4] + "," + p[5])):
             skipped += 1; continue
-        n = nodes.setdefault(p[1], dict(st=p[2], cpus=p[3], gres=p[4], used=p[5], parts=set(), lim={}))
+        cpus = tuple(map(int, p[3].split("/")))   # allocated, idle, other, total
+        if sum(cpus[:3]) != cpus[3]:
+            skipped += 1; continue
+        n = nodes.setdefault(p[1], dict(out=False, cpus=cpus, gres=p[4], used=p[5], parts=set(), lim={}))
+        n["out"] |= any(s in p[2] for s in ("down", "drain", "drng", "fail", "maint", "resv", "inval"))
         part = p[0].rstrip("*"); n["parts"].add(part)
         n["lim"].setdefault(part, None)   # a limit that cannot be read is counted but never hides the node's GPUs
         if re.fullmatch(LIMIT, p[6]):
@@ -352,9 +356,9 @@ def probe_slurm(out, names=None):
         d["gpu"] |= tot > 0; d["nodes"] += 1; d["parts"] |= n["parts"]
         for k, v in n["lim"].items():
             d["limits"][k] = d["limits"].get(k) or v
-        if any(s in n["st"] for s in ("down", "drain", "drng", "fail", "maint", "resv", "inval")):
+        if n["out"]:
             d["out"] += 1; continue
-        _, i, _, t = (int(x) for x in n["cpus"].split("/"))   # cores allocated/idle/other/total
+        _, i, _, t = n["cpus"]
         d["total"] += tot; d["free"] += max(tot - us, 0); d["cores"] += t; d["cores_free"] += i
     pools = {k: dict(d, parts=sorted(d["parts"])) for k, d in sorted(pools.items(), key=lambda kd: (not kd[1]["gpu"], kd[0]))}   # GPU pools first
     done, peak, unread = [], {}, set()   # unread: the job of each row that could not be read, "" when its id could not be either
