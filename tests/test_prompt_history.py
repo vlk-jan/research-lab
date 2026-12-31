@@ -5,6 +5,7 @@
 The browser test runs only with LAB_CHROMIUM (a chromium or chrome-headless-shell).
 """
 import atexit
+import html
 import json
 import os
 import re
@@ -241,6 +242,31 @@ setImmediate(() => {
   assert.equal(OWL[0].text, "**test**");
   assert.equal(calls, 1);
 });
+"""
+        subprocess.run(["node", "-e", script], check=True)
+
+    @unittest.skipUnless(shutil.which("node"), "needs Node")
+    def test_paper_history_before_and_after_a_poll(self):
+        text = "**Hello**\n" + XSS
+        thread = dict(id="t1", chat=[dict(role="you", text=text), dict(role="you", text="automatic", by="agent")])
+        with mock.patch.object(server, "lib_threads", return_value={"a.md": thread}):
+            body = server.library_discussion("a.md")
+        history = html.unescape(re.search(r'data-history="([^"]+)"', body)[1])
+        self.assertEqual(json.loads(history), [text])
+        self.assertNotIn(XSS, body)
+        start = JS.index("  const history = JSON.parse(box.dataset.history")
+        script = JS[JS.index("const histKeys ="):JS.index("function sizeOf(")] + """
+const assert = require("node:assert/strict"), box = {dataset:{history: %s}};
+const ta = {value:"draft", selectionStart:5, selectionEnd:5, addEventListener(_, fn){this.key = fn;},
+            setSelectionRange(i,j){this.selectionStart=i; this.selectionEnd=j;}};
+let T = null;
+""" % json.dumps(history) + JS[start:JS.index("  if (box.dataset.busy", start)] + """
+const step = key => { ta.key({key, preventDefault(){}}); return ta.value; };
+assert.equal(step("ArrowUp"), history[0]);
+T = {chat:[{role:"you",text:"first"}, {role:"you",text:"new"}, {role:"you",by:"agent",text:"skip"}, {role:"citations",text:"reply"}]};
+assert.equal(step("ArrowDown"), "draft");  // polling cannot move the draft while browsing
+assert.equal(step("ArrowUp"), "new");
+assert.equal(step("ArrowDown"), "draft");
 """
         subprocess.run(["node", "-e", script], check=True)
 

@@ -1041,7 +1041,7 @@ function archChoices(list, threads) {
 function archLog(sent) {
   const l = $("arch-log"); if (!l || !ARCH) return;
   archChoices($("arch-list"), ARCH.threads);
-  const jb = $("arch-jobs"); if (jb) { const js = JSON.stringify((ARCH.jobs || []).map(j => [j.id, j.status, j.model, j.step, j.step_t, j.stopping, j.task, JOB_SURE.has(j.id)])); if (jb.dataset.n !== js) { jb.dataset.n = js; jb.innerHTML = jobsHtml(); jb.hidden = !(ARCH.jobs || []).length; } }
+  const jb = $("arch-jobs"); if (jb) { const js = JSON.stringify((ARCH.jobs || []).map(j => [j, JOB_SURE.has(j.id)])); if (jb.dataset.n !== js) { jb.dataset.n = js; jb.innerHTML = jobsHtml(); jb.hidden = !(ARCH.jobs || []).length; } }
   const follow = sent || logEnd(l), n = l.dataset.n, sig = JSON.stringify([ARCH.fresh, ARCH.review_jobs]) + "|" + ARCH.chat.length + "|" + JSON.stringify(ARCH.chat[ARCH.chat.length - 1] || 0) + "|" + ARCH.busy + "|" + ARCH.activity + "|" + ARCH.activity_t + "|" + (ARCH.partial || "").length + "|" + JSON.stringify(ARCH.trace || []) + "|" + JSON.stringify(ARCH.waiting || []) + "|" + ARCH.run_model + "|" + JSON.stringify(ARCH.model) + "|" + JSON.stringify(ARCH.pick) + "|" + ARCH.turn;
   sinceTick(jb);
   if (n === sig) { sinceTick(l); return; }
@@ -1539,9 +1539,9 @@ function slashCommands(box) {
 const histKeys = (box, texts) => box.addEventListener("keydown", e => {
   if (!["ArrowUp", "ArrowDown"].includes(e.key) || e.isComposing || e.keyCode === 229 || e.shiftKey || e.altKey || e.ctrlKey || e.metaKey || e.defaultPrevented) return;   // 229: an input method's key in Safari
   let h = box._h; if (h && box.value !== h.shown) box._h = h = null;   // edited, sent or rebuilt: stepping starts over
-  const s = box.selectionStart, up = e.key === "ArrowUp", L = texts(), put = v => { box.value = v; box.setSelectionRange(v.length, v.length); h && (h.shown = box.value); e.preventDefault(); };
+  const s = box.selectionStart, up = e.key === "ArrowUp", L = h ? h.messages : texts(), put = v => { box.value = v; box.setSelectionRange(v.length, v.length); h && (h.shown = box.value); e.preventDefault(); };
   if (s !== box.selectionEnd || (up ? box.value.slice(0, s).includes("\n") : !h || box.value.slice(s).includes("\n"))) return;
-  if (up) { if (!L.length) return; if (!h) h = box._h = {i: L.length, draft: box.value}; h.i = Math.min(h.i, L.length); if (!h.i) return; put(L[--h.i]); }
+  if (up) { if (!L.length) return; if (!h) h = box._h = {i: L.length, draft: box.value, messages: L}; if (!h.i) return; put(L[--h.i]); }
   else if (++h.i < L.length) put(L[h.i]); else { const d = h.draft; box._h = h = null; put(d); }
 });
 function sizeOf(k) { if (PAGE_CHAT && k === PAGE_CHAT) return "full"; const z = objGet("nb-size").all; return SIZES.includes(z) ? z : "narrow"; }
@@ -1966,6 +1966,7 @@ function prefsPatch(rows, marks, read) {
     });
     const n = patch.changed.length;
     dirty = !!n;
+    if (dirty && !writing) status.textContent = "";
     $("prefs-changes").textContent = n ? "Changes pending" : "";
     rows.forEach((r, i) => { row(i).querySelector("[data-reset]").disabled = !patch.changed.includes(i); });
     return {body: patch.body, problem};
@@ -2015,6 +2016,7 @@ function prefsPatch(rows, marks, read) {
   }
   function schedule(delay = 0) {
     source = pressed();
+    warn("");   // Close must validate the corrected draft, not offer to discard it for the previous error.
     changed();
     clearTimeout(timer);
     timer = setTimeout(save, delay);
@@ -2948,6 +2950,8 @@ document.addEventListener("click", async e => {
     if (ta.value === typed) ta.value = "";
     msg.textContent = ""; box.dataset.thread = d.thread; poll(); });
   chatKeys(form.querySelector("textarea"), () => form.requestSubmit(), true);
+  const history = JSON.parse(box.dataset.history || "[]");
+  histKeys(ta, () => T ? T.chat.filter(m => m.role === "you" && !m.by && m.text).map(m => m.text) : history);
   if (box.dataset.busy === "1") setTimeout(poll, 1500);
 })();
 

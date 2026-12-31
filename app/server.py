@@ -8599,7 +8599,8 @@ def library_discussion(rel):
     t = lib_threads().get(rel)
     busy = bool(t and adv_busy(t["id"]))
     log = paper_msgs(t, busy) or '<p class="muted small pd-none">No messages yet. The Librarian answers from this note and the project’s files; choose “look it up again” to let him read the paper anew.</p>'
-    return (f'<section class="paper-disc" data-paper="{E(rel)}" data-thread="{E(t["id"]) if t else ""}" data-busy="{1 if busy else 0}">'
+    history = [m["text"] for m in ((t or {}).get("chat") or [])[-80:] if m["role"] == "you" and not m.get("by") and m["text"]]
+    return (f'<section class="paper-disc" data-paper="{E(rel)}" data-history="{E(json.dumps(history))}" data-thread="{E(t["id"]) if t else ""}" data-busy="{1 if busy else 0}">'
             f'<h2 id="discuss">Discuss this paper with the Librarian</h2><div class="pd-log" aria-live="polite" data-math>{log}</div>'
             f'<form class="pd-form"><textarea name="text" rows="3" placeholder="Your message to the Librarian about this paper" aria-label="Your message"></textarea>'
             f'<div class="pd-f"><span class="pd-msg small"></span><label class="small">Depth <select name="depth"><option value="shelf">from the note</option><option value="search">look it up again</option></select></label>'

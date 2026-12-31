@@ -63,6 +63,33 @@ DRIVE = """<script>(async () => {
 
 
 class JobsFold(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_poll_refreshes_job_names_and_times_without_a_status_change(self):
+        with open(os.path.join(APP, "app/assets/app.js")) as f:
+            js = f.read()
+        script = js[js.index("const JOB_SURE"):js.index("function sinceTick")] + """
+const assert = require("node:assert/strict"), box = {dataset:{}}, $ = () => box;
+const pic = () => "", faceOf = () => "", runPage = () => "", mins = String, plural = String, objGet = () => ({});
+const esc = s => s.replaceAll("<", "&lt;");
+const job = {id:"j1", name:"first", status:"running", started:30};
+const ARCH = {jobs:[job, {id:"j2", status:"waiting", queued:20}]};
+function poll() {
+""" + js[js.index('  const jb = $("arch-jobs")'):js.index("  const follow = sent", js.index("function archLog("))] + """
+  return box.innerHTML;
+}
+assert.match(poll(), /longest <span data-since="20"/);
+job.name = "<new";
+assert.match(poll(), /&lt;new/);
+job.started = 10;
+assert.match(poll(), /longest <span data-since="10"/);
+ARCH.jobs[1].queued = 5;
+assert.match(poll(), /longest <span data-since="5"/);
+ARCH.jobs.length = 0;
+assert.equal(poll(), "");
+assert.equal(box.hidden, true);
+"""
+        subprocess.run(["node", "-e", script], check=True)
+
     def test_jobs_fold_to_one_line_and_the_choice_is_kept(self):
         exe = os.environ.get("LAB_CHROMIUM")
         if not exe or not os.path.isfile(exe):

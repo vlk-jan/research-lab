@@ -75,6 +75,29 @@ const post = (_, body) => { sent.push(body.model); return new Promise(resolve =>
         subprocess.run(["node", "-e", script], check=True)
 
     @unittest.skipUnless(shutil.which("node"), "needs Node")
+    def test_close_rechecks_a_corrected_draft_before_the_debounce(self):
+        script = CODE[CODE.index("function prefsSplit("):CODE.index("(function projectSettings()")]
+        script += CODE[CODE.index("  function changed()"):CODE.index("  function lock()")]
+        script += CODE[CODE.index("  function save()"):CODE.index("  async function request(body)")]
+        script += CODE[CODE.index("  function close()"):CODE.index("  function open()")]
+        script += """
+const assert = require("node:assert/strict"), marks = {}, status = {textContent:"Saved"}, error = {hidden:true};
+const rows = [{key:"run_limits",saved:"false"}, {key:"project",saved:'"old"'}];
+const read = r => r.key === "project" ? "fixed" : false, $ = () => ({});
+const editor = {querySelector:() => null}, row = () => ({querySelector:() => ({})});
+const warn = text => error.hidden = !text, pressed = () => false, request = body => sent = body;
+let writing = false, busy = false, dirty, timer, source, closing, sent;
+changed();  // A prior save succeeded while another field was being edited.
+assert.equal(status.textContent, "");
+warn("Previous draft was invalid");
+schedule(450);
+close();
+assert.equal(sent.lab.project, "fixed");
+assert(closing);
+"""
+        subprocess.run(["node", "-e", script], check=True)
+
+    @unittest.skipUnless(shutil.which("node"), "needs Node")
     def test_only_changed_values_are_sent_and_untrusted_values_stay_text(self):
         script = "const " + ESC + CODE.split("(function projectSettings()")[0] + "\nconst data = " + json.dumps(DATA) + ";\n" + r"""
 const assert = require("node:assert/strict");
