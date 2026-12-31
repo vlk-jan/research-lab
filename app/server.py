@@ -224,19 +224,24 @@ def probe_box(out, ignore=()):
         if len(f) != 6:
             skipped += 1; continue
         i, uuid, name, mu, mt, ut = f
-        if "display" in name.lower() or (i.isascii() and i.isdigit() and int(i) in ignore):   # a display card does no work, and the owner left some out in lab.json: not drawn, not counted
+        if "display" in name.lower():
             continue
         try:
-            if not (i + mu + mt + ut).isascii():
-                raise ValueError(ln)   # int() and float() read the digits of other scripts
-            g = dict(index=int(i), name=name.replace("NVIDIA ", "").replace("GeForce ", ""), mem_used=float(mu) / 1024, mem_total=float(mt) / 1024, util=float(ut), users=[])
+            if not i.isascii() or not i.isdigit():
+                raise ValueError(ln)
+            index = int(i)
+            if index in ignore:
+                continue
+            if not (mu + mt + ut).isascii():
+                raise ValueError(ln)   # float() reads the digits of other scripts
+            g = dict(index=index, name=name.replace("NVIDIA ", "").replace("GeForce ", ""), mem_used=float(mu) / 1024, mem_total=float(mt) / 1024, util=float(ut), users=[])
             if not all(map(math.isfinite, (g["mem_used"], g["mem_total"], g["util"]))):
                 raise ValueError(ln)   # nan and 1e400 are not JSON
         except ValueError:
             skipped += 1; continue
         gpus.append(g); by_uuid[uuid] = g
-    if skipped and skipped == len(b.get("gpu", [])):   # nothing readable (an error text instead of the table): not a free box
-        raise RuntimeError(b["gpu"][0].strip()[:140])
+    if skipped and not gpus:   # ignored cards cannot establish that the box is free
+        raise RuntimeError(b["gpu"][0].strip()[:140] if skipped == len(b["gpu"]) else "No readable compute GPU after exclusions.")
     for ln in b.get("apps", []):
         f = [x.strip() for x in ln.split(",")]
         if len(f) != 4:
@@ -244,7 +249,7 @@ def probe_box(out, ignore=()):
         u, pid, m, uuid = f
         if uuid in by_uuid:
             try:
-                if not m.isascii() or not math.isfinite(gb := float(m) / 1024):
+                if not pid.isascii() or not pid.isdigit() or not m.isascii() or not math.isfinite(gb := float(m) / 1024):
                     raise ValueError(ln)
                 by_uuid[uuid]["users"].append(dict(user=u or "?", gb=gb, pid=pid))
             except ValueError:

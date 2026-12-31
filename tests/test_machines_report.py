@@ -123,6 +123,18 @@ class BoxCard(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             server.probe_box(box("Failed to initialize NVML: Driver/library version mismatch\n"))
 
+    def test_ignored_cards_do_not_mask_an_unreadable_compute_gpu(self):
+        bad = "0, GPU-0, NVIDIA A100, [N/A], 50000, 0\n"
+        for ignored in ("4, GPU-4, NVIDIA A100, 0, 50000, 0\n", "3, GPU-3, Display, 0, 1000, 0\n"):
+            with self.assertRaises(RuntimeError):
+                server.probe_box(box(ignored + bad), ignore=(4,))
+
+    def test_malformed_gpu_process_cannot_mark_the_machine_as_mine(self):
+        h = server.probe_box(box(IDLE, "owner,?,100,GPU-0\nowner,１２,100,GPU-0\nother,13,100,GPU-0\n"))
+        self.assertEqual([u["pid"] for u in h["gpus"][0]["users"]], ["13"])
+        self.assertEqual(h["skipped"], 2)
+        self.assertNotEqual(h["dot"], "mine")
+
     def test_config_checks_ignore_gpus(self):
         for bad in ("2", True, [True], [-1], [64], ["1"], [1.5]):
             cfg, problems = project.check_config(dict(machines=[dict(name="boxa", kind="box", ignore_gpus=bad)]))
