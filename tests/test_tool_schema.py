@@ -25,58 +25,73 @@ import tool_schema  # noqa: E402
 EXP = "typed-tools-test"
 PAGE = f"experiments/{EXP}/index.md"
 BRIEF = "Read the page and count its bars, then say how many there are."
+# each tool: what a client sends, and the words of the same command on a command line, for a run of the Clockwright (speed)
 SAMPLES = {
-    "work": dict(status="done", name="Speed check", ruling="flag", reason="Half the time is spent reading.", verdict="It reads too much.", effect="The result stands.", todo="Nothing.", level="fine", flag=["sweep-1", "sweep-2"], tokens=1200),
-    "send_hand": {"name": "Count the bars", "brief": BRIEF, "minutes": 5, "task": "search", "as": "worker", "anyway": True},
-    "send_continue": dict(job="j0123456", message="Count again.", page=PAGE, anyway=True),
-    "send_list": {},
-    "send_status": dict(job="j0123456"),
-    "ask": dict(advisor="librarian", question="Is it known?", depth="shelf", page=PAGE, wait=5),
-    "discuss_add": dict(advisor="duelist", title="A rival", about="The seed explains it.", page=PAGE),
-    "discuss_list": dict(advisor="duelist", all=True),
-    "discuss_done": dict(item="abc12345"),
-    "line_list": {},
-    "line_propose": dict(title="Does it hold", question="Does it hold for all seeds?", why="Two pages ask it."),
-    "line_assign": dict(experiment=EXP, line="does-it-hold", also="other"),
-    "line_close_proposal": dict(line="does-it-hold", reason="It is answered."),
-    "line_merge": dict(keep="a", fold="b", why="The same."),
-    "library_check": {},
-    "library_found": dict(work="A. Author, 2007", does="The same bound.", page=PAGE),
-    "edit_finding": dict(check="abc123", mechanical=True, rule="units", old="5", new="5 s"),
-    "edit_equation": dict(check="abc123", written="a = b", derived="a = b", agrees="yes", label="(3)"),
-    "edit_symbol": dict(check="abc123", old="x", new="y", why="the page says y"),
-    "look_finding": dict(check="abc123", kind="right", picture="p.png", region="1,2,3,4", what="two labels overlap", script="plot.py"),
-    "propose_experiment": dict(question="Does the seed matter?", bar="below 0.1", minutes=5.5, script="run.py", page=PAGE),
-    "propose_list": {},
-    "notation_check": dict(text="# Notation\n", rename=[["a", "b"], ["c", "d"]], no_pages=True),
-    "notation_propose": dict(text="# Notation\n", why="Shorter.", keep=True),
-    "notation_list": {},
-    "notation_show": dict(change="20260101-1200-abcd"),
-    "experiment_status": dict(experiment=EXP),
-    "experiment_approved": dict(experiment=EXP),
-    "experiment_estimate": dict(experiment=EXP, minutes=30),
-    "experiment_needs": dict(family="sweep", mem_gb=8, note="one core"),
-    "experiment_family": dict(experiment=EXP, family="sweep"),
-    "experiment_flag_list": dict(family="sweep"),
-    "experiment_flag_add": dict(family="sweep", what="It reads twice.", seen="run.py", recognize="Two reads.", saving=12),
-    "experiment_flag_edit": dict(flag="sweep-1", saving=3, file=""),
-    "experiment_flag_close": dict(flag="sweep-1", state="fixed", reason="It reads once."),
-    "experiment_stuck": dict(experiment=EXP, text="A bar must change."),
-    "experiment_settle": dict(experiment=EXP),
-    "commit_finding": dict(title="A copy", where="run.py:3", size="hour", results="no", what="The same loop.", copies=True),
-    "commit_findings": {},
-    "chatelaine_check": {},
-    "chatelaine_list": dict(old=True),
-    "write": {"task": "Write one sentence.", "from": [f"lab/pages/{PAGE}", "run.py"], "words": 20, "effort": "low"},
+    "work": (dict(status="done", name="Speed check", ruling="flag", reason="Half the time is spent reading.", verdict="It reads too much.", effect="The result stands.", todo="Nothing.", level="fine", flag=["sweep-1", "sweep-2"], tokens=1200),
+             ["work.py", "done", "Speed check", "--ruling=flag", "--reason=Half the time is spent reading.", "--verdict=It reads too much.", "--effect=The result stands.", "--todo=Nothing.", "--level=fine",
+              "--flag=sweep-1", "--flag=sweep-2", "--tokens=1200", "--who=speed"]),
+    "send_hand": ({"name": "Count the bars", "brief": BRIEF, "minutes": 5, "task": "search", "as": "worker", "anyway": True},
+                  ["send.py", "hand", "Count the bars", BRIEF, "--minutes=5", "--task=search", "--as=worker", "--anyway"]),
+    "send_continue": (dict(job="j0123456", message="Count again.", page=PAGE, anyway=True), ["send.py", "continue", "j0123456", "Count again.", f"--page={PAGE}", "--anyway"]),
+    "send_list": ({}, ["send.py", "list"]),
+    "send_status": (dict(job="j0123456"), ["send.py", "status", "j0123456"]),
+    "ask": (dict(advisor="librarian", question="Is it known?", depth="shelf", page=PAGE, wait=5),
+            ["ask.py", "librarian", "Is it known?", "--depth=shelf", f"--page={PAGE}", "--wait=5", "--by=speed"]),
+    "discuss_add": (dict(advisor="duelist", title="A rival", about="The seed explains it.", page=PAGE),
+                    ["discuss.py", "add", "duelist", "A rival", "--about=The seed explains it.", f"--page={PAGE}", "--by=speed"]),
+    "discuss_list": (dict(advisor="duelist", all=True), ["discuss.py", "list", "duelist", "--all"]),
+    "discuss_done": (dict(item="abc12345"), ["discuss.py", "done", "abc12345"]),
+    "line_list": ({}, ["line.py", "list"]),
+    "line_propose": (dict(title="Does it hold", question="Does it hold for all seeds?", why="Two pages ask it."),
+                     ["line.py", "propose", "Does it hold", "--question=Does it hold for all seeds?", "--why=Two pages ask it.", "--by=speed"]),
+    "line_assign": (dict(experiment=EXP, line="does-it-hold", also="other"), ["line.py", "assign", EXP, "does-it-hold", "--also=other", "--by=speed"]),
+    "line_close_proposal": (dict(line="does-it-hold", reason="It is answered."), ["line.py", "close-proposal", "does-it-hold", "It is answered.", "--by=speed"]),
+    "line_merge": (dict(keep="a", fold="b", why="The same."), ["line.py", "merge", "a", "b", "--why=The same.", "--by=speed"]),
+    "library_check": ({}, ["library.py", "check"]),
+    "library_found": (dict(work="A. Author, 2007", does="The same bound.", page=PAGE), ["library.py", "found", "A. Author, 2007", "--does=The same bound.", f"--page={PAGE}"]),
+    "edit_finding": (dict(check="abc123", mechanical=True, rule="units", old="5", new="5 s"), ["edit.py", "finding", "abc123", "--mechanical", "--rule=units", "--old=5", "--new=5 s"]),
+    "edit_equation": (dict(check="abc123", written="a = b", derived="a = b", agrees="yes", label="(3)"),
+                      ["edit.py", "equation", "abc123", "--label=(3)", "--written=a = b", "--derived=a = b", "--agrees=yes"]),
+    "edit_symbol": (dict(check="abc123", old="x", new="y", why="the page says y"), ["edit.py", "symbol", "abc123", "--old=x", "--new=y", "--why=the page says y"]),
+    "look_finding": (dict(check="abc123", kind="right", picture="p.png", region="1,2,3,4", what="two labels overlap", script="plot.py"),
+                     ["look.py", "finding", "abc123", "--kind=right", "--picture=p.png", "--region=1,2,3,4", "--what=two labels overlap", "--script=plot.py"]),
+    "propose_experiment": (dict(question="Does the seed matter?", bar="below 0.1", minutes=5.5, script="run.py", page=PAGE),
+                           ["propose.py", "experiment", "--question=Does the seed matter?", "--bar=below 0.1", "--minutes=5.5", "--script=run.py", f"--page={PAGE}", "--by=speed"]),
+    "propose_list": ({}, ["propose.py", "list"]),
+    "notation_check": (dict(text="# Notation\n", rename=[["a", "b"], ["c", "d"]], no_pages=True), ["notation.py", "check", "--from", "-", "--rename", "a", "b", "--rename", "c", "d", "--no-pages"]),
+    "notation_propose": (dict(text="# Notation\n", why="Shorter.", keep=True), ["notation.py", "propose", "--from", "-", "--why=Shorter.", "--keep", "--by=speed"]),
+    "notation_list": ({}, ["notation.py", "list"]),
+    "notation_show": (dict(change="20260101-1200-abcd"), ["notation.py", "show", "20260101-1200-abcd"]),
+    "experiment_status": (dict(experiment=EXP), ["experiment.py", "status", EXP]),
+    "experiment_approved": (dict(experiment=EXP), ["experiment.py", "approved", EXP]),
+    "experiment_estimate": (dict(experiment=EXP, minutes=30), ["experiment.py", "estimate", EXP, "--minutes=30", "--by=speed"]),
+    "experiment_needs": (dict(family="sweep", mem_gb=8, note="one core"), ["experiment.py", "needs", "sweep", "--mem-gb=8", "--note=one core", "--by=speed"]),
+    "experiment_family": (dict(experiment=EXP, family="sweep"), ["experiment.py", "family", EXP, "sweep"]),
+    "experiment_flag_list": (dict(family="sweep"), ["experiment.py", "flag", "list", "--family=sweep"]),
+    "experiment_flag_add": (dict(family="sweep", what="It reads twice.", seen="run.py", recognize="Two reads.", saving=12),
+                            ["experiment.py", "flag", "add", "--family=sweep", "--what=It reads twice.", "--seen=run.py", "--recognize=Two reads.", "--saving=12", "--by=speed"]),
+    "experiment_flag_edit": (dict(flag="sweep-1", saving=3, file=""), ["experiment.py", "flag", "edit", "sweep-1", "--saving=3", "--file=", "--by=speed"]),
+    "experiment_flag_close": (dict(flag="sweep-1", state="fixed", reason="It reads once."), ["experiment.py", "flag", "sweep-1", "fixed", "It reads once."]),
+    "experiment_stuck": (dict(experiment=EXP, text="A bar must change."), ["experiment.py", "stuck", EXP, "A bar must change."]),
+    "experiment_settle": (dict(experiment=EXP), ["experiment.py", "settle", EXP]),
+    "commit_finding": (dict(title="A copy", where="run.py:3", size="hour", results="no", what="The same loop.", copies=True),
+                       ["commit.py", "finding", "A copy", "--where=run.py:3", "--size=hour", "--results=no", "--what=The same loop.", "--copies"]),
+    "commit_findings": ({}, ["commit.py", "findings"]),
+    "chatelaine_check": ({}, ["chatelaine.py", "check"]),
+    "chatelaine_list": (dict(old=True), ["chatelaine.py", "list", "--old"]),
+    "write": ({"task": "Write one sentence.", "from": [f"lab/pages/{PAGE}", "run.py"], "words": 20, "effort": "low"},
+              ["write.py", "Write one sentence.", "--from", f"lab/pages/{PAGE}", "run.py", "--words=20", "--effort=low"]),
 }
 
 
 class ToolSchema(unittest.TestCase):
     def test_examples_cover_every_tool(self):
         self.assertEqual(set(SAMPLES), set(tool_schema.TOOLS))
-        for name, args in SAMPLES.items():
+        for name, (args, expected) in SAMPLES.items():
             with self.subTest(name=name):
                 self.assertIsNone(tool_schema.problem(name, args))
+                stdin = args["text"] if name in ("notation_check", "notation_propose") else ""
+                self.assertEqual(tool_schema.command_input(name, args, kind="rule", who="speed"), (expected, stdin))
                 schema = json.loads(json.dumps(tool_schema.input_schema(name)))
                 self.assertIs(schema["additionalProperties"], False)
                 self.assertLessEqual(set(args), set(schema["properties"]))
@@ -88,6 +103,37 @@ class ToolSchema(unittest.TestCase):
                     while field:
                         self.assertFalse({"at", "path", "together"} & field.keys())
                         field = field.get("items")
+
+    def test_caller_is_supplied_separately(self):
+        for key in ("who", "by", "sent_by"):
+            with self.assertRaisesRegex(ValueError, "no field"):
+                tool_schema.command_input("work", dict(status="done", name="Review", **{key: "referee"}), kind="job", who="speed")
+        for who in ("", None, "outside/name"):
+            with self.assertRaisesRegex(ValueError, "caller"):
+                tool_schema.command_input("work", dict(status="done", name="Review"), kind="rule", who=who)
+        turn = dict(kind="turn", who="referee")
+        self.assertEqual(tool_schema.command_input("work", dict(status="start", name="Review"), **turn),
+                         (["work.py", "start", "Review"], ""))
+        self.assertEqual(tool_schema.command_input("ask", dict(advisor="librarian", thread="thread01", wait=0), **turn),
+                         (["ask.py", "librarian", "--wait=0", "--thread=thread01", "--by=archmage"], ""))
+        for extra in (dict(ruling="may launch"), dict(level="fine"), dict(to_fix=["Check"])):
+            with self.assertRaisesRegex(ValueError, "ruling"):
+                tool_schema.command_input("work", dict(status="done", name="Review", **extra), **turn)
+
+    def test_argument_boundaries(self):
+        run = dict(kind="job", who="worker")
+        task = "Keep $HOME, spaces, quotes ' and a newline\nintact."
+        self.assertEqual(tool_schema.command_input("write", {"quiet": False, "from": [], "task": task}, **run),
+                         (["write.py", task], ""))
+        args = dict(to_fix=["Two words", "a=b"], name="Review", status="done", tokens_in=0)
+        self.assertEqual(tool_schema.command_input("work", args, **run),
+                         (["work.py", "done", "Review", "--to-fix=Two words", "--to-fix=a=b", "--tokens-in=0", "--who=worker"], ""))
+        for flag in ("add", "edit", "list"):
+            with self.assertRaisesRegex(ValueError, "subcommand"):
+                tool_schema.command_input("experiment_flag_close", dict(flag=flag, state="fixed", reason="Done"), **run)
+        for bad in (dict(rename=[["a", "--keep"]]), dict(rename=[["a"]])):
+            with self.assertRaises(ValueError):
+                tool_schema.command_input("notation_check", dict(text="Draft", **bad), **run)
 
     def test_exported_choices_are_independent(self):
         status = tool_schema.input_schema("work")["properties"]["status"]

@@ -108,6 +108,8 @@ TOOLS = {
         "task": text(LONG, at=""), "from": dict(many(path()), together=True), "words": number("integer"), "effort": one("low", "medium", "high"), "quiet": YES, "no_mark": YES}),
 }
 
+RULING = {"ruling", "reason", "verdict", "effect", "todo", "level", "flag", "blocking", "to_fix", "saves"}   # the fields of work that go with a ruling
+
 
 def schema(s):
     """A field as the client is told it: without what only this file reads."""
@@ -164,4 +166,48 @@ def problem(name, args):
     odd, lack = [k for k in args if k not in fields], [k for k in need.split() if k not in args]
     if odd or lack:
         return f"{name} has no field {odd[0][:100]}" if odd else f"{name} needs {', '.join(lack)}"
+    # The flag command interprets its first argument as a verb before trying an id.
+    if name == "experiment_flag_close" and args["flag"] in ("add", "edit", "list"):
+        return "flag names a subcommand instead of a flag id"
     return next(filter(None, (wrong(v, fields[k], k) for k, v in args.items())), None)
+
+
+def command_input(name, args, *, kind, who):
+    """Build (argv, stdin) only. kind and who come from the Lab's run record, never the request."""
+    why = problem(name, args)
+    if why:
+        raise ValueError(why)
+    command, by, _, _, fields = TOOLS[name]
+    if kind == "turn":
+        # Helpers share the turn. Its identity cannot be used to attribute a ruling.
+        if name == "work" and RULING.intersection(args):
+            raise ValueError("A shared turn cannot attribute a ruling to a reviewer")
+        who = "archmage" if by == "--by" else None
+    elif by and (not isinstance(who, str) or not rules.ID.fullmatch(who)):
+        raise ValueError("Missing or invalid caller from the Lab's run record")
+
+    words, options, stdin = command.split(), [], ""
+    for key, field in fields.items():
+        if key not in args:
+            continue
+        value = args[key]
+        at = field.get("at", "--" + key.replace("_", "-"))
+        if at == "":
+            words.append(value)
+        elif at == "<":
+            options.extend(["--from", "-"])
+            stdin = value
+        elif field.get("together"):
+            if value:
+                options.extend([at, *value])
+        elif field["type"] == "array":
+            for item in value:
+                if isinstance(item, list):
+                    options.extend([at, *item])
+                else:
+                    options.append(f"{at}={item}")
+        elif value is not False:
+            options.append(at if value is True else f"{at}={value}")
+    if by and who:
+        options.append(f"{by}={who}")
+    return words + options, stdin
