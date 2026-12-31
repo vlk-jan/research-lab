@@ -46,8 +46,13 @@ with os.fdopen(fd, 'rb') as src:
         src.seek(max(0, info.st_size - limit))
     elif info.st_size > limit:
         sys.exit(1)
-    data = src.read(limit + 1)
-if len(data) > limit:
+    # A running log can grow after fstat. Fetches must still match the observed size.
+    data = src.read(min(info.st_size, limit))
+    if not tail:
+        after = os.fstat(fd)
+        if after.st_size != info.st_size or after.st_mtime_ns != info.st_mtime_ns:
+            sys.exit(1)
+if len(data) != min(info.st_size, limit):
     sys.exit(1)
 sys.stdout.buffer.write(len(data).to_bytes(4, 'big') + data)
 """

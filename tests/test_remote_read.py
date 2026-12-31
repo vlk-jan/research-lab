@@ -1,5 +1,6 @@
 """Run the fixed remote reader in a local subprocess. Never contact an SSH server."""
 import json
+import shlex
 from pathlib import Path
 import sys
 import tempfile
@@ -121,6 +122,23 @@ os.execv(sys.executable, [sys.executable, *args[1:]])
         (self.state / "fetched").symlink_to(self.root)
         self.assertIn("error", self.read(fetch="result"))
         self.assertFalse((self.root / "test-1").exists())
+
+    def test_reads_end_at_the_observed_log_size_and_reject_partial_fetches(self):
+        path = self.folder / "result"
+        for mode, kind in (("ab", "log"), ("wb", "fetch"), ("ab", "fetch"), ("r+b", "fetch")):
+            path.write_bytes(b"x" * 65536)
+            # Change the file after the remote reader measures it, before it reads.
+            reader = remote_read.READER.replace("info = os.fstat(fd)", f"""info = os.fstat(fd)
+with open({str(path)!r}, {mode!r}) as out:
+    out.write(b'new')
+os.utime({str(path)!r}, (1, 1))""")
+            with mock.patch.object(remote_read, "COMMAND", "/usr/bin/python3 -I -S -B -c " + shlex.quote(reader)):
+                result = self.read(**{kind: "result"})
+            if kind == "log":
+                self.assertEqual(result, {"log": "x" * 65536})
+            else:
+                self.assertIn("error", result)
+                self.assertFalse((self.state / "fetched").exists())
 
     def test_limits_and_broken_transport(self):
         (self.folder / "big").write_bytes(b"x" * (4 * 1024 * 1024 + 1))
