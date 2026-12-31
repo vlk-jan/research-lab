@@ -537,6 +537,18 @@ class Kept(unittest.TestCase):
             with mock.patch.object(time, "time", return_value=resets):
                 self.assertEqual(server.claude_limits(), [])
 
+    def test_saved_rule_events_cannot_replace_live_chat_usage(self):
+        info = dict(rateLimitType="five_hour", utilization=0.25, resetsAt=int(time.time()) + 3600)
+        with mock.patch.dict(server.CLAUDE_LIMITS, clear=True), mock.patch.dict(server.JOB_LIVE, clear=True), tempfile.TemporaryDirectory(dir=project.STATE) as folder:
+            server.claude_limit(info)
+            stream = os.path.join(folder, "rule.jsonl")
+            with open(stream, "w") as f:
+                print(json.dumps(dict(type="rate_limit_event", rate_limit_info=dict(info, utilization=1))), file=f)
+                print(json.dumps(dict(type="result", result="done")), file=f)
+            server.job_watch("r1", stream)
+            self.assertEqual(server.rule_output(stream)["answer"], "done")
+            self.assertEqual(server.claude_limits()[0]["remaining"], 75)
+
     def test_the_stream_of_a_turn_is_kept(self):
         self.assertEqual(self.turn()["answer"], "done")
         with open(os.path.join(RUNS, "t1.jsonl"), encoding="utf-8") as f:

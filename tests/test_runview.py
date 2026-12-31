@@ -306,6 +306,18 @@ class Page(unittest.TestCase):
             self.assertNotIn(s, page)
         self.assertEqual(self.get("/run/j0000000")[0], 200)   # the page alone does not say whether there is such a run
 
+    def test_finished_reviews_keep_their_recorded_model_after_switching_provider(self):
+        rid = "0a1b2c3d4e5f"
+        with mock.patch("runlist.model", return_value="new-default"):
+            self.queue(id=rid, status="running")
+            self.assertIn("new-default", self.ask(rid)["head"])
+            for recorded in ("gemini", "gpt-x", None):
+                self.queue(id=rid, status="done", ended=time.time(), model=recorded)
+                head = self.ask(rid)["head"]
+                self.assertNotIn("new-default", head)
+                if recorded:
+                    self.assertIn(recorded, head)
+
     def test_a_rule_run_while_it_goes_and_after_it_failed(self):
         rid = "0a1b2c3d4e5f"
         self.queue(id=rid, status="running")
