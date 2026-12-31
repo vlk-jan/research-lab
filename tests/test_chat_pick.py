@@ -10,6 +10,7 @@ import html
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -150,6 +151,40 @@ ARCH_DRIVE = """<script>(async () => {
   A.pick = {family: "claude", model: "opus"}; A.busy = false; posts.length = 0; send("mine"); await sleep(500); got.stale = [posts, $("arch-in").value, sum()];
   document.body.insertAdjacentHTML("beforeend", "<pre id=res></pre>"); document.getElementById("res").textContent = JSON.stringify(got);
 })()</script>"""
+
+
+class MenuLimits(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_only_selected_live_limits_appear_as_plain_text(self):
+        with open(os.path.join(os.path.dirname(__file__), "../app/assets/app.js")) as f:
+            js = f.read()
+        script = js[js.index("const euDate ="):js.index("const ago =")] + js[js.index("const FAMILY ="):js.index('for (const event of ["pointerdown", "focusin"]')] + """
+const assert = require("node:assert/strict"), esc = String, document = {}, CAST = {};
+assert.equal(pickLimits(undefined), "");
+const resets = Math.floor(Date.now()/1000) + 3600, entry = {label:"<b>Weekly</b>", remaining:0, resets};
+const quotas = {chatgpt:[entry, null, {}, {...entry,resets:resets-3600},
+  {...entry,remaining:-1}, {...entry,remaining:101}, {...entry,remaining:"90"}, {...entry,resets:1e20}],
+  claude:[{label:"Session", remaining:100, resets}]};
+const limits = {}, providers = {querySelector:() => providers, value:"chatgpt", contains:() => true};
+const body = {querySelectorAll:() => [providers, {querySelector:() => ({})}, {querySelector:() => null}],
+  querySelector:s => { assert.equal(s, ".pick-limits"); return limits; }};
+const box = {firstChild:{setAttribute() {}}, lastChild:body, open:true, addEventListener(k, fn) { this[k] = fn; }};
+let requests = 0;
+const fetch = async () => { requests++; return {json:async () => ({default:{family:"chatgpt"}, efforts:[],
+  families:["chatgpt","claude","gemini"].map(id => ({id,name:id,limits:quotas[id]}))})}; };
+pickMenu(box, "owl", () => null, () => {});
+box.toggle().then(() => {
+  const time = euWhen(new Date(resets*1000));
+  assert.equal(limits.textContent, "Last reported · <b>Weekly</b> · 0% left · resets " + time);
+  assert.ok(!body.innerHTML.includes("<b>"));
+  providers.value = "claude"; body.onchange({target:providers});
+  assert.equal(limits.textContent, "Last reported · Session · 100% left · resets " + time);
+  providers.value = "gemini"; body.onchange({target:providers});
+  assert.equal(limits.textContent, "");
+  assert.equal(requests, 1);
+});
+"""
+        subprocess.run(["node", "-e", script], check=True)
 
 
 class Menu(sm.Base):

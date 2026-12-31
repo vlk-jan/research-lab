@@ -50,6 +50,8 @@ if os.environ.get("FAKE_ARM") == "1" and "--settings" in args:
     cmd = json.load(open(args[args.index("--settings") + 1]))["hooks"]["SessionStart"][0]["hooks"][0]["command"]
     subprocess.run(cmd, shell=True, input=json.dumps(dict(hook_event_name="SessionStart")), text=True)   # it ends with "|| exit 2": a shell
 print(json.dumps(dict(type="system", subtype="init", model="claude-fake-1")), flush=True)
+if os.environ.get("FAKE_LIMITS"):
+    print(os.environ["FAKE_LIMITS"], flush=True)
 if os.environ.get("FAKE_CHILD") == "1":   # a step that started a program of its own: it holds the pipe too
     open(os.environ["FAKE_CHILD_PID"], "w").write(str(subprocess.Popen(["sleep", "60"]).pid))
     print(json.dumps(dict(type="system", subtype="init")), flush=True)
@@ -515,6 +517,25 @@ class Kept(unittest.TestCase):
         for i in range(n):
             p = os.path.join(folder, f"old{i}.jsonl")
             open(p, "w").close(); os.utime(p, (1e9 + i, 1e9 + i))
+
+    def test_only_live_structured_usage_reaches_the_provider_menu(self):
+        import chat_pick
+        resets = int(time.time()) + 3600
+        info = dict(rateLimitType="five_hour", utilization=0.25, resetsAt=resets, other="private")
+        events = [info, dict(info, utilization=0.32), dict(info, rateLimitType="seven_day", utilization=1),
+                  dict(info, rateLimitType=[]), dict(info, resetsAt=resets * 1000), None]
+        os.environ["FAKE_LIMITS"] = "\n".join(json.dumps(dict(type="rate_limit_event", rate_limit_info=x)) for x in events)
+        with mock.patch.dict(server.CLAUDE_LIMITS, clear=True), mock.patch.object(cast, "family_problem", return_value=None), \
+                mock.patch.object(chat_pick, "models", return_value=[]):
+            self.assertEqual(self.turn()["answer"], "done")
+            rows = {f["id"]: f["limits"] for f in chat_pick.choices("main")["families"]}
+            self.assertEqual(rows.pop("claude"), [dict(label="5 hours", remaining=68, resets=resets),
+                                                   dict(label="Weekly", remaining=0, resets=resets)])
+            self.assertFalse(any(rows.values()))
+            server.claude_limit(dict(info, utilization=True))
+            self.assertEqual(len(server.claude_limits()), 1)
+            with mock.patch.object(time, "time", return_value=resets):
+                self.assertEqual(server.claude_limits(), [])
 
     def test_the_stream_of_a_turn_is_kept(self):
         self.assertEqual(self.turn()["answer"], "done")

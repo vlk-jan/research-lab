@@ -2881,6 +2881,31 @@ def turn_log(turn):
         return None
 
 
+# Only structured live chat events update the menu. Never infer account usage from token counts.
+CLAUDE_WINDOWS = {"five_hour": "5 hours", "seven_day": "Weekly", "seven_day_opus": "Weekly Opus", "seven_day_sonnet": "Weekly Sonnet"}
+CLAUDE_LIMITS = {}
+
+
+def claude_limit(info):
+    if not isinstance(info, dict):
+        return
+    window, used, resets = info.get("rateLimitType"), info.get("utilization"), info.get("resetsAt")
+    if not isinstance(window, str) or window not in CLAUDE_WINDOWS:
+        return
+    now = time.time()
+    if type(resets) not in (int, float) or not now < resets <= now + 8 * 86400:
+        return
+    if type(used) in (int, float) and 0 <= used <= 1:
+        CLAUDE_LIMITS[window] = dict(label=CLAUDE_WINDOWS[window], remaining=round(100 - 100 * used, 1), resets=resets)
+    else:
+        CLAUDE_LIMITS.pop(window, None)
+
+
+def claude_limits():
+    now = time.time()
+    return [row for key in CLAUDE_WINDOWS if (row := CLAUDE_LIMITS.get(key)) and row["resets"] > now]
+
+
 def claude_follow(cmd, env, run, trace, notes, unarmed):
     """Run Claude Code for one turn of a chat and follow its events to the end. `run` is the dict the browser is shown
     from while the turn goes (activity, partial, trace, refused, proc). `notes` is the notes file of the guard, or None
@@ -2913,6 +2938,8 @@ def claude_follow(cmd, env, run, trace, notes, unarmed):
                     dump.close(); dump = None
             if not isinstance(ev, dict):
                 continue
+            if ev.get("type") == "rate_limit_event":
+                claude_limit(ev.get("rate_limit_info"))
             try:   # the trace of the turn; a mistake in it must not stop the turn
                 if ev.get("type") in ("assistant", "user") and not ev.get("parent_tool_use_id") and not ev.get("agent_id"):
                     for b in ev.get("message", {}).get("content", []) if isinstance(ev.get("message", {}).get("content"), list) else []:

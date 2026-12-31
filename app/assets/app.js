@@ -648,6 +648,14 @@ function providerMark(family) {
   if (family === "metacentrum") mark = '<path d="M2 20V4l10 10L22 4v16" stroke="currentColor" stroke-width="3" fill="none"/>';
   return `<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">${mark}</svg>`;
 }
+function pickLimits(limits) {
+  const now = Date.now();
+  if (!Array.isArray(limits)) return "";
+  return limits.filter(x => typeof x?.label === "string" && x.label.trim()
+    && Number.isFinite(x.remaining) && x.remaining >= 0 && x.remaining <= 100
+    && Number.isFinite(x.resets) && x.resets * 1000 > now && Number.isFinite(new Date(x.resets * 1000).getTime()))
+    .map(x => `${x.label} · ${x.remaining}% left · resets ${euWhen(new Date(x.resets * 1000))}`).join(" / ");
+}
 function pickMenu(box, id, get, set) {
   box.innerHTML = '<summary></summary><div></div>';
   const c = CAST[id] || {name: "The " + id}, sum = box.firstChild, body = box.lastChild;
@@ -697,10 +705,12 @@ function pickMenu(box, id, get, set) {
     body.innerHTML = `<div class="pick-grid"><fieldset class="pick-providers" aria-label="Provider">${d.families.map(f => option("family", f.id, f.name, p.family, f.why, f.more)).join("")}</fieldset>
       <fieldset class="pick-models" aria-label="Model"></fieldset>
       <fieldset class="pick-efforts"><legend>Effort</legend>${["", ...d.efforts].map(e => option("effort", e, e || "Default", p.effort || "")).join("")}</fieldset></div>
-      <div class="pick-note">For this conversation · <a href="/cast/${esc(id)}#settings">${esc(c.name)}’s defaults</a></div>`;
+      <div class="pick-note"><div class="pick-limits" role="status"></div>For this conversation · <a href="/cast/${esc(id)}#settings">${esc(c.name)}’s defaults</a></div>`;
     const [providers, models, efforts] = body.querySelectorAll("fieldset"), value = group => group.querySelector(":checked")?.value || "";
     const fill = cur => {
       const f = d.families.find(x => x.id === value(providers));
+      const limits = pickLimits(f?.limits);
+      body.querySelector(".pick-limits").textContent = limits ? "Last reported · " + limits : "";
       models.disabled = !f || !!f.why;
       efforts.disabled = models.disabled;
       const name = FAMILY[f?.id] || "Provider";
