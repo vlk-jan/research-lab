@@ -193,6 +193,36 @@ class Timeline(unittest.TestCase):
         self.assertEqual(rows[0]["state"], "cancelled")
         self.assertEqual(runview.draw(rows, live=True).count("data-active open"), 1)
 
+    def test_folded_group_distinguishes_launch_from_background_completion(self):
+        lines = STREAM.splitlines()[4:8]
+
+        def folded(events, live):
+            return runview.draw(runview.timeline(events), live=live).split("</summary>", 1)[0]
+
+        self.assertNotIn("no completion recorded", folded(lines, True))
+        stopped = folded(lines, False)
+        self.assertIn("no completion recorded", stopped)
+        self.assertIn("Weigh the plums", stopped)
+        for status in ("cancelled", "stopped", "failed", "completed"):
+            end = json.dumps(dict(type="system", subtype="task_notification", task_id="b1", status=status))
+            with self.subTest(status=status):
+                line = folded(lines + [end], True)
+                self.assertNotIn("no completion recorded", line)
+                if status != "completed":
+                    self.assertIn(status, line)
+                    self.assertIn("Weigh the plums", line)
+                else:
+                    self.assertIn("Sent 1 helper", line)
+
+    def test_failed_background_launch_stops_the_group_timer(self):
+        call, start, ack = map(json.loads, STREAM.splitlines()[4:7])
+        call["timestamp"], ack["timestamp"] = 100, 103
+        ack["message"]["content"][0].update(is_error=True, content="Could not start")
+        line = runview.draw(runview.timeline(map(json.dumps, [call, start, ack])), live=True).split("</summary>", 1)[0]
+        self.assertIn("failed", line)
+        self.assertIn("3 s", line)
+        self.assertNotIn("data-since", line)
+
     def test_bad_usage_does_not_hide_helper_status_or_neighboring_calls(self):
         start = dict(type="system", subtype="task_started", task_id="t", tool_use_id="c0", is_backgrounded=True)
         end = dict(type="system", subtype="task_notification", task_id="t", status="failed")

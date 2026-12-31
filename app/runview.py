@@ -128,7 +128,9 @@ def timeline(lines):
                     elif t == "user" and b.get("type") == "tool_result" and b.get("tool_use_id") in calls:
                         row = calls[b["tool_use_id"]]
                         row.update(result=S.result_text(b), error=row["error"] or bool(b.get("is_error")))
-                        if "task_live" not in row:   # a background call's result only acknowledges launch
+                        if row.get("task_live") and b.get("is_error"):
+                            row.update(task_live=False, state="", end=stamp(ev))
+                        elif "task_live" not in row:   # a successful background result only acknowledges launch
                             row["end"] = stamp(ev) or row.get("end")
                         if row["error"] and "Refused by the Lab" in row["result"]:
                             row["refused"] = True
@@ -156,7 +158,7 @@ def timeline(lines):
                 finished = stamp(ev)
                 if finished is None and row.get("start") and duration > 0:
                     finished = row["start"] + duration
-                row.update(task_live=False, end=finished, error=row["error"] or ev.get("status") == "failed")
+                row.update(task_live=False, end=finished, task_status=ev.get("status"), error=row["error"] or ev.get("status") == "failed")
                 row["state"] = str(ev.get("status") or "ended") + (f", {S.f_dur(duration)}" if duration > 0 else "") + (f", {S.f_tok(tokens)} tokens" if type(tokens) is int and tokens > 0 else "")
             elif t == "result":
                 tin, tout = S.claude_usage(ev)
@@ -178,15 +180,23 @@ def summary(group, live=False):
     import server as S
     actions, missing, files = Counter(), Counter(), set()
 
-    def failures(rows):
+    def failures(rows, active):
         for row in rows:
             if row["k"] != "tool":
                 continue
+            problem = ""
             if row.get("refused") or row["error"]:
-                yield S.pill_raw("bad", "refused" if row.get("refused") else "failed") + " " + S.E(row["step"])
-            yield from failures(row["rows"])
+                problem = "refused" if row.get("refused") else "failed"
+            elif row.get("task_status") in ("cancelled", "canceled", "stopped", "interrupted"):
+                problem = row["task_status"]
+            elif not active and row.get("task_live"):
+                problem = "no completion recorded"
+            if problem:
+                label = row["what"] if row.get("tool") in ("Agent", "Task") and row["what"] else row["step"]
+                yield S.pill_raw("warn" if problem == "no completion recorded" else "bad", problem) + " " + S.E(label)
+            yield from failures(row["rows"], active and row.get("task_live", row["result"] is None) and not row.get("refused"))
 
-    problems = list(failures(group))
+    problems = list(failures(group, live))
     for r in group:
         tool, done = r.get("tool"), r["result"] is not None
         if r.get("refused") or r["error"]:
