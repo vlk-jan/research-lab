@@ -191,8 +191,10 @@ def blocks(out):
 
 
 def dur(s):
-    """Seconds as the shortest whole days, hours or minutes (a partition's job limit)."""
-    return f"{s // 86400}d" if s % 86400 == 0 else f"{s // 3600}h" if s % 3600 == 0 else f"{round(s / 60)}min"
+    """An exact partition limit, including any seconds short of a full minute."""
+    if s % 60:
+        return (f"{s // 60}min " if s >= 60 else "") + f"{s % 60}s"
+    return f"{s // 86400}d" if s % 86400 == 0 else f"{s // 3600}h" if s % 3600 == 0 else f"{s // 60}min"
 
 
 def secs(s):
@@ -7617,22 +7619,26 @@ def partition_hint(st):
     if len(ps) != 1 or len(mins) != 1 or not c.get("where"):
         return ""
     h = next((v for k, v in hosts_for_page().items() if k.lower() == c["where"]), {})   # the cost keeps the machine name in lower case
+    pools = (h.get("pools") or {}).values()
+    matches = {k for d in pools for k in d.get("limits") or {} if k.lower() == ps[0]}
+    if len(matches) != 1:   # the Setup parser lowercases partition names
+        return ""
+    requested, = matches
     best = None
-    for d in (h.get("pools") or {}).values():
+    for d in pools:
         if any(r.get("cards", [])) and d.get("gpu") is False:
             continue
         limits = d.get("limits") or {}
-        lim = {k.lower(): v for k, v in limits.items()}
-        if ps[0] not in lim:
+        if requested not in limits:
             continue
         for name, seconds in limits.items():
-            if seconds is not None and mins[0] * 60 <= seconds < (lim[ps[0]] or float("inf")):
+            if seconds is not None and mins[0] * 60 <= seconds < (limits[requested] or float("inf")):
                 if best is None or (seconds, name) < best:
-                    best, current = (seconds, name), lim[ps[0]]
+                    best, current = (seconds, name), limits[requested]
     if not best:
         return ""
     have = f"allows {dur(current)}" if current else "has no limit the Lab can read"
-    return f'<p class="muted small">{E(f"Partition {ps[0]} {have}. {best[1]} of the same pool allows {dur(best[0])} and covers the {dur(round(mins[0] * 60))} asked. A shorter limit may start sooner. This does not hold the launch.")}</p>'
+    return f'<p class="muted small">{E(f"Partition {requested} {have}. {best[1]} of the same pool allows {dur(best[0])} and covers the {dur(round(mins[0] * 60))} asked. A shorter limit may start sooner. This does not hold the launch.")}</p>'
 
 
 def exp_header(name, out=None):

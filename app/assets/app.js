@@ -931,7 +931,7 @@ let ARCH = null, ARCH_T = null, ARCH_SHOW = null, ARCH_DRAFT = "";   // what is 
 const mins = t => { const s = Math.max(0, Date.now() / 1000 - t); return s < 90 ? Math.round(s) + " s" : Math.round(s / 60) + " min"; };
 // The trace of one turn: what he read, what he was refused, whom he sent and why, in order. The rows come from the server.
 const RULING = {fine: "good", "may launch": "good", flag: "warn", "not yet": "warn", "return": "bad"};
-const dur = s => s % 86400 === 0 ? s / 86400 + "d" : s % 3600 === 0 ? s / 3600 + "h" : Math.round(s / 60) + "min";   // seconds, as the server read them
+const dur = s => s % 86400 === 0 ? s / 86400 + "d" : s % 3600 === 0 ? s / 3600 + "h" : s % 60 === 0 ? s / 60 + "min" : (s >= 60 ? Math.floor(s / 60) + "min " : "") + s % 60 + "s";
 const plural = (n, w) => n + " " + w + (n === 1 ? "" : "s");
 const secs = s => s == null ? "" : s < 90 ? Math.max(1, Math.round(s)) + " s" : s < 5400 ? Math.round(s / 60) + " min" : (s / 3600).toFixed(1) + " h";
 const mono = t => `<span class="mono">${esc(String(t).length > 90 ? String(t).slice(0, 89) + "…" : t)}</span>`;

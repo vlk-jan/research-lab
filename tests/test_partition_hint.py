@@ -51,6 +51,10 @@ class Hint(J.Base):
     def test_too_short_for_the_time_asked(self):
         self.assertNotIn("poolzquick", self.box("clx, partition poolz, 1 node, 5 hours"))
 
+    def test_partition_names_that_differ_only_in_case_are_ambiguous(self):
+        limits = dict(poolz=DAY, POOLZ=3 * DAY, quick=4 * H)
+        self.assertNotIn("same pool", self.box(limits=limits))
+
     def test_already_the_short_one(self):
         self.assertNotIn("same pool", self.box("clx, partition poolzquick, 1 node, 2 hours"))
 

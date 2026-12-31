@@ -297,6 +297,16 @@ class MachinesReport(unittest.TestCase):
         r = server.probe_slurm(sample((NODE, "poolx|cx01|idle|0/64/0/64|(null)|gpu:0|4:00:00|")))
         self.assertEqual((r["skipped"], r["pools"]["poolx"]["nodes"], r["pools"]["poolx"]["gpu"], r["pools"]["vendor_modelz_longname"]["free"]), (0, 1, False, 5))
 
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_partition_limits_never_round_up_to_fit_a_longer_job(self):
+        with open(os.path.join(server.ASSETS, "app.js")) as f:
+            dur = next(line for line in f if line.startswith("const dur = "))
+        times = [25, 3599, 3600, 86400]
+        expected = ["25s", "59min 59s", "1h", "1d"]
+        self.assertEqual(list(map(server.dur, times)), expected)
+        js = dur + f"console.log(JSON.stringify({times}.map(dur)))"
+        self.assertEqual(json.loads(subprocess.check_output(["node", "-e", js])), expected)
+
     def test_partitions_keep_their_time_limits(self):
         row = lambda p, t: f"{p}|nx01|mix|3/5/0/8|gpu:vendor_modelz_longname:8(S:0-1)|gpu:vendor_modelz_longname:3(IDX:0-2)|{t}|"   # noqa: E731
         r = server.probe_slurm(sample((row("poolxlong", "3-00:00:00"), row("poolx", "1-00:00:00"), row("poolxfast", "4:00:00"))))
