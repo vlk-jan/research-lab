@@ -3745,7 +3745,7 @@ def who_words(by):
         return "the Archmage, or a helper in a turn of his"
     if by in reg:
         return {"worker": "a Hand"}.get(by, reg[by]["name"])
-    return {"terminal": "someone at a terminal", "rule": "a run that a rule started"}.get(by, str(by)[:40])
+    return {"terminal": "someone at a terminal", "rule": "a run that a rule started", "job": "a background job"}.get(by, str(by)[:40])
 
 
 def adv_prompt(cid, t, text):
@@ -4099,7 +4099,7 @@ def adv_run(cid, tid, text, by, depth=None):
         if cid not in FINDING_CHATS:   # a discussion must not carry a credential that can report a ruling
             env.update(logbook.give(turn, "thread", cid, sent_by=cid, turn=turn, thread=tid))
         trace = Trace(turn, t0, owner=cid)
-        name = "Hand draft" if hand else "Consultation" if t["kind"] == "consult" else "Chat"
+        name = "Hand draft" if hand else "Consultation" if run.get("consult") else "Chat"
         # why the row is there, on both writes of it (a record holds every field, so the second would blank them)
         origin = dict(because="a consultation through ask.py", sent_by=by if by in castlib.SENT_BY else None) if run.get("consult") else dict(because="a chat with the owner")
         about = bool(run.get("consult") and t.get("page") and c.get("kind") == "reviewer")   # it fills the cell of its reviewer on that page
@@ -5036,7 +5036,8 @@ def run_html(c, r, known=None):
     else:
         ask_h = f'<div class="run-a md-l">{md_light(asked)}</div><button type="button" class="run-more" hidden>Show all</button>' if asked else ""
         if r.get("asked_by"):
-            ask_h = f'<p class="why">Asked by {E(who_words(r["asked_by"]))}</p>' + ask_h
+            page = f' · {E(r["page"])}' if r.get("thread") and isinstance(r.get("page"), str) and r["page"] else ""
+            ask_h = f'<p class="why">Asked by {E(who_words(r["asked_by"]))}{page}</p>' + ask_h
     res = (md_inline(r["result"]) + ("…" if len(r["result"]) >= 400 and not r["result"].rstrip().endswith((".", "!", "?", "…")) else "") if r.get("result") else "") + (f' <a href="{E(lu)}">Open the result</a>' if (lu := on_site(r.get("link"))) else "")   # results are kept to 400 characters
     nb, rid = r.get("blocked") or 0, str(r.get("rule_run") or "")
     shown = f' <a href="/run/{E(rid)}">Which, and why</a>' if nb and rules.ID.fullmatch(rid) and os.path.exists(refused_file(rid)) else ""

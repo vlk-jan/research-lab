@@ -76,6 +76,29 @@ class ConsultRow(unittest.TestCase):
         [r] = self.run_once("consult", "terminal")   # not one who sends work: only asked_by names it
         self.assertEqual((r["sent_by"], r["asked_by"]), (None, "terminal"))
 
+    def test_a_job_asks_as_its_own_role_not_the_one_who_sent_it(self):
+        import ask
+        job = dict(kind="job", id="j1234567", who="worker")
+        with mock.patch.dict(os.environ, LAB_JOB=job["id"], LAB_SENT_BY="archmage", LAB_ADVISOR=""), \
+                mock.patch.object(ask.rules, "load", return_value=[job]):
+            self.assertEqual(ask.asker("terminal"), "terminal")
+            [row] = self.run_once("consult", ask.asker(None))
+            self.assertEqual(row["asked_by"], "worker")
+            self.assertIn("Asked by a Hand", server.run_html(cast.registry()[WHO], row))
+            job.update(who="referee")
+            self.assertEqual(ask.asker(None), "referee")
+
+    def test_history_distinguishes_a_page_consultation_from_the_owners_reply(self):
+        self.page()
+        [row] = self.run_once("consult", "terminal", page=PAGE)
+        history = server.run_html(cast.registry()[WHO], row)
+        self.assertIn("Asked by someone at a terminal", history)
+        self.assertIn(PAGE, history)
+        [reply] = self.run_once("consult", "you", page=PAGE, consult=False)
+        self.assertEqual(reply["name"], "Chat")
+        self.assertIsNone(reply["page"])
+        self.assertNotIn(PAGE, server.run_html(cast.registry()[WHO], reply))
+
     def test_it_is_not_a_review_of_a_page(self):
         name = "zz-consult"
         folder = os.path.join(server.PAGES, "experiments", name)

@@ -18,7 +18,7 @@ goes as far as a search when the shelf does not answer.
 that does not exist is refused. When the question is whether a conclusion of that page holds, the advisor ends with a line
 "Ruling: fine", "Ruling: flag" or "Ruling: return", and an experiment's page shows it under its reviews as "consulted".
 --by says who asks, as an id of the cast (worker for a Hand, a reviewer's id). Without it the tool takes it from the
-environment the Lab gave the run: the Archmage's turn, a rule run, an advisor's run; from a terminal it is "terminal".
+environment the Lab gave the run: the Archmage's turn, a job, a rule run, an advisor's run; from a terminal it is "terminal".
 "you" and "owner" are refused: the owner asks in the advisor's chat on the Lab's page.
 
 The Lab must be running (`<Lab folder>/lab serve`). A consultation cannot start another consultation.
@@ -65,6 +65,8 @@ def asker(by):
         return by
     if os.environ.get("LAB_ADVISOR"):
         return os.environ["LAB_ADVISOR"]
+    if jid := os.environ.get("LAB_JOB"):
+        return next((i.get("who") for i in rules.load() if i.get("kind") == "job" and i.get("id") == jid), None) or "job"
     if os.environ.get("LAB_SENT_BY") == "rule":
         return next((i.get("who") for i in rules.load() if i.get("id") == os.environ.get("LAB_RULE_RUN")), None) or "rule"
     if os.environ.get("LAB_SENT_BY") == "archmage":
