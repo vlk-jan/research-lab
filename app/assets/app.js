@@ -2729,6 +2729,14 @@ function commandChoices(filter) {
   for (const b of SIDE.querySelectorAll(".pv-tabs [data-tab]")) {
     if (mine(b)) add("Tab · " + b.title, () => { peekSide(true); b.click(); b.focus(); });
   }
+  for (const b of all('.bar [data-open="archmage"], .bar [data-open="owl"], .bar [data-adv]')) {
+    const key = b.dataset.open, name = b.querySelector(".pp-t")?.firstChild?.textContent;
+    if (!name || !key) continue;
+    add("Chat · " + name, () => {
+      if (OPEN !== key) openDrawer(key);
+      if (OPEN === key) (own("#drawer-b textarea:enabled") || own("#drawer-b .adv-new input"))?.focus();
+    });
+  }
   for (const a of SIDE.querySelectorAll(".ng:not(#nav-now) a.r[href]")) {
     const path = a.getAttribute("href"), title = a.querySelector(".t")?.textContent.trim();
     if (!title || !mine(a) || seen.has(path) || !onSite(path)) continue;

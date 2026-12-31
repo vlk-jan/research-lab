@@ -21,6 +21,7 @@ const body = element("BODY"), document = {activeElement: body, createElement: el
 const q = element("INPUT"), list = element("DIV"), status = element("DIV"), toggle = element("BUTTON");
 const $ = id => ({"nav-q": q, "nav-commands": list, "nav-command-status": status, "chat-tog": toggle})[id];
 const tab = {...element("BUTTON"), title: "Library", click() { this.clicked = true; }};
+const chats = [], all = () => chats;
 const links = [], mine = el => !el.agent, full = {querySelectorAll: () => []};
 const SIDE = {classList: {toggle() {}}, querySelectorAll: sel => sel.includes("data-tab") ? [tab] : sel.includes(":not([data-out])") ? links.filter(a => !a.filtered) : links,
               querySelector: () => full};
@@ -34,6 +35,21 @@ function type(s) { q.value = s; navFilter(s); }
 
 @unittest.skipUnless(shutil.which("node"), "node is needed for the search handlers")
 class Palette(unittest.TestCase):
+    def test_chat_commands_use_the_existing_role_drawers(self):
+        self.run_js("""
+        const field = element("TEXTAREA"), own = () => field;
+        for (const [open, name] of [["archmage", "Archmage"], ["adv:proof", "Arithmancer"], ["owl", "Owl"]]) {
+          chats.push({dataset:{open}, querySelector:() => ({firstChild:{textContent:name}})});
+          key("f"); type("> chat " + name); key("Enter");
+          assert.equal(OPEN, open); assert.equal(document.activeElement, field);
+          field.blur();
+        }
+        let count = 0;
+        openDrawer = () => count++;
+        commandChoices("chat owl")[0].run();
+        assert.equal(count, 0);
+        """)
+
     def run_js(self, actions):
         got = subprocess.run(["node", "-e", HARNESS + actions], text=True, capture_output=True)
         self.assertEqual(got.returncode, 0, got.stderr)
