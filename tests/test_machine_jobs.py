@@ -62,6 +62,33 @@ DRIVE = """<script>(async () => {
 
 
 class MachineJobs(unittest.TestCase):
+    def test_box_command_marks_only_a_successful_process_listing(self):
+        cmd = server.BOX_CMD.split('echo "#mine";', 1)[1].split('echo "#pids"', 1)[0]
+        rows = "1 00:01 1 200 grep python\n" + "".join(f"{pid} 01:00 10 100 python task.py\n" for pid in range(2, 16))
+        for status, count in ((0, 12), (1, 12), (0, 14)):
+            script = f'ps() {{ cat; return {status}; }}; ' + cmd
+            out = subprocess.check_output(["sh", "-c", script], input=''.join(rows.splitlines(True)[:count + 1]), text=True)
+            self.assertEqual(out.endswith("#mine-ok\n"), status == 0 and count <= 12)
+            self.assertEqual(out.splitlines()[:12], rows.splitlines()[1:13])
+            self.assertNotIn("14 01:00", out)
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_box_distinguishes_empty_from_incomplete_process_list(self):
+        with open(os.path.join(server.ASSETS, "app.js")) as f:
+            js = f.read()
+        script = 'const document = {addEventListener(){}}, esc = String, bar = () => "", ago = () => "", hms = () => 100;\n'
+        script += js[js.index("const MSTOP ="):js.index("function workItems()")]
+        row = "4242 1-01:20:30 99 100 train.py\n"
+        for rows, complete in (("", False), ("#mine-ok", True), ("12 00:01\n#mine-ok", False),
+                               (row + "42 " + "9" * 400 + "-01:20:30 10 55 a.py\n#mine-ok", False),
+                               (row + "42 NaN 12 55 a.py\n#mine-ok", False), (row + "#mine-ok", True)):
+            host = server.probe_box(f"#mine\n{rows}\n#pids\n#end")
+            page = subprocess.check_output(["node", "-e", script + f'console.log(boxDetail("boxa", {json.dumps(host)}))'], text=True)
+            self.assertEqual("None of mine." in page, complete and row not in rows)
+            self.assertEqual("Incomplete process list" in page, not complete)
+            self.assertEqual("train.py" in page, row in rows)
+            self.assertEqual(server.machine_data(host)["processes_complete"], complete)
+
     @unittest.skipUnless(shutil.which("node"), "needs node")
     def test_box_matches_gpu_processes_by_owner_and_pid(self):
         gpu = BOX["gpus"][0]

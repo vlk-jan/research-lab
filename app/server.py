@@ -64,7 +64,10 @@ BOX_CMD = r'''echo "#me"; echo "$USER"
 echo "#gpu"; nvidia-smi --query-gpu=index,uuid,name,memory.used,memory.total,utilization.gpu --format=csv,noheader,nounits
 echo "#apps"; nvidia-smi --query-compute-apps=pid,used_memory,gpu_uuid --format=csv,noheader,nounits | while IFS=, read p m u; do echo "$(ps -o user= -p $p 2>/dev/null),$p,$m,$u"; done
 echo "#load"; cat /proc/loadavg; nproc; free -g | sed -n 2p
-echo "#mine"; ps -u "$USER" -ww -o pid=,etime=,pcpu=,rss=,args= --sort=-pcpu | grep -v "ps -u\|sshd\|bash -c\|sed -n\|grep\|/usr/bin/pro " | grep "python\|\.sh" | head -n 12
+echo "#mine"; { ps -u "$USER" -ww -o pid=,etime=,pcpu=,rss=,args= --sort=-pcpu && echo "#mine-ok"; } | awk '
+/^#mine-ok$/ {if (n <= 12) print; next}
+/ps -u|sshd|bash -c|sed -n|grep|\/usr\/bin\/pro / {next}
+/python|\.sh/ && ++n <= 12 {print}'
 echo "#pids"; ps -u "$USER" -o pid=
 echo "#marks"; grep -a -s -z -H -o '^LAB_MARK=[A-Za-z0-9._-]*$' /proc/[0-9]*/environ | tr '\0' '\n' | head -n 400
 echo "#end"'''
@@ -256,20 +259,21 @@ def probe_box(out, ignore=()):
                 skipped += 1
     ld = b.get("load", ["0 0 0", "1", "Mem: 0 0 0"])
     load1 = float(ld[0].split()[0]); cores = int(ld[1]); mem = ld[2].split()
-    mine = []
+    mine, before = [], skipped
     for ln in b.get("mine", []):
         p = ln.split(None, 4)
-        if len(p) == 5:
-            try:
-                if not (p[0].isascii() and p[0].isdigit() and (p[2] + p[3]).isascii()):
-                    raise ValueError(ln)   # int() and float() read the digits of other scripts
-                cpu, gb, _ = float(p[2]), float(p[3]) / 1048576, secs(p[1])
-            except (ValueError, OverflowError):   # a day count too big for a float
-                skipped += 1; continue
-            if not (math.isfinite(cpu) and math.isfinite(gb)):
-                skipped += 1; continue   # nan and 1e400 are not JSON
-            mine.append(dict(pid=p[0], elapsed=p[1], cpu=cpu, gb=gb, cmd=re.sub(r"^\S*/(python\S*)\s+(-u\s+)?", "", p[4])[:90],
-                             sum=hashlib.sha256((p[4] + "\n").encode()).hexdigest()))   # the raw args as `ps -o args=` prints them: Stop checks them again on the machine (app/machine_stop.py)
+        if len(p) != 5:
+            skipped += 1; continue
+        try:
+            if not (p[0].isascii() and p[0].isdigit() and (p[1] + p[2] + p[3]).isascii()):
+                raise ValueError(ln)   # int() and float() read the digits of other scripts
+            cpu, gb, elapsed = float(p[2]), float(p[3]) / 1048576, secs(p[1])
+        except (ValueError, OverflowError):
+            skipped += 1; continue
+        if not all(math.isfinite(x) and x >= 0 for x in (cpu, gb, elapsed)):
+            skipped += 1; continue
+        mine.append(dict(pid=p[0], elapsed=p[1], cpu=cpu, gb=gb, cmd=re.sub(r"^\S*/(python\S*)\s+(-u\s+)?", "", p[4])[:90],
+                         sum=hashlib.sha256((p[4] + "\n").encode()).hexdigest()))   # the raw args as `ps -o args=` prints them: Stop checks them again on the machine (app/machine_stop.py)
     free = [g for g in gpus if g["mem_used"] < 1.0 and g["util"] < 10]
     me = (b.get("me") or [""])[0].strip()
     for g in gpus:
@@ -280,7 +284,7 @@ def probe_box(out, ignore=()):
     state = "free" if all_free else ("partly free" if free else "busy")
     dot = "mine" if my_work else ("free" if all_free else "other")
     say = "running my work" if my_work else ("free" if all_free else ("partly free: " + f"{len(free)} of {len(gpus)} GPUs" if free else "busy with other people's work"))
-    return dict(ok=True, gpus=gpus, load=load1, cores=cores, mem_total=float(mem[1]), mem_used=float(mem[2]), mine=mine, state=state, dot=dot, say=say, free_gpus=len(free), pids=[x.strip() for x in b.get("pids", [])], skipped=skipped)
+    return dict(ok=True, gpus=gpus, load=load1, cores=cores, mem_total=float(mem[1]), mem_used=float(mem[2]), mine=mine, processes_complete="mine-ok" in b and skipped == before, state=state, dot=dot, say=say, free_gpus=len(free), pids=[x.strip() for x in b.get("pids", [])], skipped=skipped)
 
 
 def gpu_name(model):
@@ -555,7 +559,7 @@ def poll_machines():
 
 def machine_data(h):
     """The owner’s processes and aggregate usage, without the other users or the Stop hashes."""
-    d = {k: h[k] for k in ("load", "cores", "mem_total", "mem_used", "gpus", "mine", "jobs", "done", "pools", "skipped") if h.get(k) is not None}
+    d = {k: h[k] for k in ("load", "cores", "mem_total", "mem_used", "gpus", "mine", "processes_complete", "jobs", "done", "pools", "skipped") if h.get(k) is not None}
     if "gpus" in d:
         d["gpus"] = [dict(g, users=[dict(pid=u.get("pid"), gb=u.get("gb")) for u in g["users"] if u.get("mine")]) for g in d["gpus"]]
     if "mine" in d:
