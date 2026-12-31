@@ -161,7 +161,7 @@ class RunLimit(unittest.TestCase):
         project.config.return_value.update(archmage_bypass=False)
         with mock.patch.dict(server.ARCH_RUN, busy=False), mock.patch.object(server, "arch_state", return_value={"chat": []}), \
                 mock.patch.object(server.threading.Thread, "start"), mock.patch.object(jobwake, "take") as take, \
-                mock.patch.object(jobwake, "due", return_value=[dict(_thread="main", id="j1234567", name="Job", status="done")]), \
+                mock.patch.object(jobwake, "due", return_value=[dict(_thread="main", id="j1234567", name="Job", status="done", ended=1)]) as due, \
                 mock.patch.object(server, "job_wake_text", return_value="report"):
             self.assertEqual(self.running(), 2)
             server.arch_inbox()
@@ -169,7 +169,7 @@ class RunLimit(unittest.TestCase):
             self.assertFalse(server.ARCH_RUN["busy"])
             rules.change(lambda items: items[0].update(status="done"))
             server.arch_inbox()
-            take.assert_called_with({"j1234567"})
+            take.assert_called_with(due.return_value)
             self.assertTrue(server.ARCH_RUN["busy"])
             self.assertEqual(self.running(), 1)
             server.ARCH_RUN.update(busy=False)

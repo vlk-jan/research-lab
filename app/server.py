@@ -2535,10 +2535,11 @@ def arch_message(text, mark=None, shown=None, tid="main"):
     w = dict(id=uuid.uuid4().hex[:10], text=text, t=time.time(), **({k: str(v) for k, v in mark.items() if k in ("via", "headline")} if mark else {}))
     with ARCH_LOCK:
         root = arch_state()
-        d, pick = arch_thread(root, tid), chat_pick.now("main", arch_key(tid))
+        arch_thread(root, tid)
+        pick = chat_pick.now("main", arch_key(tid))
         if shown and chat_pick.short(shown.get("pick")) != pick:
             raise ValueError(chat_pick.CHANGED)
-        queued = ARCH_RUN["busy"] or bool(d.get("waiting"))
+        queued = ARCH_RUN["busy"] or bool(arch_pending(arch_threads(root)))
     if not queued and not arch_start(text, mark=mark, pick=pick or {}, tid=tid):
         return None
     with ARCH_LOCK:
@@ -5939,8 +5940,12 @@ def arch_inbox(owner_only=False):
         if waiting:
             import chat_pick
             saved = chat_pick.read(writing=True)
+            # Batch only consecutive messages so another thread keeps its place.
+            next_thread = min((rules.num(rows[0].get("t")) for k, rows in pending.items() if k != tid), default=float("inf"))
             batch = []
             for w in waiting:
+                if rules.num(w.get("t")) > next_thread:
+                    break
                 choice = saved["waiting/" + w["id"]]["choice"]
                 if batch and pick != choice:
                     break

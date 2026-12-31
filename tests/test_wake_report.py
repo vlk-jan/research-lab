@@ -397,6 +397,29 @@ class WakeReport(unittest.TestCase):
         self.assertEqual(server.arch_view()["waiting"], [])
         self.assertEqual([m["text"] for m in server.arch_state()["chat"] if m["role"] == "you"], ["keep me"])
 
+    def test_interleaved_threads_do_not_batch_past_an_older_message(self):
+        tid = server.arch_new("Notes")
+        with mock.patch.dict(server.ARCH_RUN, busy=True):
+            server.arch_message("first in Notes", tid=tid)
+            server.arch_message("second in Main")
+            server.arch_message("third in Notes", tid=tid)
+            server.arch_message("fourth in Notes", tid=tid)
+        server.arch_inbox()
+        self.assertEqual(self.turns(), 3)
+        self.assertIn("first in Notes", self.texts[0])
+        self.assertIn("second in Main", self.texts[1])
+        self.assertIn("third in Notes", self.texts[2])
+        self.assertIn("fourth in Notes", self.texts[2])
+
+    def test_a_new_message_does_not_jump_another_threads_queue_after_restart(self):
+        tid = server.arch_new("Notes")
+        with mock.patch.dict(server.ARCH_RUN, busy=True):
+            server.arch_message("waiting in Notes", tid=tid)
+        server.arch_message("new in Main")
+        self.assertEqual(self.turns(), 2)
+        self.assertIn("waiting in Notes", self.texts[0])
+        self.assertIn("new in Main", self.texts[1])
+
     def test_queued_messages_keep_their_accepted_choices_in_separate_turns(self):
         with (mock.patch.object(cast, "family_problem", return_value=None), mock.patch.dict(server.ARCH_RUN, busy=True)):
             for model in ("opus", "sonnet"):
