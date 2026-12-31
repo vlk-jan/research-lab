@@ -67,6 +67,18 @@ class Start(unittest.TestCase):
         self.assertNotIn("20260910", prompt)
         self.assertTrue(prompt.endswith("Job ended"))
 
+    def test_similarly_named_jobs_do_not_hide_an_approval_on_the_first_turn(self):
+        chat = server.chat
+        waiting = [dict(name="Approval: sweep-large", status="waiting"), dict(name="Check sweep", status="waiting")]
+        with mock.patch.object(chat, "read_record", return_value=waiting), \
+                mock.patch.object(chat.experiment, "load", return_value={"sweep-large": {}, "sweep": {}}), \
+                mock.patch.object(chat.experiment, "status", return_value=dict(offer=True, ready=None)):
+            self.facts["waits_for_owner"] = chat.waiting_for_owner()
+        prompt = self.send("What needs me?")
+        self.assertIn("[Approval: sweep](/experiments/sweep/index.md)", prompt)
+        self.assertEqual(prompt.count("Approval: sweep-large"), 1)
+        self.assertIn("Check sweep", prompt)
+
     def test_failed_briefing_leaves_the_message_intact(self):
         self.gather.side_effect = ValueError("unreadable record")
         self.assertEqual(self.send("Tell me more"), "Tell me more")

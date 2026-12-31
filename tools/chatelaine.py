@@ -300,13 +300,16 @@ def waiting_for_owner():
     except (OSError, ValueError):
         work = []
     out = [dict(what=w.get("name"), note=(w.get("note") or "")[:240], since=w.get("started"), link=w.get("link")) for w in work if w.get("status") == "waiting" and w.get("ended") is None]
-    for name, rec in experiment.load().items():
+    for name in experiment.load():
+        title = experiment.item_name(name)
+        if any(x["what"] == title for x in out):
+            continue
         try:
             st = experiment.status(name)
         except Exception:  # noqa: BLE001
             continue
-        if st["offer"] and not any(name in (x["what"] or "") for x in out):   # asked only once the Judge ruled "may launch"
-            out.append(dict(what=f"Approval: {name}", note="waits for your approval", since=(st["ready"] or {}).get("t"), link=f"/experiments/{name}/index.md"))
+        if st["offer"]:   # asked only once the Judge ruled "may launch"
+            out.append(dict(what=title, note="waits for your approval", since=(st["ready"] or {}).get("t"), link=f"/experiments/{name}/index.md"))
     return out
 
 
