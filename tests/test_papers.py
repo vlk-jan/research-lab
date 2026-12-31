@@ -801,6 +801,22 @@ class PaperRows(unittest.TestCase):
         self.assertNotIn("Unrelated", body)
         self.assertNotIn("Superseded", body)
 
+    def test_dashboard_follows_local_links_in_attached_notes_only(self):
+        self.put("sm-review.md", "# Review\n\nNote on: ral-support-maps\n\n[Line](/line/check)\n\n"
+                 "[Run](../experiments/run/index.md#results) [Again](/experiments/run/)\n\n"
+                 "`[Example](/line/other)` [Offsite](https://elsewhere/line/other)")
+        self.put("elsewhere.md", "# Other\n\nNote on: second\n\n[Line](/line/other)")
+        lines = [dict(id=k, title="Line " + k, state="open") for k in ("check", "other")]
+        run = dict(url="/experiments/run/index.md", title="Sweep", state="running")
+        with mock.patch.object(server.lines, "load", return_value=dict(lines=lines)), \
+                mock.patch.object(server, "exp_index", return_value={"run": run}):
+            body = self.dashboard()
+        self.assertIn("Line check", body)
+        self.assertNotIn("Line other", body)
+        self.assertEqual(body.count("Sweep"), 1)
+        self.assertIn("running", body)
+        self.assertNotIn("Offsite", body)
+
     def test_dashboard_links_only_recorded_research_with_current_status(self):
         from pathlib import Path
         self.put("support-maps.md", "# Maps\n\nPaper: ral-support-maps\n\n[Direct](/line/direct)\n\n"

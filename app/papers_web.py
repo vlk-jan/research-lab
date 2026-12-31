@@ -354,7 +354,7 @@ def log_facts(folder):
 
 
 class _References(HTMLParser):
-    """Match actual links in the scrubbed status page against known local routes."""
+    """Match actual links in scrubbed status pages and notes against known local routes."""
     def __init__(self, body):
         super().__init__()
         self.paths = set()
@@ -395,6 +395,14 @@ def _open_reviews(items):
 def _related(name, notes, body):
     sv = S()
     paths = _References(body).paths
+    cards = []
+    for rel in notes:
+        try:
+            note, _, title = sv.render_md(rel)
+            paths.update(_References(note).paths)
+        except (OSError, UnicodeDecodeError, ValueError):
+            title = sv.title_of(os.path.join(sv.PAGES, rel))
+        cards.append((sv.path_url("/" + rel), title, rel[len(DIR) + 1:], None))
     linked, experiments, investigations, points = set(), [], [], []
     for item in sv.exp_index().values():
         url = sv.path_url(item["url"])
@@ -420,7 +428,6 @@ def _related(name, notes, body):
         attached = inv and (sv.path_url("/" + inv["rel"]) in paths or row_text(inv["text"]) == ("Paper", name))
         if lid in linked or url in paths or attached:
             investigations.append((url, line["title"], sv.inv_status_word(line), None))
-    cards = [(sv.path_url("/" + rel), sv.title_of(os.path.join(sv.PAGES, rel)), rel[len(DIR) + 1:], None) for rel in notes]
     return _cards("Investigations", investigations) + _cards("Experiments", experiments) + _open_reviews(points) + _cards("Notes", cards)
 
 
