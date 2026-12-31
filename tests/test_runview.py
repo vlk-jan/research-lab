@@ -368,6 +368,28 @@ class Page(unittest.TestCase):
             self.assertNotIn(s, page)
         self.assertEqual(self.get("/run/j0000000")[0], 200)   # the page alone does not say whether there is such a run
 
+    def test_only_owner_can_recover_an_undelivered_report_without_job_files(self):
+        import chat_pick
+        import jobwake
+        jid = "j0123ac9"
+        job = dict(id=jid, kind="job", name="Lost job", status="done", queued=1, ended=2, session="job")
+        with tempfile.TemporaryDirectory() as home, mock.patch.object(chat_pick, "path", return_value=os.path.join(home, "chats.json")):
+            chat_pick.put("report/" + jid, route=dict(thread="missing", turn=None, session="job", queued=1))
+            jobwake.closed(job, "Saved report <script>bad()</script>" + "x" * 12000)
+            self.assertNotIn("Saved report", self.get("/run/" + jid)[1])
+            self.assertEqual(self.get("/api/run/" + jid)[0], 403)
+            self.assertIsNone(server.joblib.find(jid))
+            for queued in (False, True):
+                if queued:
+                    self.queue(**job)
+                got = self.ask(jid)
+                self.assertEqual((got["name"], got["live"]), ("Lost job", False))
+                self.assertIn("Saved report &lt;script&gt;", got["report"])
+                self.assertIn("12,000", got["report"])
+                self.assertNotIn("<script>", got["report"])
+            self.queue(**dict(job, ended=3))
+            self.assertNotIn("Saved report", self.ask(jid)["report"])
+
     def test_finished_job_prefers_the_reported_model_then_the_launch_choice(self):
         jid = "j0123acd"
         job = dict(id=jid, kind="job", who="worker", status="failed", ended=time.time(), model="requested", launch_model="launched")

@@ -338,6 +338,22 @@ def parts(rid, at=""):
     st, mark, raw, skip = None, "0", b"", 0
     it = S.joblib.find(rid) if job else next((i for i in S.rules.load() if i.get("id") == rid and i.get("kind") != "job"), None)
     folder = S.joblib.DIR if job else S.RULE_DIR
+    report, cut = None, ""
+    if job and (not it or it.get("status") not in S.joblib.LIVE):
+        if it:
+            report = S.read_inside(S.joblib.report_file(rid), S.STATE, REPORT)
+            if report and len(report) == REPORT:
+                cut = '<p class="muted">Only the end of it is shown.</p>'
+        if not report or not report.strip():
+            # Only the owner API may recover a pending report. Never restore it to the editable job files.
+            import chat_pick
+            closed = chat_pick.mine("report/" + rid).get("closed")
+            if closed and closed.get("id") == rid and (not it or it.get("ended") == closed["ended"]):
+                it = it or closed
+                text = closed["_closed_report"]
+                note = "Only the first 12,000 characters are available." if len(text) > 12000 else ""
+                cut = f'<p class="muted">Recovered from the pending delivery. {note}</p>'
+                report = text[:12000].encode("utf-8", "replace")
     if not it and not job:
         it, folder = turn(rid), S.RUN_DIR
     if not it:
@@ -384,8 +400,6 @@ def parts(rid, at=""):
         action = runlist.stop_for(kind, rid, it.get("who"), it.get("thread"), reviewer=c.get("kind") == "reviewer")
         if action:
             head += f'<button type="button" class="quiet" data-run-stop="{E(json.dumps(action))}">Stop</button>'
-    report = S.read_inside(S.joblib.report_file(rid), S.STATE, REPORT) if job and not live else None   # written a moment before the job is marked as ended
-    cut = '<p class="muted">Only the end of it is shown.</p>' if report and len(report) == REPORT else ""
     return dict(name=str(it.get("name") or it.get("because") or "A run"), request=str(it.get("request") or ""), state=state, live=live, at=mark, head=head, log=log,
                 report=f'<h2>Its final report</h2>{cut}{S.agent_box(report_html(report.decode("utf-8", "replace")))}' if report and report.strip() else "")
 
