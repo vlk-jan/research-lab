@@ -4164,7 +4164,7 @@ def adv_run(cid, tid, text, by, depth=None):
         origin = dict(because="a consultation through ask.py", sent_by=by if by in castlib.SENT_BY else None) if run.get("consult") else dict(because="a chat with the owner")
         about = bool(run.get("consult") and t.get("page") and c.get("kind") == "reviewer")   # it fills the cell of its reviewer on that page
         if about:
-            origin.update(page=t["page"])
+            origin.update(page=t["page"], link=f"/cast/{cid}#consultations")
         castlib.log_put(castlib.record(run=turn, who=cid, name=name, asked=text[:2000], started=t0, status="running", asked_by=by, thread=tid, **origin))
         if why:   # nothing is called
             got = dict(answer="", err=why, model=None, tin=None, tout=None, cost=None)
@@ -4220,10 +4220,8 @@ def adv_run(cid, tid, text, by, depth=None):
     n = adv_change(cid, end)
     if (cid == WRITER or type(t.get("seen")) is int) and family == "claude" and n and not (err or stopped):   # only an answer shows that the session holds what it was given; else it is given again
         chat_pick.put(key, seen=n if cid == WRITER else None)
-    if about:
-        origin.update(link=f"/cast/{cid}#consultations")
-        if not (stopped or err):
-            origin.update(zip(("ruling", "reason"), consult_ruling(answer)))
+    if about and not (stopped or err):
+        origin.update(zip(("ruling", "reason"), consult_ruling(answer)))
     castlib.log_put(castlib.record(run=turn, who=cid, name=name, asked=text[:2000], started=t0, ended=time.time(), status="stopped" if stopped else "failed" if err else "done",
                                    result="stopped" if stopped else (str(err)[:400] if err else " ".join(answer.split())[:400]), model=got["model"], tokens_in=share["tin"], tokens_out=share["tout"],
                                    cost_usd=share["cost"], blocked=len(refusals) or None, asked_by=by, thread=tid, handoff=handoff, **origin))
@@ -7367,8 +7365,13 @@ def sr_shown(mine):
         if rv and open_points([rv]):
             if not open_points([ruled]) or (rv["ruling"] == "return" and ruled["ruling"] == "flag"):
                 return rv
-        if ruled["ruling"] == "fine" and not r.get("thread"):
-            return r
+        if ruled["ruling"] == "fine":
+            # A follow-up without a verdict cannot revive an earlier fine over a failed review.
+            for row in reversed(mine):
+                if row is ruled:
+                    break
+                if not row.get("thread"):
+                    return row
     return ruled
 
 

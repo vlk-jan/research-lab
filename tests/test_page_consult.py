@@ -115,9 +115,10 @@ class ConsultRow(unittest.TestCase):
         self.assertEqual(cells(), before)
 
     def test_a_run_that_breaks_off_is_closed_as_failed(self):
+        self.page()
         had = {r["run"] for r in cast.log_read(WHO)}
         for broken in ("claude_follow", "guard_notes"):   # while the advisor works, and after his answer
-            t = server.adv_new(WHO, "a test", kind="consult", by="archmage")
+            t = server.adv_new(WHO, "a test", kind="consult", by="archmage", page=PAGE)
             server.ADV_RUNS[t["id"]] = dict(busy=True, who=WHO, activity="", partial="", proc=None, since=0, stopped=False, trace=[], refused=0, consult=True)
             self.addCleanup(server.ADV_RUNS.pop, t["id"], None)
             with mock.patch.object(server, broken, side_effect=RuntimeError("it broke")):
@@ -126,6 +127,7 @@ class ConsultRow(unittest.TestCase):
             had.add(r["run"])
             self.assertEqual((r["status"], bool(r["ended"]), r["asked_by"]), ("failed", True, "archmage"))
             self.assertIn("it broke", r["result"])
+            self.assertEqual(self.tag("Formulas")["url"], "/cast/proof#consultations")
             self.assertFalse(server.adv_busy(t["id"]))
 
     def test_a_run_that_breaks_off_after_the_answer_is_closed_before_it_is_free(self):
@@ -240,9 +242,9 @@ class ConsultRow(unittest.TestCase):
         self.page()
         seen = []
         got = server.claude_follow.return_value
-        server.claude_follow.side_effect = lambda *a: seen.append(self.tag("Second opinion")["word"]) or got
+        server.claude_follow.side_effect = lambda *a: seen.append(self.tag("Second opinion")) or got
         self.consult("Yes.")
-        self.assertEqual(seen, ["running"])
+        self.assertEqual([(t["word"], t["url"]) for t in seen], [("running", "/cast/skeptic#consultations")])
         cast.log_put(cast.record(run=cast.new_run(), who="proof", page=PAGE, started=time.time(), status="running", thread="gone"))
         self.assertIsNone(self.tag("Formulas"))   # cut by a restart of the Lab: not running for ever
         server.ADV_RUNS["gone"] = dict(busy=True, turn="another run"); self.addCleanup(server.ADV_RUNS.pop, "gone")
@@ -351,6 +353,10 @@ class ConsultRow(unittest.TestCase):
         self.consult("Ruling: fine")
         self.review(None, status="failed")
         self.assertEqual(self.tag("Second opinion")["word"], "review failed")
+        self.consult("A follow-up without a verdict.")
+        self.assertEqual(self.tag("Second opinion")["word"], "review failed")
+        self.consult("Ruling: flag")
+        self.assertEqual(self.tag("Second opinion")["word"], "flag, consulted")
 
     def test_a_report_logged_on_another_page_keeps_the_cell(self):
         self.page()
