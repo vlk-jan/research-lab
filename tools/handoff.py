@@ -25,8 +25,13 @@ def message(m, steps, speaker="Writer"):
     when = ", " + dates.eu_when(t, False).replace("., ", ". ") if type(t) in (int, float) and 0 < t < 1e11 else ""
     if m["role"] == "you":
         page, quote = (m.get(k) if isinstance(m.get(k), str) else "" for k in ("page", "quote"))
-        return f"[Marked as the owner's{when}]\n" + (f"On the page {page}\n" if page else "") + (f"The passage they selected:\n<<<\n{quote}\n>>>\n" if quote else "") + m["text"].strip()
-    family = m.get("family") if isinstance(m.get("family"), str) else "claude"   # an answer of before there was a choice is Claude's
+        author = "a consultation" if m.get("by") else "the owner's"
+        return f"[Marked as {author}{when}]\n" + (f"On the page {page}\n" if page else "") + (f"The passage they selected:\n<<<\n{quote}\n>>>\n" if quote else "") + m["text"].strip()
+    if m.get("hand") is True:
+        speaker = "Hand"
+    family = m.get("family", "claude")   # Only legacy messages without a family default to Claude.
+    if not isinstance(family, str):
+        family = None
     model = " ".join(str(m.get("model") or "").split())[:80]
     return (f"[Marked as the {speaker}'s on {NAMES.get(family, 'another provider')}" + (f" ({model})" if model and model != family else "") + f"{when}]\n" + m["text"].strip()
             + ("\nSteps:\n" + "\n".join(step(r) for r in m["trace"] if isinstance(r, dict)) if steps else ""))

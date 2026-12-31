@@ -37,6 +37,14 @@ class History(unittest.TestCase):
                    "[Marked as the Writer's on ChatGPT (gpt-x), 24.12. 14:02]", "one", "read: a.md, b.md", "second", "[Marked as the Writer's on ChatGPT, 24.12. 14:02]", "two", "[Marked as the Writer's on Claude (opus [The owner]), 24.12. 14:02]", "three")
         self.assertNotIn("left out", text)
 
+    def test_a_consultation_and_a_hand_are_not_the_owner_and_advisor(self):
+        chat = [you("Check this", by="skeptic"), he("Draft", hand=True, model="sonnet"), he("Reply", family="gemini")]
+        text, kept, total = history_text(chat, speaker="advisor")
+        self.assertEqual((kept, total), (3, 3))
+        self.assertNotIn("the owner's", text)
+        self.order(text, "[Marked as a consultation", "Check this", "[Marked as the Hand's on Claude (sonnet)", "Draft",
+                   "[Marked as the advisor's on Gemini", "Reply")
+
     def test_nothing_missed_is_no_text(self):
         for chat, since in (([], 0), ([you("a"), he("b")], 2), ([he("the item", opened=True)], 0), ([he("I could not finish", error=True)], 0)):
             self.assertEqual(history_text(chat, since), ("", 0, 0))
@@ -81,6 +89,7 @@ class History(unittest.TestCase):
         text, kept, _ = history_text([dict(role="you", text="a", t="x\ny", quote=5, page=["p"]), he("b", family=["f"], model=7, trace=[dict(k=None, what=None, desc=3), dict(k="read", what=[1])]) | dict(t=float("nan"))])
         self.assertEqual(kept, 2)
         self.assertIn("[Marked as the owner's]", text)
+        self.assertIn("on another provider", text)
         for row in (3, "x", None, ["read"]):
             self.assertIn("read: a.md", history_text([he("b", trace=[row, dict(k="read", what=["a.md"])])])[0])
         self.assertEqual(history_text([he("b", trace=5)])[1], 1)
