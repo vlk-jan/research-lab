@@ -360,6 +360,28 @@ class WakeReport(unittest.TestCase):
         self.assertCountEqual(server.arch_view()["review_jobs"], ["j0000e01", "j0000e02", "j0000e03"])
         self.assertTrue(chat_pick.mine("report/j0000e01")["closed"])
 
+    def test_unacknowledged_reports_stay_visible_after_queue_changes(self):
+        import jobkeep
+        jobwake.due()
+        self.job("j0000f01")
+        self.job("j0000f02", wake="told")
+        self.job("j0000f03", wake="telling")
+        jobkeep.keep(send.find("j0000f01"))
+        self.addCleanup(os.unlink, os.path.join(send.DIR, "j0000f01.json"))
+        rules.change(lambda items: items.remove(next(i for i in items if i["id"] == "j0000f01")))
+        server.arch_inbox()
+        self.assertFalse(self.started)
+        self.assertCountEqual(server.arch_view()["review_jobs"], ["j0000f01", "j0000f02", "j0000f03"])
+
+    def test_a_stale_copy_does_not_duplicate_a_deliverable_report_in_main(self):
+        self.job("j0000f04")
+        rules.change(lambda items: items.append(dict(send.find("j0000f04"), ended=2)))
+        self.assertEqual(server.arch_view()["review_jobs"], [])
+        server.arch_inbox()
+        self.assertEqual(server.arch_view()["review_jobs"], [])
+        self.assertEqual(self.turns(), 1)
+        self.assertEqual(server.arch_view()["review_jobs"], [])
+
     def test_manual_job_notice_stays_with_renamed_archived_main(self):
         tid = server.arch_new("Main")
         server.arch_edit("main", "rename", {"was": "Main", "title": "General"})

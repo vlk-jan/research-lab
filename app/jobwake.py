@@ -77,18 +77,25 @@ def receipts():
 
 def manual(threads, saved):
     """Reports that cannot be sent safely. Show their run pages to the owner without reading them into a prompt."""
-    out = []
+    # A missing queue entry or an editable "told" flag cannot hide a protected closure.
+    review = {k[7:]: None for k, row in saved.items() if k.startswith("report/") and send.given(k[7:]) and row.get("closed")}
+    handled = set()
     for item in send.jobs():
         jid = item.get("id")
-        if not send.given(jid) or item.get("wake") not in ("pending", "telling"):
+        if not send.given(jid):
             continue
         row = saved.get("report/" + jid, {})
         record = row.get("closed") or {}
         if "delivered" in row and row["delivered"] == item.get("ended"):
+            handled.add(jid)
+        elif item.get("wake") not in ("pending", "telling"):
             continue
-        if record.get("_thread") not in threads or record.get("ended") != item.get("ended"):
-            out.append(jid)
-    return out
+        elif (record.get("_thread") in threads and record.get("ended") == item.get("ended")
+              and (item["wake"] == "pending" or FIRST[0] or matches(item, HELD))):
+            handled.add(jid)
+        else:
+            review[jid] = None
+    return [jid for jid in review if jid not in handled]
 
 
 def take(items):
