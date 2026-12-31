@@ -1,0 +1,300 @@
+"""Offline stdio MCP server for the Lab's typed commands (JSON-RPC 2.0, one message per line).
+
+    python3 -I app/labmcp.py --profile <name> [--tools a,b]
+
+    PROFILES                  allowed tool names for each guard profile (unknown profiles allow none)
+    allowed_tools(profile, tools)
+                              resolve the permitted tool set; fails closed on unknown names
+    caller()                  authenticate LAB_CALLER against the owner's guard folder, or None
+    tool_env(me)              sanitized environment for a Lab command (strips PYTHON*, LAB_WRITE*, CLAUDE*, keys)
+    list_tools(allowed)       MCP tools/list entries backed by app/tool_schema.py
+    call(name, args, allowed, get_caller)
+                              validate, translate with tool_schema.command_input and run without a shell
+    handle(msg, allowed, get_caller)
+                              dispatch one JSON-RPC request dict (returns None for notifications)
+    serve(stdin, stdout, allowed, get_caller)
+                              newline-delimited JSON-RPC 2.0 loop over binary streams
+    config(python_exe, tools, *, profile, env)
+                              build a Claude Code --mcp-config dict (offline until wired in server.py)
+
+Every tool call is checked against the configured allowlist and validated by app/tool_schema.py before
+executing tools/<script> directly with subprocess.run(..., shell=False). Caller identity comes only from
+the Lab's run record (LAB_CALLER) or server startup options, never from tool arguments.
+"""
+import argparse
+import hashlib
+import hmac
+import json
+import os
+import subprocess
+import sys
+import threading
+
+APP_DIR = os.path.dirname(os.path.abspath(__file__))
+COMMANDS = os.path.join(os.path.dirname(APP_DIR), "tools")
+for _path in (COMMANDS, APP_DIR):
+    if _path not in sys.path:
+        sys.path.insert(0, _path)
+
+import project  # noqa: E402
+import rules  # noqa: E402
+import tool_schema  # noqa: E402
+
+VERSIONS = ("2025-11-25", "2025-06-18", "2024-11-05")
+TIMEOUT = 1200   # ask.py and write.py may wait minutes for an advisor or the Writer
+STRIP_PREFIXES = ("PYTHON", "LAB_WRITE", "CLAUDE")
+STRIP_KEYS = frozenset({
+    "METACENTRUM_API_KEY", "UV_RUN_RECURSION_DEPTH", "LAB_RULE_STUB",
+    "LAB_RULE_KEEP", "LAB_DEV", "LAB_RULE_MODEL", "LAB_HAND_SCRATCH",
+})
+
+COMMON = frozenset({"work", "ask", "discuss_add", "discuss_list", "discuss_done"})
+ADVISORS = {
+    "librarian": COMMON | {"library_check", "library_found"},
+    "arithmancer": COMMON | {"edit_finding", "edit_equation", "edit_symbol",
+                             "notation_check", "notation_propose", "notation_list", "notation_show"},
+    "duelist": COMMON | {"propose_experiment", "propose_list"},
+}
+PROFILES = {
+    "archmage": frozenset({"work", "ask", "write", "send_hand", "send_continue", "send_list", "send_status",
+                           "line_list", "line_propose", "line_assign", "line_close_proposal", "line_merge",
+                           "experiment_status"}),
+    "steward": frozenset({"work", "chatelaine_check", "chatelaine_list", "line_list",
+                          "experiment_status", "experiment_approved", "experiment_flag_list"}),
+    "open": frozenset(tool_schema.TOOLS),
+    "reader": frozenset(),
+    **{who + mode: frozenset(tools) for who, tools in ADVISORS.items() for mode in ("", "-check")},
+}
+
+
+def allowed_tools(profile=None, tools=None):
+    """Permitted tool names for a profile and/or explicit allowlist. Fails closed on unknown inputs."""
+    known = frozenset(tool_schema.TOOLS)
+    if profile is None and tools is None:
+        return frozenset()
+    base = PROFILES.get(profile, frozenset()) if profile is not None else known
+    if tools is None:
+        return base & known
+    picked = frozenset(name for name in tools if isinstance(name, str) and name in known)
+    return base & picked
+
+
+def _guard_home():
+    """Owner's private guard folder for this project (matches app/server.py:guard_home without importing server)."""
+    root = os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state")
+    tag = hashlib.sha256(os.path.realpath(project.ROOT).encode()).hexdigest()[:16]
+    return os.path.join(root, "research-lab", "notes", tag)
+
+
+def caller():
+    """Authenticate LAB_CALLER against the owner's guard folder, or return None."""
+    rid, _, secret = os.environ.get("LAB_CALLER", "").partition(".")
+    if not rules.ID.fullmatch(rid) or not secret:
+        return None
+    record_path = os.path.join(_guard_home(), f"caller_{rid}.json")
+    try:
+        fd = os.open(record_path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        with os.fdopen(fd, "r", encoding="utf-8") as fh:
+            me = json.load(fh)
+    except (OSError, ValueError):   # the Lab removes the record when the run ends
+        return None
+    if not isinstance(me, dict) or not isinstance(me.get("mark"), str):
+        return None
+    digest = hashlib.sha256(secret.encode("utf-8", "replace")).hexdigest()
+    return me if hmac.compare_digest(digest, me["mark"]) else None
+
+
+def tool_env(me):
+    """Sanitized environment for a Lab command: strips Python hooks, Writer overrides, Claude vars and API keys."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith(STRIP_PREFIXES) and k not in STRIP_KEYS}
+    env["LAB_DIR"] = project.LAB
+    # Without LAB_SENT_BY a command treats the caller as the owner at a terminal.
+    env["LAB_SENT_BY"] = me.get("sent_by") or "archmage"
+    return env
+
+
+def list_tools(allowed):
+    """MCP tools/list entries for the allowed tools, in schema order."""
+    return [
+        dict(name=name, description=spec[2], inputSchema=tool_schema.input_schema(name))
+        for name, spec in tool_schema.TOOLS.items()
+        if name in allowed
+    ]
+
+
+def call(name, args, allowed, get_caller=caller):
+    """Validate and execute one Lab tool directly without a shell: (is_error, stdout, stderr)."""
+    me = get_caller()
+    if not me:
+        return True, "Refused: the run this server was started for is over. Nothing was done.", ""
+    if not isinstance(name, str) or name not in tool_schema.TOOLS:
+        return True, "Refused: Unknown tool. Nothing was done.", ""
+    if name not in allowed:
+        return True, f"Refused: {name} is not allowed for this profile. Nothing was done.", ""
+    why = tool_schema.problem(name, args)
+    if why:
+        return True, f"Refused: {why}. Nothing was done.", ""
+    try:
+        words, stdin_text = tool_schema.command_input(name, args, kind=me.get("kind"), who=me.get("who"))
+    except ValueError as exc:
+        return True, f"Refused: {exc}. Nothing was done.", ""
+    script = os.path.join(COMMANDS, words[0])
+    try:
+        proc = subprocess.run(
+            [sys.executable, script, *words[1:]],
+            input=stdin_text,
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+            cwd=project.ROOT,
+            env=tool_env(me),
+            timeout=TIMEOUT,
+            shell=False,
+        )
+    except subprocess.TimeoutExpired:
+        return True, f"Refused: {name} timed out after {TIMEOUT} seconds.", ""
+    except OSError as exc:
+        return True, f"{name} could not be run: {type(exc).__name__}", ""
+    # ask.py exits with 3 while the advisor is still working; that is not an error.
+    failed = proc.returncode != 0 and (name, proc.returncode) != ("ask", 3)
+    return failed, proc.stdout, proc.stderr
+
+
+def _tool_result(name, failed, stdout, stderr):
+    parts = [dict(type="text", text=text.strip()) for text in (stdout, stderr) if text and text.strip()]
+    if not parts:
+        parts = [dict(type="text", text=f"{name} failed." if failed else "")]
+    return dict(content=parts, isError=bool(failed))
+
+
+def handle(msg, allowed, get_caller=caller):
+    """Handle one parsed JSON-RPC 2.0 message dict; returns a response dict or None for notifications."""
+    if not isinstance(msg, dict):
+        return dict(jsonrpc="2.0", id=None, error=dict(code=-32600, message="Invalid Request"))
+    rid, method, params = msg.get("id"), msg.get("method"), msg.get("params")
+    if rid is None or method is None:   # notification or stray response
+        return None
+    if not isinstance(method, str):
+        return dict(jsonrpc="2.0", id=rid, error=dict(code=-32600, message="Invalid Request"))
+    if params is not None and not isinstance(params, dict):
+        return dict(jsonrpc="2.0", id=rid, error=dict(code=-32602, message="Invalid params"))
+    params = params or {}
+    if method == "initialize":
+        version = params.get("protocolVersion")
+        chosen = version if version in VERSIONS else VERSIONS[0]
+        return dict(jsonrpc="2.0", id=rid, result=dict(
+            protocolVersion=chosen,
+            capabilities=dict(tools={}),
+            serverInfo=dict(name="lab", version="1"),
+        ))
+    if method == "ping":
+        return dict(jsonrpc="2.0", id=rid, result={})
+    if method == "tools/list":
+        return dict(jsonrpc="2.0", id=rid, result=dict(tools=list_tools(allowed)))
+    if method == "tools/call":
+        name = params.get("name")
+        args = params.get("arguments", {})
+        try:
+            failed, stdout, stderr = call(name, args, allowed, get_caller)
+        except Exception as exc:  # noqa: BLE001  every request gets a structured answer
+            failed, stdout, stderr = True, f"{name} could not be run: {type(exc).__name__}", ""
+        return dict(jsonrpc="2.0", id=rid, result=_tool_result(name, failed, stdout, stderr))
+    return dict(jsonrpc="2.0", id=rid, error=dict(code=-32601, message="Method not found"))
+
+
+def serve(stdin, stdout, allowed, get_caller=caller):
+    """Run the newline-delimited JSON-RPC 2.0 loop over binary streams."""
+    lock = threading.Lock()
+    workers = []
+
+    def send(payload):
+        if payload is None:
+            return
+        line = (json.dumps(payload) + "\n").encode("utf-8")
+        with lock:
+            stdout.write(line)
+            stdout.flush()
+
+    def run_call(msg):
+        send(handle(msg, allowed, get_caller))
+
+    for raw in stdin:
+        if not raw.strip():
+            continue
+        try:
+            msg = json.loads(raw)
+        except (ValueError, RecursionError):
+            send(dict(jsonrpc="2.0", id=None, error=dict(code=-32700, message="Parse error")))
+            continue
+        if isinstance(msg, dict) and msg.get("id") is not None and msg.get("method") == "tools/call":
+            # A slow advisor or Writer call must not block ping or other calls in the same run.
+            workers = [t for t in workers if t.is_alive()]
+            thread = threading.Thread(target=run_call, args=(msg,))
+            thread.start()
+            workers.append(thread)
+        else:
+            send(handle(msg, allowed, get_caller))
+    for thread in workers:
+        thread.join()
+
+
+def config(python_exe, tools=None, *, profile=None, env=None):
+    """Return a Claude Code --mcp-config dict for this server (kept offline until MT-2 wiring)."""
+    args = ["-I", os.path.abspath(__file__)]
+    if profile is not None:
+        args += ["--profile", profile]
+    if tools is not None:
+        picked = sorted(allowed_tools(profile=profile, tools=tools))
+        args += ["--tools", ",".join(picked)]
+    entry = dict(command=python_exe, args=args)
+    if env:
+        entry["env"] = dict(env)
+    return dict(mcpServers=dict(lab=entry))
+
+
+def _parse_tools(values):
+    if values is None:
+        return None
+    out = []
+    for item in values:
+        out.extend(part.strip() for part in item.split(",") if part.strip())
+    return out
+
+
+def _startup_caller(args):
+    if os.environ.get("LAB_CALLER"):
+        return caller
+    if args.kind and args.who:
+        if args.kind not in ("turn", "thread", "job", "rule") or not rules.ID.fullmatch(args.who):
+            return None
+        static = dict(kind=args.kind, who=args.who, sent_by=args.sent_by or "archmage")
+        return lambda: static
+    return None
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="Offline stdio MCP server for the Lab's typed commands.")
+    ap.add_argument("--profile", help="guard profile name (e.g. archmage, steward, open, librarian)")
+    ap.add_argument("--tools", action="append", help="comma-separated allowlist of tool names")
+    ap.add_argument("--kind", help="caller kind when running without LAB_CALLER (turn, thread, job, rule)")
+    ap.add_argument("--who", help="caller id when running without LAB_CALLER")
+    ap.add_argument("--sent-by", dest="sent_by", help="LAB_SENT_BY value when running without LAB_CALLER")
+    args = ap.parse_args(argv)
+
+    get_caller = _startup_caller(args)
+    me = get_caller() if get_caller else None
+    if not me:
+        sys.exit("This server serves a run that the Lab started and that is still going; LAB_CALLER names none.")
+
+    profile = args.profile if args.profile is not None else os.environ.get("LAB_MCP_PROFILE")
+    tools = _parse_tools(args.tools)
+    if tools is None and "LAB_MCP_TOOLS" in os.environ:
+        tools = _parse_tools([os.environ["LAB_MCP_TOOLS"]])
+    if profile is None and tools is None and me.get("profile"):
+        profile = me["profile"]
+
+    serve(sys.stdin.buffer, sys.stdout.buffer, allowed_tools(profile=profile, tools=tools), get_caller)
+
+
+if __name__ == "__main__":
+    main()
