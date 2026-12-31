@@ -612,6 +612,8 @@ def write_briefing(plain=False, *, direct=False):
             why = str(e)
         except subprocess.TimeoutExpired:
             why = "she did not answer within ten minutes"
+        except (OSError, UnicodeError) as e:
+            why = f"the Herald could not start or return a readable draft ({type(e).__name__})"
         finally:
             try:
                 os.remove(out)

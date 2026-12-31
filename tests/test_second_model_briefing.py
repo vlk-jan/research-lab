@@ -9,7 +9,7 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # so the sibling imports when run by module name
-from test_second_model import BIN, Base, answer, calls, cast, chatelaine, herald, server, write
+from test_second_model import BIN, Base, answer, calls, cast, chatelaine, fallback, herald, server, write
 
 MARK = "zq-marker-lesson"
 
@@ -77,6 +77,26 @@ class Briefing(Base):
         row, = cast.log_read("herald")
         self.assertEqual((row["status"], row["tokens_out"]), ("failed", 3))
         self.assertIn("interrupted", row["result"])
+
+    def test_lesson_reaches_fallback_and_a_lost_draft_keeps_the_facts(self):
+        herald("claude")
+        fallback("herald", "chatgpt")
+        self.without("claude")
+        cast.write_atomic(self.file, "- 1.1.2026: " + MARK + "\n")
+        write("Draft")
+        with open(os.path.join(BIN, "codex"), "a", encoding="utf-8") as stub:
+            stub.write('os.remove(args[args.index("-o") + 1])\n')
+        facts = dict(scored=[], lines=[], ended=[], running=[], open_items=[], waits_for_owner=[], rulings=[], since="today")
+        with mock.patch.object(chatelaine, "briefing_facts", return_value=facts), mock.patch.object(chatelaine, "change"):
+            path, by = chatelaine.write_briefing(direct=True)
+        call, = calls()
+        self.assertEqual((call["name"], call["prompt"].count(MARK)), ("codex", 1))
+        self.assertEqual(by, "plain")
+        with open(path, encoding="utf-8") as f:
+            self.assertIn("plain list", f.read())
+        row, = cast.log_read("herald")
+        self.assertEqual(row["status"], "failed")
+        self.assertNotIn(MARK, row["result"])
 
     def test_partial_scores_stay_marked_in_plain_and_generated_briefings(self):
         records = {"demo": dict(scored=10, partial="one task failed"), "whole": dict(scored=12)}
