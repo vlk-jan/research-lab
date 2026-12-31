@@ -186,11 +186,35 @@ class Broker(unittest.TestCase):
         self.assertEqual((code, d["code"], d["out"].strip()), (200, 0, "Claude text."))
         self.assertEqual([c["name"] for c in calls()], ["claude"])
 
-    def limited(self, family, fallback, says, **config):
+    def test_explicit_claude_ignores_the_codex_model_and_effort(self):
+        self.limited("chatgpt", "claude", {}, settings={"model": "--invalid", "effort": "high"})
+        _, rejected = self.post(dict(task="Write.", quiet=True))
+        self.assertIn("is not the name of a model", rejected["err"])
+        _, draft = self.post(dict(task="Write.", by="opus", quiet=True))
+        self.assertEqual(draft["out"].strip(), "Claude text.", draft)
+        call, = calls()
+        self.assertEqual(call["name"], "claude")
+        self.assertNotIn("--effort", call["args"])
+        self.assertNotIn("--invalid", call["args"])
+        _, draft = self.post(dict(task="Write.", by="opus", effort="low", quiet=True))
+        self.assertEqual(draft["code"], 0, draft)
+        args = calls()[-1]["args"]
+        self.assertEqual(args[args.index("--effort") + 1], "low")
+
+    def test_retry_uses_the_fallback_providers_defaults(self):
+        self.limited("claude", "chatgpt", {"claude": CLAUDE_LIMIT}, settings={"model": "opus", "effort": "high"})
+        _, draft = self.post(dict(task="Write.", quiet=True))
+        self.assertEqual(draft["out"].strip(), "Draft text.", draft)
+        first, retry = calls()
+        self.assertIn("--effort", first["args"])
+        self.assertNotIn("-m", retry["args"])
+        self.assertNotIn('model_reasoning_effort="high"', retry["args"])
+
+    def limited(self, family, fallback, says, *, settings=None, **config):
         """The Writer on this family with this fallback, both command lines installed, and what each says instead of writing."""
         data = json.load(open(cast.REGISTRY, encoding="utf-8"))
         w = next(c for c in data["cast"] if c["id"] == "writer")
-        w.update(family=family, fallback=fallback, settings={})
+        w.update(family=family, fallback=fallback, settings=settings or {})
         cast.write_atomic(cast.REGISTRY, json.dumps(data))
         self.config(**config)
         p = os.path.join(BIN, "claude")

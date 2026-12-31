@@ -9,7 +9,7 @@ Who writes: the Writer's entry in <Lab folder>/cast.json decides. Its `family` "
 the `claude` command line, in print mode, with only the tools that read (Read, Grep, Glob) and no session kept; the
 model is its `settings.model`, or the alias `opus` (the newest Opus) when that is empty. Its `family` "chatgpt" sends
 the brief to the ChatGPT model through `codex exec`, with `settings.model` when set. --by opus or --by chatgpt
-overrides the family for one call, using its model setting only if it belongs to that family. An agent can ask for
+overrides the family for one call, using saved model and effort settings only for that family. An agent can ask for
 Claude or the project's active ChatGPT Writer. An explicit choice disables retries.
 
 A --from file named .env (or .env.*) is refused, and so is one that a Read deny rule of the person's or the project's
@@ -350,13 +350,15 @@ if __name__ == "__main__":
             snapshot, verify = outside_snapshot(external, deny)
         except (ValueError, OSError, re.error, RecursionError):
             refuse(OUTSIDE_REFUSED)
-    family, me["settings"] = cast.family_now(me)   # on a fallback no model setting of his own family is used
+    family, settings = cast.family_now(me)   # on a fallback no model setting of his own family is used
     if family not in cast.VOICE_FAMILIES:   # an unknown family stops the run, an explicit --by too
         refuse(cast.family_problem(family))
     own = {"opus": "claude", "chatgpt": "chatgpt"}.get(a.by, family) == family   # his settings and provider belong to the family that writes; --by chatgpt is never MetaCentrum
     explicit_chatgpt = a.by == "chatgpt"
     a.by = a.by or ("opus" if family == "claude" else "chatgpt")
-    setting = str((me.get("settings") or {}).get("model") or "")
+    if not own:   # An explicit switch or limit retry uses the other provider's defaults.
+        settings = {}
+    setting = str(settings.get("model") or "")
     if setting and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._\[\]-]{0,79}", setting):
         refuse(f"the Writer's model in cast.json is not the name of a model: {setting!r}.")
     problem = cast.family_problem(family if own else "claude" if a.by == "opus" else "chatgpt")   # the family that writes, an explicit --by too: private images or an unreadable cast.json stop both, a missing key stops MetaCentrum
@@ -381,8 +383,8 @@ if __name__ == "__main__":
         if why := cast.forbidden(family if own else "claude" if a.by == "opus" else "chatgpt"):   # right before the call: the settings may have changed since family_problem
             refuse(why)
         if a.by == "opus":
-            effort = a.effort or (me.get("settings") or {}).get("effort")
-            want = setting if own and setting else "opus"
+            effort = a.effort or settings.get("effort")
+            want = setting or "opus"
             got = cast.claude_json(prompt, None, want, effort, read=True, timeout=900, deny=deny, before_start=verify)
             text, model, tin, tout, err = got["answer"] or "", got["model"], got["tokens_in"], got["tokens_out"], got["error"]
             ok = bool(text)
@@ -390,15 +392,13 @@ if __name__ == "__main__":
                 sys.exit("The Writer (Claude) returned nothing: " + (err or "no answer"))
             print(f"(written by {model})", file=sys.stderr)
         else:
-            args = cast.codex_args("writer", a.effort, me["settings"], family if own else "chatgpt")
-            if not own and "-m" in args:   # a Claude model named for the Writer is not one Codex knows
-                i = args.index("-m"); del args[i:i + 2]
+            args = cast.codex_args("writer", a.effort, settings, family if own else "chatgpt")
             r = cast.provider_text(["codex", "exec", "-s", "read-only", "--ephemeral", "--color", "never", "--json", "-C", ROOT, *args, "-o", tmp, "-" if external else prompt],
                                family=family if own else "chatgpt", timeout=900, env=cast.codex_env(family if own else "chatgpt"),
                                prompt=prompt if external else None, notice=("writer", prompt), before_start=verify)
             # A failed turn can leave a partial draft in the output file.
             text = Path(tmp).read_text(encoding="utf-8").strip() if r.returncode == 0 else ""
-            model, (tin, tout) = (cast.codex_model("writer", me["settings"]) if own else None) or label, cast.codex_usage(r.stdout)   # Codex does not say which model it chose
+            model, (tin, tout) = cast.codex_model("writer", settings) or label, cast.codex_usage(r.stdout)   # Codex does not say which model it chose
             ok = bool(text)
             if not ok:
                 sys.exit("The Writer returned nothing: " + cast.codex_error(r.stdout, r.stderr))
