@@ -163,14 +163,17 @@ def agy_json(prompt, schema=None, model=None, files=(), timeout=900, *, effort=N
                 return dict(out, error="The review inputs changed. Nothing was sent.")
             r = _run(args, folder, timeout, advisor_run, (notice_for, "gemini", prompt) if notice_for else None)
         result = next(results(r.stdout), {})
-        usage = result.get("usage") or {}
+        usage = result.get("usage", {})
+        if not valid_usage(usage):
+            return dict(out, error="agy returned invalid token counts.")
         if usage:
-            if not valid_usage(usage):
-                return dict(out, error="agy returned invalid token counts.")
             out.update(tokens_in=usage.get("input_tokens", 0) + usage.get("cache_read_tokens", 0), tokens_out=usage.get("output_tokens"))
         if r.returncode or result.get("status") != "SUCCESS":
             return dict(out, error=f"agy failed ({result.get('status') or 'no result'}, exit {r.returncode}).")
         text = result.get("response")
+        if not isinstance(text, str) or not text.strip():
+            return dict(out, error="agy returned no usable answer.")
+        text.encode("utf-8")   # Escaped lone surrogates cannot be shown or saved.
         answer = json.loads(text, object_pairs_hook=unique_keys) if schema else text.strip()
         if schema and not strict:   # strict reviewers check the entire original object in engine_run.record
             answer = cast.fits(answer, schema)

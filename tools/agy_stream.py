@@ -14,7 +14,7 @@ def unique_keys(pairs):
 
 def results(stdout):
     """Newest first. The live adapter uses the last result and the replay requires exactly one."""
-    for line in reversed(stdout.splitlines()):
+    for line in reversed(stdout.split("\n")):
         if line.strip():
             event = json.loads(line, object_pairs_hook=unique_keys)
             if not isinstance(event, dict):
@@ -24,7 +24,7 @@ def results(stdout):
 
 
 def valid_usage(usage):
-    return isinstance(usage, dict) and all(type(usage.get(k, 0)) is int and usage.get(k, 0) >= 0
+    return isinstance(usage, dict) and all(type(usage.get(k, 0)) is int and 0 <= usage.get(k, 0) <= sys.maxsize
                                            for k in ("input_tokens", "cache_read_tokens", "output_tokens"))
 
 
@@ -53,7 +53,7 @@ def outside_read(stream):
             raise ValueError
         count = 0
         complete = False
-        for line in data.decode().splitlines():
+        for line in data.decode().split("\n"):
             if not line.strip():
                 continue
             event = json.loads(line, object_pairs_hook=unique_keys)

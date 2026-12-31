@@ -151,6 +151,15 @@ class Gemini(Base):
                 self.assertIn("exit 7", result["error"])
                 self.assertEqual((result["tokens_in"], result["tokens_out"]), (28539, 2213))
 
+    def test_unicode_separators_are_text_inside_json_lines(self):
+        text = "first\u2028second\u2029third\u0085last"
+        event = dict(event="result", status="SUCCESS", response=text)
+        sm.write(json.dumps(event, ensure_ascii=False))
+        self.assertEqual(agy.agy_json("Q")["answer"], text)
+        for override in (dict(response="\ud800"), dict(usage=[]), dict(usage=False), dict(usage={"input_tokens": 10**400})):
+            sm.write(json.dumps(dict(event, **override)))
+            self.assertTrue(agy.agy_json("Q")["error"])
+
     def test_failures(self):
         agy_answer("not an answer", "FAILED")
         self.assertIn("FAILED", agy.agy_json("Q")["error"])
