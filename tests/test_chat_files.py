@@ -115,24 +115,41 @@ class ChatFile(unittest.TestCase):
     @unittest.skipUnless(shutil.which("node"), "needs Node")
     def test_paper_send_preserves_edits_while_waiting(self):
         js = (Path(APP) / "app" / "assets" / "app.js").read_text()
-        start = js.index('form.addEventListener("submit", async e', js.index('own(".paper-disc .pd-form")'))
+        start = js.index('const ta = form.querySelector("textarea"), key = "paper:"')
         block = js[start:js.index('chatKeys(form.querySelector("textarea")', start)]
         script = r"""
 const assert = require("node:assert/strict");
-const ta = {}, send = {}, msg = {}, box = {dataset:{}}, poll = () => {};
-const form = {querySelector: () => ta, addEventListener(name, fn) { this[name] = fn; }};
+const LAB = {project:"test"}, storage = {}, localStorage = {getItem:k => storage[k], setItem:(k,v) => storage[k] = v};
+""" + js[js.index("const objGet ="):js.index("// Enter sends")] + r"""
+const field = {addEventListener(name, fn) { this[name] = fn; }};
+const send = {}, msg = {}, box = {dataset:{paper:"a.md"}}, poll = () => {};
+draftSet("paper:a.md", "old question");
+draftSet("paper:b.md", "unrelated");
+const form = {querySelector: () => field, addEventListener(name, fn) { this[name] = fn; }};
 let finish;
-const advPost = () => new Promise(resolve => finish = () => resolve({thread:"abc"}));
+const advPost = () => new Promise(resolve => finish = (result = {thread:"abc"}) => resolve(result));
 """ + block + r"""
 (async () => {
+  const type = value => { ta.value = value; ta.input({target:ta}); };
+  assert.equal(ta.value, "old question");
+  type("failed");
+  const failed = form.submit({preventDefault() {}});
+  finish({error:"offline"}); await failed;
+  assert.equal(draftGet("paper:a.md"), "failed");
+  const other = form.submit({preventDefault() {}});
+  draftSet("paper:a.md", "other tab");
+  finish(); await other;
+  assert.equal(draftGet("paper:a.md"), "other tab");
   for (const newer of ["question", " question ", "question\n~~~\nFile note.txt\ntext\n~~~"]) {
-    ta.value = "question";
+    type("question");
     send.disabled = false;
     const pending = form.submit({preventDefault() {}});
-    ta.value = newer;
+    type(newer);
     finish();
     await pending;
     assert.equal(ta.value, newer === "question" ? "" : newer);
+    assert.equal(draftGet("paper:a.md"), ta.value);
+    assert.equal(draftGet("paper:b.md"), "unrelated");
   }
 })().catch(err => { console.error(err); process.exitCode = 1; });
 """

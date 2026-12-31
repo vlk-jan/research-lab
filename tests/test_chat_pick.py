@@ -168,11 +168,19 @@ const quotas = {chatgpt:[entry, null, {}, {...entry,resets:resets-3600},
 const limits = {}, providers = {querySelector:() => providers, value:"chatgpt", contains:() => true};
 const body = {querySelectorAll:() => [providers, {querySelector:() => ({})}, {querySelector:() => null}],
   querySelector:s => { assert.equal(s, ".pick-limits"); return limits; }};
-const box = {firstChild:{setAttribute() {}}, lastChild:body, open:true, addEventListener(k, fn) { this[k] = fn; }};
+const box = {firstChild:{setAttribute(k, v) { this[k] = v; }}, lastChild:body, open:true, addEventListener(k, fn) { this[k] = fn; }};
 let requests = 0;
 const fetch = async () => { requests++; return {json:async () => ({default:{family:"chatgpt"}, efforts:[],
   families:["chatgpt","claude","gemini"].map(id => ({id,name:id,limits:quotas[id]}))})}; };
-pickMenu(box, "owl", () => null, () => {});
+CAST.owl = {name:"The owl", now:{family:"claude",model:"sonnet",effort:"medium"}};
+let pick = {family:"claude",model:"opus",effort:""};
+const refresh = pickMenu(box, "owl", () => pick, () => {});
+assert.equal(box.firstChild["aria-label"], "Claude · opus · effort medium");
+pick = {family:"claude",model:"",effort:"high"}; refresh(true);
+assert.equal(box.firstChild.title, "Claude · sonnet · effort high");
+pick = {family:"chatgpt",model:"",effort:""}; refresh(true);
+assert.equal(box.firstChild["aria-label"], "ChatGPT · default model");
+pick = null;
 box.toggle().then(() => {
   const time = euWhen(new Date(resets*1000));
   assert.equal(limits.textContent, "Last reported · <b>Weekly</b> · 0% left · resets " + time);

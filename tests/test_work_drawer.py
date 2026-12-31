@@ -178,6 +178,17 @@ const fetch = async () => ({json:async () => replies.shift()});
         rows = live([JOB])
         self.assertEqual([(r["kind"], r["status"], r["name"]) for r in rows], [("agent", "running", "Plot it")])
 
+    @unittest.skipUnless(NODE, "needs node")
+    def test_stopping_work_stays_in_the_counter_until_it_ends(self):
+        rows = live([dict(JOB, state="stopping")], [{"job":"j1", "status":"running", "name":"Plotting"}])
+        code = ("const CAST = {worker:{name:'Hand'}}, bar = {}, $ = () => bar, now = 1e9, slurms = () => [], S = {};\n"
+                + f"const live = {json.dumps(rows)};\n"
+                + JS[JS.index("  const ag = live.filter"):JS.index("// news on the Herald")]
+                + "console.log(JSON.stringify(bar));")
+        bar = json.loads(subprocess.run([NODE, "-e", code], capture_output=True, text=True, check=True).stdout)
+        self.assertIn("<b>1</b>", bar["innerHTML"])
+        self.assertEqual(bar["title"], "Running: Hand: stopping Plotting")
+
     def test_a_job_with_a_work_entry_is_listed_once(self):
         rows = live([JOB], [{"job": "j1", "status": "running", "name": "Plotting", "kind": "agent"}])
         self.assertEqual([r["name"] for r in rows], ["Plotting"])

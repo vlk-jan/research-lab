@@ -52,6 +52,17 @@ class SlashCommands(unittest.TestCase):
         p = subprocess.run(["node", "-e", HARNESS + COMPOSER + SETUP + actions], text=True, capture_output=True)
         self.assertEqual(p.returncode, 0, p.stderr)
 
+    def test_correcting_an_empty_search_restores_commands_without_selecting_one(self):
+        self.run_script("""
+        typeText("/"); typeText("workx");
+        assert.equal(results().length, 0); assert.match(menu.children[0].textContent, /No matching/);
+        press("ArrowUp"); assert.equal(box.value, "/workx");
+        box.value = "/work"; typeText("", "deleteContentBackward");
+        assert.equal(results().length, 1); assert.equal(box["aria-activedescendant"], undefined);
+        press("ArrowDown"); press("Enter");
+        assert.equal(OPEN, "work"); assert.deepEqual(sent, []);
+        """)
+
     def test_arrow_then_enter_is_explicit_and_never_sends_a_chat(self):
         self.run_script("""
         typeText("/"); assert(menu); assert.equal(box["aria-activedescendant"], undefined);

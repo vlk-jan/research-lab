@@ -241,7 +241,7 @@ function workItems() {
     const provider = r.hand ? "Claude" : r.engine === "codex" ? (r.family === "metacentrum" ? "MetaCentrum" : "ChatGPT") + " through Codex" : r.family;
     const reviewerModel = (r.hand || r.engine) && [provider, r.model, r.effort && "effort " + r.effort].filter(Boolean).join(" · ");
     if (w && r.hand) Object.assign(w, {who: "worker", name: r.name});
-    if (w) Object.assign(w, {inspect, sinceRun: r.since, step: r.step, children: kids, chat_turn, reviewerModel, run_stop: r.stop, status: r.state === "stopping" ? r.state : w.status});
+    if (w) Object.assign(w, {who: w.who || r.who, inspect, sinceRun: r.since, step: r.step, children: kids, chat_turn, reviewerModel, run_stop: r.stop, status: r.state === "stopping" ? r.state : w.status});
     else if (r.stop || ((r.kind === "job" || r.kind === "rule" || r.kind === "advisor" || (chat_turn && r.state === "stopping" && r.who === "main") || kids.length) && CAST[r.who] && !(S.agents || []).some(its))) live.push({inspect, sinceRun: r.since, children: kids, reviewerModel, run_stop: r.stop, kind: "agent", who: r.hand ? "worker" : r.who, name: r.name || r.because || (r.kind === "advisor" ? CAST[r.who]?.name || r.who : "a Hand"), status: r.state, job: r.kind === "job" && r.id, rule_run: r.kind === "rule" && r.id, chat_turn, since: typeof r.since === "number" ? ago(r.since) : "", started: r.since, note: r.step || "", task: r.task, sent_by: r.sent_by, because: r.because});
   }
   return {live, done, idle};
@@ -661,10 +661,11 @@ function pickMenu(box, id, get, set) {
   const c = CAST[id] || {name: "The " + id}, sum = box.firstChild, body = box.lastChild;
   const show = () => {
     const pick = get(), m = pick || c.now || {}, base = m.family === c.now?.family ? c.now : null;
-    const label = pick ? pickWords(pick) : c.name + "'s default" + (c.now ? ": " + pickWords(c.now) : "");
+    const model = m.model || base?.model || base?.default, effort = m.effort || base?.effort;
+    const label = pick ? pickWords({family: m.family, model, effort}) : c.name + "'s default" + (c.now ? ": " + pickWords(c.now) : "");
     sum.title = label;
     sum.setAttribute("aria-label", label);
-    sum.innerHTML = providerMark(m.family) + `<span>${esc(m.model || base?.model || base?.default || FAMILY[m.family] || "Default")}</span><small>${esc(m.effort || base?.effort || "Default")}</small>`;
+    sum.innerHTML = providerMark(m.family) + `<span>${esc(model || FAMILY[m.family] || "Default")}</span><small>${esc(effort || "Default")}</small>`;
   };
   const option = (name, value, text, cur, why, more) => {
     const label = text + (why ? " (" + why + ")" : "");
@@ -1480,8 +1481,8 @@ function slashCommands(box) {
   }
   function show() {
     shown = box.value;
-    choices = commandChoices(shown.slice(1)).slice(0, 12);
-    if (!choices.length) { close(); return; }
+    const matches = commandChoices(shown.slice(1));
+    choices = matches.slice(0, 12);
     if (!menu) {
       menu = document.createElement("div"); menu.className = "slash-menu";
       status = document.createElement("div"); status.setAttribute("role", "status");
@@ -1493,7 +1494,8 @@ function slashCommands(box) {
     }
     selected = -1;
     list.replaceChildren(); box.removeAttribute("aria-activedescendant");
-    status.textContent = "Commands · ↑ ↓ to select, Esc for literal text";
+    status.textContent = !choices.length ? "No matching commands or pages. Edit the search or press Esc for literal text."
+      : (matches.length > choices.length ? "First 12 of " + matches.length + " · type to narrow" : "Commands") + " · ↑ ↓ to select, Esc for literal text";
     choices.forEach((choice, i) => {
       const row = document.createElement("div");
       row.id = list.id + "-" + i; row.textContent = choice.title;
@@ -1523,6 +1525,7 @@ function slashCommands(box) {
       e.preventDefault(); run(selected);
     } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
+      if (!choices.length) return;
       if (selected >= 0) list.children[selected].setAttribute("aria-selected", "false");
       const n = choices.length, down = e.key === "ArrowDown";
       selected = selected < 0 ? (down ? 0 : n - 1) : (selected + (down ? 1 : -1) + n) % n;
@@ -1763,16 +1766,16 @@ function render() {
   if (nb) nb.innerHTML = n0 ? `<button type="button" class="quest ${n0.level}${nd.length ? "" : " folded"}" data-need="0" title="${esc(nall.length > 1 ? plural(nall.length, "item") + " wait for you: open the list" : n0.why)}">${pic((CAST[n0.who] || CAST.herald).img, 44)}<i class="mark">!</i><span class="pp-t">${esc((CAST[n0.who] || CAST.herald).name)}<small>${esc((n0.why || "").slice(0, 44))}</small></span>${nd.length > 1 ? `<span class="more">+${nd.length - 1}</span>` : ""}</button>` : "";
   if (n0) nb.querySelector(".quest").onclick = () => { if (nall.length > 1) { if (OPEN !== "needs") openDrawer("needs"); return; } if (n0.open.startsWith("page:")) { if (onSite(n0.open.slice(5))) location.href = n0.open.slice(5); return; } if (OPEN !== n0.open) openDrawer(n0.open); render(); };
   // who is working: one counter (a ring and a number of one width); its hover lists who, and when the next thing ends
-  const ag = live.filter(w => w.kind === "agent" && CAST[w.who] && w.who !== "main" && /running|working/.test(w.status)), jobs = live.filter(w => w.kind === "job"), wk = $("working");
+  const ag = live.filter(w => w.kind === "agent" && CAST[w.who] && w.who !== "main" && /running|working|stopping/.test(w.status)), jobs = live.filter(w => w.kind === "job"), wk = $("working");
   // when the next thing ends: cluster jobs by their time limit (the latest it can end), agents by their usual time
   const ends = [];
   for (const m of slurms()) for (const j of H[m.name].jobs) if (j.state === "running") { const r = hms(j.limit) - hms(j.elapsed); if (r > 0) ends.push([r, "within"]); }
-  for (const w of ag) { const r = (w.typical || 300) - (now - w.started); if (r > 0) ends.push([r, "in about"]); }
+  for (const w of ag) if (w.status !== "stopping") { const r = (w.typical || 300) - (now - w.started); if (r > 0) ends.push([r, "in about"]); }
   for (const x of (S.experiments || [])) if (x.ends && x.ends > now) ends.push([x.ends - now, "in about"]);   // an experiment, by the Clockwright's estimate or the length given at its launch
   ends.sort((x, y) => x[0] - y[0]);
   if (wk) { const n = ag.length + jobs.length;
     wk.innerHTML = `<span class="chip"><i class="ring${n ? " on" : ""}"></i><b>${n}</b></span>`;
-    wk.title = [n ? "Running: " + ag.map(w => CAST[w.who].name + ": " + (w.note || w.name)).concat(jobs.length ? plural(jobs.length, "job") : []).join("; ") : "Nothing runs", ends.length ? `next ends ${ends[0][1]} ${span(ends[0][0])}` : ""].filter(Boolean).join(". "); }
+    wk.title = [n ? "Running: " + ag.map(w => CAST[w.who].name + ": " + (w.status === "stopping" ? "stopping " + w.name : w.note || w.name)).concat(jobs.length ? plural(jobs.length, "job") : []).join("; ") : "Nothing runs", ends.length ? `next ends ${ends[0][1]} ${span(ends[0][0])}` : ""].filter(Boolean).join(". "); }
   // news on the Herald, the state of the Archmage
   const read = store("nb-read"), unread = inbox().filter(m => m.importance !== "skip" && !read.includes(sayKey(m))).length;
   if ($("news-n")) { $("news-n").hidden = !unread; $("news-n").textContent = unread; $("news-s").textContent = unread ? unread + " new" : "no news"; }
@@ -2934,10 +2937,14 @@ document.addEventListener("click", async e => {
   const poll = async () => { const tid = box.dataset.thread; if (!tid) return;
     try { const d = await (await fetch(`/api/advisor/citations/thread/${tid}`)).json(); if (d.error) return; const was = T && T.busy; T = d; draw(d); if (d.busy) setTimeout(poll, 1500); else if (was) msg.textContent = ""; }
     catch (e) { setTimeout(poll, 5000); } };
-  form.addEventListener("submit", async e => { e.preventDefault(); const ta = form.querySelector("textarea"), typed = ta.value, text = typed.trim(); if (!text || send.disabled) return;
+  const ta = form.querySelector("textarea"), key = "paper:" + box.dataset.paper;   // the thread only exists after the first send
+  if (!ta.value) ta.value = draftGet(key);
+  ta.addEventListener("input", e => draftInput(key, e));
+  form.addEventListener("submit", async e => { e.preventDefault(); const typed = ta.value, text = typed.trim(); if (!text || send.disabled) return;
     send.disabled = true; msg.textContent = "Sending…";
     const d = await advPost("citations", "paper", {page: box.dataset.paper, text, depth: form.querySelector("select").value});
     if (d.error) { msg.textContent = d.error; send.disabled = false; return; }
+    draftDrop(key, typed);
     if (ta.value === typed) ta.value = "";
     msg.textContent = ""; box.dataset.thread = d.thread; poll(); });
   chatKeys(form.querySelector("textarea"), () => form.requestSubmit(), true);
