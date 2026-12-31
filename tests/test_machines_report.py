@@ -148,6 +148,22 @@ def sample(nodes=(NODE,), jobs=(), done=()):
 
 
 class MachinesReport(unittest.TestCase):
+    def test_step_memory_belongs_to_the_exact_array_task(self):
+        rows = [f"{job}|train|COMPLETED|00:10:00|01:00:00|8G|{rss}|1|00:05:00|poolx"
+                for job, rss in (("12_1", ""), ("12_2.batch", "4G"), ("12_2", ""),
+                                 ("12_1.0", "2G"), ("12_2.0", "1G"), ("13.batch", "7G"))]
+        jobs = server.probe_slurm(sample(done=rows))["done"]
+        self.assertEqual({j["id"]: j["max_gb"] for j in jobs}, {"12_1": 2, "12_2": 4})
+
+    def test_only_running_gpu_resources_count_toward_my_gpus(self):
+        rows = [f"{i}|train|{state}|0:00|1:00|gpu|{gres}|4|16G|node" for i, state, gres in (
+            (11, "RUNNING", "gres/gpu:a100:2,gres/gpu:h100:1,gres/scratch:50"),
+            (12, "RUNNING", "gres/scratch:2"),
+            (13, "RUNNING", "gpu:1"),
+            (14, "PENDING", "gpu:8"),
+        )]
+        self.assertEqual(server.probe_slurm(sample(jobs=rows))["gpus_in_use"], 4)
+
     def test_only_waiting_compact_arrays_offer_a_whole_array_stop(self):
         rows = [f"{i}|train|{state}|0:00|1:00|gpu|gpu:1|4|16G|node" for i, state in
                 [("11_[1-5%2]", "PENDING"), ("12_[1-3]", "RUNNING"), ("13_4", "PENDING"), ("14_[1-]", "PENDING")]]

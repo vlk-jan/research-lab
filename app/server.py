@@ -350,7 +350,7 @@ def probe_slurm(out, names=None):
         _, i, _, t = (int(x) for x in n["cpus"].split("/"))   # cores allocated/idle/other/total
         d["total"] += tot; d["free"] += max(tot - us, 0); d["cores"] += t; d["cores_free"] += i
     pools = {k: dict(d, parts=sorted(d["parts"])) for k, d in sorted(pools.items(), key=lambda kd: (not kd[1]["gpu"], kd[0]))}   # GPU pools first
-    done, cur, unread = [], None, set()   # unread: the job of each row that could not be read, "" when its id could not be either
+    done, peak, unread = [], {}, set()   # unread: the job of each row that could not be read, "" when its id could not be either
     for ln in b.get("done", []):
         p = ln.split("|")
         i = labjobs.base(p[0]) if len(p) > 1 else ""   # an id with nothing after it may be cut short
@@ -359,15 +359,16 @@ def probe_slurm(out, names=None):
             skipped += 1; unread.add(i); continue
         try:   # each row on its own: a row of a wrong shape is counted, the others are read
             if "." not in p[0]:
-                cur = None
-                row = dict(id=p[0], name=p[1], state=p[2].split()[0].lower(), elapsed=p[3], limit=p[4], req_gb=mem_gb(p[5]), max_gb=0.0, cpus=int(p[7] or 1), cpu_s=secs(p[8]), partition=p[9])
+                row = dict(id=p[0], name=p[1], state=p[2].split()[0].lower(), elapsed=p[3], limit=p[4], req_gb=mem_gb(p[5]), cpus=int(p[7] or 1), cpu_s=secs(p[8]), partition=p[9])
                 secs(p[4]) + secs(p[3]) * row["cpus"]   # the times and cores must be readable: they are read again below
-                done.append(row); cur = row
-            elif cur is not None:
-                cur["max_gb"] = max(cur["max_gb"], mem_gb(p[6]))
+                done.append(row)
+            else:
+                job = p[0].split(".", 1)[0]  # retain the array task id even when steps arrive out of order
+                peak[job] = max(peak.get(job, 0.0), mem_gb(p[6]))
         except (ValueError, IndexError, OverflowError):
             skipped += 1; unread.add(i)
     for j in done:
+        j["max_gb"] = peak.get(j["id"], 0.0)
         el, lim = secs(j["elapsed"]), secs(j["limit"])
         j["mem_frac"] = j["max_gb"] / j["req_gb"] if j["req_gb"] else None
         j["time_frac"] = el / lim if lim else None
@@ -388,7 +389,9 @@ def probe_slurm(out, names=None):
     dot = "mine" if jobs else ("free" if free_g else "other")
     say = (f"{run} of my jobs running" + (f", {len(jobs) - run} waiting" if len(jobs) > run else "")) if jobs else (f"{free_g} GPUs free" if free_g else "no GPU free")
     answered = "queue-ok" in b and "follow-ok" in b   # both the queue and the followed jobs' accounting answered: a job neither has is gone
-    return dict(ok=True, jobs=jobs, pools=pools, done=done, follow=f["done"], unread=f["unread"] | lost, queue_complete="queue-ok" in b and not lost, answered=answered, skipped=skipped, dot=dot, say=say, state=f"{run} of my jobs running" if run else "no jobs of mine", gpus_in_use=sum(int(re.search(r"(\d+)$", j["gres"]).group(1)) if re.search(r"(\d+)$", j["gres"]) else 0 for j in jobs if j["state"] == "running"))
+    in_use = sum(int(count) for j in jobs if j["state"] == "running"
+                 for count in re.findall(r"(?:^|,)gpu:(?:[\w.-]+:)?([0-9]{1,9})(?=,|$)", j["gres"]))
+    return dict(ok=True, jobs=jobs, pools=pools, done=done, follow=f["done"], unread=f["unread"] | lost, queue_complete="queue-ok" in b and not lost, answered=answered, skipped=skipped, dot=dot, say=say, state=f"{run} of my jobs running" if run else "no jobs of mine", gpus_in_use=in_use)
 
 
 NUM, TEXT = (int, float), (str, type(None))
@@ -5966,16 +5969,15 @@ def arch_inbox(owner_only=False):
         due = [i for i in due if i["_thread"] == tid]
         if not arch_reserve(automatic="reports", tid=tid):
             return
-        jobwake.take({i["id"] for i in due})
+        jobwake.take(due)
     try:   # until the turn's thread runs: a failure gives the reports back and leaves him free
         # the message is one argument of a command line, and Linux takes at most 128 KiB in one: the rest wait for the next turn
         n = 1
         while n < len(due) and len(job_wake_text(due[:n + 1]).encode("utf-8")) < 90000:
             n += 1
         due = due[:n]
-        ids = {i["id"] for i in due}
-        jobwake.take(ids)
-        rules.change(lambda items: [i.update(wake="telling") for i in items if isinstance(i.get("id"), str) and i["id"] in ids])   # another entry's id may be a list
+        jobwake.take(due)
+        rules.change(lambda items: [i.update(wake="telling") for i in items if jobwake.matches(i, jobwake.HELD) and i.get("wake") == "pending"])
         names = ", ".join(f"{i.get('name')} ({i.get('status')}, {f_dur(rules.num(i['seconds'])) if isinstance(i.get('seconds'), (int, float)) else '–'})" for i in due)
         threading.Thread(target=arch_turn, args=(job_wake_text(due), None, RULE_JOB_END if len(due) == 1 else "jobs he sent ended", None, names, None, tid), daemon=True).start()
     except Exception as e:  # noqa: BLE001
@@ -7558,7 +7560,7 @@ def partition_hint(st):
     mins = [h * 60 for h in r.get("hours") or []] + (r.get("limit_min") or [])
     if len(ps) != 1 or len(mins) != 1 or not c.get("where"):
         return ""
-    h = next((v for k, v in STATUS["hosts"].items() if k.lower() == c["where"]), {})   # the cost keeps the machine name in lower case
+    h = next((v for k, v in hosts_for_page().items() if k.lower() == c["where"]), {})   # the cost keeps the machine name in lower case
     best = None
     for d in (h.get("pools") or {}).values():
         if any(r.get("cards", [])) and d.get("gpu") is False:

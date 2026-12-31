@@ -5,7 +5,7 @@
     "telling"   a turn carrying its report was started and has not ended yet
     "told"      that turn was recorded (told_t: when)
 
-    take(ids)   the ids the turn being started carries
+    take(items) the closed reports the turn being started carries
     settle(ok)  that turn ended: its ids become "told" when it was recorded, else "pending" again
     due()       the entries to deliver now; asked only when no turn is running
 
@@ -25,7 +25,7 @@ import time
 import rules
 import send
 
-HELD = set()     # the ids the running turn carries
+HELD = {}        # job id -> end time of the report the running turn carries
 HOLD = [False]   # a delivery failed: "pending" reports wait for a turn that ends well
 FIRST = [True]   # no look yet since the server started
 OWED = []        # (ids, ok, when) of ended turns whose outcome is not yet written to the queue
@@ -91,13 +91,19 @@ def manual(threads, saved):
     return out
 
 
-def take(ids):
-    HELD.clear(); HELD.update(ids)
+def take(items):
+    HELD.clear()
+    HELD.update((i["id"], i["ended"]) for i in items)
+
+
+def matches(item, held):
+    jid = item.get("id")
+    return item.get("kind") == "job" and isinstance(jid, str) and jid in held and item.get("ended") == held[jid]
 
 
 def settle(ok):
     """The turn ended; ok: it was recorded (a turn the owner stopped counts: he saw it). Only its own ids change."""
-    ids = set(HELD); HELD.clear()
+    ids = dict(HELD); HELD.clear()
     if ok or ids:   # a failed turn that carried no report leaves the hold as it is
         HOLD[0] = not ok
     if ids:
@@ -111,7 +117,7 @@ def settle(ok):
 def write():
     done = list(OWED)
     if done:
-        rules.change(lambda items: [i.update(wake="told", told_t=now) if ok else i.update(wake="pending") for ids, ok, now in done for i in items if isinstance(i.get("id"), str) and i["id"] in ids and i.get("wake") == "telling"])   # the queue is written by agents: an id may be a list
+        rules.change(lambda items: [i.update(wake="told", told_t=now) if ok else i.update(wake="pending") for ids, ok, now in done for i in items if matches(i, ids) and i.get("wake") == "telling"])
     for o in done:
         if o in OWED:
             OWED.remove(o)
@@ -143,9 +149,10 @@ def due():
         for i in send.jobs():
             jid = i.get("id")
             if isinstance(jid, str) and rules.ID.fullmatch(jid) and i.get("wake") == "pending":
-                record = saved.pop("report/" + jid, {}).get("closed")
+                record = saved.get("report/" + jid, {}).get("closed")
                 if record and record.get("_thread") and record["ended"] == i.get("ended"):
                     due.append(record)
+                    del saved["report/" + jid]   # only a matching row consumes the report
         return due
     except Exception as e:  # noqa: BLE001  the queue cannot be read or written: nothing is sent now, the next pass tries again
         print(f"jobwake: due: {e!r}", flush=True)

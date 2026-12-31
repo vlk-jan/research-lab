@@ -14,6 +14,7 @@ import test_judge_first as J  # noqa: E402  its Lab (or the one made before it),
 import server  # noqa: E402
 
 DAY, H = 86400, 3600
+CLUSTER = dict(name="clx", kind="slurm", ssh=["clx"])
 LIMITS = dict(poolz=DAY, poolzquick=4 * H, poolzlong=3 * DAY)
 
 
@@ -33,8 +34,9 @@ class Hint(J.Base):
         server.experiment.settle(J.NAME)
         if approve:
             self.assertIsNone(server.experiment.approve(J.NAME))
-        hosts = {host: dict(ok=True, pools=dict(Z9=dict(parts=sorted(limits), limits=limits)))} if status else {}
-        with mock.patch.object(server, "STATUS", dict(hosts=hosts, updated=0)), mock.patch.object(server.REQ, "browser", True, create=True):
+        hosts = {host: dict(ok=True, kind="slurm", via="clx", pools=dict(Z9=dict(parts=sorted(limits), limits=limits)))} if status else {}
+        with mock.patch.object(server, "machines_cfg", return_value=[dict(CLUSTER, name=host)]), \
+                mock.patch.object(server, "STATUS", dict(hosts=hosts, updated=0)), mock.patch.object(server.REQ, "browser", True, create=True):
             return "".join(server.exp_header(J.NAME))
 
     def test_names_the_shorter_partition(self):
@@ -59,6 +61,14 @@ class Hint(J.Base):
     def test_no_status(self):
         self.assertNotIn("poolzquick", self.box(status=False))
 
+    def test_removed_or_reassigned_machine_has_no_hint(self):
+        host = dict(ok=True, kind="slurm", via="clx", pools=dict(Z9=dict(limits=LIMITS)))
+        req = server.experiment.request_of("clx, partition poolz, 2 hours")
+        with mock.patch.object(server, "STATUS", dict(hosts=dict(clx=host))):
+            for machines in ([], [dict(CLUSTER, ssh=["replacement"])]):
+                with mock.patch.object(server, "machines_cfg", return_value=machines):
+                    self.assertEqual(server.partition_hint(dict(cost=dict(where="clx", request=req))), "")
+
     def test_null_limits(self):
         h = self.box(limits=dict(poolz=None, poolzquick=4 * H, poolzlong=None))
         self.assertIn("poolzquick", h)   # a null limit counts as longer
@@ -75,7 +85,8 @@ class Hint(J.Base):
                      b=dict(gpu=True, limits=dict(poolz=DAY, quick=4 * H)),
                      cpu=dict(gpu=False, limits=dict(poolz=DAY, cpuonly=3 * H)),
                      other=dict(gpu=True, limits=dict(elsewhere=DAY, unrelated=2 * H)))
-        with mock.patch.object(server, "STATUS", dict(hosts=dict(clx=dict(pools=pools)))):
+        status = dict(hosts=dict(clx=dict(ok=True, kind="slurm", via="clx", pools=pools)))
+        with mock.patch.object(server, "machines_cfg", return_value=[CLUSTER]), mock.patch.object(server, "STATUS", status):
             for request, name in (("2 GPUs", "quick"), ("2 cores", "cpuonly")):
                 req = server.experiment.request_of(f"clx, partition poolz, {request}, 2 hours")
                 hint = server.partition_hint(dict(cost=dict(where="clx", request=req)))

@@ -254,6 +254,25 @@ class WakeReport(unittest.TestCase):
         server.arch_inbox()
         self.assertFalse(self.started)
 
+    def test_a_stale_queue_copy_cannot_hide_or_acknowledge_the_closed_report(self):
+        jid = "j0000d09"
+        self.job(jid)
+        self.report(jid, "verified report")
+        rules.change(lambda items: items.append(dict(send.find(jid), queued=1, ended=2, name="stale copy")))
+        server.arch_inbox()
+        self.assertEqual(self.turns(), 1)
+        self.assertEqual(self.texts[0].count("verified report"), 1)
+        self.assertNotIn("stale copy", self.texts[0])
+        self.assertEqual([i["wake"] for i in send.jobs() if i["id"] == jid], ["pending", "told"])
+
+    def test_a_replaced_queue_entry_is_not_acknowledged_by_the_previous_turn(self):
+        jid = "j0000d10"
+        self.job(jid)
+        server.arch_inbox()
+        rules.change(lambda items: [i.update(ended=2) for i in items if i["id"] == jid])
+        self.assertEqual(self.turns(), 1)
+        self.assertEqual(self.wake(jid), "telling")
+
     def test_reports_split_by_launch_turn_and_recover_after_restart(self):
         tid = server.arch_new()
         server.arch_message("repair", tid=tid)
@@ -524,7 +543,7 @@ class WakeReport(unittest.TestCase):
         self.job("j0000c07")
         server.arch_inbox()
         self.assertEqual(self.turns(), 1)
-        self.assertEqual(jobwake.HELD, set())
+        self.assertFalse(jobwake.HELD)
         self.answer = BAD   # the owner's turn fails: it carried no report, so a report that comes now is not held back
         self.assertIsNone(server.arch_start("hello"))
         self.job("j0000c08")
