@@ -2341,28 +2341,42 @@ if (CP) {
   });
 }
 // ---- an experiment page: the button with which the owner approves its bars and setup
+async function submitExperiment(b, action, body) {
+  const m = b.parentNode.querySelector(".form-msg");
+  const check = action.startsWith("fix") ? "Check whether the Hand started before trying again." : "Check the experiment status before trying again.";
+  b.disabled = true;
+  try {
+    const response = await fetch("/api/experiment/" + encodeURIComponent(b.dataset.name) + "/" + action, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+    const d = await response.json();
+    if (response.ok && d?.ok) return location.reload();
+    m.textContent = d?.error || check;
+  } catch (err) { m.textContent = "The Lab did not answer. " + check; }
+  // The token may already be spent. Recheck the experiment before offering another request.
+  m.classList.add("bad");
+  b.textContent = "Reload experiment"; b.dataset.reload = "1"; b.disabled = false;
+}
 if ($("exp-approve")) $("exp-approve").addEventListener("click", async e => {
-  const b = e.currentTarget, m = b.parentNode.querySelector(".form-msg"); b.disabled = true;
+  const b = e.currentTarget;
+  if (b.disabled) return;
+  if (b.dataset.reload) return location.reload();
   const folder = $("exp-remote-folder");
   const approval = {bars_hash: b.dataset.bars, cost_hash: b.dataset.cost, cmd: b.dataset.cmd, shown: b.dataset.shown, token: b.dataset.token};
   if (folder && folder.closest(".exp-ask") === b.closest(".exp-ask")) {
     const path = folder.value;
     folder.setCustomValidity(!path || (path.length <= 1024 && /^(?:\/[A-Za-z0-9_][A-Za-z0-9_.-]{0,254})+$/.test(path)) ? ""
       : "Enter an absolute path of up to 1024 characters. Use letters, digits, underscores, dots or hyphens. Start each folder name with a letter, digit or underscore.");
-    if (!folder.reportValidity()) { b.disabled = false; return; }
+    if (!folder.reportValidity()) return;
     approval.remote_folder = path;
     approval.remote_mark = folder.dataset.mark;
   }
-  try { const d = await (await fetch("/api/experiment/" + encodeURIComponent(b.dataset.name) + "/approve", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(approval)})).json();
-    if (d.error) { m.textContent = d.error; m.classList.add("bad"); b.disabled = false; } else location.reload();
-  } catch (err) { m.textContent = "The Lab's server did not answer."; m.classList.add("bad"); b.disabled = false; }
+  return submitExperiment(b, "approve", approval);
 });
 for (const [action, button] of [["force", $("exp-force")], ["withdraw", $("exp-withdraw")], ["partial", $("exp-partial")]]) if (button) button.addEventListener("click", async e => {
-  const b = e.currentTarget, m = b.parentNode.querySelector(".form-msg"); b.disabled = true;
-  if (action === "partial" && !$("exp-partial-reason").reportValidity()) { b.disabled = false; return; }
-  try { const d = await (await fetch("/api/experiment/" + encodeURIComponent(b.dataset.name) + "/" + action, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({cmd: b.dataset.cmd, token: b.dataset.token, reason: action === "partial" ? $("exp-partial-reason").value : undefined})})).json();
-    if (d.error) { m.textContent = d.error; m.classList.add("bad"); } else location.reload();   // the token is spent: the button stays off until the page is loaded again
-  } catch (err) { m.textContent = "The Lab's server did not answer."; m.classList.add("bad"); b.disabled = false; }
+  const b = e.currentTarget;
+  if (b.disabled) return;
+  if (b.dataset.reload) return location.reload();
+  if (action === "partial" && !$("exp-partial-reason").reportValidity()) return;
+  return submitExperiment(b, action, {cmd: b.dataset.cmd, token: b.dataset.token, reason: action === "partial" ? $("exp-partial-reason").value : undefined});
 });
 document.addEventListener("click", async e => {
   const b = e.target.closest("[data-judge-point], #cm-builder [data-builder-point]");
@@ -2383,18 +2397,9 @@ all("[data-fix-point], #exp-fix").forEach(button => button.addEventListener("cli
   if (b.dataset.reload) return location.reload();
   const point = b.dataset.fixPoint;
   if (point === undefined && $("exp-fix-allow").checked && !$("exp-fix-note").value.trim()) { m.textContent = "Write in the note what this round may change."; m.classList.add("bad"); return; }   // the server refuses it too
-  b.disabled = true;
   const body = {token: b.dataset.token};
   if (point === undefined) Object.assign(body, {note: $("exp-fix-note").value, allow: $("exp-fix-allow").checked});
-  try {
-    const response = await fetch("/api/experiment/" + encodeURIComponent(b.dataset.name) + (point === undefined ? "/fix" : "/fix-point/" + point), {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
-    const d = await response.json();
-    if (response.ok && d?.ok) return location.reload();
-    m.textContent = d?.error || "Check whether the Hand started before trying again.";
-  } catch (err) { m.textContent = "The Lab did not answer. Check whether the Hand started before trying again."; }
-  // The token may already be spent. Recheck the round before offering another request.
-  m.classList.add("bad");
-  b.textContent = "Reload experiment"; b.dataset.reload = "1"; b.disabled = false;
+  return submitExperiment(b, point === undefined ? "fix" : "fix-point/" + point, body);
 }));
 // ---- an experiment page, "Steps and reviews": a tag (or the note of a stage) opens its finding under the block, one at
 // a time, and closes it on a second click; ?review=<key> opens one on load (numbers-traced, time, ...)

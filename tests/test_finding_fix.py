@@ -162,7 +162,7 @@ async function advPost(...args) { posts.push(args); return {thread:"abc", token:
     def test_uncertain_fix_reloads_instead_of_repeating_the_request(self):
         src = (Path(__file__).resolve().parents[1] / "app/assets/app.js").read_text()
         start = src.index('all("[data-fix-point]')
-        handler = src[start:src.index("// ---- an experiment page,", start)]
+        handler = src[src.index("async function submitExperiment"):src.index('if ($("exp-approve"))')] + src[start:src.index("// ---- an experiment page,", start)]
         script = """
 const assert = require("node:assert/strict"), msg = {classList:{add(){}}};
 let click, posts = 0, reloads = 0;

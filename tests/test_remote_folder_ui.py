@@ -204,22 +204,53 @@ os.execv(sys.executable, [sys.executable, *shlex.split(sys.argv[-1])[1:]])
 
 @unittest.skipUnless(shutil.which("node"), "needs node")
 class FolderClick(unittest.TestCase):
+    def test_uncertain_launch_actions_require_a_refresh_before_retry(self):
+        js = (APP / "assets/app.js").read_text()
+        handler = js[js.index("// ---- an experiment page: the button"):js.index('document.addEventListener("click"', js.index('if ($("exp-approve"))'))]
+        script = """
+        const assert = require("node:assert/strict"), controls = {}, msg = {classList:{add(){}}};
+        const $ = id => controls[id], location = {reload(){reloads++;}};
+        let requests = 0, reloads = 0;
+        for (const action of ["approve","force","withdraw","partial"]) {
+          controls["exp-"+action] = {dataset:{name:"run",token:"once"},parentNode:{querySelector:()=>msg},
+            addEventListener(_, fn){this.click = () => fn({currentTarget:this});}};
+        }
+        controls["exp-partial-reason"] = {reportValidity:()=>true,value:"unfinished"};
+        async function fetch() {
+          requests++;
+          if (requests % 2) throw Error("offline");
+          return {ok:false,json:async()=>({error:"Expired approval"})};
+        }
+        """ + handler + """
+        (async () => {
+          for (const b of Object.values(controls).filter(b=>b.click)) {
+            await b.click();
+            assert.match(b.textContent, /reload/i);
+            assert.equal(b.disabled, false);
+            await b.click();
+          }
+          assert.equal(requests, 4);
+          assert.equal(reloads, 4);
+        })().catch(e=>{console.error(e);process.exitCode=1;});
+        """
+        subprocess.run(["node", "-e", script], check=True)
+
     def test_only_send_valid_explicit_paths(self):
         js = (APP / "assets/app.js").read_text()
-        handler = js[js.index('if ($("exp-approve"))'):js.index('for (const [action, button] of [["force"')]
+        handler = js[js.index('async function submitExperiment'):js.index('for (const [action, button] of [["force"')]
         script = """
         let click, field;
         const sent = [], b = {dataset: {name: "run", token: "once"}, closest: () => b,
           addEventListener: (_, fn) => click = fn, parentNode: {querySelector: () => ({})}};
         const $ = id => id === "exp-approve" ? b : field;
         const location = {reload() {}};
-        const fetch = async (_, opts) => { sent.push(JSON.parse(opts.body)); return {json: async () => ({})}; };
+        const fetch = async (_, opts) => { sent.push(JSON.parse(opts.body)); return {ok:true, json: async () => ({ok:true})}; };
         """ + handler + """
         (async () => {
           await click({currentTarget: b});
           field = {dataset: {mark: "host"}, closest: () => b, setCustomValidity(s) {this.msg = s;}, reportValidity() {return !this.msg;}};
           for (const value of ["", "/", "../other", "/run/../secret", "/.ssh", "/run//two", "/run/", "/" + "a".repeat(256), "/run/a-1"]) {
-            field.value = value;
+            b.disabled = false; field.value = value;
             await click({currentTarget: b});
           }
           console.log(JSON.stringify(sent));
