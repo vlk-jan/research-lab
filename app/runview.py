@@ -257,12 +257,14 @@ def history_id(record, known=None):
     if known is None:
         known = {}
     via = record.get("via")
-    if record.get("job") or isinstance(via, str) and via.startswith("job:"):
-        jid = record.get("job") or via[4:]
-        if isinstance(jid, str) and S.joblib.given(jid) and S.joblib.find(jid) and S.read_inside(os.path.join(S.joblib.DIR, jid + ".jsonl"), S.STATE, 1):
-            return jid
-        return None   # a job's parent turn is a different stream
-    for key, folder in (("rule_run", S.RULE_DIR), ("turn", S.RUN_DIR), ("run", S.RUN_DIR)):
+    job = record.get("job") or (via[4:] if isinstance(via, str) and via.startswith("job:") else None)
+    for key, folder in (("rule_run", S.RULE_DIR), ("job", S.joblib.DIR), ("turn", S.RUN_DIR), ("run", S.RUN_DIR)):
+        if key == "job":
+            if job is None:
+                continue
+            if isinstance(job, str) and S.joblib.given(job) and S.joblib.find(job) and S.read_inside(os.path.join(folder, job + ".jsonl"), S.STATE, 1):
+                return job
+            return None   # a job's parent turn is a different stream
         rid = record.get(key)
         if not isinstance(rid, str) or not S.rules.ID.fullmatch(rid):
             continue

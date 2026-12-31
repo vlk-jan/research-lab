@@ -332,6 +332,16 @@ class Page(unittest.TestCase):
             self.assertEqual(set(os.listdir(d)), {"stillrunning.jsonl", "failure.failed.jsonl"} | {f"ok{i}.jsonl" for i in range(1, 61)})
             self.assertEqual(os.stat(os.path.join(d, "ok1.jsonl")).st_mode & 0o777, 0o600)
 
+    def test_history_prefers_the_reviewers_own_steps_to_the_parent_job(self):
+        rid, jid = "0a1b2c3d4e5e", "j0123aba"
+        self.queue(id=rid, status="failed", ended=time.time())
+        rules.change(lambda items: items.append(dict(id=jid, kind="job", who="worker", status="done", queued=time.time())))
+        self.put(server.joblib.log_file(jid), STREAM)
+        records = [dict(rule_run=rid, job=jid), dict(rule_run=rid, via="job:" + jid)]
+        self.assertEqual([runview.history_id(r) for r in records], [jid, jid])
+        self.put(os.path.join(server.RULE_DIR, rid + ".failed.jsonl"), STREAM)
+        self.assertEqual([runview.history_id(r) for r in records], [rid, rid])
+
     def test_history_uses_the_advisors_run_and_skips_a_cleared_turn(self):
         rid = cast.new_run()
         t = server.adv_new("writer", "History")
