@@ -359,8 +359,8 @@ def parts(rid, at=""):
     state = "stopping" if live and (it.get("stop") or S.JOB_STOP.get(rid)) else str(it.get("status"))
     model = it.get("model_used")
     if not model and folder != S.RUN_DIR:
-        # A closed review keeps the model in the queue, even after its provider changes.
-        model = runlist.model(S, c, it) if live else it.get("model")
+        # A job can end before its first model event. Keep the launch choice when available.
+        model = runlist.model(S, c, it) if live else it.get("launch_model") or it.get("model")
     label = "A Hand · Fix draft" if folder == S.RUN_DIR and it.get("hand") else c.get("name") or it.get("who")
     head = " · ".join(E(str(x)) for x in (label, model, ("since " if live else "started ") + S.f_when(it["started"]) if it.get("started") else "not started",
                                           "ran " + S.f_dur(S.rules.num(it["ended"]) - S.rules.num(it["started"])) if it.get("started") and it.get("ended") else "") if x)

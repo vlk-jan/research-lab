@@ -327,6 +327,18 @@ class Page(unittest.TestCase):
             self.assertNotIn(s, page)
         self.assertEqual(self.get("/run/j0000000")[0], 200)   # the page alone does not say whether there is such a run
 
+    def test_finished_job_prefers_the_reported_model_then_the_launch_choice(self):
+        jid = "j0123acd"
+        job = dict(id=jid, kind="job", who="worker", status="failed", ended=time.time(), model="requested", launch_model="launched")
+        self.queue(**job)
+        head = self.ask(jid)["head"]
+        self.assertIn("launched", head)
+        self.assertNotIn("requested", head)
+        self.queue(**job, model_used="reported")
+        head = self.ask(jid)["head"]
+        self.assertIn("reported", head)
+        self.assertNotIn("launched", head)
+
     def test_finished_reviews_keep_their_recorded_model_after_switching_provider(self):
         rid = "0a1b2c3d4e5f"
         with mock.patch("runlist.model", return_value="new-default"):
