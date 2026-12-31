@@ -123,8 +123,11 @@ function archLog() {}
 function archPost(url, body) { sent = body; return null; }
 PICKING.arch = Promise.resolve(true);  // the failed pick in Main must not block this send
 archSwitch("repair");
+ARCH.threads = [{id:"main", waiting:1}];
 box.value = ARCH_DRAFT = " repair draft ";
 archSend();
+assert.deepEqual(ARCH.waiting, [{text:"repair draft"}]);
+assert.equal(ARCH.chat.length, 0);
 archSwitch("main");
 setImmediate(() => {
   assert.equal(sent.thread, "repair");

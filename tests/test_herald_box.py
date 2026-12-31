@@ -8,6 +8,31 @@ import unittest
 
 @unittest.skipUnless(shutil.which("node"), "needs node to run app.js")
 class HeraldBox(unittest.TestCase):
+    def test_dismiss_and_handoff_clear_the_news_mark_without_waiting_for_a_poll(self):
+        js = (Path(__file__).resolve().parents[1] / "app/assets/app.js").read_text()
+        code = """
+const assert = require("node:assert/strict"), clicks = [], box = {};
+const document = {addEventListener(type, cb){if (type === "click") clicks.push(cb);}};
+const mine = () => true, render = () => {}, needs = () => S.needs, $ = () => box;
+let SAYING = "first";
+const S = {digest:["first","second","other"].map(key=>({key, needs_you:true})),
+           needs:["h|first","h|second","h|other"].map(key=>({key}))};
+const fetch = async () => ({json:async()=>({ok:true})});
+""" + js[js.index("let PACKAGE_BUSY"):js.index("function inbox()")] + """
+(async () => {
+  for (const [action, key] of [["dismiss","first"],["finish","second"]]) {
+    const button = {dataset:{[action]:"h|"+key}};
+    const target = {closest:s=>s==="[data-"+action+"]" ? button : null};
+    for (const click of clicks) await click({target, preventDefault(){}});
+  }
+  assert.deepEqual(S.needs, [{key:"h|other"}]);
+  assert.deepEqual(S.digest.map(m=>m.needs_you), [false,false,true]);
+  assert.equal(SAYING, null);
+  assert.equal(box.hidden, true);
+})().catch(err=>{console.error(err); process.exitCode = 1;});
+"""
+        subprocess.run(["node", "-e", code], check=True)
+
     def test_digest(self):
         js = (Path(__file__).resolve().parents[1] / "app/assets/app.js").read_text()
 

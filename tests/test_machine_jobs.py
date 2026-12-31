@@ -62,6 +62,24 @@ DRIVE = """<script>(async () => {
 
 
 class MachineJobs(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_incomplete_queue_never_claims_no_jobs_or_zero_gpu_use(self):
+        with open(os.path.join(server.ASSETS, "app.js")) as f:
+            js = f.read()
+        script = 'const document = {addEventListener(){}}, esc = String, bar = () => "", ago = () => "", plural = String;\n'
+        script += js[js.index("const MSTOP ="):js.index("function workItems()")]
+        for queue, complete in (("", False), ("#queue-ok", True), ("124_[0-3]|sweep|PENDING|0:00|1:00|gpu|gpu:1|4|16G|(Priority)", False)):
+            host = server.probe_slurm(f"#jobs\n{queue}\n#end")
+            server.labjobs.mark(host, MACHINES[1], launches=[])
+            page = subprocess.check_output(["node", "-e", script + f'console.log(slurmDetail({json.dumps(host)}, 0, "clus"))'], text=True)
+            self.assertEqual(host["state"], "no jobs of mine" if complete else "incomplete queue")
+            self.assertEqual("None of mine." in page, complete)
+            self.assertEqual("0 in use" in page, complete)
+            self.assertEqual("Incomplete queue" in page, not complete)
+            if host["jobs"]:
+                self.assertIn("124_[0-3]", page)
+                self.assertNotIn("Stop the whole array", page)
+
     def test_a_browser_card_lists_the_jobs_as_text(self):
         exe = os.environ.get("LAB_CHROMIUM")
         if not exe or not os.path.isfile(exe):

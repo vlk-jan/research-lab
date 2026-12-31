@@ -178,7 +178,7 @@ const dotOf = h => !h ? "unknown" : !h.ok ? "down" : h.dot;
 // Rows of my jobs on a machine's card; every value is machine text, so each goes through esc, and never mdi.
 // r.stop: an id the server would stop (app/machine_stop.py); MSTOP: per machine, the answer of the last Stop, under the list.
 const MSTOP = {};
-const jobRows = (rows, name) => (rows.length ? `<ul class="work">${rows.map(r => `<li data-ctx="machine-job" tabindex="0" aria-keyshortcuts="Shift+F10"><div class="w-h"><span class="mono w-n">${esc(r.head)}</span><span class="pill ${r.state === "running" ? "mid" : "warn"}">${esc(r.state)}</span>${r.stop ? `<button type="button" class="quiet" data-mstop="${esc(name)}" data-id="${esc(r.stop)}">${r.array ? "Stop the whole array" : "Stop"}</button>` : ""}</div><div class="muted small">${esc(r.sub)}</div></li>`).join("")}</ul>` : '<p class="muted">None of mine.</p>')
+const jobRows = (rows, name, complete = true) => (rows.length ? `<ul class="work">${rows.map(r => `<li data-ctx="machine-job" tabindex="0" aria-keyshortcuts="Shift+F10"><div class="w-h"><span class="mono w-n">${esc(r.head)}</span><span class="pill ${r.state === "running" ? "mid" : "warn"}">${esc(r.state)}</span>${r.stop ? `<button type="button" class="quiet" data-mstop="${esc(name)}" data-id="${esc(r.stop)}">${r.array ? "Stop the whole array" : "Stop"}</button>` : ""}</div><div class="muted small">${esc(r.sub)}</div></li>`).join("")}</ul>` : complete ? '<p class="muted">None of mine.</p>' : "")
   + (MSTOP[name] ? `<p class="small">${esc(MSTOP[name])}</p>` : "");
 // Stop asks the server, which answers with a sentence for confirm() and a token; the name and id are kept before any await, as load() redraws the card.
 document.addEventListener("click", async e => { const b = e.target.closest && e.target.closest("[data-mstop]"); if (!b || !mine(b)) return;
@@ -205,9 +205,10 @@ function slurmDetail(h, cap, name) {
   return `<p class="say"><i class="dot ${h.dot}"></i>${esc(h.say)}</p><div class="gpu">` + Object.entries(h.pools).map(([p, d]) => { const [free, total] = d.gpu ? [d.free, d.total] : [d.cores_free, d.cores];
     return `<div class="row"><span>${esc(p)}</span>${bar(total ? 1 - free / total : 0)}<span class="num">${esc(free)} of ${esc(total)} ${d.gpu ? "GPUs" : "cores"} free</span></div>
     <div class="muted small">${d.parts.slice().sort((a, b) => (d.limits[a] || Infinity) - (d.limits[b] || Infinity) || (a < b ? -1 : 1)).map(p => esc(p) + (d.limits[p] ? " " + dur(d.limits[p]) : "")).join(", ")}${d.out ? " · " + esc(plural(d.out, "node")) + " out of service" : ""}</div>`; }).join("")
-    + (cap ? `<div class="row"><span>my GPUs</span>${bar(h.gpus_in_use / cap, h.gpus_in_use >= cap ? "full" : "")}<span class="num">${h.gpus_in_use} of ${cap} allowed</span></div>`
+    + (h.queue_complete === false ? '<p class="exp-note warn">Incomplete queue. Some jobs may be missing and GPU use is unknown.</p>'
+      : cap ? `<div class="row"><span>my GPUs</span>${bar(h.gpus_in_use / cap, h.gpus_in_use >= cap ? "full" : "")}<span class="num">${h.gpus_in_use} of ${cap} allowed</span></div>`
       : `<div class="row"><span>my GPUs</span>${bar(0)}<span class="num">${h.gpus_in_use} in use</span></div>`) + `</div><p><b>My jobs</b></p>${jobRows(h.jobs.map(j => ({head: j.id + "  " + j.name, state: j.state,
-    sub: [j.partition + " · " + (j.gres || "no GPU") + ", " + j.cpus + " cores, " + j.mem, j.elapsed + " of " + j.limit, j.where].join(" · ") + (!j.lab ? "" : j.lab.startsWith("mark:") ? " · the Lab's job " + j.lab.slice(5) : " · experiment " + j.lab), array: j.array, stop: (j.array || /^[0-9]+(_[0-9]+)?$/.test(j.id)) && j.id})), name)}${h.skipped ? `<p class="muted small">${plural(h.skipped, "line")} not understood</p>` : ""}<p class="muted small">checked ${ago(h.checked)}${h.fallback ? ", through " + esc(h.via) : ""}</p>`;
+    sub: [j.partition + " · " + (j.gres || "no GPU") + ", " + j.cpus + " cores, " + j.mem, j.elapsed + " of " + j.limit, j.where].join(" · ") + (!j.lab ? "" : j.lab.startsWith("mark:") ? " · the Lab's job " + j.lab.slice(5) : " · experiment " + j.lab), array: j.array, stop: (j.array || /^[0-9]+(_[0-9]+)?$/.test(j.id)) && j.id})), name, h.queue_complete)}${h.skipped ? `<p class="muted small">${plural(h.skipped, "line")} not understood</p>` : ""}<p class="muted small">checked ${ago(h.checked)}${h.fallback ? ", through " + esc(h.via) : ""}</p>`;
 }
 function workItems() {
   const H = S.hosts, live = [], done = [], idle = [];
@@ -1055,7 +1056,7 @@ async function archLoad() { const id = ARCH_ID, seq = ++ARCH_SEQ;
     ARCH = d; archLog(); } catch (e) {} clearTimeout(ARCH_T); if (OPEN === "archmage") ARCH_T = setTimeout(archLoad, ARCH && (ARCH.busy || (ARCH.jobs || []).length || (ARCH.waiting || []).length) ? 2000 : 8000); }
 async function archPost(url, body, has, agent) { try { const r = await fetch(url, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body || {}), agent}), d = await r.json(); if (d.error) alert(d.error); return answered(r, d, has) ? d : null; } catch (e) {} finally { archLoad(); } }   // the answer, or nothing when it is no success
 function archSend() { const t = $("arch-in"), typed = t.value, text = typed.trim(), ag = pressed(), id = ARCH_ID, key = archDraftKey(id), pick = ARCH && ARCH.pick || null; if (!text || ARCH === false) return; t.value = ARCH_DRAFT = draftDrop(key, typed);
-  if (ARCH && (ARCH.busy || (ARCH.threads || []).some(t => t.busy) || (ARCH.waiting || []).length)) { ARCH.waiting = (ARCH.waiting || []).concat([{text}]); archLog(true); }
+  if (ARCH && (ARCH.busy || (ARCH.threads || []).some(t => t.busy || t.waiting) || (ARCH.waiting || []).some(w => w.verified !== false))) { ARCH.waiting = (ARCH.waiting || []).concat([{text}]); archLog(true); }
   else if (ARCH) { ARCH.chat.push({role: "you", text}); ARCH.busy = true; ARCH.since = ARCH.activity_t = Date.now() / 1000; ARCH.activity = ""; ARCH.partial = ""; archLog(true); }
   Promise.resolve(PICKING[key]).then(no => no ? null : archPost("/api/archmage", archBody(id, {text, pick}), "chat", ag)).then(d => {
     if (d || (id === ARCH_ID ? ARCH_DRAFT : archDrafts.get(id))) return;
@@ -1658,11 +1659,18 @@ document.addEventListener("click", async e => {
   } catch (err) { PACKAGE_MESSAGE = err.message || "No response. Check .venv before retrying."; }
   finally { PACKAGE_BUSY = ""; renderDrawer(); load(); }
 });
+function removeNeed(key) {
+  S.needs = (S.needs || []).filter(x => x.key !== key);
+  for (const message of S.digest || []) if ("h|" + message.key === key) {
+    message.needs_you = false;
+    if (SAYING === message.key) { $("say").hidden = true; SAYING = null; }
+  }
+}
 document.addEventListener("click", async e => {
   const b = e.target.closest("[data-dismiss]"); if (!b || !mine(b)) return; e.preventDefault(); b.disabled = true;
   if (b.dataset.local) store("nb-ack", store("nb-ack").concat([b.dataset.dismiss]));
   else { try { const d = await (await fetch("/api/needs/dismiss", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({key: b.dataset.dismiss})})).json(); if (d.error) { alert(d.error); b.disabled = false; return; } } catch (err) { b.disabled = false; return; } }
-  if (S) S.needs = (S.needs || []).filter(x => x.key !== b.dataset.dismiss); render();
+  if (S) removeNeed(b.dataset.dismiss); render();
 });
 let ND_HANDED_OPEN = false;   // the folded group "Handed to the Archmage" stays as the owner left it when the list is drawn again
 document.addEventListener("toggle", e => { if (e.target.matches && e.target.matches("details.nd-handed") && mine(e.target)) ND_HANDED_OPEN = e.target.open; }, true);
@@ -1671,7 +1679,7 @@ document.addEventListener("click", async e => {   // "Have it finished": the ite
   const it = needs().find(x => x.key === b.dataset.finish);
   try { const d = await (await fetch("/api/needs/finish", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(Object.assign({key: b.dataset.finish}, it && it.job ? {job: it.job} : {}))})).json();
     if (d.error) { alert(d.error); b.textContent = "Have it finished"; b.disabled = false; return; }
-    if (S) { S.needs = (S.needs || []).filter(x => x.key !== b.dataset.finish); S.handed = [{key: b.dataset.finish, handed: Date.now() / 1000, title: it ? it.title : "", who: it ? it.who : "herald", what: it ? it.what : ""}].concat(S.handed || []); }
+    if (S) { removeNeed(b.dataset.finish); S.handed = [{key: b.dataset.finish, handed: Date.now() / 1000, title: it ? it.title : "", who: it ? it.who : "herald", what: it ? it.what : ""}].concat(S.handed || []); }
     render(); if (typeof archLoad === "function") archLoad();
   } catch (err) { b.textContent = "Have it finished"; b.disabled = false; }
 });

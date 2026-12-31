@@ -391,7 +391,13 @@ def probe_slurm(out, names=None):
     answered = "queue-ok" in b and "follow-ok" in b   # both the queue and the followed jobs' accounting answered: a job neither has is gone
     in_use = sum(int(count) for j in jobs if j["state"] == "running"
                  for count in re.findall(r"(?:^|,)gpu:(?:[\w.-]+:)?([0-9]{1,9})(?=,|$)", j["gres"]))
-    return dict(ok=True, jobs=jobs, pools=pools, done=done, follow=f["done"], unread=f["unread"] | lost, queue_complete="queue-ok" in b and not lost, answered=answered, skipped=skipped, dot=dot, say=say, state=f"{run} of my jobs running" if run else "no jobs of mine", gpus_in_use=in_use)
+    complete = "queue-ok" in b and not lost
+    state = f"{run} of my jobs running" if run else "jobs waiting" if jobs else "no jobs of mine"
+    if not complete:
+        state = "incomplete queue"
+        if jobs:
+            say += " (incomplete queue)"
+    return dict(ok=True, jobs=jobs, pools=pools, done=done, follow=f["done"], unread=f["unread"] | lost, queue_complete=complete, answered=answered, skipped=skipped, dot=dot, say=say, state=state, gpus_in_use=in_use)
 
 
 NUM, TEXT = (int, float), (str, type(None))
