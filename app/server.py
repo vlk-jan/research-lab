@@ -845,7 +845,11 @@ def point_controls(name, revs, reg, st=None):
         title = E((reg.get(who) or {}).get("name") or who) + (" · Consultation" if r.get("thread") else "")
         if note.get("level") in ("fine", "next"):
             if r.get("level_via") == "owner" and r.get("level_time"):
-                rows.append(f'<p class="muted">{title} · Settled by you on {E(exp_time(r["level_time"]))} · {ownernote.LEVELS[note["level"]]}</p>')
+                # A settlement without an earlier note gets the placeholder verdict "Settled.".
+                point = note.get("verdict")
+                if not point or point == "Settled.":
+                    point = r.get("reason") or r["ruling"]
+                rows.append(f'<p class="muted">{title} · {E(point)} · Settled by you on {E(eu_when(r["level_time"]))} · {ownernote.LEVELS[note["level"]]}</p>')
         elif tok := approve_token(f"settle:{name}:{who}:{run}"):
             what = E(note.get("verdict") or r.get("reason") or r["ruling"])
             discuss = ""

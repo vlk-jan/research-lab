@@ -395,6 +395,14 @@ class OpenPoints(unittest.TestCase):
         self.rule("referee", "return")
         self.assertIn("error", self.settle(later, stale))
 
+    def test_settlement_identifies_the_point_even_without_a_prior_note(self):
+        for note, point in ((NOTE, NOTE["verdict"]), (None, "Check &lt;units&gt;")):
+            run = self.rule("referee", "flag", note)
+            cast.log_change("referee", run, lambda old: dict(old, reason="Check <units>"))
+            self.assertTrue(self.settle(run, self.point_token(run))["ok"])
+            when = server.eu_when(cast.log_read("referee")[-1]["level_time"])
+            self.assertIn(f"{point} · Settled by you on {when} · {ownernote.LEVELS['fine']}", server.exp_header(NAME)[0])
+
     def test_same_run_in_another_log_is_not_settled(self):
         run = self.rule("referee", "flag")
         cast.log_put(dict(cast.log_read("referee")[0], who="audit", owner_note=NOTE))
