@@ -343,13 +343,13 @@ def log_facts(folder):
     full = os.path.join(folder, "main.log")
     if not os.path.lexists(full):
         return None
-    b = read(full, TAIL)
+    b = read(full, TAIL + 1)
     if b is None:
         return {}
-    lines = b.decode("utf-8", "replace").splitlines()
+    lines = b[-TAIL:].decode("utf-8", "replace").splitlines()
     flat = "".join(lines)   # TeX breaks log lines at 79 characters
     pages = re.findall(r"Output written on .{0,200}?\((\d+) pages?,", flat)
-    return {"pages": pages[-1] if pages else None, "errors": [l for l in lines if ERROR.match(l)],
+    return {"truncated": len(b) > TAIL, "pages": pages[-1] if pages else None, "errors": [l for l in lines if ERROR.match(l)],
             "cites": flat.count("LaTeX Warning: Citation"), "tail": lines[-40:]}
 
 
@@ -440,7 +440,8 @@ def page(name):
     log = ""
     if lf:
         when = f' · {E(eu_when(fs["main.log"]))}' if "main.log" in fs else ""
-        summary = (f'<p><b>Last build log</b>{when}<br>main.log: pages {E(lf["pages"] or "not written")}, '
+        scope = sv.pill_raw("warn", f"Last {TAIL:,} bytes only") + " " if lf["truncated"] else ""
+        summary = (f'<p><b>Last build log</b>{when}<br>{scope}main.log: pages {E(lf["pages"] or "unknown")}, '
                    f'errors {len(lf["errors"])}, undefined citations {lf["cites"]}.</p>')
         if lf["errors"]:
             summary += f'<pre class="bad">{E(lf["errors"][0][:512])}</pre>'

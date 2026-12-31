@@ -565,6 +565,15 @@ class PaperPage(unittest.TestCase):
         with mock.patch.object(papers_web, "TAIL", 50):
             self.assertEqual(papers_web.log_facts(self.a)["errors"], ["!pdfTeX error: pdflatex (file ./fig.pdf)"])
 
+    def test_build_summary_distinguishes_a_partial_log_from_a_clean_build(self):
+        with mock.patch.object(papers_web, "TAIL", 50):
+            for prefix in ("", "! Earlier error\n"):
+                self.put("main.log", prefix + "x" * 50)
+                body = self.get("/paper/a")[1].split("<details><summary>The end of main.log")[0]
+                self.assertEqual("Last 50 bytes only" in body, bool(prefix))
+                self.assertIn("pages unknown", body)
+                self.assertNotIn("Earlier error", body)
+
     def test_log_facts_is_quick(self):
         # a log made of one repeated start must not make a pattern backtrack quadratically
         for text in ("Output written on " * 10000, "x:1: " * 40000, "LaTeX Warning: Citation " * 8000):
