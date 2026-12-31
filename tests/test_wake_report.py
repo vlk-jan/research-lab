@@ -55,14 +55,14 @@ class WakeReport(unittest.TestCase):
         def put_back():
             server.ARCH_RUN.clear(); server.ARCH_RUN.update(run)
             rules.change(lambda items: (items.clear(), items.extend(queue)))
-            jobwake.HELD.clear(); jobwake.OWED.clear(); jobwake.HOLD[0] = False; jobwake.FIRST[0] = first
+            jobwake.HELD.clear(); jobwake.OWED.clear(); jobwake.HOLD.clear(); jobwake.FIRST[0] = first
             for p, text in kept.items():
                 if text is not None:
                     cast.write_atomic(p, text)
                 elif os.path.exists(p):
                     os.remove(p)
         self.addCleanup(put_back)
-        jobwake.HELD.clear(); jobwake.OWED.clear(); jobwake.HOLD[0] = False; jobwake.FIRST[0] = True   # as if the server had just started
+        jobwake.HELD.clear(); jobwake.OWED.clear(); jobwake.HOLD.clear(); jobwake.FIRST[0] = True   # as if the server had just started
         rules.change(lambda items: [items.remove(i) for i in list(items) if i.get("kind") == "job"])
         server.ARCH_RUN.update(busy=False)
         server.arch_save(dict(session=None, started=False, chat=[]))
@@ -431,6 +431,23 @@ class WakeReport(unittest.TestCase):
         self.assertEqual(self.turns(), 2)
         self.assertEqual([cmd[cmd.index("--model") + 1] for cmd in self.commands], ["opus", "sonnet"])
 
+    def test_a_failed_report_only_holds_its_own_thread_after_restart(self):
+        tid = server.arch_new("Notes")
+        self.job("j0000d11", wake="telling", tid=tid)
+        self.job("j0000d12", wake="telling")
+        self.answer = BAD
+        server.arch_inbox()
+        self.started.pop(0)()
+        self.assertIn("j0000d11", self.texts[0])
+        self.answer = GOOD
+        self.assertEqual(self.turns(), 1)
+        self.assertEqual(server.arch_view()["chat"][-1]["told"], ["j0000d12"])
+        self.assertEqual(self.wake("j0000d11"), "pending")
+        server.arch_message("try again", tid=tid)
+        self.assertEqual(self.turns(), 2)
+        self.assertEqual(server.arch_view(tid)["chat"][-1]["told"], ["j0000d11"])
+        self.assertEqual(sum("j0000d12" in text for text in self.texts), 1)
+
     def test_a_failed_delivery_waits_for_the_next_good_turn(self):
         self.job("j0000a01")
         self.answer = BAD
@@ -557,7 +574,7 @@ class WakeReport(unittest.TestCase):
         self.assertEqual(self.turns(), 1)
         self.assertEqual(self.wake("j0000c06"), "telling")
         self.broken = 0
-        jobwake.OWED.clear(); jobwake.HELD.clear(); jobwake.HOLD[0] = False; jobwake.FIRST[0] = True   # a new server
+        jobwake.OWED.clear(); jobwake.HELD.clear(); jobwake.HOLD.clear(); jobwake.FIRST[0] = True   # a new server
         server.arch_inbox()
         self.assertEqual(self.turns(), 0)
         self.assertEqual(self.wake("j0000c06"), "told")

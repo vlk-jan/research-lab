@@ -6,12 +6,12 @@
     "told"      that turn was recorded (told_t: when)
 
     take(items) the closed reports the turn being started carries
-    settle(ok)  that turn ended: its ids become "told" when it was recorded, else "pending" again
+    settle(ok, tid) that turn ended: its ids become "told" when it was recorded, else "pending" again
     due()       the entries to deliver now; asked only when no turn is running
 
 A report set back to "pending" would be sent again within seconds by the rules loop, and a turn that fails every
-time (no login, a usage limit) would be started over and over. So after a failed delivery no "pending" report is
-picked up until a turn of the Archmage has ended well or the server has started again (the hold, in memory).
+time (no login, a usage limit) would be started over and over. After a failed delivery only that thread waits for a
+successful turn in the same conversation or a server restart. Other conversations can still receive reports.
 A "telling" entry found at the first look after the server started was left behind by a server that stopped: it is
 set back to "pending" and sent again. One written later by something else is never sent: only this server's own
 "telling" entries (HELD) are settled.
@@ -26,7 +26,7 @@ import rules
 import send
 
 HELD = {}        # job id -> end time of the report the running turn carries
-HOLD = [False]   # a delivery failed: "pending" reports wait for a turn that ends well
+HOLD = set()     # threads waiting for a successful turn before retrying their reports
 FIRST = [True]   # no look yet since the server started
 OWED = []        # (ids, ok, when) of ended turns whose outcome is not yet written to the queue
 
@@ -101,11 +101,13 @@ def matches(item, held):
     return item.get("kind") == "job" and isinstance(jid, str) and jid in held and item.get("ended") == held[jid]
 
 
-def settle(ok):
+def settle(ok, tid):
     """The turn ended; ok: it was recorded (a turn the owner stopped counts: he saw it). Only its own ids change."""
     ids = dict(HELD); HELD.clear()
-    if ok or ids:   # a failed turn that carried no report leaves the hold as it is
-        HOLD[0] = not ok
+    if ok:
+        HOLD.discard(tid)
+    elif ids:
+        HOLD.add(tid)
     if ids:
         OWED.append((ids, ok, time.time()))
     try:
@@ -142,15 +144,13 @@ def due():
                         i.update(wake="pending")
             rules.change(recover)
             FIRST[0] = False
-        if HOLD[0]:
-            return []
         saved = chat_pick.read()
         due = []
         for i in send.jobs():
             jid = i.get("id")
             if isinstance(jid, str) and rules.ID.fullmatch(jid) and i.get("wake") == "pending":
                 record = saved.get("report/" + jid, {}).get("closed")
-                if record and record.get("_thread") and record["ended"] == i.get("ended"):
+                if record and record.get("_thread") and record["_thread"] not in HOLD and record["ended"] == i.get("ended"):
                     due.append(record)
                     del saved["report/" + jid]   # only a matching row consumes the report
         return due

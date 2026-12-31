@@ -3509,7 +3509,7 @@ def arch_run(text, summon=None, rule=None, shown=None, headline=None, pick=None,
         receipts = __import__("jobwake").receipts() if (stopped or not err) and __import__("jobwake").HELD else {}
         chat_pick.put_many({"session/" + arch_key(tid): dict(session=sid, started=d["started"]), **receipts})
     # at once: the answer is saved, so a step below that fails must not send its reports again
-    __import__("jobwake").settle(bool(stopped or not err))   # the reports this turn carried: told, or pending again
+    __import__("jobwake").settle(bool(stopped or not err), tid)   # the reports this turn carried: told, or pending again
     long = time.time() - t0 > 60
     cmdw = ["fail" if err and not stopped else "done", "Archmage", "--who", "main", "--note", "stopped" if stopped else ("answered in the chat" if not err else "did not finish")]
     if long and answer and not stopped:
@@ -3534,7 +3534,7 @@ def arch_turn(*a):
     except Exception as e:  # noqa: BLE001
         print(f"archmage: turn: {e}", flush=True)
         try:   # before he is free: the reports this turn carried and did not settle go back to pending
-            __import__("jobwake").settle(False)
+            __import__("jobwake").settle(False, ARCH_RUN.get("thread", "main"))
         except Exception as e2:  # noqa: BLE001
             print(f"archmage: wake: {e2!r}", flush=True)
         ARCH_RUN.update(busy=False, activity="", partial="", proc=None, stopped=False, trace=[], refused=0)
@@ -6027,7 +6027,7 @@ def arch_inbox(owner_only=False):
     except Exception as e:  # noqa: BLE001
         print(f"archmage: wake: {e!r}", flush=True)
         try:
-            jobwake.settle(False)
+            jobwake.settle(False, tid)
         except Exception as e2:  # noqa: BLE001  (the queue cannot be written: he is set free all the same)
             print(f"archmage: wake: {e2!r}", flush=True)
         ARCH_RUN.update(busy=False, activity="", partial="", proc=None, stopped=False, trace=[], refused=0)
