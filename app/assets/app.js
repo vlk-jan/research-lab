@@ -1473,7 +1473,9 @@ function chatKeys(box, send, paper = false) {
     const end = box.selectionStart, text = box.value;
     if (end !== box.selectionEnd || end < text.length && text[end] !== "\n") return;
     const start = text.lastIndexOf("\n", end - 1) + 1;
-    const item = /^([ \t]*)([-+*]|(\d{1,9})\.)([ \t]+)(?:\[[xX ]\]([ \t]+|$))?(.*)$/.exec(text.slice(start, end));
+    const line = text.slice(start, end);
+    if (/^([*-])(?:[ \t]*\1){2,}$/.test(line.trim())) return;   // a Markdown divider, not a list
+    const item = /^([ \t]*)([-+*]|(\d{1,9})\.)([ \t]+)(?:\[[xX ]\]([ \t]+|$))?(.*)$/.exec(line);
     if (!item) return;
     let fence = "";
     for (const line of text.slice(0, start).split("\n")) {

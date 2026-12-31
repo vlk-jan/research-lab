@@ -197,6 +197,10 @@ function enter(value, keys = {}, paper = false, s = value.length, end = s) {
 }
 const shift = {shiftKey:true};
 assert.equal(enter("- one"), "sent");
+assert.equal(enter("- - -", shift), "- - -");
+assert.equal(enter("  * ** *  ", {}, true), "  * ** *  ");
+assert.equal(enter("- -", shift), "- -\n- ");
+assert.equal(enter("* **bold**", shift), "* **bold**\n* ");
 assert.equal(enter("> quoted", {repeat:true}), "> quoted");
 assert.equal(enter("> quoted", {repeat:true, ctrlKey:true}, true), "> quoted");
 assert.equal(enter("  - one", shift), "  - one\n  - ");
