@@ -141,6 +141,8 @@ def timeline(lines):
                 row["state"] = "started"; row["rows"].append(dict(k="state", text="started"))
             elif st == "task_progress" and ev.get("task_id") in tasks:
                 row = tasks[ev["task_id"]]
+                if row.get("task_live") is False:
+                    continue
                 row["state"] = str(ev.get("description") or "working")[:300]; row["rows"].append(dict(k="state", text=row["state"]))
             elif st == "task_notification" and ev.get("task_id") in tasks:
                 u = ev.get("usage") or {}
@@ -243,7 +245,7 @@ def draw(rows, live=False):
             cut = f'<p class="muted small">and {len(res) - MORE} more, which only the file of the events holds</p>' if res and len(res) > MORE else ""
             more = f'<details data-f="{f}r"><summary>the rest, {len(res) - CUT} characters</summary><pre class="chk-t">{E(res[CUT:MORE])}</pre>{cut}</details>' if res and len(res) > CUT else ""
             out.append(f'<details class="rv" data-f="{f}"><summary>{E(r["step"])}{" · " + E(r["description"]) if r.get("description") else ""}{" <code>" + E(r["what"]) + "</code>" if r["what"] else ""}{" " + S.pill_raw("bad", "refused" if r.get("refused") else "failed") if r["error"] or r.get("refused") else ""}'
-                       f'{" <span class=muted>" + E(r["state"]) + "</span>" if r["state"] else ""}</summary>{draw(r["rows"], live and not r["state"].startswith(("completed", "failed", "stopped")))}'
+                       f'{" <span class=muted>" + E(r["state"]) + "</span>" if r["state"] else ""}</summary>{draw(r["rows"], live and r.get("task_live", res is None) and not r.get("refused"))}'
                        + ('<p class="muted small">No result in the events.</p>' if res is None else f'<pre class="chk-t">{E(res[:CUT])}</pre>{more}' if res else '<p class="muted small">The result holds no text.</p>') + "</details>")
             if i == last:
                 out.append("</details>")

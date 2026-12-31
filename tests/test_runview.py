@@ -172,6 +172,16 @@ class Timeline(unittest.TestCase):
             self.assertIn("20 s", line)
             self.assertNotIn("data-since", line)
 
+    def test_helper_activity_uses_notifications_instead_of_progress_wording(self):
+        start = dict(type="system", subtype="task_started", task_id="t", tool_use_id="c0", is_backgrounded=True)
+        progress = dict(type="system", subtype="task_progress", task_id="t", description="completed setup, reading files")
+        end = dict(type="system", subtype="task_notification", task_id="t", status="cancelled")
+        lines = [self.call(0), json.dumps(start), self.call(1, "c0"), json.dumps(progress)]
+        self.assertEqual(runview.draw(runview.timeline(lines), live=True).count("data-active open"), 2)
+        rows = runview.timeline(lines + [json.dumps(end), json.dumps(progress)])
+        self.assertEqual(rows[0]["state"], "cancelled")
+        self.assertEqual(runview.draw(rows, live=True).count("data-active open"), 1)
+
     def test_helper_failure_survives_late_launch_result(self):
         start = dict(type="system", subtype="task_started", task_id="t", tool_use_id="c0")
         end = dict(type="system", subtype="task_notification", task_id="t", status="failed")
