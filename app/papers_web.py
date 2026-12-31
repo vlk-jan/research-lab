@@ -376,10 +376,26 @@ def _cards(heading, rows):
     return f'<section class="paper-links"><h2>{heading}</h2><div>{links}</div></section>'
 
 
+def _open_reviews(items):
+    """Reuse the experiment page's owner controls, outside the links and the agent's markup."""
+    sv = S()
+    if not items or not getattr(sv.REQ, "browser", False):
+        return ""
+    reg = sv.castlib.registry()
+    pages = sv.reviews_by_page(reg)
+    rows = []
+    for name, url, title in items:
+        latest = sv.latest_points(pages.get(f"experiments/{name}/index.md", []))
+        controls = sv.point_controls(name, [r for r in latest if sv.open_points([r])], reg)
+        if controls:
+            rows.append(f'<h3><a href="{E(url)}">{E(title)}</a></h3>{controls}')
+    return f'<section class="sr"><h2>Open review points</h2>{"".join(rows)}</section>' if rows else ""
+
+
 def _related(name, notes, body):
     sv = S()
     paths = _References(body).paths
-    linked, experiments, investigations = set(), [], []
+    linked, experiments, investigations, points = set(), [], [], []
     for item in sv.exp_index().values():
         url = sv.path_url(item["url"])
         direct = url in paths or (url.endswith("/index.md") and (url.removesuffix("index.md") in paths or url.removesuffix("/index.md") in paths))
@@ -390,6 +406,10 @@ def _related(name, notes, body):
         live = item.get("sline") or ""
         if live.startswith(("withdrawn: ", "ended: ", "running until ", "stuck: ")) or (live and live != "partial result" and item["state"] == "ready"):
             state = live
+        if item.get("open"):
+            state += sv.open_words(item["open"], item.get("audit") != "none")
+            if sv.experiment.NAME.fullmatch(item.get("name") or ""):
+                points.append((item["name"], url, item["title"]))
         experiments.append((url, item["title"], state, item.get("partial")))
     for line in sv.lines.load()["lines"]:
         lid = line["id"]
@@ -401,7 +421,7 @@ def _related(name, notes, body):
         if lid in linked or url in paths or attached:
             investigations.append((url, line["title"], sv.inv_status_word(line), None))
     cards = [(sv.path_url("/" + rel), sv.title_of(os.path.join(sv.PAGES, rel)), rel[len(DIR) + 1:], None) for rel in notes]
-    return _cards("Investigations", investigations) + _cards("Experiments", experiments) + _cards("Notes", cards)
+    return _cards("Investigations", investigations) + _cards("Experiments", experiments) + _open_reviews(points) + _cards("Notes", cards)
 
 
 def _status(body):

@@ -915,6 +915,18 @@ def outcome_html(outcome, partial):
     return pill_raw("warn", "Partial result") + (" " + E(rest) if rest else "")
 
 
+def reviews_by_page(reg):
+    by_page = {}
+    for cid, c in reg.items():
+        if c.get("kind") == "reviewer":
+            for r in castlib.review_log(cid):
+                if isinstance(r.get("page"), str) and r["page"]:
+                    by_page.setdefault(r["page"], []).append(r)
+    for rows in by_page.values():
+        rows.sort(key=lambda r: (experiment.num(r.get("ended")), experiment.num(r.get("started"))))
+    return by_page
+
+
 def exp_index():
     """Every experiment page as the panel and the line pages need it, by folder name: title, state, line, the times
     of its last change and of a ruling "flag" or "return", what it asked and how it ended. Computed again only when
@@ -924,12 +936,7 @@ def exp_index():
     if _EXPX["key"] == key:
         return _EXPX["value"]
     d, recs, reg = lines.load(), experiment.load(), castlib.registry()
-    by_page = {}
-    for cid, c in reg.items():
-        if c.get("kind") == "reviewer":
-            for r in castlib.review_log(cid):
-                if r.get("page"):
-                    by_page.setdefault(r["page"], []).append(r)
+    by_page = reviews_by_page(reg)
     outcomes = {u: o for _, u, _, o in experiment_rows()}
     today = time.strftime("%Y-%m-%d")
     out = {}
@@ -939,7 +946,7 @@ def exp_index():
         title = next((ln[2:].strip() for ln in text.splitlines() if ln.startswith("# ")), name)
         rec = recs.get(name) if isinstance(recs.get(name), dict) else {}
         ln, rd, scored = rec.get("launch") or {}, rec.get("ready") or {}, rec.get("scored")
-        revs = sorted(by_page.get(page, []), key=lambda r: (experiment.num(r.get("ended")), experiment.num(r.get("started"))))
+        revs = by_page.get(page, [])
         ruled = [r for r in revs if r.get("ended") and r.get("ruling")]
         audit = next((r for r in reversed(ruled) if r.get("who") == "audit" and r["ruling"] in ("fine", "flag", "return") and scored and r["ended"] >= scored), None)
         older, sline, opened = False, None, {}

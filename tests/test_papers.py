@@ -768,6 +768,33 @@ class PaperRows(unittest.TestCase):
         for word in ("stuck: &lt;problem&gt;", "starting", "ended: cancelled", "running until 14:15", server.STATE_WORDS["audited"]):
             self.assertIn(f"<span>{word}</span>", body)
 
+    def test_dashboard_offers_in_place_actions_only_for_open_points_on_linked_experiments(self):
+        def item(name, paper):
+            return dict(name=name, paper=paper, title="Test <" + name + ">", url=f"/experiments/{name}/index.md",
+                        state="problems", open=[("Duelist", 1)], audit="none")
+
+        index = {"sweep": item("sweep", "ral-support-maps"), "other": item("other", "second")}
+        record = dict(who="skeptic", page="experiments/sweep/index.md", ended=2, run="123456789abc", ruling="flag", reason="Check <data>.")
+        records = [dict(record, started=1), dict(record, run="aaaaaaaabbbb", started=0, reason="Superseded"),
+                   dict(record, run="111111111111", page="experiments/other/index.md", reason="Unrelated")]
+        with mock.patch.object(server, "exp_index", return_value=index), \
+                mock.patch.object(server.castlib, "review_log", side_effect=lambda who: records if who == "skeptic" else []), \
+                mock.patch.object(server.REQ, "browser", False, create=True):
+            body = self.dashboard()
+            self.assertIn("Duelist: 1 point", body)
+            self.assertNotIn("sr-settle", body)
+            with mock.patch.object(server.REQ, "browser", True):
+                body = self.dashboard()
+                with mock.patch.object(server.ownernote, "of", return_value={"level": "next"}):
+                    self.assertNotIn("sr-settle", self.dashboard())   # settlement can be newer than the index
+        self.assertIn('class="sr"', body)
+        self.assertEqual(body.count('class="sr-settle"'), 1)
+        self.assertIn('data-name="sweep" data-run="123456789abc" data-token="', body)
+        self.assertIn("Check &lt;data&gt;.", body)
+        self.assertIn("Test &lt;sweep&gt;", body)
+        self.assertNotIn("Unrelated", body)
+        self.assertNotIn("Superseded", body)
+
     def test_dashboard_links_only_recorded_research_with_current_status(self):
         from pathlib import Path
         self.put("support-maps.md", "# Maps\n\nPaper: ral-support-maps\n\n[Direct](/line/direct)\n\n"
