@@ -1293,7 +1293,7 @@ function settleGeminiDraft(id, tid, a, thread) {
 }
 async function advLoad(id) {
   const a = advSt(id), tid = a.tid; clearTimeout(a.t); if (advOf() !== id) return;
-  const read = a.read = {}, current = () => advHere(id, tid) && a.read === read;   // a pre-click poll cannot overwrite the refresh
+  const read = a.read = {pick:a.picks?.get(tid)}, current = () => advHere(id, tid) && a.read === read;   // a pre-click poll cannot overwrite the refresh
   try {
     if (tid) {
       const r = await fetch(`/api/advisor/${id}/thread/${tid}`), d = await r.json();
@@ -1301,7 +1301,10 @@ async function advLoad(id) {
       if (r.ok && d.missing === true) { a.draft[tid] = draftSet(advKey(id, tid), ""); return advOpen(id, null); }
       const warning = $("adv-load-error");
       if (warning) { warning.textContent = d.error || ""; warning.hidden = !d.error; }
-      if (r.ok && !d.error) { settleGeminiDraft(id, tid, a, d); a.thread = d; advLog(id); }
+      if (r.ok && !d.error) {
+        if (read.pick !== undefined) d.pick = read.pick;   // this poll overlapped a local choice, including a reset to null
+        settleGeminiDraft(id, tid, a, d); a.thread = d; advLog(id);
+      }
     }
     if (!tid || advFull()) {
       const L = await (await fetch(`/api/advisor/${id}`)).json();
@@ -1377,7 +1380,11 @@ function advBuild(id) {
   histKeys($("adv-in"), () => (advSt(id).thread ? advSt(id).thread.chat : []).filter(m => m.role === "you" && !m.by && m.text).map(m => m.text));
   a.pickShow = pickMenu($("adv-form").querySelector(".pick"), id, () => a.thread && a.thread.pick, p => {   // kept on the thread by the server
     const key = advKey(id, tid), ag = pressed(), put = () => { if (a.thread && advHere(id, tid)) a.thread.pick = p; }; put();
+    (a.picks ||= new Map()).set(tid, p);
+    if (a.read && advHere(id, tid)) a.read.pick = p;
     const now = PICKING[key] = Promise.resolve(PICKING[key]).then(() => advPost(id, "pick", {thread: tid, pick: p}, ag)).then(async d => {
+      if (PICKING[key] !== now) return d.error ? d : null;
+      a.picks.delete(tid);
       const m = advHere(id, tid) && own("#adv-form .form-msg"); if (m) { m.textContent = d.error || ""; m.classList.toggle("bad", !!d.error); }
       if (d.error) { if (advHere(id, tid)) { a.thread = null; $("adv-log").dataset.n = ""; } await advLoad(id); }   // what the server holds, not what was refused; until that is known nothing can be sent
       if (PICKING[key] === now) { delete PICKING[key]; if (!d.error) put(); if (advHere(id, tid)) a.pickShow(!d.error); }

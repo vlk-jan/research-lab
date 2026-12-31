@@ -155,6 +155,45 @@ ARCH_DRIVE = """<script>(async () => {
 
 class MenuLimits(unittest.TestCase):
     @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_slow_poll_cannot_replace_the_latest_advisor_choice(self):
+        with open(os.path.join(os.path.dirname(__file__), "../app/assets/app.js")) as f:
+            js = f.read()
+        script = js[js.index("async function advLoad("):js.index("async function advSend(")] + """
+const assert = require("node:assert/strict"), id = "writer", tid = "abc", a = {tid,thread:{id:tid}};
+const advOf = () => id, advSt = () => a, advHere = () => true, advFull = () => false, advKey = () => tid;
+const $ = () => ({querySelector(){},dataset:{}}), own = () => null, pressed = () => false;
+const advLog = () => {}, settleGeminiDraft = () => {}, setTimeout = () => {};
+let choose, release, finish;
+const pickMenu = (box,id,get,set) => { choose = set; return () => {}; };
+const advPost = () => new Promise(resolve => release = resolve);
+const fetch = async () => ({ok:true, json:() => new Promise(resolve => finish = resolve)});
+const tick = () => new Promise(setImmediate);
+""" + js[js.index("  a.pickShow = pickMenu"):js.index('  if ($("adv-back"))')] + """
+(async () => {
+  const prior = advLoad(id);
+  choose({family:"chatgpt"});
+  const latest = {family:"chatgpt", model:"selected"};
+  choose(latest);
+  await tick();
+  finish({id:tid, pick:{family:"claude"}, title:"Updated"});
+  await prior;
+  assert.equal(a.thread.title, "Updated");
+  assert.deepEqual(a.thread.pick, latest);
+  release({error:"first refused"}); await tick();
+  assert.deepEqual(a.thread.pick, latest);
+  const poll = advLoad(id); await tick();
+  const complete = finish;
+  release({ok:true}); await PICKING[tid];
+  complete({id:tid, pick:null}); await poll;
+  assert.deepEqual(a.thread.pick, latest);
+  const next = advLoad(id); await tick();
+  finish({id:tid, pick:null}); await next;
+  assert.equal(a.thread.pick, null);
+})().catch(err=>{console.error(err); process.exitCode = 1;});
+"""
+        subprocess.run(["node", "-e", script], check=True)
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
     def test_only_selected_live_limits_appear_as_plain_text(self):
         with open(os.path.join(os.path.dirname(__file__), "../app/assets/app.js")) as f:
             js = f.read()
