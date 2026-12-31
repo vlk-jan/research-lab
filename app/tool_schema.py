@@ -37,14 +37,16 @@ def many(items, **k):
     return dict(k, type="array", items=items, maxItems=20)
 
 
-def number(kind="number", **k):
-    return dict(k, type=kind, minimum=0, maximum=1e12)
+def number(kind="number", *, minimum=0, maximum=1e12, positive=False):
+    return dict(type=kind, maximum=maximum, **({"exclusiveMinimum": 0} if positive else {"minimum": minimum}))
 
 
 YES = dict(type="boolean")
 ID = dict(pattern=f"^{rules.ID.pattern}$")   # it becomes a file name or a part of an address
 ADVISOR, YES_NO, EXP = one(*sorted(cast.ADVISORS), at=""), one("yes", "no"), path(at="")
-FLAG = dict(what=text(), seen=text(), recognize=text(), saving=number(), share=number(), fix=number(), plain=text(), file=path(), function=text(200))
+FLAG = dict(what=text(), seen=text(), recognize=text(), saving=number(), share=number(maximum=1), fix=number(), plain=text(), file=path(), function=text(200))
+FLAG_ADD = dict(family=text(100), **FLAG)
+FLAG_ADD.update(share=number(positive=True, maximum=1), fix=number(positive=True))   # on edit, zero removes either value
 DRAFT = dict(text=text(400000, at="<", description="the whole notation page as it should be"), rename=many(dict(many(text()), minItems=2, maxItems=2)), no_auto_rename=YES, no_pages=YES)
 
 TOOLS = {
@@ -53,13 +55,13 @@ TOOLS = {
         ruling=one(*experiment.RULINGS), reason=text(), verdict=text(), effect=text(), todo=text(), level=one(*ownernote.LEVELS), flag=many(text(**ID)), blocking=many(text()), to_fix=many(text()),
         saves=number(), model=text(100), tokens=number("integer"), tokens_in=number("integer"), tokens_out=number("integer"), cost=number())),
     "send_hand": ("send.py hand", None, "Queue a job for a Hand, or for another worker or reviewer (as), which the Lab runs on its own.", "name brief", {
-        "name": text(200, at=""), "brief": text(LONG, at=""), "model": one(*cast.CLAUDE_MODELS), "minutes": number(), "task": one(*send.KINDS), "page": path(), "as": text(100), "anyway": YES}),
+        "name": text(200, at=""), "brief": text(LONG, at=""), "model": one(*cast.CLAUDE_MODELS), "minutes": number(minimum=1, maximum=600), "task": one(*send.KINDS), "page": path(), "as": text(100), "anyway": YES}),
     "send_continue": ("send.py continue", None, "Run the Hand of an ended job again, with what it did before.", "job message", dict(
         job=text(at="", **ID), message=text(LONG, at=""), model=one(*cast.CLAUDE_MODELS), minutes=number(), page=path(), anyway=YES)),
     "send_list": ("send.py list", None, "The jobs that run or wait, and those that ended today.", "", {}),
     "send_status": ("send.py status", None, "One job, with its final report once it ended.", "job", dict(job=text(at="", **ID))),
     "ask": ("ask.py", "--by", "Ask an advisor a question and wait for the answer, or fetch the answer of an earlier one (thread).", "advisor", dict(
-        advisor=ADVISOR, question=text(LONG, at=""), depth=one(*ask.DEPTHS), page=path(), wait=dict(number("integer"), maximum=540), thread=text(**ID))),
+        advisor=ADVISOR, question=text(LONG, at=""), depth=one(*ask.DEPTHS), page=path(), wait=number("integer", maximum=540), thread=text(**ID))),
     "discuss_add": ("discuss.py add", "--by", "Put something on an advisor's list of things to discuss with the owner.", "advisor title about", dict(
         advisor=ADVISOR, title=text(200, at=""), about=text(LONG), page=path())),
     "discuss_list": ("discuss.py list", None, "The things to discuss that are open, or all.", "", dict(advisor=ADVISOR, all=YES)),
@@ -80,7 +82,7 @@ TOOLS = {
     "look_finding": ("look.py finding", None, "The Painter records what she saw in a picture of a check.", "check kind picture region what", dict(
         check=text(at="", **ID), kind=one("right", "judgment"), picture=text(200), region=text(100, description="x,y,width,height in pixels"), what=text(), rule=text(), script=path(), of=number("integer"))),
     "propose_experiment": ("propose.py experiment", "--by", "Propose the smallest run that would settle a rival explanation.", "question bar minutes script page", dict(
-        question=text(), bar=text(), minutes=number(), script=path(), page=path(), rival=text())),
+        question=text(), bar=text(), minutes=number(positive=True), script=path(), page=path(), rival=text())),
     "propose_list": ("propose.py list", None, "The proposals for runs.", "", {}),
     "notation_check": ("notation.py check", None, "Check a new text of the notation page and compare it with the page; nothing is stored.", "text", DRAFT),
     "notation_propose": ("notation.py propose", "--by", "Store a new text of the notation page as a change set that waits for the owner.", "text why", dict(DRAFT, why=text(), title=text(200), keep=YES)),
@@ -93,7 +95,7 @@ TOOLS = {
         family=text(100, at=""), machine=text(100), gpus=number(), cores=number(), mem_gb=number(), minutes=number(), note=text())),
     "experiment_family": ("experiment.py family", None, "Record the family an experiment belongs to, or read it.", "experiment", dict(experiment=EXP, family=text(100, at=""))),
     "experiment_flag_list": ("experiment.py flag list", None, "The flags on the cards.", "", dict(family=text(100))),
-    "experiment_flag_add": ("experiment.py flag add", "--by", "Record a flag on the card of a family of scripts.", "family what seen recognize saving", dict(family=text(100), **FLAG)),
+    "experiment_flag_add": ("experiment.py flag add", "--by", "Record a flag on the card of a family of scripts.", "family what seen recognize saving", FLAG_ADD),
     "experiment_flag_edit": ("experiment.py flag edit", "--by", "Change a recorded flag.", "flag", dict(FLAG, flag=text(at="", **ID))),
     "experiment_flag_close": ("experiment.py flag", None, "Mark a flag fixed, or put it off (notnow) for a page.", "flag state reason", dict(
         flag=text(at="", **ID), state=one("fixed", "notnow", at=""), reason=text(at=""), page=path())),
@@ -143,7 +145,11 @@ def wrong(v, s, name):
     if s["type"] == "boolean":
         return None if type(v) is bool else f"{name} is not true or false"
     if s["type"] != "string":
-        return None if (type(v) is int or type(v) is float and s["type"] == "number") and 0 <= v <= s["maximum"] else f"{name} is not a {'whole ' if s['type'] == 'integer' else ''}number from 0 to {s['maximum']:g}"
+        if (type(v) is int or type(v) is float and s["type"] == "number") and s.get("minimum", 0) <= v <= s["maximum"]:
+            if "exclusiveMinimum" not in s or v > s["exclusiveMinimum"]:
+                return None
+        lower = f"above {s['exclusiveMinimum']:g}" if "exclusiveMinimum" in s else f"at least {s['minimum']:g}"
+        return f"{name} needs a {'whole ' if s['type'] == 'integer' else ''}number {lower} and at most {s['maximum']:g}"
     if type(v) is not str or len(v) > s["maxLength"]:
         return f"{name} is not a text of at most {s['maxLength']} characters"
     if re.search(r"[\x00-\x08\x0b-\x1f\ud800-\udfff]", v):

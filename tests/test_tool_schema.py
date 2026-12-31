@@ -160,6 +160,22 @@ class ToolSchema(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "ruling"):
                 tool_schema.command_input("work", dict(status="done", name="Review", **extra), **turn)
 
+    def test_cli_numeric_bounds(self):
+        for name, field, good, bad in (
+            ("send_hand", "minutes", [1, 1.5, 600], [0, 0.9, 601]),
+            ("propose_experiment", "minutes", [0.1], [0]),
+            ("experiment_flag_add", "share", [0.1, 1], [0, 1.1]),
+            ("experiment_flag_edit", "share", [0, 1], [1.1]),
+            ("experiment_flag_add", "fix", [0.5], [0]),
+            ("experiment_flag_edit", "fix", [0], [-1]),
+        ):
+            for value in good + bad:
+                with self.subTest(name=name, field=field, value=value):
+                    args = dict(SAMPLES[name][0], **{field: value})
+                    self.assertEqual(tool_schema.problem(name, args) is None, value in good)
+        self.assertEqual(tool_schema.input_schema("experiment_flag_add")["properties"]["share"],
+                         dict(type="number", exclusiveMinimum=0, maximum=1))
+
     def test_argument_boundaries(self):
         run = dict(kind="job", who="worker")
         task = "Keep $HOME, spaces, quotes ' and a newline\nintact."
