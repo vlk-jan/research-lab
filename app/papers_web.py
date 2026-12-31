@@ -43,7 +43,8 @@ LIMIT = 1000   # entries looked at in one folder: a huge or deep folder cannot s
 TAIL = 200000   # bytes read from the end of main.log: a huge log cannot stall the page; the end holds the outcome
 ERROR = re.compile(r"!|\S[^:]*:\d+: ")   # "! ...", "!pdfTeX error: ..." or, under -file-line-error, "./main.tex:12: ..."
 ROW = re.compile(r"(\*{0,2}|`)(Paper|Note on)(?:\1:|:\1)[ \t]+(.+)")   # plain or matching emphasis/code marks around the label
-SOURCES = (".tex", ".bib", ".sty", ".cls", ".bst", ".pdf", ".png", ".jpg", ".jpeg", ".svg", ".eps")
+SOURCES = (".tex", ".bib", ".sty", ".cls", ".bst", ".pgf", ".tikz",
+           ".pdf", ".png", ".jpg", ".jpeg", ".svg", ".eps", ".webp", ".gif")
 
 
 def S():

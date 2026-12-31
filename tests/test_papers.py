@@ -400,6 +400,16 @@ class PaperPage(unittest.TestCase):
         self.put(os.path.join("figs", "f.pdf"), "%PDF", 4000000)
         self.assertEqual(papers_web.stale(self.a)[0], os.path.join("figs", "f.pdf"))
 
+    def test_newest_nested_figure_or_bibliography_marks_pdf_stale(self):
+        for i, suffix in enumerate(("bib", "PGF", "tikz", "webp", "gif"), 1):
+            with self.subTest(suffix=suffix):
+                rel = os.path.join("figs", "source." + suffix)
+                self.put(rel, "changed", 1000000 + i)
+                self.assertEqual(papers_web.stale(self.a), (rel, 1000000 + i))
+        self.assertIn("older than figs/source.gif", self.get("/paper/a")[1])
+        self.put("main.pdf", "%PDF", 2000000)
+        self.assertIsNone(papers_web.stale(self.a))
+
     def test_page(self):
         self.put("body.tex", "y", 2000000)
         self.put(os.path.join("figs", "<b>.png"), "p", 1000000)
