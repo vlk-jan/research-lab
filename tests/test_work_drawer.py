@@ -97,11 +97,11 @@ const assert = require("node:assert/strict"), timers = [];
 const end = {top:0, scrollHeight:500, clientHeight:100, get scrollTop(){return this.top;},
              set scrollTop(y){this.top = Math.min(y, this.scrollHeight - this.clientHeight);}};
 const box = {addEventListener(){}, contains:()=>false, querySelectorAll:()=>[], children:[]};
-const art = {isConnected:true, dataset:{run:"r1"}, querySelector:()=>box};
+const status = {}, art = {isConnected:true, dataset:{run:"r1"}, querySelector:s=>s.includes("data-run-status") ? status : box};
 const document = {scrollingElement:end, title:"A run", createElement:()=>({content:{children:[]}})};
 const task = {}, own = selector => selector === "[data-run-task]" ? task : ({set innerHTML(value){end.scrollHeight += 120;}});
 const sinceTick = () => {}, setTimeout = fn => timers.push(fn);
-const replies = [{live:true, head:"running", request:"first", log:"", at:"a"}, {live:true, head:"stopping", request:"retry", log:null},
+const replies = [{live:true, head:"running", request:"first", log:"", at:"a"}, null, {live:true, head:"stopping", request:"retry", log:null},
                  {live:false, head:"done", log:null}];
 const fetch = async () => ({json:async () => replies.shift()});
 """ + JS[JS.index("const logEnd ="):].splitlines()[0] + JS[JS.index("function watchRun("):JS.index("// A file enters")] + """
@@ -110,6 +110,10 @@ const fetch = async () => ({json:async () => replies.shift()});
   assert.equal(end.scrollTop, 0);
   assert.equal(task.textContent, "first");
   end.scrollTop = 100; await timers.shift()();
+  assert.match(status.textContent, /Updates paused/);
+  assert.equal(task.textContent, "first");
+  await timers.shift()();
+  assert.equal(status.textContent, "");
   assert.equal(task.textContent, "retry");
   assert.equal(end.scrollTop, 100);
   end.scrollTop = end.scrollHeight - end.clientHeight; await timers.shift()();

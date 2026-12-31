@@ -385,5 +385,5 @@ def report_html(text):
 
 def page(rid):
     import server as S
-    return S.shell("A run", f"/run/{rid}", f'<article class="prose" data-run="{S.E(rid)}"><h1>A run</h1><div data-run-head></div><details><summary>The task</summary><pre class="chk-t" data-run-task></pre></details>'
+    return S.shell("A run", f"/run/{rid}", f'<article class="prose" data-run="{S.E(rid)}"><h1>A run</h1><div data-run-head></div><div data-run-status role="status"></div><details><summary>The task</summary><pre class="chk-t" data-run-task></pre></details>'
                    + "<h2>What it did</h2>" + S.agent_box("") + "</article>")

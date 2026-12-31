@@ -326,7 +326,7 @@ function workElapsed(start) {
 function item(w) {
   const page = runPage(w.job || w.chat_turn, w.rule_run, w.status), inspect = page && page === runPage(w.inspect);
   const timer = Number.isFinite(w.sinceRun) ? `<span data-work-start="${w.sinceRun}">${workElapsed(w.sinceRun)}</span>` : "";
-  const steps = inspect ? `<details class="work-inspect" data-work-run="${w.inspect}"><summary>Live steps ${timer}</summary><div data-agent tabindex="0" aria-label="Run steps">Loading…</div></details>` : "";
+  const steps = inspect ? `<details class="work-inspect" data-work-run="${w.inspect}"><summary>Live steps ${timer}</summary><div data-run-status role="status"></div><div data-agent tabindex="0" aria-label="Run steps">Loading…</div></details>` : "";
   const cls = /running|working/.test(w.status) ? "mid" : /completed|done/.test(w.status) ? "good" : /pending|waiting/.test(w.status) ? "warn" : "bad";
   const stop = w.run_stop ? '<button type="button" class="quiet" data-run-stop="' + esc(JSON.stringify(w.run_stop)) + '">Stop</button>' : "";
   const name = onSite(w.link) ? `<a href="${esc(w.link)}">${esc(w.name)}</a>` : esc(w.name);
@@ -852,6 +852,11 @@ async function owlAsk() {
   }
   const pick = OWL_PICK || undefined;
   const t = $("owl-in"), typed = t.value, text = typed.trim() || (image ? "Explain this image." : ""); if (!text && !OWL_QUOTE) return;
+  // History navigation and drawer rebuilds can replace the text without firing input.
+  if (attachment?.retry && (attachment.retry.typed !== typed || attachment.retry.quote !== OWL_QUOTE)) {
+    attachment.error = "This image belongs to the failed question. Restore that question or remove the image before asking.";
+    owlPreview(); return;
+  }
   const history = OWL.filter(m => !m.error).map(m => ({role: m.role, text: m.text, family: m.family, model: m.model})), quote = OWL_QUOTE;
   if (image) { OWL_IMAGE = null; owlPreview(); }
   const gen = OWL_GEN; OWL.push({role: "you", text: text || "Explain this passage.", automatic: !typed.trim(), quote, pictured: image ? true : undefined}); t.value = OWL_DRAFT = draftDrop("owl", typed); OWL_QUOTE = ""; OWL_BUSY = true; owlQuote(); owlLog(true);
@@ -866,7 +871,7 @@ async function owlAsk() {
   // Restore the whole failed question together. Never join its quote or picture to a newer draft.
   if (failed && !OWL_DRAFT && !OWL_IMAGE && !OWL_QUOTE && !$("owl-in")?.value && rev === OWL_REV) {
     if (!draftGet("owl")) {
-      if (attachment) attachment.retry = true;
+      if (attachment) { attachment.retry = {typed, quote}; attachment.error = ""; }
       OWL_IMAGE = attachment; OWL_QUOTE = quote; owlPreview(); owlQuote();
       draftSet("owl", typed);
     }
@@ -3318,13 +3323,15 @@ function watchRun(art, inline) {
       chosen.set(group.dataset.f, group.open);
   }, true);
   const visible = () => art.isConnected && (!inline || (art.open && OPEN === "work"));
+  const status = art.querySelector(":scope > [data-run-status]");
   let at = "", head, polling = false;
   const tick = async () => {
     if (!visible()) { polling = false; return; }
     polling = true;
     let d = null; try { d = await (await fetch(`/api/run/${id}?at=${at}`)).json(); } catch (e) {}
     if (!visible()) { polling = false; return; }
-    if (inline && !d && !at) box.textContent = "Connection lost. Retrying…";
+    const notice = d ? "" : at ? "Updates paused. Showing the last known steps. Retrying…" : "Connection lost. Retrying…";
+    if (status.textContent !== notice) status.textContent = notice;
     if (inline && d?.error) { box.textContent = d.error; art.querySelector("summary").textContent = "Steps unavailable"; return; }
     if (d && d.error) { own("[data-run-head]").insertAdjacentHTML("beforeend", `<p>${esc(d.error)}</p>`); return; }   // the queue no longer has it, or this browser is not the owner's
     if (d) {
