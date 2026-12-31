@@ -196,10 +196,10 @@ function boxDetail(name, h) {
   return `<p class="say"><i class="dot ${h.dot}"></i>${esc(h.say)}</p>` + h.gpus.map(g => `<div class="gpu"><div class="gpu-h"><b>GPU ${g.index}</b><span class="muted">${esc(g.name)}</span></div>
     <div class="row"><span>memory</span>${bar(g.mem_used / g.mem_total)}<span class="num">${g.mem_used.toFixed(1)} / ${g.mem_total.toFixed(0)} GB</span></div>
     <div class="row"><span>in use</span>${bar(g.util / 100)}<span class="num">${g.util.toFixed(0)} %</span></div>
-    <div class="muted small">${g.users.length ? g.users.map(u => (u.mine ? "me" : esc(u.user)) + " " + u.gb.toFixed(1) + " GB").join(", ") : "nobody"}</div></div>`).join("")
+    <div class="muted small">${g.users.length ? g.users.map(u => (u.mine ? "me" : esc(u.user)) + " " + u.gb.toFixed(1) + " GB").join(", ") : "No GPU processes reported"}</div></div>`).join("")
     + `<div class="gpu"><div class="row"><span>cores busy</span>${bar(h.load / h.cores)}<span class="num">${h.load.toFixed(1)} / ${h.cores}</span></div>
     <div class="row"><span>memory</span>${bar(h.mem_used / h.mem_total)}<span class="num">${h.mem_used.toFixed(0)} / ${h.mem_total.toFixed(0)} GB</span></div></div>
-    <p><b>My busiest processes</b></p>${jobRows(h.mine.map(p => { const gi = h.gpus.filter(g => g.users.some(u => u.pid === p.pid)).map(g => g.index), x = Object.values(h.lab || {}).find(v => v[1] === p.pid);
+    <p><b>My busiest processes</b></p>${jobRows(h.mine.map(p => { const gi = h.gpus.filter(g => g.users.some(u => u.mine && u.pid === p.pid)).map(g => g.index), x = Object.values(h.lab || {}).find(v => v[1] === p.pid);
       return {head: p.pid + "  " + p.cmd, state: p.cpu >= 10 && hms(p.elapsed) >= 60 ? "running" : "idle", sub: [p.elapsed, (p.cpu / 100).toFixed(2) + " cores", p.gb.toFixed(1) + " GB"].concat(gi.length ? "GPU " + gi.join(", ") : [], x ? "experiment " + x[0] : []).join(" · "), stop: /^[0-9]+$/.test(p.pid) && /^[0-9a-f]{64}$/.test(p.sum || "") && p.pid}; }), name)}
     <p class="muted small">checked ${ago(h.checked)}${h.fallback ? ", through " + esc(h.via) : ""}${h.skipped ? " · " + h.skipped + " lines not understood" : ""}</p>`;
 }

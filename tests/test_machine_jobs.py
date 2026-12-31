@@ -63,6 +63,20 @@ DRIVE = """<script>(async () => {
 
 class MachineJobs(unittest.TestCase):
     @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_box_matches_gpu_processes_by_owner_and_pid(self):
+        gpu = BOX["gpus"][0]
+        other = dict(gpu, index=1, users=[dict(user="other", mine=False, gb=1, pid="4242")])
+        host = dict(BOX, gpus=[gpu, other, dict(gpu, index=2, users=[]), dict(gpu, index=3)])
+        with open(os.path.join(server.ASSETS, "app.js")) as f:
+            js = f.read()
+        script = 'const document = {addEventListener(){}}, esc = String, bar = () => "", ago = () => "", hms = () => 100;\n'
+        script += js[js.index("const MSTOP ="):js.index("function workItems()")]
+        page = subprocess.check_output(["node", "-e", script + f'console.log(boxDetail("boxa", {json.dumps(host)}))'], text=True)
+        self.assertIn("GPU 0, 3 · experiment expa", page)
+        self.assertIn("other 1.0 GB", page)
+        self.assertIn("No GPU processes reported", page)
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
     def test_incomplete_queue_never_claims_no_jobs_or_zero_gpu_use(self):
         with open(os.path.join(server.ASSETS, "app.js")) as f:
             js = f.read()
