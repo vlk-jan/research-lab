@@ -654,10 +654,11 @@ function providerMark(family) {
 function pickLimits(limits) {
   const now = Date.now();
   if (!Array.isArray(limits)) return "";
+  const percent = n => n > 0 && n < 0.1 ? "<0.1" : n > 99.9 && n < 100 ? ">99.9" : Math.round(n * 10) / 10;
   return limits.filter(x => typeof x?.label === "string" && x.label.trim()
     && Number.isFinite(x.remaining) && x.remaining >= 0 && x.remaining <= 100
     && Number.isFinite(x.resets) && x.resets * 1000 > now && Number.isFinite(new Date(x.resets * 1000).getTime()))
-    .map(x => `${x.label} · ${x.remaining}% left · resets ${euWhen(new Date(x.resets * 1000))}`).join(" / ");
+    .map(x => `${x.label} · ${percent(x.remaining)}% left · resets ${euWhen(new Date(x.resets * 1000))}`).join(" / ");
 }
 function pickMenu(box, id, get, set) {
   box.innerHTML = '<summary></summary><div></div>';

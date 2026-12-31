@@ -162,6 +162,8 @@ class MenuLimits(unittest.TestCase):
 const assert = require("node:assert/strict"), esc = String, document = {}, CAST = {};
 assert.equal(pickLimits(undefined), "");
 const resets = Math.floor(Date.now()/1000) + 3600, entry = {label:"<b>Weekly</b>", remaining:0, resets};
+for (const [remaining, label] of [[0.01, "<0.1"], [99.99, ">99.9"], [70.172, "70.2"]])
+  assert.ok(pickLimits([{...entry, remaining}]).includes(" · " + label + "% left · "));
 const quotas = {chatgpt:[entry, null, {}, {...entry,resets:resets-3600},
   {...entry,remaining:-1}, {...entry,remaining:101}, {...entry,remaining:"90"}, {...entry,resets:1e20}],
   claude:[{label:"Session", remaining:100, resets}]};

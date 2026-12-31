@@ -2899,10 +2899,11 @@ def claude_limit(info):
     if not isinstance(window, str) or window not in CLAUDE_WINDOWS:
         return
     now = time.time()
-    if type(resets) not in (int, float) or not now < resets <= now + 8 * 86400:
+    duration = 5 * 3600 if window == "five_hour" else 7 * 86400
+    if type(resets) not in (int, float) or not now < resets <= now + duration:
         return
     if type(used) in (int, float) and 0 <= used <= 1:
-        CLAUDE_LIMITS[window] = dict(label=CLAUDE_WINDOWS[window], remaining=round(100 - 100 * used, 1), resets=resets)
+        CLAUDE_LIMITS[window] = dict(label=CLAUDE_WINDOWS[window], remaining=100 - 100 * used, resets=resets)
     else:
         CLAUDE_LIMITS.pop(window, None)
 

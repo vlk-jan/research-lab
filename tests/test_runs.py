@@ -537,6 +537,17 @@ class Kept(unittest.TestCase):
             with mock.patch.object(time, "time", return_value=resets):
                 self.assertEqual(server.claude_limits(), [])
 
+    def test_reset_must_fit_the_reported_window(self):
+        now = 1800000000
+        with mock.patch.dict(server.CLAUDE_LIMITS, clear=True), mock.patch.object(time, "time", return_value=now):
+            for window, hours in (("five_hour", 5), ("seven_day", 168), ("seven_day_sonnet", 168), ("seven_day_opus", 168)):
+                info = dict(rateLimitType=window, utilization=0.25, resetsAt=now + hours * 3600)
+                server.claude_limit(info)
+                server.claude_limit(dict(info, utilization=1, resetsAt=info["resetsAt"] + 3600))
+                self.assertEqual(server.CLAUDE_LIMITS[window]["remaining"], 75, window)
+                server.claude_limit(dict(info, utilization=0.9999))
+                self.assertGreater(server.CLAUDE_LIMITS[window]["remaining"], 0)
+
     def test_saved_rule_events_cannot_replace_live_chat_usage(self):
         info = dict(rateLimitType="five_hour", utilization=0.25, resetsAt=int(time.time()) + 3600)
         with mock.patch.dict(server.CLAUDE_LIMITS, clear=True), mock.patch.dict(server.JOB_LIVE, clear=True), tempfile.TemporaryDirectory(dir=project.STATE) as folder:
