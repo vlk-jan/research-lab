@@ -52,6 +52,15 @@ class Partial(J.Base):
         self.assertIn('<span class="xt-badge ran"><i></i><b>Partial result</b>', page)
         self.assertIn("43: 1 failed (43_1)", page)
 
+    def test_failed_start_and_missing_tasks_stay_visible_after_partial_scoring(self):
+        X.change(lambda d: d[NAME]["launch"].update(exit=7, missing_tasks={"42": {"failed": ["42_7"]}}))
+        detail = "42: 1 failed (42_7); start command exited with code 7"
+        self.assertIn(detail, "".join(server.exp_header(NAME)))
+        me = self.request("Use the available cases")
+        self.assertEqual(owner.score_report(me, dict(score=NAME, launch=self.t, surprises=[])), {"ok": True})
+        self.assertIn(detail, "".join(server.exp_header(NAME)))
+        self.assertIn(detail, X.say(X.status(NAME)))
+
     def test_earlier_attempt_keeps_partial_warning_and_task_ids(self):
         old = dict(self.ln, t=self.t - 600, exit_t=self.t - 590, job_ended=self.t - 580,
                    missing_tasks={"42": {"failed": ["42_7"]}})

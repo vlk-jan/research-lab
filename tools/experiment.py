@@ -1349,6 +1349,13 @@ def incomplete(ln):
     return ", ".join(missing)
 
 
+def partial_details(st):
+    ln = st["launch"]
+    jobs = incomplete(ln)
+    failed = f"start command exited with code {ln['exit']}" if ln.get("exit") not in (0, None) else ""
+    return "; ".join(filter(None, (jobs or st.get("stopped"), failed))) or "incomplete run"
+
+
 def attempt_outcome(h):
     if h.get("partial"):
         missing = incomplete(h["launch"])
@@ -1834,7 +1841,7 @@ def say(st):
     j, ln = st["judge"], st["launch"]
     out = [state_line(st), f"{st['name']}  ({LABREL}/pages/{st['page']})" + (f"  repeats {st['repeats']}" if st["repeats"] else "")]
     if st.get("partial"):
-        out.append(f"  Partial result: {st['partial']} ({incomplete(ln) or st.get('stopped') or 'incomplete run'})")
+        out.append(f"  Partial result: {st['partial']} ({partial_details(st)})")
     elif ln and st["ended"] and (details := incomplete(ln)):
         out.append(f"  Incomplete jobs: {details}")
     w = st.get("withdrawn")

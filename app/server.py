@@ -3796,6 +3796,13 @@ class RunPlaces:
         return self.shared - sum(self.used.values())
 
 
+def adv_selection(t):
+    """The selected passage belongs to the first question, even before a Claude session exists."""
+    if t.get("started") or any(m["role"] == "you" for m in t["chat"]):
+        return {}
+    return {k: t[k] for k in ("quote", "page") if t.get(k)}
+
+
 def advisor_gemini(cid, t, text, run):
     import agy
     import chat_pick
@@ -3835,7 +3842,7 @@ def advisor_gemini(cid, t, text, run):
         key = f"{cid}/{t['id']}"
         if type(chat_pick.mine(key).get("seen")) is not int:
             chat_pick.put(key, seen=len(thread["chat"]) if thread.get("started") else 0)
-        thread["chat"].extend([dict(role="you", text=text, t=run["since"]),
+        thread["chat"].extend([dict(role="you", text=text, t=run["since"], **adv_selection(t)),
                                dict(role="advisor", family="gemini", model=result["model"], text=answer, t=time.time(),
                                     handoff=f"given {kept} of {total} earlier messages as text", turn=run["turn"])])
         thread["updated"] = time.time()
@@ -4014,9 +4021,7 @@ def adv_run(cid, tid, text, by, depth=None):
             prompt = adv_prompt(cid, t, text)
         if depth:
             prompt += "\n\nDepth asked for this message: " + ADV_DEPTH[depth]
-        told = t.get("started") or cid == WRITER and any(m["role"] == "you" for m in t["chat"])   # a thread on Codex never starts a session
-        t["chat"].append({k: v for k, v in dict(role="you", text=text, t=t0, by=None if by == "you" else by, quote=None if told else t.get("quote"),
-                                                page=None if told else t.get("page"), depth=depth).items() if v})
+        t["chat"].append({k: v for k, v in dict(role="you", text=text, t=t0, by=None if by == "you" else by, depth=depth, **adv_selection(t)).items() if v})
         t["updated"] = t0
         if hand:
             # A draft gets neither the reviewer's conversation nor its cumulative usage.
@@ -4264,7 +4269,7 @@ def adv_thread_view(cid, tid, *, clicks=False):
                             failure=run.get("failure")), kind=t["kind"], by=who_words(t.get("by")) if t["kind"] == "consult" else None, archived=bool(t.get("archived")), chat=chat,
                 # the open item whose conversation this is, by the two marks a click on the item looks for (adv_post, open_it)
                 discuss=next((i["id"] for i in discuss.open_items(cid) if isinstance(i.get("id"), str) and (i.get("thread") == tid or i["id"] == t.get("discuss"))), None),
-                pending=None if t.get("started") or t["chat"] and t["chat"][0]["role"] == "you" else {k: t[k] for k in ("quote", "page") if t.get(k)} or None,
+                pending=adv_selection(t) or None,
                 busy=busy, turn=run.get("turn") or run.get("log"), activity=run.get("activity") or "" if busy else "", since=run.get("since") or 0, trace=run.get("trace") or [] if busy else [],
                 partial=md_chat(run["partial"]) if busy and run.get("partial") else "", run_model=run.get("model") if busy else None, model=model_now(c, chat=True), pick=chat_pick.now(cid, f"{cid}/{tid}"))
 
@@ -7746,11 +7751,11 @@ def exp_header(name, out=None):
     badge_h = (f'<span class="xt-badge {badge[0]}"><i></i><b>{E(badge[1])}</b>' + (f'<span class="xt-out">{E(badge[2])}</span>' if badge[2] else "") + "</span>")
 
     if st.get("partial"):
-        missing = experiment.incomplete(ln) or st.get("stopped") or "incomplete run"
+        missing = experiment.partial_details(st)
         act.append(f'<p class="exp-note warn"><b>Partial result</b> {E(st["partial"])} · {E(missing)}</p>')
     elif ln and st["ended"] and not scored and not pending and not experiment.partial_problem(st, "end checked"):
         token = approve_token(f"partial:{name}:{ln['t']}")
-        act.append(f'<div class="exp-note warn"><p>{E(experiment.incomplete(ln) or st.get("stopped") or "Incomplete run")}</p>'
+        act.append(f'<div class="exp-note warn"><p>{E(experiment.partial_details(st))}</p>'
                    '<label>Reason for a partial result (include “end checked” for a stopped or unconfirmed run) '
                    '<input id="exp-partial-reason" maxlength="500" required></label> '
                    f'<button type="button" id="exp-partial" data-name="{E(name)}" data-token="{E(token)}">Start a scoring Hand (uses model quota)</button>'

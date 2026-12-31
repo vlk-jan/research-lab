@@ -134,6 +134,15 @@ print("test" if args == ["--version"] else json.dumps(dict(event="result", statu
 
             # Gemini first, before a Claude session exists.
             assert "Try this" in claude_turn()[2]
+            tid = server.adv_new(cid, page="sample.md", quote="Original passage")["id"]
+            assert send()["ok"]
+            view = server.adv_thread_view(cid, tid)
+            assert not view["pending"]
+            assert view["chat"][0]["quote"] == "Original passage" and view["chat"][0]["page"] == "sample.md"
+            assert send()["ok"]
+            assert "Original passage" in claude_turn()[2]
+            chat = server.adv_thread_view(cid, tid)["chat"]
+            assert [i for i, m in enumerate(chat) if m.get("quote") or m.get("page")] == [0]
             prior = server.adv_new(cid, page="sample.md", started=True,
                                    chat=[dict(role="you", text="known"), dict(role="advisor", text="old answer")])
             tid = prior["id"]
