@@ -80,7 +80,7 @@ def stamp(ev):
             return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
         except (ValueError, OSError, OverflowError):
             return None
-    if isinstance(value, (int, float)) and 0 < value < 1e14:
+    if type(value) in (int, float) and 0 < value < 1e14:
         return value / 1000 if value > 1e11 else value
 
 
@@ -145,7 +145,7 @@ def timeline(lines):
     return [r for r in rows if r["k"]]
 
 
-def summary(group):
+def summary(group, active=False):
     import server as S
     actions, files = Counter(), set()
 
@@ -178,7 +178,9 @@ def summary(group):
     text = ", ".join(f"{verb} {n} {noun}{'s' if n != 1 else ''}" for (verb, noun), n in actions.items())
     start = group[0].get("start")
     end = max((r.get("end") or r.get("start") or 0) for r in group)
-    if start and end > start:
+    if active and start and any(r["result"] is None and not r.get("refused") and not r.get("end") for r in group):
+        problems.append(f'<span data-since="{start}"></span>')
+    elif start and end > start:
         problems.append(S.f_dur(end - start))
     return " · ".join(filter(None, [text.capitalize(), *problems]))
 
@@ -204,7 +206,7 @@ def draw(rows, live=False):
                 while last + 1 < len(rows) and rows[last + 1]["k"] == "tool":
                     last += 1
                 active = " data-active open" if live and last == len(rows) - 1 else ""
-                out.append(f'<details class="rv-group" data-f="group:{f}"{active}><summary>{summary(rows[i:last + 1])}</summary>')
+                out.append(f'<details class="rv-group" data-f="group:{f}"{active}><summary>{summary(rows[i:last + 1], bool(active))}</summary>')
             cut = f'<p class="muted small">and {len(res) - MORE} more, which only the file of the events holds</p>' if res and len(res) > MORE else ""
             more = f'<details data-f="{f}r"><summary>the rest, {len(res) - CUT} characters</summary><pre class="chk-t">{E(res[CUT:MORE])}</pre>{cut}</details>' if res and len(res) > CUT else ""
             out.append(f'<details class="rv" data-f="{f}"><summary>{E(r["step"])}{" <code>" + E(r["what"]) + "</code>" if r["what"] else ""}{" " + S.pill_raw("bad", "refused" if r.get("refused") else "failed") if r["error"] or r.get("refused") else ""}'

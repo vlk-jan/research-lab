@@ -3261,7 +3261,8 @@ function watchRun(art, inline) {
           math(x); x.querySelectorAll("details > pre").forEach(p => { p.scrollTop = tops.get(p.parentElement.dataset.f) || 0; }); });
         if (key && !focus.isConnected) [...box.querySelectorAll("details[data-f]")].find(x => x.dataset.f === key)?.querySelector("summary").focus({preventScroll: true});
       }
-      if (!d.live) box.querySelectorAll("details[data-active]").forEach(g => {
+      if (d.live) sinceTick(box);
+      else box.querySelectorAll("details[data-active]").forEach(g => {
         g.removeAttribute("data-active"); g.open = chosen.get(g.dataset.f) ?? false;
       });
       if (!inline && d.report) { art.insertAdjacentHTML("beforeend", d.report); math(art.lastElementChild); }

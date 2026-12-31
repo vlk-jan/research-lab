@@ -121,6 +121,11 @@ class Timeline(unittest.TestCase):
                              "message": {"content": [{"type": "tool_result", "tool_use_id": "i", "content": "Refused by the Lab", "is_error": True}]}})]
         page = runview.draw(runview.timeline(lines), live=True)
         self.assertIn("data-active open", page)
+        self.assertIsNone(runview.stamp({"timestamp": True}))
+        pending = runview.timeline(lines[:1])
+        self.assertIn(f'data-since="{pending[0]["start"]}"', runview.draw(pending, live=True))
+        self.assertNotIn("data-since", runview.draw(pending))
+        self.assertNotIn("data-since", page)
         line = page.split("<summary>", 1)[1].split("</summary>", 1)[0]
         self.assertIn("4 s", line)
         self.assertIn("refused", line)

@@ -63,7 +63,8 @@ class WorkDrawer(unittest.TestCase):
         code = """
 const assert = require("node:assert/strict"), asked = [], timers = [];
 let OPEN = "work";
-const box = {addEventListener() {}}, summary = {};
+const box = {addEventListener() {}}, summary = {}, ticks = [];
+const sinceTick = root => ticks.push(root);
 const art = {dataset:{workRun:"j1"}, isConnected:true, open:false,
              querySelector: s => s === "summary" ? summary : box};
 const setTimeout = fn => timers.push(fn), logEnd = () => true;
@@ -78,6 +79,7 @@ const fetch = async url => {
   art.open = true; art.ontoggle(); art.resumeRun();
   await new Promise(setImmediate);
   assert.equal(asked.length, 1);
+  assert.deepEqual(ticks, [box]);
   OPEN = null; await timers.shift()();
   assert.equal(asked.length, 1);
   OPEN = "work"; art.resumeRun(); await new Promise(setImmediate);

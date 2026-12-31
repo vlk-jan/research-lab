@@ -2885,15 +2885,18 @@ def claude_follow(cmd, env, run, trace, notes, unarmed):
         if run.get("stopped"):   # Stop came before there was a process to signal
             threading.Thread(target=stop_group, args=(proc.pid,), daemon=True).start()
         for ln in proc.stdout:
+            try:
+                ev = json.loads(ln)
+            except (ValueError, RecursionError):
+                ev = None
             if dump:
+                # The CLI can omit timestamps. Record receipt only in the saved stream.
+                if isinstance(ev, dict) and "timestamp" not in ev and ev.get("type") in ("assistant", "user", "system"):
+                    ln = ln.replace("{", '{"timestamp":' + str(time.time()) + ',', 1)
                 try:
                     dump.write(ln.encode("utf-8"))
                 except OSError:   # a full disk costs the page of the turn, not its answer
                     dump.close(); dump = None
-            try:
-                ev = json.loads(ln)
-            except (ValueError, RecursionError):
-                continue
             if not isinstance(ev, dict):
                 continue
             try:   # the trace of the turn; a mistake in it must not stop the turn

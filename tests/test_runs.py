@@ -519,16 +519,22 @@ class Kept(unittest.TestCase):
     def test_the_stream_of_a_turn_is_kept(self):
         self.assertEqual(self.turn()["answer"], "done")
         with open(os.path.join(RUNS, "t1.jsonl"), encoding="utf-8") as f:
-            self.assertEqual([json.loads(ln)["type"] for ln in f], ["system", "assistant", "result"])
+            events = [json.loads(ln) for ln in f]
+        self.assertEqual([e["type"] for e in events], ["system", "assistant", "result"])
+        self.assertIsNotNone(runview.stamp(events[1]))
 
     def test_events_of_another_form_cost_only_their_own_step(self):
-        evs = [json.dumps(e) for e in (dict(type="assistant", message="x"), dict(type="user", message=["x"]), dict(type="assistant", message=dict(content=["x", dict(type="text", text=5), dict(type="tool_use", name=7, input="x")])),
+        evs = [json.dumps(e) for e in (dict(type="assistant", timestamp=123, message="x"), dict(type="user", message=["x"]), dict(type="assistant", message=dict(content=["x", dict(type="text", text=5), dict(type="tool_use", name=7, input="x")])),
                                        dict(type="system", subtype="task_started", task_id=[]), dict(type="system", subtype="task_notification", task_id={}),
                                        dict(type="assistant", message=dict(content=[dict(type="text", text="half")])), dict(type="result", result="three pears", usage="x", total_cost_usd="x"))]
         evs.insert(0, '{"type": "assistant", "message": ' + "[" * 100000 + "]" * 100000 + "}")
         with open(os.path.join(BIN, "claude"), "w", encoding="utf-8") as f:
             f.write(f"#!{sys.executable}\nprint({chr(10).join(evs)!r})\n")
         got = self.turn()
+        with open(os.path.join(RUNS, "t1.jsonl"), encoding="utf-8") as f:
+            self.assertEqual(next(f).strip(), evs[0])
+            self.assertEqual(json.loads(next(f))["timestamp"], 123)
+            self.assertIsNotNone(runview.stamp(json.loads(next(f))))
         self.assertEqual((got["answer"], got["err"], got["tin"], got["cost"]), ("three pears", None, None, None))
 
     def test_the_newest_sixty_that_ended_are_kept(self):
