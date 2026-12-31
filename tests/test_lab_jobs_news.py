@@ -181,6 +181,17 @@ class LabJobsNews(unittest.TestCase):
         self.assertIn("failed", got[1][0]); self.assertIn("14 completed", got[1][0])
         self.assertEqual(len(server.STATUS["hosts"]["clusta"]["done"]), 14)
 
+    def test_changed_gpu_filter_invalidates_the_cached_card_and_report(self):
+        machine = dict(BOX, ignore_gpus=[1])
+        self.polls(machine, [box_text([], [1])], {})
+        with mock.patch.object(server, "machines_cfg", return_value=[machine]):
+            query = dict(state=server.STATE, machine="boxa")
+            self.assertEqual(len(server.machine_read(query)["gpus"]), 1)
+            machine["ignore_gpus"].clear()
+            self.assertNotIn("boxa", server.hosts_for_page())
+            self.assertIn("error", server.machine_read(query))
+            self.assertIn("not looked at yet", server.machines_said())
+
     def test_machine_query_keeps_array_tasks_outside_the_card(self):
         today = [(f"202_{i}", "COMPLETED") for i in range(1, 16)]
         followed = [("202_0", "FAILED"), ("202_16", "COMPLETED"), ("203", "FAILED")] + today[:-1] + [("202_15", "REQUEUED")]
@@ -189,7 +200,7 @@ class LabJobsNews(unittest.TestCase):
             rows = server.machine_read(dict(state=server.STATE, machine="clusta", job="202"))["jobs"]
             ssh.assert_not_called()
             host = server.hosts_for_page()["clusta"]
-        for machines in ([], [dict(CLUSTER, ssh=["another"])], [dict(CLUSTER, kind="box")]):
+        for machines in ([], [dict(CLUSTER, ssh=["another"])], [dict(CLUSTER, kind="box")], [dict(CLUSTER, pools={"gpu": "New"})]):
             with mock.patch.object(server, "machines_cfg", return_value=machines):
                 self.assertNotIn("clusta", server.hosts_for_page())
         self.assertEqual(len(rows), 17)

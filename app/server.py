@@ -516,7 +516,9 @@ def poll_machines():
         for alias in h["ssh"]:
             try:
                 out = ssh(alias, probe_cmd(h, jobs))
-                r = probe_box(out, h.get("ignore_gpus") or ()) if h["kind"] == "box" else probe_slurm(out, h.get("pools") or {})
+                options = probe_options(h)
+                r = probe_box(out, options) if h["kind"] == "box" else probe_slurm(out, options)
+                r["probe_options"] = options
                 r.update(kind=h["kind"], via=alias, fallback=alias != h["ssh"][0], checked=time.time())
                 labjobs.mark(r, h, out, PREV.get(h["name"]), launches, old)   # the jobs the Lab launched, the only ones that are news
                 with LOCK:
@@ -569,13 +571,18 @@ def machine_data(h):
 
 def hosts_for_page():
     """Keep the full Slurm accounting index out of the browser's regular status poll."""
-    return {m["name"]: {k: v for k, v in h.items() if k != "job_states"} for m in machines_cfg()
+    return {m["name"]: {k: v for k, v in h.items() if k not in ("job_states", "probe_options")} for m in machines_cfg()
             if (h := STATUS["hosts"].get(m["name"])) and (not h.get("ok") or _same_machine(m, h))}
+
+
+def probe_options(m):
+    return sorted(m.get("ignore_gpus") or []) if m["kind"] == "box" else dict(m.get("pools") or {})
 
 
 def _same_machine(m, h):
     """A machine name can be reused between checks when lab.json changes."""
-    return h.get("kind") == m["kind"] and h.get("via") in m["ssh"]
+    return (h.get("kind") == m["kind"] and h.get("via") in m["ssh"]
+            and h.get("probe_options", [] if m["kind"] == "box" else {}) == probe_options(m))
 
 
 def machine_read(q, caller_key=None):
