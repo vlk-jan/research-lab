@@ -30,6 +30,9 @@ PAGE = f"experiments/{EXP}/index.md"
 BRIEF = "Read the page and count its bars, then say how many there are."
 # each tool: what a client sends, and the words of the same command on a command line, for a run of the Clockwright (speed)
 SAMPLES = {
+    "machine_status": (dict(machine="cluster", job="007"), ["machine.py", "cluster", "007"]),
+    "machine_log": (dict(machine="box", experiment="sweep", path="logs/run.txt"), ["machine.py", "box", "--log", "sweep", "logs/run.txt"]),
+    "machine_fetch": (dict(machine="cluster", experiment="sweep", path="out/a.csv"), ["machine.py", "cluster", "--fetch", "sweep", "out/a.csv"]),
     "work": (dict(status="done", name="Speed check", ruling="flag", reason="Half the time is spent reading.", verdict="It reads too much.", effect="The result stands.", todo="Nothing.", level="fine", flag=["sweep-1", "sweep-2"], tokens=1200),
              ["work.py", "done", "Speed check", "--ruling=flag", "--reason=Half the time is spent reading.", "--verdict=It reads too much.", "--effect=The result stands.", "--todo=Nothing.", "--level=fine",
               "--flag=sweep-1", "--flag=sweep-2", "--tokens=1200", "--who=speed"]),
@@ -101,11 +104,11 @@ def cli_parser(script):
             call = ast.unparse(stmt.value.func)
             if call == "argparse.ArgumentParser":
                 start = index
-            elif start is not None and call in ("ap.parse_args", "ap.parse_intermixed_args"):
+            elif start is not None and call in ("ap.parse_args", "ap.parse_intermixed_args", "parser.parse_args"):
                 declarations = ast.Module(body=block.body[start:index], type_ignores=[])
                 namespace = vars(module).copy()
                 exec(compile(declarations, module.__file__, "exec"), namespace)
-                return getattr(namespace["ap"], stmt.value.func.attr)
+                return getattr(namespace[stmt.value.func.value.id], stmt.value.func.attr)
     raise AssertionError(f"Could not isolate parser declarations for {script}")
 
 
@@ -138,6 +141,17 @@ class ToolSchema(unittest.TestCase):
                     while field:
                         self.assertFalse({"at", "path", "together"} & field.keys())
                         field = field.get("items")
+
+    def test_machine_inputs_cannot_override_the_approved_folder_or_destination(self):
+        run = dict(kind="job", who="worker")
+        self.assertEqual(tool_schema.command_input("machine_status", dict(machine="box"), **run), (["machine.py", "box"], ""))
+        for job in ("", "12a", "١", "-1", 42):
+            self.assertTrue(tool_schema.problem("machine_status", dict(machine="cluster", job=job)))
+        for name in ("machine_log", "machine_fetch"):
+            for extra in (dict(machine="--help"), dict(experiment="../escape"), dict(folder="/tmp"), dict(job="1"), dict(dest="copy"),
+                          *(dict(path=p) for p in ("/file", "../file", "dir/.env", "dir/AGENTS.md", "logs/credentials.txt", "a//b"))):
+                with self.subTest(tool=name, extra=extra), self.assertRaises(ValueError):
+                    tool_schema.command_input(name, dict(SAMPLES[name][0], **extra), **run)
 
     def test_caller_is_supplied_separately(self):
         for key in ("who", "by", "sent_by"):

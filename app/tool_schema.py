@@ -49,7 +49,14 @@ FLAG_ADD = dict(family=text(100), **FLAG)
 FLAG_ADD.update(share=number(positive=True, maximum=1), fix=number(positive=True))   # on edit, zero removes either value
 DRAFT = dict(text=text(400000, at="<", description="the whole notation page as it should be"), rename=many(dict(many(text()), minItems=2, maxItems=2)), no_auto_rename=YES, no_pages=YES)
 
+MACHINE = text(255, pattern=f"^{project.NAME.pattern}$", at="", description="Machine name in lab.json")
+REMOTE_FILE = dict(machine=MACHINE, experiment=text(255, at=""), path=text(1023, at="", description="File relative to the approved launch folder"))
+
 TOOLS = {
+    "machine_status": ("machine.py", None, "Read cached workstation processes and GPUs, or a cluster job by numeric ID.", "machine",
+                       dict(machine=MACHINE, job=text(100, at="", pattern="^[0-9]+$"))),
+    "machine_log": ("machine.py", None, "Preview the last 100 lines within the final 64 KiB of a launch log.", "machine experiment path", REMOTE_FILE),
+    "machine_fetch": ("machine.py", None, "Fetch up to 4 MiB into the experiment’s fetched folder without overwriting files.", "machine experiment path", REMOTE_FILE),
     "work": ("work.py", "--who", "Report work into the Lab's list; a review ends with status done, a ruling and a note for the owner.", "status name", dict(
         status=one("start", "done", "fail", "wait", at=""), name=text(200, at=""), where=text(200), note=text(), link=text(), say=text(), task=one(*send.KINDS), asked=text(), result=text(), page=path(),
         ruling=one(*experiment.RULINGS), reason=text(), verdict=text(), effect=text(), todo=text(), level=one(*ownernote.LEVELS), flag=many(text(**ID)), blocking=many(text()), to_fix=many(text()),
@@ -180,6 +187,10 @@ def problem(name, args):
     for key, value in args.items():
         if why := wrong(value, fields[key], key):
             return why
+    if name in ("machine_log", "machine_fetch"):
+        import remote_read
+        if not remote_read.valid_input(args["experiment"], args["path"]):
+            return "Give an experiment and one safe relative file name."
     if name == "work":
         ruling = args.get("ruling")
         blocking = any(point.strip() for point in args.get("blocking", ()))
@@ -212,6 +223,8 @@ def command_input(name, args, *, kind, who):
 
     if name == "work" and args.get("ruling") in experiment.BEFORE and who != "referee":
         raise ValueError("Only the referee may issue a launch ruling")
+    if name in ("machine_log", "machine_fetch"):
+        return [command, args["machine"], "--" + name.removeprefix("machine_"), args["experiment"], args["path"]], ""
     words, options, stdin = command.split(), [], ""
     for key, field in fields.items():
         if key not in args:

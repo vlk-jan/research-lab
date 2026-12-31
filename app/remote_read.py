@@ -120,14 +120,18 @@ def _save(name, basename, data):
     return dict(fetched=str(parent / "fetched" / name / basename), bytes=len(data))
 
 
+def valid_input(name, path):
+    return (isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,254}", name)
+            and isinstance(path, str) and remote_launch.valid_folder("/" + path)
+            and agy.allowed(Path(path)) and Path(path).name.casefold() not in GUARDED)
+
+
 def read(machine, q, caller_key):
     import server
     kind = "log" if "log" in q else "fetch"
     name, path = q.get("experiment"), q.get(kind)
     if (set(q) != {"state", "machine", "experiment", kind}
-            or not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,254}", name)
-            or not isinstance(path, str) or not remote_launch.valid_folder("/" + path)
-            or not agy.allowed(Path(path)) or Path(path).name.casefold() in GUARDED
+            or not valid_input(name, path)
             or not machine["ssh"] or not project.NAME.fullmatch(machine["ssh"][0])):
         return dict(error="Give an experiment and one safe relative file name.")
     try:
