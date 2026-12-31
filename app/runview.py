@@ -64,7 +64,17 @@ def experiment_log(name, rec, at):
     raw = S.read_inside(S.experiment.run_log(name), S.STATE, REPORT) or b""
     mark = hashlib.sha256(raw).hexdigest()
     state = "running" if live else "ended"
-    head = (f'<p><a href="/experiments/{name}/index.md">Experiment</a> · <a href="/launch/{name}">Launch record</a> · {state}</p>'
+    details = [state]
+    if launch.get("exit_t"):
+        code = launch.get("exit")
+        details.append(f"start command exited with code {code}" if code is not None else "start command exit code unknown")
+    ids = S.experiment.job_ids(launch)
+    if ids:
+        ended = len(ids) if launch.get("job_ended") else sum(j in (launch.get("jobs_ended") or {}) for j in ids)
+        details.append(f"{ended} of {len(ids)} jobs ended" if len(ids) > 1 else f"job {ids[0]}" + (" ended" if ended else ""))
+        if not live and (missing := S.experiment.incomplete(launch)):
+            details.append(missing)
+    head = (f'<p><a href="/experiments/{name}/index.md">Experiment</a> · <a href="/launch/{name}">Launch record</a> · {S.E(" · ".join(details))}</p>'
             '<p class="muted">Last 200 lines of the start command, up to 256 KiB. For a remote job this may show only its submission.</p>')
     log = None
     if mark != at:

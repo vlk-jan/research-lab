@@ -74,6 +74,26 @@ class Palette(unittest.TestCase):
         type("Štěstí & /"); key("Enter"); assert.equal(location.href, "/search?q=" + encodeURIComponent(q.value));
         """)
 
+    def test_search_control_exposes_current_bindings_and_command_hint(self):
+        self.run_js("""
+        function sideMarks() {}
+        function applySize() {}
+        function own() {}
+        const hint = {}, label = {querySelector: () => hint};
+        q.closest = () => label;
+        shortcuts = {...shortcuts, search:"p", commands:"k"};
+        shortcutHints();
+        assert.equal(q["aria-keyshortcuts"], "p /");
+        assert.equal(hint.textContent, "p");
+        assert.equal(label.title, q.title);
+        assert.match(q.title, /commands directly with k/);
+        shortcuts = {...shortcuts, search:"", alternate:"", commands:""};
+        shortcutHints();
+        assert.equal(q["aria-keyshortcuts"], undefined);
+        assert(hint.hidden);
+        assert(!q.title.includes("directly with k"));
+        """)
+
     def test_custom_keys_avoid_collisions_and_never_steal_typing(self):
         self.run_js("""
         let saved, hits = [];

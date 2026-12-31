@@ -84,7 +84,10 @@ function shortcutHints() {
   sideMarks(); applySize();
   const field = $("nav-q"), label = field?.closest(".flt"), hint = label?.querySelector("kbd");
   if (label && hint) {
-    shortcutTitle(label, "Search page titles. Enter searches inside all pages. Type > for commands or >> to search for a leading >.", "search", "alternate");
+    shortcutTitle(field, "Search page titles", "search", "alternate");
+    field.title += ". Enter searches inside all pages. Type > for commands or >> to search for a leading >.";
+    if (shortcuts.commands) field.title += " Open commands directly with " + shortcuts.commands + " outside text fields.";
+    label.title = field.title;
     hint.textContent = shortcuts.search || shortcuts.alternate;
     hint.hidden = !hint.textContent;
   }
@@ -3326,7 +3329,11 @@ function watchRun(art, inline) {
     if (d && d.error) { own("[data-run-head]").insertAdjacentHTML("beforeend", `<p>${esc(d.error)}</p>`); return; }   // the queue no longer has it, or this browser is not the owner's
     if (d) {
       const follow = inline ? !at || logEnd(end) : at && logEnd(end), top = end.scrollTop;   // the first answer leaves the reader at the top
-      if (!inline && !at) { art.querySelector("h1").textContent = d.name; own("[data-run-task]").textContent = d.request; document.title = document.title.replace("A run", () => d.name); }
+      if (!inline && !at) { art.querySelector("h1").textContent = d.name; document.title = document.title.replace("A run", () => d.name); }
+      if (!inline) {
+        const task = own("[data-run-task]");
+        if (task.textContent !== d.request) task.textContent = d.request;
+      }
       const headChanged = !inline && d.head !== head;
       if (headChanged) own("[data-run-head]").innerHTML = head = d.head;
       if (d.log !== null) {
