@@ -3837,11 +3837,22 @@ def advisor_gemini(cid, t, text, run):
     files = [f"{LABREL}/pages/{engines.ADVISOR_BRIEFS[cid]}"]
     if page:
         files.append(f"{LABREL}/pages/{page}")
-    # The owner shares the conversation, not earlier command arguments and tool output.
-    history, kept, total = handoff.history_text([dict(m, trace=None) for m in t["chat"]], speaker="advisor")
-    prompt = (f"Read only the advisor brief and any page in this bundle: {files}. No consultations, searches or changes. "
-              "Return answer and proposal as text, with an empty proposal if none.\n" + history + "\n" +
-              adv_prompt(cid, dict(t, started=False), text))
+    # Older threads may only have the passage on the thread. Otherwise it belongs
+    # to the first question in history, not to the current request.
+    quote = t.get("quote")
+    if quote and any(m["role"] == "you" and m.get("quote") == quote for m in t["chat"]):
+        quote = None
+    request = adv_prompt(cid, dict(t, started=False, quote=quote), text)
+    intro = (f"Read only the advisor brief and any page in this bundle: {files}. No consultations, searches or changes. "
+             "Return answer and proposal as text, with an empty proposal if none.\n")
+    # agy takes one prompt argument. Reserve space for the request before choosing
+    # whole messages, excluding earlier command arguments and tool output.
+    budget = 120000 - len((intro + "\n" + request).encode("utf-8"))
+    history, kept, total = handoff.history_text([dict(m, trace=None) for m in t["chat"]],
+                                                budget=min(64000, budget), speaker="advisor")
+    if len(history.encode("utf-8")) > budget:
+        return "The request and thread context are too long for Gemini. Nothing was sent."
+    prompt = intro + history + "\n" + request
     schema = dict(type="object", additionalProperties=False, required=["answer", "proposal"],
                   properties=dict(answer=dict(type="string"), proposal=dict(type="string")))
     if run["stopped"]:

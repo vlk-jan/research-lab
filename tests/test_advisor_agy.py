@@ -82,8 +82,8 @@ print("test" if args == ["--version"] else json.dumps(dict(event="result", statu
             (lab / "lab.json").write_text(json.dumps(kw))
             project._CACHE["mtime"] = None
 
-        def send(session=True):
-            result = server.adv_post(cid, "send", dict(thread=tid, text="orchid", gemini=True, page="sample.md"), session=session)
+        def send(session=True, text="orchid"):
+            result = server.adv_post(cid, "send", dict(thread=tid, text=text, gemini=True, page="sample.md"), session=session)
             for _ in range(500):
                 if not server.adv_busy(tid):
                     return result
@@ -140,9 +140,27 @@ print("test" if args == ["--version"] else json.dumps(dict(event="result", statu
             assert not view["pending"]
             assert view["chat"][0]["quote"] == "Original passage" and view["chat"][0]["page"] == "sample.md"
             assert send()["ok"]
+            prompt = json.loads(calls.read_text().splitlines()[-1])[0][1]
+            assert prompt.count("Original passage") == 1
+            assert "Original passage" not in prompt.split("[End of the earlier messages.")[-1]
             assert "Original passage" in claude_turn()[2]
             chat = server.adv_thread_view(cid, tid)["chat"]
             assert [i for i, m in enumerate(chat) if m.get("quote") or m.get("page")] == [0]
+            # The entire prompt travels as one argument. Keep the current question whole,
+            # skipping oversized history entries even when the character count would fit.
+            tid = server.adv_new(cid, page="sample.md", chat=[
+                dict(role="you", text="old" * 19000), dict(role="advisor", text="recent reply")])["id"]
+            question = "🔬" * 20000
+            assert send(text=question)["ok"]
+            prompt = json.loads(calls.read_text().splitlines()[-1])[0][1]
+            assert len(prompt.encode()) <= 120000 and prompt.endswith(question)
+            assert "recent reply" in prompt and "oldold" not in prompt
+            assert "1 of 2" in server.adv_thread_view(cid, tid)["chat"][-1]["handoff"]
+            tid = server.adv_new(cid, page="sample.md", preface="x" * 120000)["id"]
+            count = calls.read_bytes()
+            assert send()["ok"] and calls.read_bytes() == count
+            view = server.adv_thread_view(cid, tid)
+            assert "too long" in view["gemini"]["failure"] and not view["chat"]
             prior = server.adv_new(cid, page="sample.md", started=True,
                                    chat=[dict(role="you", text="known"), dict(role="advisor", text="old answer")])
             tid = prior["id"]
