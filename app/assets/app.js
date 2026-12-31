@@ -574,10 +574,12 @@ function contextCopyFallback(text) {
   function show(e, keyboard) {
     dismiss();
     if (!e.isTrusted || e.defaultPrevented || !keyboard && e.shiftKey) return;
-    const selection = getSelection();
+    let selection = getSelection();
     const target = keyboard && e.target === document.body && !selection?.isCollapsed
       ? selection?.anchorNode?.parentElement : e.target;
     if (!target?.closest) return;
+    // Tabbing to another row can leave the previous text selection intact.
+    if (keyboard && selection?.rangeCount === 1 && !selection.getRangeAt(0).intersectsNode(target)) selection = null;
     const actions = contextActions(target, selection);
     if (!actions.length) return;
     e.preventDefault();
@@ -1428,7 +1430,7 @@ function chatKeys(box, send, paper = false) {
     const end = box.selectionStart, text = box.value;
     if (end !== box.selectionEnd || end < text.length && text[end] !== "\n") return;
     const start = text.lastIndexOf("\n", end - 1) + 1;
-    const item = /^([ \t]*)([-+*]|(\d{1,9})\.)([ \t]+)(?:\[[xX ]\]([ \t]+))?(.*)$/.exec(text.slice(start, end));
+    const item = /^([ \t]*)([-+*]|(\d{1,9})\.)([ \t]+)(?:\[[xX ]\]([ \t]+|$))?(.*)$/.exec(text.slice(start, end));
     if (!item) return;
     let fence = "";
     for (const line of text.slice(0, start).split("\n")) {
@@ -3377,7 +3379,12 @@ function watchRun(art, inline) {
     if (e.isTrusted && !pressed() && !e.isComposing && e.inputType === "insertText") offer(e.target, false);
   });
   document.addEventListener("keydown", e => {
-    if (!e.isTrusted || pressed() || e.isComposing || e.defaultPrevented) return;
+    if (!e.isTrusted || pressed() || e.isComposing) return;
+    if (e.defaultPrevented) {
+      // Send and history can replace the draft without an input event.
+      if (["Enter", "ArrowUp", "ArrowDown"].includes(e.key)) reset(e.target);
+      return;
+    }
     if (e.key === "Escape") {
       const panel = e.target.closest?.(".chat-file-preview");
       const box = panel ? panel.previousElementSibling : e.target;

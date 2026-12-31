@@ -218,6 +218,18 @@ function fetch(url, opts) {
     assert.equal(document.activeElement, box);
     finish(); await new Promise(setImmediate);
     assert.equal(old.controls.length, 3);
+    for (const key of ["ArrowUp", "ArrowDown", "Enter"]) {
+      input("@pending.txt");
+      const pending = box.next;
+      pending.controls[1].click({isTrusted:true});
+      // History and send handlers replace the value without firing an input event.
+      box.value = key === "Enter" ? "" : "older message";
+      events.keydown({target:box, key, isTrusted:true, defaultPrevented:true});
+      assert(!pending.isConnected);
+      box.value = "@pending.txt";
+      finish(); await new Promise(setImmediate);
+      assert.equal(pending.controls.length, 3);
+    }
     input("@stale.txt");
     const stale = box.next;
     stale.controls[1].click({isTrusted:true});

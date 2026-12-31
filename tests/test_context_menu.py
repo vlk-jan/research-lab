@@ -178,6 +178,22 @@ class ContextMenu(unittest.TestCase):
         assert.deepEqual(contextActions(note), []);
         """)
 
+    def test_keyboard_menu_ignores_only_selections_outside_the_focused_row(self):
+        self.run_js("""
+        const note = item("/library/one.md");
+        note.dataset.facets = "{}";
+        note.dataset.citation = "One";
+        const selected = element();
+        selection = {rangeCount:1, isCollapsed:false, getRangeAt:()=>({intersectsNode:n=>n===selected})};
+        note.focus();
+        assert(key(note, "F10", {shiftKey:true}));
+        assert(choose("Copy citation"));
+        key(menu, "Escape"); assert.equal(document.activeElement, note);
+        assert(fire("contextmenu", note)); assert(!choose("Copy citation")); key(menu, "Escape");
+        selection.getRangeAt = () => ({intersectsNode:n=>n===note});
+        assert(key(note, "ContextMenu")); assert(!choose("Copy citation"));
+        """)
+
     def test_commit_revision_appends_to_the_unsent_draft(self):
         actions = JS[JS.index('  all(".commit [data-revision]'):JS.index('  const save = $("cm-save")')]
         self.run_js("""
