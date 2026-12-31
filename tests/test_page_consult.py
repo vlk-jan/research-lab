@@ -291,7 +291,7 @@ class ConsultRow(unittest.TestCase):
             self.assertEqual(self.points(), {"skeptic": 1})
             controls = server.point_controls(NAME, experiment.reviews(PAGE), cast.registry())
             self.assertEqual(controls.count('class="sr-settle"'), 1)
-            self.assertIn(" · Consultation · Settled by you", controls)
+            self.assertIn(" · Consultation · Another issue. · Settled by you", controls)
             self.assertIn("From a review.", controls)
             self.assertEqual(self.tag("Second opinion")["finding"], "From a review.")
 

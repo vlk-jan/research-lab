@@ -939,7 +939,7 @@ def exp_index():
         title = next((ln[2:].strip() for ln in text.splitlines() if ln.startswith("# ")), name)
         rec = recs.get(name) if isinstance(recs.get(name), dict) else {}
         ln, rd, scored = rec.get("launch") or {}, rec.get("ready") or {}, rec.get("scored")
-        revs = sorted(by_page.get(page, []), key=lambda r: r.get("ended") or 0)
+        revs = sorted(by_page.get(page, []), key=lambda r: (experiment.num(r.get("ended")), experiment.num(r.get("started"))))
         ruled = [r for r in revs if r.get("ended") and r.get("ruling")]
         audit = next((r for r in reversed(ruled) if r.get("who") == "audit" and r["ruling"] in ("fine", "flag", "return") and scored and r["ended"] >= scored), None)
         older, sline, opened = False, None, {}

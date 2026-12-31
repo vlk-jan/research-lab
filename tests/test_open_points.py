@@ -164,6 +164,15 @@ class OpenPoints(unittest.TestCase):
         self.assertEqual(experiment.status(NAME)["audit"]["ruling"], "flag")
         self.assertEqual(experiment.audit_marks()[NAME], "bad")
 
+    def test_navigation_breaks_tied_completion_times_like_the_page_and_audit_links(self):
+        for started, ruling in [(2, "fine"), (1, "flag")]:
+            cast.log_put(dict(who="audit", run=cast.new_run(), page=PAGE, started=self.t + started,
+                              ended=self.t + 3, ruling=ruling, status="done"))
+        self.assertEqual(experiment.status(NAME)["audit"]["ruling"], "fine")
+        self.assertEqual(self.e()["audit"], experiment.audit_marks()[NAME])
+        self.assertEqual(self.e()["state"], "audited")
+        self.assertEqual(self.e()["open"], [])
+
     def test_unlogged_rulings_cannot_be_announced_after_restart(self):
         import ask
         import work
