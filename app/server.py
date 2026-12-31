@@ -5025,7 +5025,10 @@ def pill(status):
 
 def run_html(c, r, known=None):
     import runview
-    stream = runview.history_id(r, known) if c["id"] != "main" else None
+    outside = r.get("outside") or (c.get("kind") == "reviewer" and not castlib.lab_review(r))
+    if outside:
+        r = dict(r, result="Review not started by the Lab · information only", link=None, blocked=None)
+    stream = runview.history_id(r, known) if c["id"] != "main" and not outside else None
     steps = f' · <a href="/run/{stream}">steps</a>' if stream else ""
     asked = r.get("asked")
     if c["id"] == "owl":
@@ -5038,8 +5041,6 @@ def run_html(c, r, known=None):
     nb, rid = r.get("blocked") or 0, str(r.get("rule_run") or "")
     shown = f' <a href="/run/{E(rid)}">Which, and why</a>' if nb and rules.ID.fullmatch(rid) and os.path.exists(refused_file(rid)) else ""
     tried = f'<p class="run-r small">{pill_raw("warn", ("tried to do the work himself: " if c["id"] == "main" else "steps off the list: ") + str(nb) + (" time" if nb == 1 else " times"))} The Lab refused each of these steps.{shown}</p>' if nb else ""
-    if r.get("outside"):
-        res = "Review not started by the Lab · information only"
     lesson = f"About the run of {f_when(r.get('started'))}" + (f' ("{" ".join(str(asked).split())[:70]}")' if asked and c["id"] != "owl" else "") + ": "
     return (f'<li class="run" id="run-{E(r.get("run") or "")}" data-run="{E(r.get("run") or "")}"><div class="run-h"><span class="num muted">{f_when(r.get("started"))}</span><b>{E(r.get("name") or "")}</b>{pill(r.get("status"))}'
             f'<span class="muted small num run-n">{f_dur(r.get("seconds"))} · {tokens_of(r)}{" · " + E(str(r["model"])) if r.get("model") else ""}{" · " + E(str(r["handoff"])) if r.get("handoff") else ""}{steps}</span></div>{ask_h}{f"<p class=\'run-r small\'>{res}</p>" if res else ""}{tried}'

@@ -131,6 +131,20 @@ class OpenPoints(unittest.TestCase):
                     mock.patch.object(cast, "family_now", return_value=("claude", {})), mock.patch.object(cast, "family_problem", side_effect=AssertionError):
                 server.herald_once()
 
+    def test_history_does_not_attribute_other_runs_to_an_outside_review(self):
+        import runview
+        reg = cast.registry()
+        record = dict(run="review", rule_run="other", status="done", started=self.t, blocked=1,
+                      result="Unverified result", link="/report.md")
+        with mock.patch.object(runview, "history_id", return_value="other") as steps:
+            for marker in (dict(outside=True), dict(via="unvouched")):
+                row = server.run_html(reg["referee"], dict(record, **marker))
+                self.assertIn("Review not started by the Lab", row)
+                for text in ("Unverified result", "/report.md", "/run/other", "Lab refused"):
+                    self.assertNotIn(text, row)
+            steps.assert_not_called()
+            self.assertIn("Unverified result", server.run_html(reg["worker"], dict(record, via="unvouched")))
+
     def test_marked_rows_do_not_count_even_if_they_hold_ruling_fields(self):
         with tempfile.TemporaryDirectory(dir=server.STATE) as tmp, mock.patch.object(cast, "LOG_DIR", tmp):
             self.rule("audit", "fine")
