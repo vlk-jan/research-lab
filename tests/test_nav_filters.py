@@ -184,12 +184,12 @@ set("state","failed");
 assert(panel("experiments",ex).rows[1].out);
 LAB.projectId="two"; assert(!panel("experiments",ex).rows[1].out);
 const results = panel("experiments", [{state:"problems",partial:true,line:["q"]}, {state:"problems",line:[]}, {state:"audited",partial:true,line:[]}]);
-set("partial","partial");
+set("partial","partial"); assert(results.day.open);
 assert.deepEqual(results.rows.map(r=>r.out),[false,true,false]);
 set("state","problems");
 assert.deepEqual(results.rows.map(r=>r.out),[false,true,true]);
 bar.children.at(-1).click();
-assert(results.rows.every(r=>!r.out));
+assert(!results.day.open && results.rows.every(r=>!r.out));
 const notes = panel("library",[{topic:["A","B"],use:["Paper"],depth:"Full text",year:2001},
   {topic:[],use:["Unknown"],depth:"Fetch summary",year:2026}]);
 set("depth","Fetch summary"); assert(notes.rows[0].out && !notes.rows[1].out); set("depth","");

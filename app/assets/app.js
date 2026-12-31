@@ -2701,7 +2701,7 @@ function navOptions(section, lines) {
       for (const r of rows) r.parent.append(r.a);
     }
     sorted = f.sort || "";
-    const expand = !sorted && !!(f.state || f.line);
+    const expand = !sorted && !!(f.state || f.line || f.partial);
     if (expand && !folds) folds = new Map(days.map(({d}) => [d, FILTER_WAS?.get(d) ?? d.open]));
     for (const {d, summary, title, date, entries, diary, badge} of days) {
       const visible = entries.filter(a => !a.hasAttribute("data-out")).length;
