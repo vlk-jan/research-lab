@@ -1249,9 +1249,10 @@ function advLog(id, sent) {
   }
   if (!c.finding && $("adv-once") && T.gemini && id !== "writer") {
     const g = T.gemini;
-    $("adv-once").hidden = !!g.why && !g.failure;
+    $("adv-once").hidden = g.files == null && !g.failure;
     $("adv-gemini").disabled = T.busy || !!g.why;
-    $("adv-scope").textContent = ["Shares the brief, earlier chat" + (g.page ? " and " + g.page : "") + ". Requests a read-only reply without consultations or searches.", g.why, g.failure].filter(Boolean).join(" ");
+    const scope = g.files?.length ? "Shares your message, thread context and " + g.files.join(" and ") + ". Read-only, with no consultations or searches." : "";
+    $("adv-scope").textContent = [scope, g.why, g.failure].filter(Boolean).join(" ");
   }
   const sig = T.chat.length + "|" + JSON.stringify(T.chat[T.chat.length - 1] || 0) + "|" + T.busy + "|" + T.activity + "|" + (T.partial || "").length + "|" + JSON.stringify(T.trace || []) + "|" + l.querySelectorAll(".prop .pill.good").length + "|" + T.title + "|" + T.hand + "|" + T.chat.map(m => (m.hand ? "h" : "") + (m.html || "").length).join(",") + "|" + T.run_model + "|" + JSON.stringify(T.model) + "|" + T.discuss + "|" + JSON.stringify(T.pick) + "|" + T.turn;
   // Earlier Writer cards can change wording or renew a one-time button without changing length.
@@ -1368,7 +1369,7 @@ function advBuild(id) {
   if (!a.tid) { $("drawer-b").innerHTML = full ? `<div class="adv-cols">${list}<div class="adv-none">${c.finding ? "Choose a thread." : "Choose a thread, or start one."}</div></div>` : list; advLoad(id); return; }
   const conv = `<div class="owl adv" data-adv-panel="${id}"><div class="adv-head"><button type="button" id="adv-back" title="All threads">‹ Threads</button><b id="adv-title"></b><span><button type="button" id="adv-done" class="quiet" hidden>Done</button><button type="button" id="adv-ren" class="quiet" disabled>Rename</button><button type="button" id="adv-arch" class="quiet" disabled>Archive</button></span></div>
     <div id="adv-log" class="owl-log"></div><div id="adv-quote" class="owl-quote" hidden></div>
-    <form id="adv-form">${c.finding ? '<div hidden><button type="button" class="quiet" id="adv-hand" aria-describedby="adv-hand-note" disabled>Draft a fix with a Hand</button> <span class="small muted" id="adv-hand-note">Claude Sonnet · Read-only · No file edits</span></div>' : ""}<span id="adv-load-error" class="bad" role="status" hidden></span><div id="adv-once" hidden><button type="button" id="adv-gemini" disabled>Send once to Gemini</button>
+    <form id="adv-form">${c.finding ? '<div hidden><button type="button" class="quiet" id="adv-hand" aria-describedby="adv-hand-note" disabled>Draft a fix with a Hand</button> <span class="small muted" id="adv-hand-note">Claude Sonnet · Read-only · No file edits</span></div>' : ""}<span id="adv-load-error" class="bad" role="status" hidden></span><div id="adv-once" hidden><button type="button" id="adv-gemini" aria-describedby="adv-scope" disabled>Send once to Gemini</button>
       <span class="small muted" id="adv-scope"></span></div><textarea id="adv-in" rows="3" placeholder="${c.finding ? "Ask about this finding…" : id === "writer" ? "Ask what the page says, or name a passage that is unclear…" : id === "skeptic" ? "A conclusion to test, or a question about one…" : id === "proof" ? "Ask about a formula, a symbol, a derivation…" : "Ask what is known, what a work says, whether an idea is new…"}"></textarea><div class="owl-f"><details class="pick"></details><span><button type="button" id="adv-stop" hidden>Stop</button> <button type="submit" id="adv-send">Send</button></span></div><span class="form-msg" role="status"></span></form></div>`;
   $("drawer-b").innerHTML = full ? `<div class="adv-cols">${list}${conv}</div>` : conv;
   $("adv-form").dataset.advTid = tid;   // a hidden panel can be reopened on another thread of the same advisor

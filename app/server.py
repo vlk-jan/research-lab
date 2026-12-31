@@ -3829,21 +3829,43 @@ def adv_selection(t):
     return {k: t[k] for k in ("quote", "page") if t.get(k)}
 
 
+def advisor_bundle(cid, t):
+    """The same file list for the owner's preview and the one-off Gemini request."""
+    import agy
+    import engines
+    if t["kind"] != "owner":
+        return None, "No consultations."
+    if why := engines.advisor_problem(cid):
+        return None, why
+    files = [f"{LABREL}/pages/{engines.ADVISOR_BRIEFS[cid]}"]
+    page = t.get("page")
+    if page:
+        if not isinstance(page, str) or not page.endswith(".md") or not agy.allowed(agy.Path(page)):
+            return [], "This page cannot be shared with Gemini."
+        files.append(f"{LABREL}/pages/{page}")
+    remaining = agy.MAX_BUNDLE
+    for name in files:
+        size = agy.project_bytes(agy.Path(name), remaining, size_only=True)
+        if size is None:
+            return [], "Gemini needs a readable brief and any selected page, without links."
+        remaining -= size
+        if remaining < 0:
+            return [], "The brief and selected page together exceed Gemini’s 4 MiB limit."
+    return files, None
+
+
 def advisor_gemini(cid, t, text, run):
     import agy
     import chat_pick
     import engine_run
-    import engines
     import handoff
 
-    if why := engines.advisor_problem(cid):
+    files, why = advisor_bundle(cid, t)
+    if why:
         return why
     page = t.get("page")
-    if t["kind"] != "owner" or page != run["page"] or page and (not page.endswith(".md") or not agy.allowed(agy.Path(page))):
+    if page != run["page"]:
         return "The thread or page changed or cannot be shared."
-    files = [f"{LABREL}/pages/{engines.ADVISOR_BRIEFS[cid]}"]
-    if page:
-        files.append(f"{LABREL}/pages/{page}")
     # Older threads may only have the passage on the thread. Otherwise it belongs
     # to the first question in history, not to the current request.
     quote = t.get("quote")
@@ -3923,10 +3945,9 @@ def adv_start(cid, tid, text, by="you", depth=None, consult=False, shown=None, o
         if shown and shown.get("family") == "gemini" and not gemini:
             return "Choose Gemini explicitly for this message."
         if gemini:
-            import engines
             if shown["gemini"] is not True or not owner_chat or consult or by != "you" or t["kind"] != "owner" or shown.get("page") != t.get("page"):
                 return "Gemini needs an explicit owner request for this page."
-            if why := engines.advisor_problem(cid):
+            if why := advisor_bundle(cid, t)[1]:
                 return why
         cfg = project.config()
         limits, limit = cfg.get("run_limits"), cfg["run_limit"]
@@ -4289,7 +4310,6 @@ def adv_view(cid):
 
 
 def adv_thread_view(cid, tid, *, clicks=False):
-    import engines
     import chat_pick
     import discuss
     with ADV_LOCK:
@@ -4308,9 +4328,9 @@ def adv_thread_view(cid, tid, *, clicks=False):
     tokens = dict(send_token=token_add(key, reuse=True)) if key else {}
     if key and cid in HAND_DRAFTS and not t.get("archived") and not project.config()["private_images"]:
         tokens["hand_token"] = token_add("draft:" + key, reuse=True)
+    files, why = advisor_bundle(cid, t)
     return dict(id=tid, advisor=cid, name=c["name"], title=t["title"], hand=bool(busy and run.get("hand")), **tokens,
-                gemini=dict(page=t.get("page"), why=engines.advisor_problem(cid) if t["kind"] == "owner" else "No consultations.",
-                            failure=run.get("failure")), kind=t["kind"], by=who_words(t.get("by")) if t["kind"] == "consult" else None, archived=bool(t.get("archived")), chat=chat,
+                gemini=dict(page=t.get("page"), files=files, why=why, failure=run.get("failure")), kind=t["kind"], by=who_words(t.get("by")) if t["kind"] == "consult" else None, archived=bool(t.get("archived")), chat=chat,
                 # the open item whose conversation this is, by the two marks a click on the item looks for (adv_post, open_it)
                 discuss=next((i["id"] for i in discuss.open_items(cid) if isinstance(i.get("id"), str) and (i.get("thread") == tid or i["id"] == t.get("discuss"))), None),
                 pending=adv_selection(t) or None,

@@ -26,7 +26,7 @@ def allowed(path):
         for p in path.parts) and path.suffix.casefold() not in (".key", ".pem", ".p12", ".pfx", ".jks", ".kdbx"))
 
 
-def project_bytes(path, limit):
+def project_bytes(path, limit, *, size_only=False):
     """Read at most limit + 1 bytes for a bundle or owner preview, refusing links at every step."""
     if not allowed(path):
         return None
@@ -39,11 +39,13 @@ def project_bytes(path, limit):
                 stack.callback(os.close, parent)
             fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
             stack.callback(os.close, fd)
-        except OSError:
+        except (OSError, ValueError):
             return None
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
             return None
+        if size_only:   # Polls check the bundle without reading its contents.
+            return info.st_size
         with os.fdopen(fd, "rb", closefd=False) as src:
             return src.read(limit + 1)
 

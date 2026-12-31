@@ -99,6 +99,10 @@ print("test" if args == ["--version"] else json.dumps(dict(event="result", statu
         with patch.object(engines, "ADVISOR_AGY_VERIFIED", True):
             assert "error" in send(False)
             assert engines.advisor_problem("writer")
+            assert server.advisor_bundle(cid, dict(kind="owner")) == (["lab/pages/guide/briefs/arithmancer.md"], None)
+            for page in ("credentials.md", "../other.md", "notes.txt"):
+                files, why = server.advisor_bundle(cid, dict(kind="owner", page=page))
+                assert not files and why
             assert "error" in server.adv_post(cid, "ask", dict(gemini=True, question="ask"))
             assert "error" in server.adv_post(cid, "pick", dict(thread=tid, pick=dict(family="gemini")), session=True)
             assert "error" in server.adv_post(cid, "send", dict(thread=tid, text="stale", gemini=True, page="wrong.md"), session=True)
@@ -113,10 +117,11 @@ print("test" if args == ["--version"] else json.dumps(dict(event="result", statu
             reply.write_text(json.dumps(dict(answer="OK", proposal="Try this")))
             for cid, brief in [("proof", "guide/briefs/arithmancer"), ("citations", "guide/briefs/librarian"), ("skeptic", "reviews/briefs/skeptic")]:
                 tid = server.adv_new(cid, page="sample.md", chat=[dict(role="you", text="earlier"), dict(role="advisor", text="prior answer", trace=[dict(k="tool", desc="unrelated-path")])])["id"]
-                assert not server.adv_thread_view(cid, tid)["gemini"]["why"]
+                preview = server.adv_thread_view(cid, tid)["gemini"]
+                assert not preview["why"]
                 assert send()["ok"]
                 args, files = json.loads(calls.read_text().splitlines()[-1])
-                assert files == sorted(["lab/pages/sample.md", f"lab/pages/{brief}.md"]), files
+                assert files == sorted(preview["files"]) == sorted(["lab/pages/sample.md", f"lab/pages/{brief}.md"]), files
                 assert "prior answer" in args[1] and "unrelated-path" not in args[1]
                 assert "earlier" in args[1] and "orchid" in args[1] and "--json-schema" in args
                 t = server.adv_thread(server.adv_state(cid), tid)
@@ -193,9 +198,14 @@ print("test" if args == ["--version"] else json.dumps(dict(event="result", statu
             count = calls.read_bytes()
             (lab / "pages/sample.md").unlink()
             (lab / "pages/sample.md").symlink_to(lab / "lab.json")
-            assert send()["ok"] and calls.read_bytes() == count
+            assert server.adv_thread_view(cid, tid)["gemini"]["why"]
+            assert "error" in send() and calls.read_bytes() == count
             (lab / "pages/sample.md").unlink()
+            assert "error" in send() and calls.read_bytes() == count
             (lab / "pages/sample.md").write_text("Sample")
+            with patch.object(agy, "MAX_BUNDLE", (lab / "pages" / engines.ADVISOR_BRIEFS[cid]).stat().st_size):
+                assert "exceed" in server.adv_thread_view(cid, tid)["gemini"]["why"]
+                assert "error" in send() and calls.read_bytes() == count
             with patch.object(cast, "provider_start", flip):
                 assert send()["ok"]
             assert project.config()["private"] and calls.read_bytes() == count
