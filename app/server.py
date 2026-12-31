@@ -3312,9 +3312,16 @@ def arch_guard(sid, profile="archmage", role=None, text=""):
     path = notes.removesuffix(".jsonl") + ".settings.json"   # named after the notes: drop_notes removes both when the run ends
     if os.path.lexists(path):
         os.remove(path)
+    hooks = dict(PreToolUse=[dict(matcher="*", hooks=[dict(hook, onFailure="block")])], SessionStart=[dict(hooks=[hook])])
+    end = " ".join(shlex.quote(x) for x in (stable_python(), "-I", os.path.join(APP, "app", "stop_check.py"), ROOT, LABREL, notes)) + " || exit 0"
+    if profile in ("archmage", "open", "steward") or profile.endswith("-check"):   # not a chat: an advisor or the Writer owes no ruling
+        # advice only, so it fails open: "|| exit 0", since a hook that ends with 2 would hold the agent
+        hooks["Stop"] = hooks["SubagentStop"] = [dict(hooks=[dict(type="command", command=end, timeout=120)])]
+    if profile in ("archmage", "open", "steward", "librarian") or profile.endswith("-check"):   # profiles that may write pages
+        hooks["PostToolUse"] = [dict(matcher="Write|Edit", hooks=[dict(type="command", command=end, timeout=5)])]
     with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600), "w", encoding="utf-8") as f:
         # the commands in a skill's text would run as it is loaded, and PreToolUse is not asked about them
-        json.dump(dict(own, autoMemoryEnabled=False, disableSkillShellExecution=True, hooks=dict(PreToolUse=[dict(matcher="*", hooks=[dict(hook, onFailure="block")])], SessionStart=[dict(hooks=[hook])])), f)
+        json.dump(dict(own, autoMemoryEnabled=False, disableSkillShellExecution=True, hooks=hooks), f)
     return [*(["--add-dir", top] if top else []), "--setting-sources", "project,local", "--settings", path, "--strict-mcp-config"], notes   # a guarded run loads no MCP server
 
 
