@@ -248,6 +248,23 @@ class Reviewer(Base):
             self.assertEqual(self.preview(), ([], "Project became private."))
         self.assertEqual(sm.calls(), [])
 
+    def test_invalid_points_and_truncated_findings_are_refused_before_writing(self):
+        finding = dict(title="t" * 200, where="w" * 300, size="hour", results="no", what="Repeated.", fix="", copies=False)
+        self.assertIsNone(engine_run.bad(finding, engine_run.FINDING))
+        report = Path(sm.project.PAGES, "reviews", self.item["id"] + ".md")
+        self.addCleanup(report.unlink, missing_ok=True)
+        for cid, fields in [
+            ("referee", dict(ruling="not yet", blocking=[""])),
+            ("referee", dict(ruling="may launch", to_fix=["real", ""])),
+            ("maintainability", dict(findings=[finding, dict(finding, title="t" * 201)])),
+            ("maintainability", dict(findings=[finding, dict(finding, where="w" * 301)])),
+        ]:
+            with self.subTest(cid=cid), mock.patch.object(engine_run, "run") as tool:
+                response = dict(self.answer, report_file="reviews/" + report.name, report="# Review", **fields)
+                self.assertIsNotNone(engine_run.record(cid, self.item, response))
+                tool.assert_not_called()
+                self.assertFalse(report.exists())
+
     def test_queued_builder_must_supply_a_report_before_recording(self):
         self.builder()
         report = Path(sm.project.PAGES, "reviews", self.item["id"] + "-maintainability.md")

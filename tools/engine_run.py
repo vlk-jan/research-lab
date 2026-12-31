@@ -67,10 +67,13 @@ def bad(v, s, at="the answer"):
     if s["type"] == "array":
         if type(v) is not list or len(v) > MAX_ITEMS:
             return f"{at} is not a list of at most {MAX_ITEMS}"
+        if s["items"]["type"] == "string" and "" in v:
+            return f"{at} contains an empty point"
         return next(filter(None, (bad(x, s["items"], f"{at}[{i}]") for i, x in enumerate(v))), None)
     if s["type"] == "boolean":
         return None if type(v) is bool else f"{at} is not true or false"
-    n = MAX_REPORT if at == "the answer.report" else MAX_TEXT
+    # Reject findings that commit.py would silently truncate.
+    n = MAX_REPORT if at == "the answer.report" else {"title": 200, "where": 300}.get(at.rpartition(".")[2], MAX_TEXT)
     if type(v) is not str or len(v) > n:
         return f"{at} is not a text of at most {n} characters"
     # a control character fails the tools later (NUL) or hides in the page; a blank text is neither given nor empty
