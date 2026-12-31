@@ -54,7 +54,9 @@ DRIVE = """<script>(async () => {
   const key = name => document.activeElement.dispatchEvent(new KeyboardEvent("keydown",{key:name,bubbles:true,cancelable:true}));
   search.focus(); filter("nothing"); key("Enter"); search.dispatchEvent(new Event("change",{bubbles:true}));
   got.noMatch = [!sel(1).querySelector("p").hidden, before === sum()];
-  filter("GpT-X"); key("Enter"); got.search = [document.activeElement.value, sel(1).querySelector(":checked").value];
+  filter("GpT-X"); key("ArrowDown"); key("Enter");
+  got.arrowPick = [document.activeElement.value, sel(1).querySelector(":checked").value];
+  put(1, ""); search.focus(); key("Enter"); got.search = [document.activeElement.value, sel(1).querySelector(":checked").value];
   key("ArrowRight"); got.effortFocus = sel(2).contains(document.activeElement);
   key("ArrowLeft"); got.searchFocus = document.activeElement === search;
   put(2, "high"); got.picked = sum();
@@ -432,6 +434,7 @@ class Pick(Served):
         got = self.browse(DRIVE.replace("CHOICES", json.dumps(self.get("/api/choices/owl"))))
         self.assertEqual(got["chip"], [True, "claude-own", "low"])
         self.assertEqual(got["noMatch"], [True, True])
+        self.assertEqual(got["arrowPick"], ["gpt-x", "gpt-x"])
         self.assertEqual(got["search"], ["gpt-x", "gpt-x"])
         self.assertTrue(got["effortFocus"] and got["searchFocus"])
         default = "The owl's default: Claude · claude-own · effort low"

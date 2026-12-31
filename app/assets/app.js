@@ -669,7 +669,11 @@ function pickMenu(box, id, get, set) {
       const first = body.querySelector('.pick-models label:not([hidden]) input:enabled');
       if (e.key === "Enter") first?.click();
       first?.focus();
-    } else if (e.key === "Enter") { e.preventDefault(); e.target.blur(); sum.focus(); }
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      if (e.target.type === "radio") e.target.click();
+      else { e.target.blur(); sum.focus(); }
+    }
   });
   let request = 0;
   box.addEventListener("toggle", async () => {
@@ -1702,8 +1706,10 @@ function providerNotices() {
     const line = document.createElement("p");
     line.className = "small"; line.setAttribute("role", "status");
     line.textContent = name + " · This text holds words of your private list. It goes to " + provider + ".";
-    const form = who === "owl" ? $("owl-form") : who === "writer" && own('[data-adv-panel="writer"] #adv-form');
-    if (form) form.before(line); else own("main.main").prepend(line);
+    const form = who === "owl" ? $("owl-form") : own(`[data-adv-panel="${who}"] #adv-form`);
+    if (form && !form.closest("[hidden]")) form.before(line);
+    else if (PAGE_CHAT) continue;  // A standalone chat hides main. Wait for its composer.
+    else own("main.main").prepend(line);
     shownNotices.add(who + provider);
   }
 }
