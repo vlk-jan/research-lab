@@ -18,6 +18,7 @@ import tempfile
 import threading
 
 import cast
+from agy_stream import unique_keys
 
 # ponytail: two calls at once for the whole process, whatever the family; a limit per family if one is ever too slow
 SLOTS = threading.BoundedSemaphore(2)
@@ -27,7 +28,7 @@ def codex_output(result, path):
     """A failed Codex process can leave valid JSON in its output file. Never use that draft."""
     result.check_returncode()
     with open(path, encoding="utf-8") as f:
-        return json.load(f)
+        return json.load(f, object_pairs_hook=unique_keys, parse_constant=cast.no_constant)
 
 
 def run_json(prompt, schema, effort, second, timeout=900):

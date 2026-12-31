@@ -261,6 +261,17 @@ class OnCodex(unittest.TestCase):
         # Codex does not say which model it chose: the run is named by its family
         self.assertEqual(next(r for r in cast.log_read("referee") if r.get("rule_run") == it["id"])["model"], "chatgpt")
 
+    def test_duplicate_ruling_cannot_authorize_launch(self):
+        self.family("referee", "chatgpt")
+        with open(os.path.join(BIN, "codex"), "a") as f:
+            f.write("""path = args[args.index("-o") + 1]
+text = open(path).read()
+open(path, "w").write('{"ruling":"not yet",' + text[1:])
+""")
+        it, _ = self.run_rule("referee", answer(ruling="may launch", blocking=[], report_file="", report=""))
+        self.assertEqual(it["status"], "failed")
+        self.assertFalse(any(w.get("rule_run") == it["id"] for w in work.load()))
+
     def test_nonzero_exit_cannot_record_a_valid_launch_ruling(self):
         self.family("referee", "chatgpt")
         with open(os.path.join(BIN, "codex"), "a") as f:

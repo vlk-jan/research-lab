@@ -104,6 +104,19 @@ class Stand(unittest.TestCase):
     def arm(self):
         open(ARM, "w").close()
 
+    def test_claude_rejects_ambiguous_answers_but_ignores_broken_usage(self):
+        def reply(raw, schema=None):
+            with mock.patch.object(cast, "provider_text", return_value=subprocess.CompletedProcess([], 0, raw, "")):
+                return cast.claude_json("Question", schema)
+        schema = dict(type="object", required=["ok"], properties=dict(ok=dict(type="boolean")))
+        ambiguous = '{"ok":false,"ok":true}'
+        for raw in ('{"structured_output":' + ambiguous + '}', json.dumps(dict(result=ambiguous))):
+            self.assertIsNone(reply(raw, schema)["answer"])
+        text = "one\u2028two"
+        raw = json.dumps(dict(result=text, modelUsage={"m": []}, usage={"output_tokens": "bad"}), ensure_ascii=False)
+        got = reply(raw)
+        self.assertEqual((got["answer"], got["tokens_out"]), (text, None))
+
     def test_failed_claude_drops_answers_but_keeps_usage_and_limit_errors(self):
         event = dict(type="result", is_error=False, result="Partial draft", structured_output={"ok": True},
                      modelUsage={"claude-test": dict(inputTokens=8, cacheReadInputTokens=2, outputTokens=4)})

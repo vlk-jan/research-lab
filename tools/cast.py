@@ -563,18 +563,24 @@ def claude_json(prompt, schema=None, model=None, effort=None, read=False, timeou
         return dict(out, error=repr(e)[:300])
     finally:
         shutil.rmtree(empty, ignore_errors=True)
+    from agy_stream import unique_keys
     try:
-        ev = json.loads((r.stdout or "").strip().splitlines()[-1])
-    except (ValueError, IndexError):
+        ev = json.loads((r.stdout or "").strip().rsplit("\n", 1)[-1], object_pairs_hook=unique_keys, parse_constant=no_constant)
+    except json.JSONDecodeError:
         ev = None
+    except (ValueError, RecursionError):
+        return dict(out, error="Claude returned ambiguous or invalid JSON.")
     if not isinstance(ev, dict):
         return dict(out, error=((r.stderr or r.stdout or "").strip().splitlines() or ["no answer"])[-1][:300])
     mu, u = ev.get("modelUsage") or {}, ev.get("usage") or {}
-    if mu:
+    def counts(row, fields):
+        return isinstance(row, dict) and all(type(row.get(k, 0)) is int and 0 <= row.get(k, 0) <= sys.maxsize for k in fields)
+
+    if mu and isinstance(mu, dict) and all(counts(row, ("inputTokens", "cacheReadInputTokens", "cacheCreationInputTokens", "outputTokens")) for row in mu.values()):
         out["model"] = max(mu, key=lambda m: mu[m].get("outputTokens") or 0)
         out["tokens_in"] = sum((m.get(k) or 0) for m in mu.values() for k in ("inputTokens", "cacheReadInputTokens", "cacheCreationInputTokens"))
         out["tokens_out"] = sum(m.get("outputTokens") or 0 for m in mu.values())
-    elif u:
+    elif u and counts(u, ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens")):
         out["tokens_in"] = sum(u.get(k) or 0 for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
         out["tokens_out"] = u.get("output_tokens") or 0
     text = str(ev.get("result") or "").strip()
@@ -590,8 +596,8 @@ def claude_json(prompt, schema=None, model=None, effort=None, read=False, timeou
     got = ev.get("structured_output")
     if got is None:
         try:
-            got = json.loads(text)
-        except ValueError:
+            got = json.loads(text, object_pairs_hook=unique_keys, parse_constant=no_constant)
+        except (ValueError, RecursionError):
             pass
     got = fits(got, schema)
     return dict(out, answer=got, error=None if got is not None else "the answer did not have the form that was asked for")
