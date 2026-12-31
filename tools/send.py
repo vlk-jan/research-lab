@@ -187,7 +187,10 @@ def put(name, request, session, resume=False, parent=None, model=None, minutes=N
         routed = issued.get("routed") is True
 
     def add(items):   # the session is checked under the queue's lock: of two follow-ups sent at once, one is queued
-        if any(i.get("id") == item["id"] for i in items):
+        jid = item["id"]
+        if not given(jid):
+            sys.exit("The Lab returned an invalid job id.")
+        if any(i.get("id") == jid for i in items) or any(os.path.lexists(os.path.join(DIR, jid + ext)) for ext in (".json", ".md", ".jsonl", ".jsonl.err")):
             sys.exit("Job id already in use. Send the job again.")
         if any(i.get("session") == session and i.get("status") in LIVE for i in items):
             return None

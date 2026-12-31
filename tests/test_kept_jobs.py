@@ -108,6 +108,19 @@ class KeptJobs(unittest.TestCase):
         self.assertIn("Reviewed in the chat.", out)
         self.assertIn("The old report.", out)
 
+    def test_a_new_job_cannot_take_a_buried_jobs_id(self):
+        jid = "j0000a04"
+        self.close(jid)
+        rules.change(lambda items: items[0].update(wake="told"))
+        self.bury(send.find(jid)["queued"])
+        with mock.patch.object(cast, "new_run", return_value=jid[1:]), mock.patch.dict(os.environ, LAB_CALLER=""):
+            for kept in (True, False):
+                if not kept:   # the report still belongs to the old job even if its record is gone
+                    os.remove(os.path.join(send.DIR, jid + ".json"))
+                with self.assertRaisesRegex(SystemExit, "Job id already in use"):
+                    send.put("new", "New request", "new-session")
+        self.assertFalse(send.jobs())
+
     def test_a_job_whose_kept_copy_was_lost_is_kept_when_it_leaves(self):
         self.close("j0000004")
         rules.change(lambda items: [i.update(wake="told") for i in items])
