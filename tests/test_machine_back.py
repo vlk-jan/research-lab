@@ -63,6 +63,25 @@ class MachineBack(unittest.TestCase):
         self.assertRegex(JS, r"NEWS_BACK = OPEN === \"news\" \?")
         self.assertIn("drawer-back", JS)
 
+    @unittest.skipUnless(shutil.which("node"), "needs Node")
+    def test_return_link_survives_hiding_but_not_visiting_another_drawer(self):
+        script = JS[JS.index("function renderDrawer()"):JS.index("// ---- the drawer in three sizes")] + """
+const assert = require("node:assert/strict"), S = {hosts:{}}, body = {};
+const $ = id => id === "drawer-b" ? body : id === "drawer-t" ? {} : null;
+const advOf = () => null, mOf = () => null, machines = () => [], archBuild = () => {};
+const workDetail = () => "work", renderWork = html => body.innerHTML = html;
+let OPEN = NEWS_BACK = "work";
+renderDrawer();
+assert.match(body.innerHTML, /drawer-back/);
+OPEN = null; renderDrawer();
+OPEN = "work"; renderDrawer();
+assert.match(body.innerHTML, /drawer-back/);
+OPEN = "archmage"; renderDrawer();
+OPEN = "work"; renderDrawer();
+assert.doesNotMatch(body.innerHTML, /drawer-back/);
+"""
+        subprocess.run(["node", "-e", script], check=True)
+
     def run_page(self, hash=""):
         exe = os.environ.get("LAB_CHROMIUM")
         if not exe or not os.path.isfile(exe):

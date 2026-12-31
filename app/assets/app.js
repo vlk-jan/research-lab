@@ -1382,8 +1382,8 @@ document.addEventListener("click", async e => {
   if (t) return advOpen("writer", t.id);
   const d = await advPost("writer", "new", {page, title: "About: " + (b.dataset.title || page)}, by); if (d.thread) advOpen("writer", d.thread); else if (d.error) alert(d.error);
 });
-let NEWS_BACK = "";   // ponytail: the view opened from News (a machine, Needs, Work), which shows "‹ News"; ceiling: one stale case, the bar's button opens it with the old flag
 function renderDrawer() {
+  if (OPEN && OPEN !== NEWS_BACK) NEWS_BACK = "";   // Hiding the drawer keeps its return link until a different view opens.
   if (OPEN === "owl") { if (!$("owl-form")) owlBuild(); return; }
   if (OPEN === "archmage") { if (!$("arch-form")) archBuild(); return; }
   if (advOf()) {
@@ -1402,6 +1402,7 @@ function renderDrawer() {
   else $("drawer-b").innerHTML = html;
   if ($("refresh2")) $("refresh2").addEventListener("click", () => load(true));
 }
+let NEWS_BACK = "";
 // ---- the drawer in three sizes: narrow, half of the page's width (the page stays beside it), full. Each drawer remembers its own.
 const SIZES = ["narrow", "half", "full"], PREV_SIZE = {};
 const PAGE_CHAT = document.body.dataset.chat || null;   // a chat shown as a page of its own (/chat/<id>)
