@@ -180,10 +180,17 @@ def problem(name, args):
     for key, value in args.items():
         if why := wrong(value, fields[key], key):
             return why
-    if name == "work" and any(k in args for k in ownernote.FIELDS):
-        note = ownernote.make(*(args.get(k) for k in ownernote.FIELDS), args.get("flag"))
-        if errors := ownernote.problems(note):
-            return "Invalid ruling note: " + " ".join(errors)
+    if name == "work":
+        ruling = args.get("ruling")
+        blocking = any(point.strip() for point in args.get("blocking", ()))
+        if ruling not in experiment.BEFORE and (blocking or any(point.strip() for point in args.get("to_fix", ()))):
+            return "Blocking points and notes to fix require a launch ruling"
+        if (ruling == "not yet") != blocking:
+            return 'Only a "not yet" ruling takes blocking points and it needs at least one'
+        if any(k in args for k in ownernote.FIELDS):
+            note = ownernote.make(*(args.get(k) for k in ownernote.FIELDS), args.get("flag"))
+            if errors := ownernote.problems(note):
+                return "Invalid ruling note: " + " ".join(errors)
     return None
 
 
@@ -203,6 +210,8 @@ def command_input(name, args, *, kind, who):
     elif by and (not isinstance(who, str) or not rules.ID.fullmatch(who)):
         raise ValueError("Missing or invalid caller from the Lab's run record")
 
+    if name == "work" and args.get("ruling") in experiment.BEFORE and who != "referee":
+        raise ValueError("Only the referee may issue a launch ruling")
     words, options, stdin = command.split(), [], ""
     for key, field in fields.items():
         if key not in args:

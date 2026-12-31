@@ -195,14 +195,28 @@ class ToolSchema(unittest.TestCase):
         self.assertEqual(tool_schema.input_schema("experiment_flag_add")["properties"]["share"],
                          dict(type="number", exclusiveMinimum=0, maximum=1))
 
+    def test_launch_rulings_match_the_work_command(self):
+        base = dict(status="done", name="Review")
+        for extra in (dict(to_fix=["Check"]), dict(ruling="flag", blocking=["Wrong"]),
+                      dict(ruling="not yet"), dict(ruling="not yet", blocking=["  "]),
+                      dict(ruling="may launch", blocking=["Wrong"])):
+            with self.subTest(extra=extra):
+                self.assertIsNotNone(tool_schema.problem("work", dict(base, **extra)))
+        for extra in (dict(ruling="may launch", blocking=["  "]), dict(ruling="not yet", blocking=["Fix"])):
+            args = dict(base, **extra)
+            self.assertIsNone(tool_schema.problem("work", args))
+            with self.assertRaisesRegex(ValueError, "referee"):
+                tool_schema.command_input("work", args, kind="rule", who="worker")
+            self.assertIn("--who=referee", tool_schema.command_input("work", args, kind="rule", who="referee")[0])
+
     def test_argument_boundaries(self):
         run = dict(kind="job", who="worker")
         task = "Keep $HOME, spaces, quotes ' and a newline\nintact."
         self.assertEqual(tool_schema.command_input("write", {"quiet": False, "from": [], "task": task}, **run),
                          (["write.py", task], ""))
-        args = dict(to_fix=["Two words", "a=b"], name="Review", status="done", tokens_in=0)
-        self.assertEqual(tool_schema.command_input("work", args, **run),
-                         (["work.py", "done", "Review", "--to-fix=Two words", "--to-fix=a=b", "--tokens-in=0", "--who=worker"], ""))
+        args = dict(ruling="may launch", to_fix=["Two words", "a=b"], name="Review", status="done", tokens_in=0)
+        self.assertEqual(tool_schema.command_input("work", args, kind="rule", who="referee"),
+                         (["work.py", "done", "Review", "--ruling=may launch", "--to-fix=Two words", "--to-fix=a=b", "--tokens-in=0", "--who=referee"], ""))
         for flag in ("add", "edit", "list"):
             with self.assertRaisesRegex(ValueError, "subcommand"):
                 tool_schema.command_input("experiment_flag_close", dict(flag=flag, state="fixed", reason="Done"), **run)
