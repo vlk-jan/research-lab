@@ -667,6 +667,11 @@ function pickLimits(limits) {
     && Number.isFinite(x.resets) && x.resets * 1000 > now && Number.isFinite(new Date(x.resets * 1000).getTime()))
     .map(x => `${x.label} · ${percent(x.remaining)}% left · resets ${euWhen(new Date(x.resets * 1000))}`).join(" / ");
 }
+function showPickLimits(line) {
+  const limits = pickLimits(line._limits);
+  const text = limits ? "Last reported · " + limits : "";
+  if (line.textContent !== text) line.textContent = text;
+}
 function pickMenu(box, id, get, set) {
   box.innerHTML = '<summary></summary><div></div>';
   const c = CAST[id] || {name: "The " + id}, sum = box.firstChild, body = box.lastChild;
@@ -724,8 +729,9 @@ function pickMenu(box, id, get, set) {
     const [providers, models, efforts] = body.querySelectorAll("fieldset"), value = group => group.querySelector(":checked")?.value || "";
     const fill = cur => {
       const f = d.families.find(x => x.id === value(providers));
-      const limits = pickLimits(f?.limits);
-      body.querySelector(".pick-limits").textContent = limits ? "Last reported · " + limits : "";
+      const line = body.querySelector(".pick-limits");
+      line._limits = f?.limits;
+      showPickLimits(line);
       models.disabled = !f || !!f.why;
       efforts.disabled = models.disabled;
       const name = FAMILY[f?.id] || "Provider";
@@ -1875,6 +1881,7 @@ function render() {
     const sh = b.querySelector(".shield"); sh.hidden = !v.refused; sh.textContent = v.refused || ""; sh.title = v.refused ? `The Lab refused ${plural(v.refused, "step")} in ${v.busy ? "this run" : "the latest reply"}. Open the thread to see which.` : ""; }
   for (const p of all(".bar .pp")) { const t = p.querySelector(".pp-t"), sm = t && t.querySelector("small"); if (t) p.title = t.firstChild.textContent + (sm ? ": " + sm.textContent : ""); }   // pictures only: name and status on hover
   renderDrawer(); newMessages(); castNow(); providerNotices();
+  for (const line of all(".pick[open] .pick-limits")) showPickLimits(line);
   if ($("hosts")) {   // the page with all machines
     $("upd").textContent = S.updated ? "checked " + ago(S.updated) : "";
     $("hosts").innerHTML = machines().map(m => `<article class="host"><header><h3>${esc(m.label)}</h3></header>${m.kind === "slurm" ? slurmDetail(H[m.name], m.gpu_cap, m.name) : boxDetail(m.name, H[m.name])}</article>`).join("");

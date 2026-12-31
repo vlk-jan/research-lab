@@ -243,6 +243,11 @@ box.toggle().then(() => {
   const time = euWhen(new Date(resets*1000));
   assert.equal(limits.textContent, "Last reported · <b>Weekly</b> · 0% left · resets " + time);
   assert.ok(!body.innerHTML.includes("<b>"));
+  const now = Date.now;
+  Date.now = () => resets * 1000;
+  showPickLimits(limits);
+  assert.equal(limits.textContent, "");
+  Date.now = now;
   providers.value = "claude"; body.onchange({target:providers});
   assert.equal(limits.textContent, "Last reported · Session · 100% left · resets " + time);
   providers.value = "gemini"; body.onchange({target:providers});
