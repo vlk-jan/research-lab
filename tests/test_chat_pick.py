@@ -168,15 +168,16 @@ const quotas = {chatgpt:[entry, null, {}, {...entry,resets:resets-3600},
   {...entry,remaining:-1}, {...entry,remaining:101}, {...entry,remaining:"90"}, {...entry,resets:1e20}],
   claude:[{label:"Session", remaining:100, resets}]};
 const limits = {}, providers = {querySelector:() => providers, value:"chatgpt", contains:() => true};
-const body = {querySelectorAll:() => [providers, {querySelector:() => ({})}, {querySelector:() => null}],
+const models = {querySelector(s) { return s === ":checked" ? {value:this.innerHTML.match(/value="([^"]*)" checked/)[1]} : {}; }};
+const body = {querySelectorAll:() => [providers, models, {querySelector:() => null}],
   querySelector:s => { assert.equal(s, ".pick-limits"); return limits; }};
 const box = {firstChild:{setAttribute(k, v) { this[k] = v; }}, lastChild:body, open:true, addEventListener(k, fn) { this[k] = fn; }};
 let requests = 0;
 const fetch = async () => { requests++; return {json:async () => ({default:{family:"chatgpt"}, efforts:[],
-  families:["chatgpt","claude","gemini"].map(id => ({id,name:id,limits:quotas[id]}))})}; };
+  families:["chatgpt","claude","gemini","metacentrum"].map(id => ({id,name:id,limits:quotas[id]}))})}; };
 CAST.owl = {name:"The owl", now:{family:"claude",model:"sonnet",effort:"medium"}};
 let pick = {family:"claude",model:"opus",effort:""};
-const refresh = pickMenu(box, "owl", () => pick, () => {});
+const refresh = pickMenu(box, "owl", () => pick, p => { pick = p; });
 assert.equal(box.firstChild["aria-label"], "Claude · opus · effort medium");
 pick = {family:"claude",model:"",effort:"high"}; refresh(true);
 assert.equal(box.firstChild.title, "Claude · sonnet · effort high");
@@ -191,6 +192,17 @@ box.toggle().then(() => {
   assert.equal(limits.textContent, "Last reported · Session · 100% left · resets " + time);
   providers.value = "gemini"; body.onchange({target:providers});
   assert.equal(limits.textContent, "");
+  assert.ok(models.innerHTML.includes('maxlength="60" aria-label="Other Gemini model"'));
+  providers.value = "metacentrum"; body.onchange({target:providers});
+  assert.ok(models.innerHTML.includes('maxlength="80" aria-label="Other MetaCentrum model"'));
+  const model = "m".repeat(80);
+  providers.contains = () => false;
+  body.onchange({target:{type:"text", value:" " + model + " "}});
+  assert.deepEqual(pick, {family:"metacentrum", model, effort:""});
+  providers.contains = () => true;
+  providers.value = "chatgpt"; body.onchange({target:providers});
+  assert.ok(!models.innerHTML.includes("Other ChatGPT model"));
+  assert.equal(pick, null);   // Back to the role default, without the custom model.
   assert.equal(requests, 1);
 });
 """

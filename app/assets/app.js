@@ -720,10 +720,11 @@ function pickMenu(box, id, get, set) {
       efforts.disabled = models.disabled;
       const name = FAMILY[f?.id] || "Provider";
       const chosen = f?.id === def.family && (def.model || def.default);
+      const custom = f?.id === "metacentrum" ? 80 : ["claude", "gemini"].includes(f?.id) ? 60 : 0;
       models.innerHTML = `<legend>${esc(name)}${f?.why ? " · " + esc(f.why) : ""}</legend><input type="search" placeholder="Search models…" aria-label="Search models" autocomplete="off">
         <div class="pick-list">${[...new Set(["", ...(f?.models || []), cur])].map(m => option("model", m, m || (chosen ? "Default · " + chosen : "Default"), cur)).join("")}
         <p hidden role="status">No models found</p></div>`
-        + (["claude", "gemini"].includes(f?.id) ? `<input type="text" maxlength="60" aria-label="Other ${name} model" placeholder="Other ${name} model" autocomplete="off">` : "");
+        + (custom ? `<input type="text" maxlength="${custom}" aria-label="Other ${name} model" placeholder="Other ${name} model" autocomplete="off">` : "");
       models.querySelector("input[type=search]").oninput = e => {
         const q = e.target.value.trim().toLowerCase();
         let hits = 0;
