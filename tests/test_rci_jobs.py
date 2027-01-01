@@ -340,5 +340,183 @@ class TestRciGuardAndDoctor(unittest.TestCase):
         self.assertIn("/usr/local/bin/rci", text)
 
 
+class TestBoundServerWiring(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        tests_dir = os.path.join(APP, "tests")
+        if tests_dir not in sys.path:
+            sys.path.insert(0, tests_dir)
+        import test_judge_first as J  # noqa: E402
+        import seal  # noqa: E402
+        import server  # noqa: E402
+
+        cls.J = J
+        cls.X = J.X
+        cls.seal = seal
+        cls.server = server
+
+    def setUp(self):
+        J, server, seal = self.J, self.server, self.seal
+        st = os.path.join(J.LAB, "state")
+        for f in ("experiments.json", "rules.json", "work.json", bound.FILE_NAME):
+            p = os.path.join(st, f)
+            if os.path.exists(p):
+                os.remove(p)
+        shutil.rmtree(os.path.join(st, "log"), ignore_errors=True)
+        J.write_page()
+        seal.start()
+        self.addCleanup(self._cleanup_state)
+
+    def _cleanup_state(self):
+        self.seal.KEY = None
+        self.X.sealed = None
+        p = os.path.join(self.server.STATE, bound.FILE_NAME)
+        if os.path.exists(p):
+            os.remove(p)
+
+    def test_bound_check_matches_and_detects_dirty_tree_argv_machine(self):
+        tmp = tempfile.mkdtemp(prefix="bound-check-test-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        repo = os.path.join(tmp, "repo")
+        state = os.path.join(tmp, "state")
+        os.makedirs(repo, exist_ok=True)
+        os.makedirs(state, exist_ok=True)
+        subprocess.run(["git", "-C", repo, "init", "-q"], check=True)
+        subprocess.run(["git", "-C", repo, "config", "user.email", "test@example.com"], check=True)
+        subprocess.run(["git", "-C", repo, "config", "user.name", "Test"], check=True)
+        train_py = os.path.join(repo, "train.py")
+        with open(train_py, "w", encoding="utf-8") as f:
+            f.write("print('v1')\n")
+        subprocess.run(["git", "-C", repo, "add", "train.py"], check=True)
+        subprocess.run(["git", "-C", repo, "commit", "-q", "-m", "init"], check=True)
+
+        argv = ["rci", "submit", "run.sh"]
+        machine = "rci"
+        with (
+            mock.patch.object(self.server, "ROOT", repo),
+            mock.patch.object(self.server, "STATE", state),
+        ):
+            # No binding yet -> passes
+            self.assertTrue(self.server.bound_check("exp-1", argv, machine))
+
+            tree = bound.git_tree(repo)
+            bound.bind(state, "exp-1", argv=argv, machine=machine, tree=tree, key=self.seal.KEY)
+            self.assertTrue(self.server.bound_check("exp-1", argv, machine))
+
+            # Dirty working tree -> fails
+            with open(train_py, "w", encoding="utf-8") as f:
+                f.write("print('v2')\n")
+            self.assertFalse(self.server.bound_check("exp-1", argv, machine))
+
+            # Restored working tree -> passes again
+            with open(train_py, "w", encoding="utf-8") as f:
+                f.write("print('v1')\n")
+            self.assertTrue(self.server.bound_check("exp-1", argv, machine))
+
+            # Changed argv or machine -> fails
+            self.assertFalse(self.server.bound_check("exp-1", ["rci", "submit", "other.sh"], machine))
+            self.assertFalse(self.server.bound_check("exp-1", argv, "other-box"))
+
+    def test_exp_header_surfaces_sbatch_and_argv_caps(self):
+        J, X, server = self.J, self.X, self.server
+        script_path = os.path.join(J.PROJECT, "run_slurm.sh")
+        with open(script_path, "w", encoding="utf-8") as f:
+            f.write(
+                "#!/bin/bash\n"
+                "#SBATCH --partition=gpufast\n"
+                "#SBATCH -t 02:00:00\n"
+                "#SBATCH --gres=gpu:1\n"
+                "#SBATCH --cpus-per-task=8\n"
+                "#SBATCH --mem=32G\n"
+                "python3 run.py\n"
+            )
+        self.addCleanup(lambda: os.path.exists(script_path) and os.remove(script_path))
+
+        X.make_ready(J.NAME, ["rci", "submit", "--time=04:00:00", "run_slurm.sh"], where="rci", minutes=240)
+        J.judge("may launch")
+        X.settle(J.NAME)
+
+        with mock.patch.object(server.REQ, "browser", True, create=True):
+            head, _rec = server.exp_header(J.NAME)
+        self.assertIn('id="exp-approve"', head)
+        self.assertIn("Slurm caps:", head)
+        self.assertIn("partition gpufast", head)
+        self.assertIn("time 04:00:00", head)
+        self.assertIn("gres gpu:1", head)
+        self.assertIn("cpus 8", head)
+        self.assertIn("mem 32G", head)
+
+    def test_exp_header_warns_when_code_tree_changed_since_approval(self):
+        J, X, server, seal = self.J, self.X, self.server, self.seal
+        probe_file = os.path.join(J.PROJECT, "bound_probe.py")
+        with open(probe_file, "w", encoding="utf-8") as f:
+            f.write("x = 1\n")
+        self.addCleanup(lambda: os.path.exists(probe_file) and os.remove(probe_file))
+
+        J.ready()
+        J.judge("may launch")
+        X.settle(J.NAME)
+        self.assertIsNone(X.approve(J.NAME, seal=seal.sign))
+        tree = bound.git_tree(J.PROJECT)
+        bound.bind(server.STATE, J.NAME, argv=["echo", "run"], machine="dasenka", tree=tree, key=seal.KEY)
+
+        with mock.patch.object(server.REQ, "browser", True, create=True):
+            head_clean, _ = server.exp_header(J.NAME)
+        self.assertNotIn("Code tree changed since approval", head_clean)
+
+        with open(probe_file, "w", encoding="utf-8") as f:
+            f.write("x = 2\n")
+        with mock.patch.object(server.REQ, "browser", True, create=True):
+            head_dirty, _ = server.exp_header(J.NAME)
+        self.assertIn("Code tree changed since approval", head_dirty)
+
+    def test_approve_route_binds_tree_and_tolerates_non_git(self):
+        J, X, server, seal = self.J, self.X, self.server, self.seal
+
+        def call_approve():
+            st = X.status(J.NAME)
+            cmd = X.cost_mark(st["ready"]["argv"])
+            shown = server.shown_mark(st)
+            payload = json.dumps({
+                "token": "ok",
+                "cmd": cmd,
+                "shown": shown,
+                "bars_hash": st["marks"]["bars_hash"],
+                "cost_hash": st["marks"]["cost_hash"],
+            }).encode("utf-8")
+            sent = []
+            handler = mock.Mock()
+            handler.headers = {"Content-Length": str(len(payload)), "Sec-Fetch-Site": "same-origin"}
+            handler.rfile = io.BytesIO(payload)
+            handler.client_address = ("127.0.0.1", 12345)
+            handler.send = lambda body, ct, code=200, headers=None: sent.append((code, json.loads(body)))
+            import owner as owner_mod
+            with (
+                mock.patch.object(server, "approve_refusal", return_value=None),
+                mock.patch.object(server, "lab_launch", return_value=False),
+            ):
+                server.H._do_POST(handler, f"/api/experiment/{J.NAME}/approve", owner_mod)
+            return sent[-1]
+
+        J.ready()
+        J.judge("may launch")
+        X.settle(J.NAME)
+        code, body = call_approve()
+        self.assertEqual((code, body), (200, {"ok": True}))
+        self.assertTrue(os.path.isfile(os.path.join(server.STATE, bound.FILE_NAME)))
+        self.assertTrue(server.bound_check(J.NAME, ["echo", "run"], "dasenka"))
+
+        # Non-git project (git_tree fails) must still succeed best-effort.
+        os.remove(os.path.join(server.STATE, bound.FILE_NAME))
+        self.setUp()
+        J.ready()
+        J.judge("may launch")
+        X.settle(J.NAME)
+        with mock.patch.object(bound, "git_tree", side_effect=RuntimeError("not a git repo")):
+            code2, body2 = call_approve()
+        self.assertEqual((code2, body2), (200, {"ok": True}))
+        self.assertFalse(os.path.exists(os.path.join(server.STATE, bound.FILE_NAME)))
+
+
 if __name__ == "__main__":
     unittest.main()

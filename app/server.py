@@ -62,6 +62,7 @@ import usage_resume  # noqa: E402  provider usage-limit detection and pause/resu
 import worktrees  # noqa: E402  per-Hand git worktree isolation and single-instance serve.lock (app/worktrees.py)
 from worktrees import ServeLockError, acquire_serve_lock  # noqa: E402
 import pair  # noqa: E402  one-time host/browser pairing codes (app/pair.py)
+import bound  # noqa: E402  approval tree-binding and Slurm resource-cap probing (app/bound.py)
 
 
 def emit_event(kind, **data):
@@ -7303,6 +7304,80 @@ def news_add(where, text):
         castlib.write_atomic(NEWS_FILE, json.dumps((news_today() + [dict(name="News", kind="news", who="herald", where=where, status="done", started=now, ended=now, say=text)])[-40:], indent=1))
 
 
+def _bound_entry_state(name):
+    """Return ('missing', None), ('present', entry), or ('invalid', None) for `name` in `state/bound.json`."""
+    path = os.path.join(STATE, bound.FILE_NAME)
+    data = bound._read_no_follow(path)
+    if data is None:
+        return ("invalid", None) if os.path.lexists(path) else ("missing", None)
+    if name in data:
+        return ("present", data[name])
+    return ("missing", None)
+
+
+def bound_check(name, argv, machine):
+    """Verify the HMAC-signed approval binding in `state/bound.json` when one exists for `name`.
+
+    Returns True when no binding exists, or when the stored binding matches `(argv, machine, current git tree)`
+    under `seal.KEY`. Returns False on mismatch, tampering, or if the git tree cannot be read.
+    """
+    state, _ = _bound_entry_state(name)
+    if state == "missing":
+        return True
+    if state != "present":
+        return False
+    import seal
+    if not seal.KEY:
+        return False
+    try:
+        tree = bound.git_tree(ROOT)
+    except (RuntimeError, OSError):
+        return False
+    argv_list = list(argv) if isinstance(argv, (list, tuple)) else []
+    return bound.verify(STATE, name, argv=argv_list, machine=str(machine or ""), tree=tree, key=seal.KEY)
+
+
+def _probe_launch_caps(rd):
+    """Extract Slurm resource caps from a ready record's command argv and referenced script inside ROOT."""
+    if not isinstance(rd, dict):
+        return {}
+    argv = rd.get("argv") if isinstance(rd.get("argv"), list) else []
+    cmd = argv[0] if len(argv) == 1 and isinstance(argv[0], str) else argv
+    if isinstance(cmd, str):
+        try:
+            tokens = shlex.split(cmd)
+        except ValueError:
+            tokens = cmd.split()
+    else:
+        tokens = [str(x) for x in argv]
+    candidates = []
+    if isinstance(rd.get("script"), str) and rd["script"].strip():
+        candidates.append(rd["script"].strip())
+    for tok in tokens:
+        if not tok or tok.startswith("-"):
+            continue
+        if tok.endswith((".sh", ".sbatch", ".slurm", ".bash")) or "/" in tok:
+            candidates.append(tok)
+    script_parts, seen_paths = [], set()
+    for rel in candidates:
+        raw_path = rel if os.path.isabs(rel) else os.path.join(ROOT, rel)
+        real = os.path.realpath(raw_path)
+        if real in seen_paths or not inside(real, ROOT):
+            continue
+        seen_paths.add(real)
+        raw = read_inside(raw_path, ROOT, head=65536)
+        if raw:
+            script_parts.append(raw.decode("utf-8", errors="replace"))
+    caps = bound.probe_caps(cmd, "\n".join(script_parts))
+    return {k: v for k, v in caps.items() if v is not None}
+
+
+def _caps_summary(caps):
+    """Format non-empty Slurm resource caps as a concise muted summary string."""
+    labels = (("partition", "partition"), ("time", "time"), ("gres", "gres"), ("cpus_per_task", "cpus"), ("mem", "mem"))
+    return " · ".join(f"{label} {caps[k]}" for k, label in labels if caps.get(k) is not None)
+
+
 def lab_launch(name, click=None, hand=None):
     """Start the command stored for this experiment if nothing is missing for a launch. The command is the one that
     `experiment.py ready` (or `relaunch`) stored in state/experiments.json, run exactly as stored, from the top of the
@@ -7364,6 +7439,8 @@ def lab_launch(name, click=None, hand=None):
         os.makedirs(experiment.state_dir(name), exist_ok=True)
         log = open(experiment.run_log(name), "ab")
         log.write(b"\n" * bool(log.tell()) + f"# {time.strftime('%Y-%m-%d %H:%M:%S')} the Lab starts{' (launched without approval: ' + asked + ')' if released and miss else ''}: {st['command']}\n".encode()); log.flush()
+        if not released and not bound_check(name, argv, rd.get("where") or ""):
+            log.write(b"# note: code tree or launch parameters changed since approval\n"); log.flush()
         if released:
             done = experiment.launch_record(name, st, where=force.get("where"), job=force.get("job"), minutes=force.get("minutes"), force=asked, miss=miss, by="lab", release=click[1])
         else:
@@ -8482,11 +8559,14 @@ def exp_header(name, out=None):
                    f'<button type="button" id="exp-partial" data-name="{E(name)}" data-token="{E(token)}">Start a scoring Hand (uses model quota)</button>'
                    '<span class="form-msg"></span></div>')
     # ---- what a person acts on, in full, between the badge and the block
+    caps_text = _caps_summary(_probe_launch_caps(rd)) if pending and (st["command"] or rd.get("script")) else ""
     if pending:
         # the Judge's "not yet" and the approval are shown in their own boxes, with the badge: not repeated here
         miss = [m for m in experiment.missing(st)[0] if not m.startswith(("the open flag", "the owner has not approved", "the latest ruling of the Judge is \"not yet\""))]
         if miss:
             act.append(f'<p class="exp-note {"warn" if ln else "act"}">A launch waits for: ' + E("; ".join(m.split(";  python3")[0] for m in miss)) + ".</p>")
+        if seen and _bound_entry_state(name)[0] != "missing" and not bound_check(name, rd.get("argv") or [], rd.get("where") or ""):
+            act.append('<p class="exp-note warn">Code tree changed since approval.</p>')
     elif st["bars"] and not ln and not older:
         if not st["setup"]:
             act.append('<p class="exp-note warn">The page has no Setup section; a launch needs one.</p>')
@@ -8500,6 +8580,8 @@ def exp_header(name, out=None):
                        + (" The Lab starts it when nothing is missing." if pending else "") + (" It was not shown to you, because this page repeats an approved one." if pending and seen and not seen.get("own") else "")))
     elif pending:
         record.append(("", "Declared ready without a start command: the run is started by hand."))
+    if pending and caps_text:
+        record.append(("", f'<span class="muted small">Slurm caps: {E(caps_text)}</span>'))
     if st["request"]:
         record.append(("warn", pill_raw("warn", "asks for more than the card says") + " " + E("; ".join(st["request"]) + ".")
                        + (f' <a href="{E(path_url(cards.page_url(st["family"])))}">The card</a>.' if st["family"] else "") + " This does not hold the launch."))
@@ -8585,6 +8667,8 @@ def exp_header(name, out=None):
             uncovered = [word for word, path in experiment.command_paths(rd["argv"]) if path is None]
             if uncovered:
                 shown += f'<p class="small">Not covered by file checks: {E(", ".join(uncovered))}</p>'
+        if pending and caps_text:
+            shown += f'<p class="muted small">Slurm caps: {E(caps_text)}</p>'
         where = str(rd.get("where") or "local")
         remote = where.lower() not in ("local", "laptop")
         # Shell quoting in the displayed command can split a literal path at an apostrophe.
@@ -13622,6 +13706,14 @@ class H(BaseHTTPRequestHandler):
                     marks = dict(bars_hash=q.get("bars_hash") or None, cost_hash=q.get("cost_hash") or None, cmd=cmd, shown=shown)
                     err = remote_launch.approve(x.group(1), marks, rd, q.get("remote_folder", ""), remote_mark)
                     if not err:   # the command stored by `experiment.py ready`, never anything of this request, starts if nothing else is missing
+                        import seal
+                        if seal.KEY and isinstance(rd, dict):
+                            try:
+                                tree = bound.git_tree(ROOT)
+                                argv_b = rd.get("argv") if isinstance(rd.get("argv"), list) else []
+                                bound.bind(STATE, x.group(1), argv=argv_b, machine=str(rd.get("where") or ""), tree=tree, key=seal.KEY)
+                            except (RuntimeError, OSError, ValueError):
+                                pass
                         try:
                             if not lab_launch(x.group(1), (cmd, None)):
                                 rd = (experiment.load().get(x.group(1)) or {}).get("ready") or {}
