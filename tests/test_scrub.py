@@ -370,6 +370,7 @@ class Parts(unittest.TestCase):
         missed = [x for x in found - agent_ids if (scrub.safe_id(x.rstrip("{") + ("1" if x.endswith("{") else "")) == x.rstrip("{") + ("1" if x.endswith("{") else ""))]
         self.assertEqual(missed, [])
         self.assertFalse([x for x in scrub.RESERVED | set(scrub.PREFIXES) if x.startswith(scrub.PREFIX)])
+        self.assertFalse([x for x in scrub.RESERVED if len(x) < 2])   # a local of app.js taken for a global
         control = lambda x: x in scrub.CONTROLS or x.startswith(scrub.CONTROL_PREFIXES)  # noqa: E731
         self.assertFalse([x for x in scrub.CONTROLS | set(scrub.CONTROL_PREFIXES) if scrub.safe_id(x) == x])   # a control is also a reserved id
         # every id the server writes on an element the owner presses, fills, opens or focuses

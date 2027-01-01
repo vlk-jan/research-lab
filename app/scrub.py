@@ -126,7 +126,8 @@ def _app_names():
     ids = set(re.findall(r"""(?:\$\(|getElementById\()\s*["'`]([\w-]+)""", js))
     ids |= set(re.findall(r"""["'`][^"'`\n]*?(?<![\w&])#([A-Za-z_][\w-]*)""", js))
     ids |= set(re.findall(r"""\.id\s*=\s*["']([\w-]+)""", js)) | set(re.findall(r"""\bid=\\?["']([A-Za-z_][\w-]*)""", js))
-    ids |= set(re.findall(r"\b(?:window|self|globalThis)\.([A-Za-z_$][\w$]*)", js)) | set(re.findall(r"\btypeof\s+([A-Za-z_$][\w$]*)", js))
+    # a bare typeof reads a global only where it asks for a function: any other is a local of the script
+    ids |= set(re.findall(r"\b(?:window|self|globalThis)\.([A-Za-z_$][\w$]*)", js)) | set(re.findall(r"""\btypeof\s+([A-Za-z_$][\w$]*)\s*===?\s*["']function["']""", js))
     return ({x for x in ids | css if not x.endswith("-")}, tuple(x for x in ids | css if x.endswith("-")),
             {x for x in ids if not x.endswith("-")})   # the last: those of the script alone
 
