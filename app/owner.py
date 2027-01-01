@@ -39,7 +39,7 @@ LOCK = threading.Lock()   # requests run in threads of their own
 # And an agent's `lab check` (/api/pagecheck): it takes no input and runs the one check of the Lab that is served.
 # And an agent's `lab figure` (/api/figure): the fig.py of one page folder, in a sandbox that writes only its fig/ (server.figure_post).
 # And what an agent's work.py, library.py and ownernote.py report to the log of the runs (/api/log): a ruling only from a run the Lab knows (app/logbook.py).
-OPEN = re.compile(r"/api/advisor/[a-z]+/ask|/api/experiment/[A-Za-z0-9][A-Za-z0-9_-]*/hand|/api/writer|/api/pagecheck|/api/figure|/api/log")
+OPEN = re.compile(r"/api/advisor/[a-z]+/ask|/api/experiment/[A-Za-z0-9][A-Za-z0-9_-]*/hand|/api/writer|/api/pagecheck|/api/figure|/api/log|/api/pair/redeem")
 
 
 def restore():
@@ -196,25 +196,31 @@ def install(port):
         signal.signal(signal.SIGUSR1, wake)
 
 
-def login(h, code):
-    with LOCK:
-        hit = next((k for k in CODES if hmac.compare_digest(k.encode(), code.encode("utf-8", "replace"))), None)
-        t = CODES.pop(hit, None) if hit else None
-    if t is None or time.monotonic() - t > 600:
-        return h.send(json.dumps(dict(error="This address was used already or is too old. Run `lab/lab open` in the project folder for a new one, or start `lab serve` again.")), "application/json", code=403)
+def new_session():
+    """Issue a fresh owner session secret, persisting only its SHA-256 digest when SESSION_FILE is active."""
     s = secrets.token_urlsafe(24)
     with LOCK:
         if SESSION_FILE:
             now = time.time()
             current = {k: t for k, t in SAVED.items() if t > now}
             current[hashlib.sha256(s.encode()).hexdigest()] = now + LIFETIME
-            try:
-                save(dict(list(current.items())[-10:]))
-            except OSError:
-                return h.send(json.dumps(dict(error="The Lab could not save this sign-in.")), "application/json", code=503)
+            save(dict(list(current.items())[-10:]))
         else:
             SESSIONS.append(s)
             del SESSIONS[:-10]
+    return s
+
+
+def login(h, code):
+    with LOCK:
+        hit = next((k for k in CODES if hmac.compare_digest(k.encode(), code.encode("utf-8", "replace"))), None)
+        t = CODES.pop(hit, None) if hit else None
+    if t is None or time.monotonic() - t > 600:
+        return h.send(json.dumps(dict(error="This address was used already or is too old. Run `lab/lab open` in the project folder for a new one, or start `lab serve` again.")), "application/json", code=403)
+    try:
+        s = new_session()
+    except OSError:
+        return h.send(json.dumps(dict(error="The Lab could not save this sign-in.")), "application/json", code=503)
     h.send_response(302); h.send_header("Location", "/#owner=" + s); h.send_header("Set-Cookie", cookie_header(s)); h.send_header("Content-Length", "0"); h.send_header("Cache-Control", "no-store"); h.end_headers()
 
 

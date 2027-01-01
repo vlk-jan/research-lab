@@ -8,6 +8,9 @@
                                    of the template that changed since the project took them
     lab serve <Lab folder> [--port N] [--dev]    the web app, on this computer only (--dev: the app's files are read at each request)
     lab open <Lab folder>                the running server prints a fresh owner address in its own terminal
+    lab pair <Lab folder> [--ttl N]      mint a one-time pairing code for POST /api/pair/redeem
+    lab systemd <Lab folder> [--out FILE] [--name UNIT] [--port N]
+                                         render a hardened systemd --user .service unit for `lab serve`
     lab check <Lab folder>               render every page, report broken links and missing pictures
     lab repair <Lab folder>              edit a copy of lab.json in $EDITOR and check it before replacing the original
     lab doctor [<Lab folder>]            which optional tools are present, and whether each machine answers
@@ -341,6 +344,41 @@ def cmd_open(a):
     print("Asked the running Lab for a new address; it appears in the terminal where `lab serve` runs.")
 
 
+def cmd_pair(a):
+    if os.environ.get("LAB_SENT_BY"):
+        sys.exit("Only the owner can create a pairing code.")
+    if a.ttl <= 0 or a.ttl > 86400:
+        sys.exit("--ttl must be between 1 and 86400 seconds.")
+    use_lab(a.lab)
+    import pair
+    import server
+    code = pair.create_code(server.guard_home(), ttl_s=a.ttl)
+    mins = a.ttl // 60
+    dur = f"{mins} minute{'s' if mins != 1 else ''}" if a.ttl % 60 == 0 and mins > 0 else f"{a.ttl} seconds"
+    print(f"One-time pairing code (valid once, for {dur}): {code}")
+    print('Redeem with POST /api/pair/redeem {"code": "..."} on the running Lab server.')
+
+
+def cmd_systemd(a):
+    use_lab(a.lab)
+    import deploy
+    import project
+    try:
+        unit = deploy.systemd_unit(project.ROOT, labrel=project.LABREL, port=a.port, name=a.name)
+    except ValueError as e:
+        sys.exit(f"Cannot render systemd unit: {e}")
+    if a.out:
+        target = os.path.abspath(a.out)
+        if os.path.islink(target):
+            sys.exit(f"{target} is a symlink; refusing to overwrite.")
+        write(target, unit, mode=0o644)
+        unit_file = os.path.basename(target)
+        print(f"Wrote systemd --user unit to {target}")
+        print(f"Enable with:  systemctl --user daemon-reload && systemctl --user enable --now {unit_file}")
+    else:
+        print(unit, end="")
+
+
 def cmd_repair(a):
     if os.environ.get("LAB_SENT_BY"):
         sys.exit("Only the owner can repair lab.json.")
@@ -520,11 +558,15 @@ if __name__ == "__main__":
     sub.choices["init"].add_argument("--name", default=None, help="the project's name as shown in the bar (default: the folder's name)")
     sub.choices["init"].add_argument("--force", action="store_true", help="replace files that differ from the template")
     sub.choices["update"].add_argument("--take", nargs="+", metavar="FILE", help="template files to copy over the project's, as listed by update")
-    for name, fn, text in (("serve", cmd_serve, "run the web app"), ("open", cmd_open, "ask the running server to print a fresh owner address"), ("check", cmd_check, "render every page and report broken links"), ("repair", cmd_repair, "edit and check a copy of lab.json"), ("doctor", cmd_doctor, "report optional tools and machines")):
+    for name, fn, text in (("serve", cmd_serve, "run the web app"), ("open", cmd_open, "ask the running server to print a fresh owner address"), ("pair", cmd_pair, "mint a one-time pairing code for POST /api/pair/redeem"), ("systemd", cmd_systemd, "render a hardened systemd --user unit file for lab serve"), ("check", cmd_check, "render every page and report broken links"), ("repair", cmd_repair, "edit and check a copy of lab.json"), ("doctor", cmd_doctor, "report optional tools and machines")):
         p = sub.add_parser(name, help=text); p.set_defaults(fn=fn)
         p.add_argument("lab", nargs="?", help="the Lab folder of the project (or set LAB_DIR)")
     sub.choices["serve"].add_argument("--port", type=int, default=None, help="instead of the port in lab.json")
     sub.choices["serve"].add_argument("--dev", action="store_true", help="for work on the app: serve app.js and app.css as they are on disk at each request (by default they are read once, at the start)")
+    sub.choices["pair"].add_argument("--ttl", type=int, default=300, help="pairing code lifetime in seconds (default: 300)")
+    sub.choices["systemd"].add_argument("--out", metavar="FILE", default=None, help="write the rendered .service unit to FILE")
+    sub.choices["systemd"].add_argument("--name", metavar="UNIT", default=None, help="unit label for Description=")
+    sub.choices["systemd"].add_argument("--port", type=int, default=None, help="override the port in ExecStart=")
     p = sub.add_parser("hub", help="read-only overview of multiple Research Lab projects"); p.set_defaults(fn=cmd_hub)
     p.add_argument("projects", nargs="*", metavar="project_dir", help="project folders (or read from ~/.local/state/research-lab/hub.json / LAB_HUB_FILE)")
     p.add_argument("--json", action="store_true", help="print the overview as JSON")

@@ -79,6 +79,10 @@ Run `lab hub [project_dir ...] [--json] [--html <file>]` for a read-only overvie
 
 `lab serve` holds an exclusive non-blocking `fcntl.flock` lock on `state/serve.lock` (refusing symlinks and recording its PID) so only one server instance runs per project at a time, releasing it on clean shutdown. `app/worktrees.py` provides per-Hand detached git worktree isolation under `.claude/worktrees/<job_id>` (refusing symlinks and invalid job IDs, inspecting diffs read-only, and cleaning up only clean orphaned worktrees while preserving dirty ones).
 
+Run `lab pair [<Lab folder>] [--ttl N]` to mint a short-lived, high-entropy one-time pairing code (`XXXX-XXXX-XXXX-XXXX`). Only its SHA-256 hash and expiry are stored in the private guard directory (`pairing.json`, `0600`, `O_NOFOLLOW`, capped at 5 active codes). Redeem it via `POST /api/pair/redeem` with `{"code": "..."}` (rate-limited against brute force) to receive a fresh owner session secret in JSON and an `HttpOnly; SameSite=Strict` cookie—never via GET URLs.
+
+Run `lab systemd [<Lab folder>] [--out <path>] [--name <unit>] [--port N]` to generate a hardened `systemd --user` `.service` unit (`NoNewPrivileges=yes`, `PrivateTmp=yes`, `ProtectSystem=strict`, `ReadWritePaths=` scoped to the project and `%h/.local/state/research-lab`) for running `lab serve` on `127.0.0.1` on a Linux host.
+
 ### Running without Codex
 
 Set `"family": "claude"` for the Writer, the Herald and the owl in `cast.json`, with a Claude model in their `settings`, and add the second model to `lab.json`:

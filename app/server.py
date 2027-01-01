@@ -61,6 +61,7 @@ import schedules  # noqa: E402  recurring schedules from lab/schedules.json (app
 import usage_resume  # noqa: E402  provider usage-limit detection and pause/resume (app/usage_resume.py)
 import worktrees  # noqa: E402  per-Hand git worktree isolation and single-instance serve.lock (app/worktrees.py)
 from worktrees import ServeLockError, acquire_serve_lock  # noqa: E402
+import pair  # noqa: E402  one-time host/browser pairing codes (app/pair.py)
 
 
 def emit_event(kind, **data):
@@ -13250,10 +13251,36 @@ class H(BaseHTTPRequestHandler):
         n = self.headers.get("Content-Length") or ""
         if not (n.isascii() and n.isdigit()):
             return self.send(json.dumps(dict(error="The request does not say its length.")), "application/json", code=400)
-        limit = 4096 if hd or path == "/api/chat-file" else OWL_POST_MAX if path == "/api/ask" else POST_MAX
+        limit = 4096 if hd or path in ("/api/chat-file", "/api/pair/redeem") else OWL_POST_MAX if path == "/api/ask" else POST_MAX
         if len(n) > 12 or int(n) > limit:   # the count of digits first: a very long one is too large without being converted
             return self.send(json.dumps(dict(error="The request is too large.")), "application/json", code=413)
         raw = self.rfile.read(int(n)) or b"{}"
+        if path == "/api/pair/redeem":
+            if sys.platform.startswith("linux"):
+                try:
+                    pid = peer_pid(self.client_address, self.server.server_address)
+                except Exception:  # noqa: BLE001
+                    pid = None
+                who = agent_origin(pid) if pid else None
+                if who:
+                    return self.send(json.dumps(dict(error=f"Refused: only the owner does this ({who}).")), "application/json", code=403)
+            client_key = self.client_address[0] if self.client_address else "local"
+            if not pair.allow_attempt(client_key):
+                return self.send(json.dumps(dict(error="Too many failed pairing attempts. Try again later.")), "application/json", code=429)
+            try:
+                q = json.loads(raw)
+            except ValueError:
+                q = None
+            code = q.get("code") if isinstance(q, dict) else None
+            if not isinstance(code, str) or not pair.redeem(guard_home(), code):
+                pair.record_attempt(client_key, ok=False)
+                return self.send(json.dumps(dict(error="Invalid, expired, or already used pairing code.")), "application/json", code=403)
+            pair.record_attempt(client_key, ok=True)
+            try:
+                secret = owner.new_session()
+            except OSError:
+                return self.send(json.dumps(dict(error="The Lab could not save this sign-in.")), "application/json", code=503)
+            return self.send(json.dumps(dict(ok=True, owner=secret)), "application/json", headers=[("Set-Cookie", owner.cookie_header(secret))])
         if path == "/api/chat-file":   # owner session verified above, no file expansion in chat requests
             import chat_files
             return self.send(json.dumps(chat_files.preview(raw)), "application/json")

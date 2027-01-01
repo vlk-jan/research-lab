@@ -1,0 +1,303 @@
+"""Tests for Phase 4 foundations: one-time pairing (app/pair.py, POST /api/pair/redeem, lab pair)
+and hardened systemd --user unit generation (app/deploy.py, lab systemd).
+"""
+import argparse
+import atexit
+import contextlib
+import email.parser
+import hashlib
+import io
+import json
+import os
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import types
+import unittest
+import warnings
+from unittest import mock
+
+warnings.simplefilter("ignore", ResourceWarning)
+APP = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(APP, "tools"))
+sys.path.insert(0, os.path.join(APP, "app"))
+sys.path.insert(0, APP)
+
+if "project" not in sys.modules:
+    TMP = tempfile.mkdtemp(prefix="lab-test-pair-")
+    atexit.register(shutil.rmtree, TMP, True)
+    os.makedirs(os.path.join(TMP, "proj"))
+    subprocess.run(["git", "init", "-q", os.path.join(TMP, "proj")], check=True)
+    subprocess.run(
+        [sys.executable, os.path.join(APP, "lab.py"), "init", os.path.join(TMP, "proj"), "--name", "PairTest"],
+        check=True,
+        capture_output=True,
+    )
+    os.environ["LAB_DIR"] = os.path.join(TMP, "proj", "lab")
+    os.environ["XDG_STATE_HOME"] = os.path.join(TMP, "state")
+
+import deploy  # noqa: E402
+import lab  # noqa: E402
+import owner  # noqa: E402
+import pair  # noqa: E402
+import server  # noqa: E402
+
+
+class PairUnitTests(unittest.TestCase):
+    def setUp(self):
+        self.state_dir = tempfile.mkdtemp(prefix="lab-pair-unit-")
+        self.addCleanup(shutil.rmtree, self.state_dir, True)
+        pair.reset_rate_limit()
+
+    def test_create_stores_only_sha256_hash_and_mode_600(self):
+        code = pair.create_code(self.state_dir, ttl_s=300, now=1000.0)
+        self.assertRegex(code, r"^[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}$")
+
+        path = os.path.join(self.state_dir, pair.FILE)
+        st = os.lstat(path)
+        self.assertTrue(stat.S_ISREG(st.st_mode))
+        self.assertEqual(stat.S_IMODE(st.st_mode), 0o600)
+
+        raw = open(path, encoding="utf-8").read()
+        self.assertNotIn(code, raw)
+        self.assertNotIn(code.lower(), raw)
+        self.assertNotIn(code.replace("-", ""), raw)
+
+        expected_hash = hashlib.sha256(code.encode("ascii")).hexdigest()
+        data = json.loads(raw)
+        self.assertEqual(len(data["codes"]), 1)
+        self.assertEqual(data["codes"][0]["hash"], expected_hash)
+        self.assertEqual(data["codes"][0]["exp"], 1300.0)
+
+    def test_redeem_once_and_reject_replay(self):
+        code = pair.create_code(self.state_dir, ttl_s=300, now=1000.0)
+        # Accepts trimmed / lowercase form on first redemption
+        self.assertTrue(pair.redeem(self.state_dir, f"  {code.lower()} \n", now=1100.0))
+        # Replay must fail
+        self.assertFalse(pair.redeem(self.state_dir, code, now=1101.0))
+        # File should now have 0 codes
+        data = json.loads(open(os.path.join(self.state_dir, pair.FILE), encoding="utf-8").read())
+        self.assertEqual(data["codes"], [])
+
+    def test_reject_expired_unknown_and_malformed_codes(self):
+        code = pair.create_code(self.state_dir, ttl_s=60, now=1000.0)
+        # Unknown code
+        self.assertFalse(pair.redeem(self.state_dir, "0000-0000-0000-0000", now=1010.0))
+        # Malformed codes
+        for bad in ("", None, 1234, "ABCD-EFGH-1234-5678", "ABCD1234567890EF", "AAAA-BBBB-CCCC-DDDD\nX"):
+            self.assertFalse(pair.redeem(self.state_dir, bad, now=1010.0), repr(bad))
+        # Expired code (exp == now is expired)
+        self.assertFalse(pair.redeem(self.state_dir, code, now=1060.0))
+        self.assertFalse(pair.redeem(self.state_dir, code, now=1061.0))
+
+    def test_active_code_cap_enforced(self):
+        codes = [pair.create_code(self.state_dir, ttl_s=300, now=1000.0 + i) for i in range(7)]
+        data = json.loads(open(os.path.join(self.state_dir, pair.FILE), encoding="utf-8").read())
+        self.assertEqual(len(data["codes"]), pair.MAX_CODES)
+        # Oldest two evicted
+        self.assertFalse(pair.redeem(self.state_dir, codes[0], now=1010.0))
+        self.assertFalse(pair.redeem(self.state_dir, codes[1], now=1010.0))
+        # Newest five all redeemable once
+        for c in codes[2:]:
+            self.assertTrue(pair.redeem(self.state_dir, c, now=1010.0))
+            self.assertFalse(pair.redeem(self.state_dir, c, now=1010.0))
+
+    def test_reject_symlinks(self):
+        target = os.path.join(self.state_dir, "outside.json")
+        with open(target, "w", encoding="utf-8") as f:
+            f.write('{"codes": []}\n')
+        link = os.path.join(self.state_dir, pair.FILE)
+        os.symlink(target, link)
+
+        with self.assertRaises(OSError):
+            pair.create_code(self.state_dir, ttl_s=300, now=1000.0)
+        self.assertFalse(pair.redeem(self.state_dir, "AAAA-BBBB-CCCC-DDDD", now=1000.0))
+
+        # Symlinked state_dir also rejected
+        dir_link = os.path.join(self.state_dir, "dir_link")
+        real_sub = os.path.join(self.state_dir, "real_sub")
+        os.makedirs(real_sub)
+        os.symlink(real_sub, dir_link)
+        with self.assertRaises(OSError):
+            pair.create_code(dir_link, ttl_s=300, now=1000.0)
+        self.assertFalse(pair.redeem(dir_link, "AAAA-BBBB-CCCC-DDDD", now=1000.0))
+
+    def test_cmd_pair_mints_redeemable_code(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            lab.cmd_pair(argparse.Namespace(lab=server.project.LAB, ttl=120))
+        text = out.getvalue()
+        m = re.search(r"([0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4})", text)
+        self.assertTrue(m, text)
+        self.assertTrue(pair.redeem(server.guard_home(), m.group(1)))
+        self.assertFalse(pair.redeem(server.guard_home(), m.group(1)))
+
+
+class PairHttpTests(unittest.TestCase):
+    port = 8000
+
+    def setUp(self):
+        owner.CODES.clear()
+        owner.SESSIONS.clear()
+        pair.reset_rate_limit()
+
+    def post(self, path, body, *, owner_secret=None, site="same-origin"):
+        raw = body if isinstance(body, bytes) else json.dumps(body).encode("utf-8")
+        hdr_lines = [
+            f"Host: 127.0.0.1:{self.port}",
+            "Content-Type: application/json",
+            f"Content-Length: {len(raw)}",
+        ]
+        if site is not None:
+            hdr_lines.append(f"Sec-Fetch-Site: {site}")
+        if owner_secret is not None:
+            hdr_lines.append(f"X-Lab-Owner: {owner_secret}")
+
+        h = object.__new__(server.H)
+        h.rfile = io.BytesIO(raw)
+        h.wfile = io.BytesIO()
+        h.headers = email.parser.Parser().parsestr("\r\n".join(hdr_lines) + "\r\n\r\n")
+        h.path = path
+        h.command = "POST"
+        h.request_version = "HTTP/1.1"
+        h.requestline = f"POST {path} HTTP/1.1"
+        h.client_address = ("127.0.0.1", 50000)
+        h.server = types.SimpleNamespace(server_address=("127.0.0.1", self.port))
+        h._headers_buffer = []
+        h.close_connection = True
+        h.do_POST()
+
+        wire = h.wfile.getvalue()
+        head, _, resp_body = wire.partition(b"\r\n\r\n")
+        head_lines = head.decode("iso-8859-1").split("\r\n")
+        status = int(head_lines[0].split(" ", 2)[1])
+        headers = {}
+        for ln in head_lines[1:]:
+            k, sep, v = ln.partition(":")
+            if sep:
+                headers[k.strip()] = v.strip()
+        return status, headers, resp_body.decode("utf-8", "replace")
+
+    def test_redeem_issues_working_owner_session_and_rejects_replay(self):
+        code = pair.create_code(server.guard_home(), ttl_s=300)
+        status, headers, body = self.post("/api/pair/redeem", {"code": code})
+        self.assertEqual(status, 200, body)
+        data = json.loads(body)
+        self.assertTrue(data.get("ok"))
+        secret = data.get("owner")
+        self.assertIsInstance(secret, str)
+        self.assertGreaterEqual(len(secret), 20)
+
+        cookie = headers.get("Set-Cookie") or ""
+        self.assertIn(f"{owner.COOKIE}={secret}", cookie)
+        self.assertIn("HttpOnly", cookie)
+        self.assertIn("SameSite=Strict", cookie)
+        self.assertEqual(headers.get("Cache-Control"), "no-store")
+
+        # Returned session secret works on an owner-only endpoint
+        st2, _, body2 = self.post("/api/owner/cookie", {}, owner_secret=secret)
+        self.assertEqual(st2, 200, body2)
+        self.assertEqual(json.loads(body2), {"ok": True})
+
+        # Replay of the same code is rejected with 403
+        st3, _, body3 = self.post("/api/pair/redeem", {"code": code})
+        self.assertEqual(st3, 403, body3)
+
+    def test_wrong_code_rejected_and_rate_limited(self):
+        valid = pair.create_code(server.guard_home(), ttl_s=300)
+        # Cross-site request is rejected before consuming the code
+        st_cs, _, _ = self.post("/api/pair/redeem", {"code": valid}, site="cross-site")
+        self.assertEqual(st_cs, 403)
+
+        # Repeated wrong attempts return 403 until MAX_ATTEMPTS is reached
+        for _ in range(pair.MAX_ATTEMPTS):
+            st, _, _ = self.post("/api/pair/redeem", {"code": "0000-0000-0000-0000"})
+            self.assertEqual(st, 403)
+
+        # Once locked out, even a valid code is rejected with 429 and not consumed
+        st_rl, _, body_rl = self.post("/api/pair/redeem", {"code": valid})
+        self.assertEqual(st_rl, 429, body_rl)
+
+        # After rate limit resets, the unconsumed valid code still works
+        pair.reset_rate_limit()
+        st_ok, _, body_ok = self.post("/api/pair/redeem", {"code": valid})
+        self.assertEqual(st_ok, 200, body_ok)
+
+
+class SystemdUnitTests(unittest.TestCase):
+    def test_systemd_unit_hardened_and_escaped(self):
+        unit = deploy.systemd_unit(
+            "/srv/my project/demo",
+            labrel="lab",
+            python_exe="/usr/bin/python3",
+            port=8123,
+            name="demo-lab",
+        )
+        self.assertIn("[Unit]", unit)
+        self.assertIn("Description=Research Lab (demo-lab) on 127.0.0.1", unit)
+        self.assertIn("[Service]", unit)
+        self.assertIn('WorkingDirectory="/srv/my project/demo"', unit)
+        self.assertIn("ExecStart=/usr/bin/python3 ", unit)
+        self.assertIn('serve "/srv/my project/demo/lab" --port 8123', unit)
+        self.assertIn("Restart=on-failure", unit)
+        self.assertIn("RestartSec=5", unit)
+        self.assertIn("NoNewPrivileges=yes", unit)
+        self.assertIn("PrivateTmp=yes", unit)
+        self.assertIn("ProtectSystem=strict", unit)
+        self.assertIn('ReadWritePaths="/srv/my project/demo" %h/.local/state/research-lab', unit)
+        self.assertIn("[Install]", unit)
+        self.assertIn("WantedBy=default.target", unit)
+
+    def test_systemd_unit_escapes_percent_specifiers(self):
+        unit = deploy.systemd_unit("/srv/100%proj", python_exe="/usr/bin/python3", name="lab%1")
+        self.assertIn("Description=Research Lab (lab%%1) on 127.0.0.1", unit)
+        self.assertIn("WorkingDirectory=/srv/100%%proj", unit)
+
+    def test_systemd_unit_rejects_newline_and_control_injection(self):
+        for bad_root in ("/srv/proj\nExecStart=/bin/sh", "/srv/proj\r\nX=1", "/srv/proj\x00x", ""):
+            with self.assertRaises(ValueError, msg=repr(bad_root)):
+                deploy.systemd_unit(bad_root)
+        for bad_name in ("ok\nExecStart=/bin/sh", "ok\rX", "a/b", "../x", ""):
+            with self.assertRaises(ValueError, msg=repr(bad_name)):
+                deploy.systemd_unit("/srv/proj", name=bad_name)
+        for bad_labrel in ("../outside", "/abs", "lab\nExecStart=/bin/sh", ""):
+            with self.assertRaises(ValueError, msg=repr(bad_labrel)):
+                deploy.systemd_unit("/srv/proj", labrel=bad_labrel)
+        for bad_py in ("/usr/bin/python3\nRestart=no", ""):
+            with self.assertRaises(ValueError, msg=repr(bad_py)):
+                deploy.systemd_unit("/srv/proj", python_exe=bad_py)
+        for bad_port in (80, 0, 70000, True, "8000"):
+            with self.assertRaises(ValueError, msg=repr(bad_port)):
+                deploy.systemd_unit("/srv/proj", port=bad_port)
+
+    def test_lab_systemd_cli_stdout_and_out_file(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            lab.cmd_systemd(argparse.Namespace(lab=server.project.LAB, out=None, name="myunit", port=8090))
+        rendered = out.getvalue()
+        self.assertIn("Description=Research Lab (myunit) on 127.0.0.1", rendered)
+        self.assertIn("NoNewPrivileges=yes", rendered)
+        self.assertIn("--port 8090", rendered)
+
+        tmp_dir = tempfile.mkdtemp(prefix="lab-systemd-cli-")
+        self.addCleanup(shutil.rmtree, tmp_dir, True)
+        dest = os.path.join(tmp_dir, "research-lab-myunit.service")
+        out2 = io.StringIO()
+        with contextlib.redirect_stdout(out2):
+            lab.cmd_systemd(argparse.Namespace(lab=server.project.LAB, out=dest, name="myunit", port=None))
+        self.assertTrue(os.path.isfile(dest))
+        self.assertIn("ProtectSystem=strict", open(dest, encoding="utf-8").read())
+        self.assertIn("systemctl --user daemon-reload", out2.getvalue())
+
+        # Refuses overwriting a symlink
+        link = os.path.join(tmp_dir, "link.service")
+        os.symlink(dest, link)
+        with self.assertRaises(SystemExit):
+            lab.cmd_systemd(argparse.Namespace(lab=server.project.LAB, out=link, name="myunit", port=None))
+
+
+if __name__ == "__main__":
+    unittest.main()
