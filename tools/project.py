@@ -52,6 +52,7 @@ MCP_PROFILES = ("archmage", "open", "steward", "reader", "librarian", "librarian
                 "arithmancer", "arithmancer-check", "duelist", "duelist-check")
 MCP_NAME = re.compile(r"[a-z0-9_-]+")
 MCP_TOOL = re.compile(r"[A-Za-z0-9_.:-]+")
+MCP_CMD_BAD = set(";&|<>()$`\\{}\n\r\0")
 IMAGES = "This project may hold private images (private_images in lab.json, or a lab.json that cannot be trusted): the Lab calls no model for it until OS-level separation exists."
 
 
@@ -186,13 +187,26 @@ def mcp_servers_cfg(value, problems):
             continue
         if has_cmd:
             cmd = spec["command"]
-            if not isinstance(cmd, list) or not cmd or not all(isinstance(x, str) and x and "\0" not in x for x in cmd):
-                problems.append(f"mcp_servers.{name}: command must be a non-empty list of non-empty strings; ignored")
+            if not isinstance(cmd, list) or not cmd or not all(
+                isinstance(x, str) and x and not any(ord(c) < 32 or ord(c) == 127 or c in MCP_CMD_BAD for c in x)
+                for x in cmd
+            ):
+                problems.append(f"mcp_servers.{name}: command must be a non-empty list of safe non-empty strings without shell metacharacters; ignored")
+                continue
+            exe = cmd[0]
+            if not exe.startswith("/") or ".." in exe.split("/") or any(c.isspace() or c in "*?[]" for c in exe):
+                problems.append(f"mcp_servers.{name}: command[0] must be a safe absolute executable path; ignored")
                 continue
         else:
             url = spec["url"]
             parsed = urllib.parse.urlsplit(url) if isinstance(url, str) else None
-            if not isinstance(url, str) or not url.startswith("https://") or any(c.isspace() or ord(c) < 32 for c in url) or not parsed.netloc:
+            if (
+                not isinstance(url, str)
+                or not url.startswith("https://")
+                or parsed.scheme != "https"
+                or not parsed.hostname
+                or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in url)
+            ):
                 problems.append(f"mcp_servers.{name}: url must be an https:// URL; ignored")
                 continue
         profs = spec.get("profiles")

@@ -42,6 +42,11 @@ DEPTHS = ("shelf", "search", "survey")
 
 
 def port():
+    env_port = os.environ.get("LAB_PORT")
+    if env_port is not None and env_port != "":
+        if not (env_port.isascii() and env_port.isdigit() and 1 <= int(env_port) <= 65535):
+            raise SystemExit(f"Invalid LAB_PORT: {env_port!r}")
+        return int(env_port)
     try:
         return int(json.load(open(os.path.join(project.STATE, "server.json"), encoding="utf-8"))["port"])
     except (OSError, ValueError, KeyError, TypeError):

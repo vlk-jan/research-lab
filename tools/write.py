@@ -314,6 +314,8 @@ if __name__ == "__main__":
     if os.environ.get("LAB_SENT_BY") and not os.environ.get("LAB_WRITE_DIRECT"):   # an agent of the Lab, maybe in a sandbox without the sign-in: the running Lab runs the Writer
         import ask
         port = os.environ.get("LAB_PORT")
+        if port is not None and port != "" and not (port.isascii() and port.isdigit() and 1 <= int(port) <= 65535):
+            sys.exit(f"The Writer cannot write: invalid LAB_PORT {port!r}.")
         headers = {"X-Lab-Caller": os.environ.get("LAB_CALLER") or ""} if port else {}
         d = ask.call("/api/writer", dict(state=project.STATE, task=a.task, src=a.src, words=a.words or None, effort=a.effort, by=a.by, no_mark=a.no_mark, quiet=a.quiet), timeout=1000, headers=headers, at=int(port) if port else None)
         if d.get("error"):

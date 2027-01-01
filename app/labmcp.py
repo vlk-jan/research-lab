@@ -31,9 +31,12 @@ import sys
 import threading
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
-COMMANDS = os.path.join(os.path.dirname(APP_DIR), "tools")
+_IN_TREE_TOOLS = os.path.join(os.path.dirname(APP_DIR), "tools")
+COMMANDS = _IN_TREE_TOOLS if os.path.isdir(_IN_TREE_TOOLS) else (
+    os.environ.get("LAB_TOOLS_DIR") or os.path.join(os.path.abspath(os.environ.get("LAB_DIR", "")), "tools")
+)
 for _path in (COMMANDS, APP_DIR):
-    if _path not in sys.path:
+    if _path and _path not in sys.path:
         sys.path.insert(0, _path)
 
 import project  # noqa: E402
@@ -46,6 +49,7 @@ STRIP_PREFIXES = ("PYTHON", "LAB_WRITE", "CLAUDE")
 STRIP_KEYS = frozenset({
     "METACENTRUM_API_KEY", "UV_RUN_RECURSION_DEPTH", "LAB_RULE_STUB",
     "LAB_RULE_KEEP", "LAB_DEV", "LAB_RULE_MODEL", "LAB_HAND_SCRATCH",
+    "LAB_TOOLS_DIR",
 })
 
 COMMON = frozenset({"work", "ask", "discuss_add", "discuss_list", "discuss_done"})
@@ -105,9 +109,67 @@ def caller():
     return me if hmac.compare_digest(digest, me["mark"]) else None
 
 
-def tool_env(me):
+def _valid_port(value):
+    """Validate a TCP port from LAB_PORT or config(port=...): strict ASCII digits in 1..65535."""
+    if isinstance(value, bool):
+        raise ValueError(f"Invalid LAB_PORT: {value!r}")
+    if isinstance(value, int):
+        num = value
+    elif isinstance(value, str) and value.isascii() and value.isdigit():
+        num = int(value)
+    else:
+        raise ValueError(f"Invalid LAB_PORT: {value!r}")
+    if not 1 <= num <= 65535:
+        raise ValueError(f"Invalid LAB_PORT: {value!r}")
+    return str(num)
+
+
+def state_path_problem(state_dir=None, lab_dir=None):
+    """Verify state/ and any state lock files or subdirectories are not symlinks escaping or redirecting writes."""
+    lab = os.path.abspath(lab_dir or project.LAB)
+    state = os.path.abspath(state_dir or project.STATE)
+    if os.path.islink(state):
+        return "state directory is a symlink"
+    if not os.path.lexists(state):
+        return None
+    if not os.path.isdir(state):
+        return "state path is not a directory"
+    if not project.inside(os.path.realpath(state), lab):
+        return "state directory resolves outside the Lab folder"
+    stack, seen = [state], 0
+    while stack:
+        cur = stack.pop()
+        try:
+            with os.scandir(cur) as it:
+                entries = list(it)
+        except OSError:
+            return "state directory could not be verified"
+        for entry in entries:
+            seen += 1
+            if seen > 20000:
+                return "state directory has too many entries to verify"
+            rel = os.path.relpath(entry.path, lab)
+            if entry.is_symlink():
+                if entry.name == ".lock" or entry.name.endswith(".lock"):
+                    return f"lock file {rel} is a symlink"
+                real = os.path.realpath(entry.path)
+                if not project.inside(real, lab) and not project.inside(real, project.ROOT):
+                    return f"state path {rel} is a symlink escaping the project"
+                if os.path.isdir(entry.path):
+                    return f"state directory {rel} is a symlink"
+            elif entry.is_dir(follow_symlinks=False):
+                stack.append(entry.path)
+    return None
+
+
+def tool_env(me, port=None):
     """Sanitized environment for a Lab command: strips Python hooks, Writer overrides, Claude vars and API keys."""
     env = {k: v for k, v in os.environ.items() if not k.startswith(STRIP_PREFIXES) and k not in STRIP_KEYS}
+    env.pop("LAB_PORT", None)
+    if port is not None:
+        env["LAB_PORT"] = _valid_port(port)
+    elif "LAB_PORT" in os.environ:
+        env["LAB_PORT"] = _valid_port(os.environ["LAB_PORT"])
     env["LAB_DIR"] = project.LAB
     # Without LAB_SENT_BY a command treats the caller as the owner at a terminal.
     env["LAB_SENT_BY"] = me.get("sent_by") or "archmage"
@@ -123,7 +185,7 @@ def list_tools(allowed):
     ]
 
 
-def call(name, args, allowed, get_caller=caller):
+def call(name, args, allowed, get_caller=caller, port=None):
     """Validate and execute one Lab tool directly without a shell: (is_error, stdout, stderr)."""
     me = get_caller()
     if not me:
@@ -135,8 +197,12 @@ def call(name, args, allowed, get_caller=caller):
     why = tool_schema.problem(name, args)
     if why:
         return True, f"Refused: {why}. Nothing was done.", ""
+    s_why = state_path_problem()
+    if s_why:
+        return True, f"Refused: {s_why}. Nothing was done.", ""
     try:
         words, stdin_text = tool_schema.command_input(name, args, kind=me.get("kind"), who=me.get("who"))
+        env = tool_env(me, port=port)
     except ValueError as exc:
         return True, f"Refused: {exc}. Nothing was done.", ""
     script = os.path.join(APP_DIR, words[0]) if words[0] == "algebra.py" else os.path.join(COMMANDS, words[0])
@@ -148,7 +214,7 @@ def call(name, args, allowed, get_caller=caller):
             encoding="utf-8",
             errors="replace",
             cwd=project.ROOT,
-            env=tool_env(me),
+            env=env,
             timeout=TIMEOUT,
             shell=False,
         )
@@ -168,7 +234,7 @@ def _tool_result(name, failed, stdout, stderr):
     return dict(content=parts, isError=bool(failed))
 
 
-def handle(msg, allowed, get_caller=caller):
+def handle(msg, allowed, get_caller=caller, port=None):
     """Handle one parsed JSON-RPC 2.0 message dict; returns a response dict or None for notifications."""
     if not isinstance(msg, dict):
         return dict(jsonrpc="2.0", id=None, error=dict(code=-32600, message="Invalid Request"))
@@ -196,14 +262,14 @@ def handle(msg, allowed, get_caller=caller):
         name = params.get("name")
         args = params.get("arguments", {})
         try:
-            failed, stdout, stderr = call(name, args, allowed, get_caller)
+            failed, stdout, stderr = call(name, args, allowed, get_caller, port=port)
         except Exception as exc:  # noqa: BLE001  every request gets a structured answer
             failed, stdout, stderr = True, f"{name} could not be run: {type(exc).__name__}", ""
         return dict(jsonrpc="2.0", id=rid, result=_tool_result(name, failed, stdout, stderr))
     return dict(jsonrpc="2.0", id=rid, error=dict(code=-32601, message="Method not found"))
 
 
-def serve(stdin, stdout, allowed, get_caller=caller):
+def serve(stdin, stdout, allowed, get_caller=caller, port=None):
     """Run the newline-delimited JSON-RPC 2.0 loop over binary streams."""
     lock = threading.Lock()
     workers = []
@@ -217,7 +283,7 @@ def serve(stdin, stdout, allowed, get_caller=caller):
             stdout.flush()
 
     def run_call(msg):
-        send(handle(msg, allowed, get_caller))
+        send(handle(msg, allowed, get_caller, port=port))
 
     for raw in stdin:
         if not raw.strip():
@@ -234,22 +300,27 @@ def serve(stdin, stdout, allowed, get_caller=caller):
             thread.start()
             workers.append(thread)
         else:
-            send(handle(msg, allowed, get_caller))
+            send(handle(msg, allowed, get_caller, port=port))
     for thread in workers:
         thread.join()
 
 
-def config(python_exe, tools=None, *, profile=None, env=None):
+def config(python_exe, tools=None, *, profile=None, env=None, port=None, server_path=None):
     """Return a Claude Code --mcp-config dict for this server (kept offline until MT-2 wiring)."""
-    args = ["-I", os.path.abspath(__file__)]
+    args = ["-I", os.path.abspath(server_path or __file__)]
     if profile is not None:
         args += ["--profile", profile]
     if tools is not None:
         picked = sorted(allowed_tools(profile=profile, tools=tools))
         args += ["--tools", ",".join(picked)]
     entry = dict(command=python_exe, args=args)
-    if env:
-        entry["env"] = dict(env)
+    merged_env = dict(env) if env else {}
+    if port is not None:
+        merged_env["LAB_PORT"] = _valid_port(port)
+    elif "LAB_PORT" in merged_env:
+        merged_env["LAB_PORT"] = _valid_port(merged_env["LAB_PORT"])
+    if merged_env:
+        entry["env"] = merged_env
     return dict(mcpServers=dict(lab=entry))
 
 
@@ -287,6 +358,13 @@ def main(argv=None):
     if not me:
         sys.exit("This server serves a run that the Lab started and that is still going; LAB_CALLER names none.")
 
+    startup_port = None
+    if "LAB_PORT" in os.environ:
+        try:
+            startup_port = _valid_port(os.environ["LAB_PORT"])
+        except ValueError as exc:
+            sys.exit(str(exc))
+
     profile = args.profile if args.profile is not None else os.environ.get("LAB_MCP_PROFILE")
     tools = _parse_tools(args.tools)
     if tools is None and "LAB_MCP_TOOLS" in os.environ:
@@ -294,7 +372,7 @@ def main(argv=None):
     if profile is None and tools is None and me.get("profile"):
         profile = me["profile"]
 
-    serve(sys.stdin.buffer, sys.stdout.buffer, allowed_tools(profile=profile, tools=tools), get_caller)
+    serve(sys.stdin.buffer, sys.stdout.buffer, allowed_tools(profile=profile, tools=tools), get_caller, port=startup_port)
 
 
 if __name__ == "__main__":

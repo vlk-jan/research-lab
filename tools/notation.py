@@ -662,6 +662,11 @@ def read_draft(path):
 
 
 def port():
+    env_port = os.environ.get("LAB_PORT")
+    if env_port is not None and env_port != "":
+        if not (env_port.isascii() and env_port.isdigit() and 1 <= int(env_port) <= 65535):
+            sys.exit(f"Invalid LAB_PORT: {env_port!r}")
+        return int(env_port)
     try:
         return json.load(open(os.path.join(STATE, "server.json"), encoding="utf-8")).get("port") or 8000
     except (OSError, ValueError):

@@ -280,7 +280,7 @@ SEP = r"(?:\s|[+_.\-/]|%20)+"
 
 def plainer(text):
     """Lower case, without accents: "Dvořák" and "dvorak" are the same word."""
-    return "".join(ch for ch in unicodedata.normalize("NFKD", str(text)) if not unicodedata.combining(ch)).lower()
+    return "".join(ch for ch in unicodedata.normalize("NFKD", str(text)) if not unicodedata.combining(ch)).casefold()
 
 
 def strings(x):
@@ -290,7 +290,7 @@ def strings(x):
         for k, v in x.items():
             yield from strings(k)
             yield from strings(v)
-    elif isinstance(x, list):
+    elif isinstance(x, (list, tuple)):
         for v in x:
             yield from strings(v)
 
@@ -460,6 +460,17 @@ MCP_PROFILES = frozenset(("archmage", "open", "steward", "reader", "librarian", 
                           "arithmancer", "arithmancer-check", "duelist", "duelist-check"))
 MCP_NAME = re.compile(r"[a-z0-9_-]+")
 MCP_TOOL = re.compile(r"[A-Za-z0-9_.:-]+")
+MCP_CMD_BAD = set(";&|<>()$`\\{}\n\r\0")
+
+
+def _valid_dynamic_mcp_server(d, expected_name):
+    """When hook input carries mcp_server, require an exact dynamic server descriptor with no extra fields."""
+    if "mcp_server" not in d:
+        return True
+    srv = d["mcp_server"]
+    if not isinstance(srv, dict) or set(srv) != {"name", "source"}:
+        return False
+    return type(srv["source"]) is str and srv["source"] == "dynamic" and type(srv["name"]) is str and srv["name"] == expected_name
 
 
 def external_mcp_servers(raw):
@@ -478,12 +489,24 @@ def external_mcp_servers(raw):
             continue
         if has_cmd:
             cmd = spec["command"]
-            if not isinstance(cmd, list) or not cmd or not all(isinstance(x, str) and x and "\0" not in x for x in cmd):
+            if not isinstance(cmd, list) or not cmd or not all(
+                isinstance(x, str) and x and not any(ord(c) < 32 or ord(c) == 127 or c in MCP_CMD_BAD for c in x)
+                for x in cmd
+            ):
+                continue
+            exe = cmd[0]
+            if not exe.startswith("/") or ".." in exe.split("/") or any(c.isspace() or c in "*?[]" for c in exe):
                 continue
         else:
             url = spec["url"]
             parsed = urllib.parse.urlsplit(url) if isinstance(url, str) else None
-            if not isinstance(url, str) or not url.startswith("https://") or any(c.isspace() or ord(c) < 32 for c in url) or not parsed.netloc:
+            if (
+                not isinstance(url, str)
+                or not url.startswith("https://")
+                or parsed.scheme != "https"
+                or not parsed.hostname
+                or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in url)
+            ):
                 continue
         profs, tools = spec.get("profiles"), spec.get("tools")
         if not isinstance(profs, list) or not profs or not all(isinstance(p, str) and p in MCP_PROFILES for p in profs):
@@ -3738,7 +3761,8 @@ def program_refusal(d, root, labrel, app, notes):
         code.append(app)
     code.append(os.path.join(root, ".venv", "bin"))   # the shells of the runs may find its programs first by a bare name
     mine = os.path.abspath(__file__)   # the copy guard_install made lives in a folder of its own; app/guard.py itself is the app's code
-    own = [mine if os.path.basename(mine) == "guard.py" else os.path.dirname(mine)] + ([os.path.dirname(os.path.abspath(notes))] if notes else [])
+    guard_root = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "research-lab")
+    own = [mine if os.path.basename(mine) == "guard.py" else os.path.dirname(mine), os.path.join(guard_root, "labmcp")] + ([os.path.dirname(os.path.abspath(notes))] if notes else [])
     if name in WRITE:
         for path, full in targets(d, root):
             if any(may_be(full, g) for g in code + own + [os.path.join(root, ".venv")]):   # all of it: a start command runs its Python outside any sandbox
@@ -4753,11 +4777,7 @@ def main():
             # External MCP servers: strictly opt-in via lab.json mcp_servers, never allowed when private or private_images,
             # restricted to configured server/profile/tool allowlists, and checked against private_words (fail closed).
             server_name, sep, ext_tool = tool.removeprefix("mcp__").partition("__")
-            if "mcp_server" in d:
-                srv = d["mcp_server"]
-                from_dynamic = isinstance(srv, dict) and srv.get("source") == "dynamic" and ("name" not in srv or srv.get("name") == server_name)
-            else:
-                from_dynamic = True
+            from_dynamic = _valid_dynamic_mcp_server(d, server_name)
             private = raw.get("private", False) is not False or os.path.lexists(os.path.join(root, labrel, "state", "settings.pending"))
             servers = external_mcp_servers(raw)
             why, is_private = "", False
@@ -4790,11 +4810,7 @@ def main():
                 return 2
             return 0
         # a name can be copied: Claude Code says where the server comes from, and "dynamic" is --mcp-config, which only the Lab gives
-        if "mcp_server" in d:
-            srv = d["mcp_server"]
-            ours = isinstance(srv, dict) and srv.get("source") == "dynamic" and ("name" not in srv or srv.get("name") == "lab")
-        else:
-            ours = True
+        ours = _valid_dynamic_mcp_server(d, "lab")
         name = tool.removeprefix("mcp__lab__")
         why = ""
         try:

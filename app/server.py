@@ -3238,6 +3238,8 @@ def subagent_tokens(sub_type, since, total):
 
 
 GUARD_HOOK = dict(path=GUARD)   # the copy of guard.py that hooks run; serve() makes it
+LABMCP_SRC = os.path.join(APP, "app", "labmcp.py")
+LABMCP_HOOK = dict(path=LABMCP_SRC)   # immutable copy of labmcp.py (+ tool_schema.py, algebra.py) in guard_home
 
 
 def stable_python():
@@ -3271,6 +3273,41 @@ def guard_home(*sub):
     return d
 
 
+def _lab_is_project():
+    """True when lab.json marks this project as the Lab repository itself (lab_is_project: true)."""
+    if project.config().get("lab_is_project") is True:
+        return True
+    try:
+        return json.load(open(project.CONFIG, encoding="utf-8")).get("lab_is_project") is True
+    except (OSError, ValueError):
+        return False
+
+
+def labmcp_install():
+    """Copy labmcp.py, tool_schema.py, and algebra.py atomically into guard_home outside the project so edits to
+    app/labmcp.py or app/algebra.py (including when lab_is_project is true) cannot subvert a running MCP server."""
+    import hashlib
+    import tempfile
+    if dev_mode() and not _lab_is_project():
+        LABMCP_HOOK["path"] = LABMCP_SRC
+        return LABMCP_HOOK["path"]
+    names = ("labmcp.py", "tool_schema.py", "algebra.py")
+    contents = {n: open(os.path.join(APP, "app", n), encoding="utf-8").read() for n in names}
+    h = hashlib.sha256()
+    for n in names:
+        h.update(n.encode()); h.update(b"\0"); h.update(contents[n].encode()); h.update(b"\0")
+    dst_dir = guard_home("labmcp", h.hexdigest())
+    for n, text in contents.items():
+        dst = os.path.join(dst_dir, n)
+        if not os.path.isfile(dst) or open(dst, encoding="utf-8").read() != text:
+            fd, tmp = tempfile.mkstemp(dir=dst_dir)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(text)
+            os.replace(tmp, dst)
+    LABMCP_HOOK["path"] = os.path.join(dst_dir, "labmcp.py")
+    return LABMCP_HOOK["path"]
+
+
 def guard_install():
     """Copy guard.py, whole and at once, into a folder of its own outside the project that only this account can open: a
     hook then never reads a half-edited guard.py while the app is being changed, and the project's agents do not find the
@@ -3283,7 +3320,9 @@ def guard_install():
     except OSError:
         pass
     if dev_mode():
-        GUARD_HOOK["path"] = GUARD; return
+        GUARD_HOOK["path"] = GUARD
+        labmcp_install()
+        return
     # ponytail: copies of older versions are never removed (a few kilobytes each); remove them when no run names them
     text = open(GUARD, encoding="utf-8").read()
     dst = os.path.join(guard_home("guard", hashlib.sha256(text.encode()).hexdigest()), "guard_run.py")
@@ -3296,6 +3335,7 @@ def guard_install():
             f.write(text)
         os.replace(tmp, dst)
     GUARD_HOOK["path"] = dst
+    labmcp_install()
 
 
 def output_areas(profile):
@@ -3464,8 +3504,22 @@ def arch_guard(sid, profile="archmage", role=None, text=""):
     if os.environ.get("LAB_ENABLE_TYPED_TOOLS") == "1":
         import labmcp
         settings["enableArtifact"] = False
+        mcp_path = LABMCP_HOOK["path"]
+        if not os.path.isfile(mcp_path) or (not dev_mode() and os.path.realpath(mcp_path) == os.path.realpath(LABMCP_SRC)):
+            mcp_path = labmcp_install()
+        if _lab_is_project():
+            labmcp_dir = guard_home("labmcp")
+            if os.path.islink(mcp_path) or not os.path.isfile(mcp_path) or not project.inside(mcp_path, labmcp_dir) or project.inside(mcp_path, ROOT):
+                raise ValueError("LAB_ENABLE_TYPED_TOOLS=1 is refused when lab_is_project is true unless labmcp.py is served from guard_home")
         names = sorted(labmcp.allowed_tools(profile=profile))
-        mcp_servers = labmcp.config(stable_python(), names, profile=profile)["mcpServers"] if names else {}
+        mcp_env = {}
+        if os.path.realpath(mcp_path) != os.path.realpath(LABMCP_SRC):
+            mcp_env["LAB_TOOLS_DIR"] = os.path.join(APP, "tools")
+        mcp_port = SERVER.get("port")
+        mcp_servers = labmcp.config(
+            stable_python(), names, profile=profile,
+            env=mcp_env or None, port=mcp_port, server_path=mcp_path,
+        )["mcpServers"] if names else {}
         cfg = project.config()
         if not cfg["private"] and not cfg["private_images"]:
             for srv_name, spec in cfg["mcp_servers"].items():
