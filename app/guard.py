@@ -3674,6 +3674,15 @@ def unpacks(prog, args):
     return [a for k, a in enumerate(args) if k == len(args) - 1 or a[:1] == "-" or k and args[k - 1][:1] == "-" and (args[k - 1][:2] == "--" and "=" not in args[k - 1] or args[k - 1][:2] != "--" and args[k - 1][-1] in vals)]
 
 
+def shared_file(path):
+    """A regular file with another hard link may also belong to a different checkout."""
+    try:
+        st = os.stat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    return stat.S_ISREG(st.st_mode) and st.st_nlink > 1
+
+
 def outside_refusal(d, root, labrel):
     """Why a call of an editing tool is refused because it writes outside the project (or the Lab's folder, which may be
     a link), or None. For every profile and helper: the sandbox of a run holds its shell commands only."""
@@ -3956,7 +3965,10 @@ def line_writes(raw, cwd, guarded, names, tools, root, depth=0, filled=False, pa
                 if not (path or os.sep in p or os.path.lexists(full)):
                     continue
                 for x in {os.path.realpath(full), os.path.realpath(os.path.normpath(full))}:
-                    if not any(same(x, h) or inside(x, h) for h in HELD) and (same(x, top) or inside(x, top) or path and not any(inside(x, t) for t in ("/tmp", "/var/tmp", os.environ.get("TMPDIR") or "/tmp"))):
+                    if any(same(x, h) or inside(x, h) for h in HELD):
+                        if shared_file(x):
+                            return True
+                    elif (same(x, top) or inside(x, top) or path and not any(inside(x, t) for t in ("/tmp", "/var/tmp", os.environ.get("TMPDIR") or "/tmp"))):
                         return True
         return False
 
@@ -4951,8 +4963,8 @@ def main():
         return 2
     try:   # and the editing tools stay in the project, a reviewer's in the folders of its reports
         owhy = outside_refusal(d, root, labrel) or (reviewer_refusal(d, root, labrel) if profile in ("archmage", "open") else None)
-        if checkout and d.get("tool_name") in WRITE and any(not inside(full, checkout) for _, full in targets(d, checkout)):
-            owhy = "this Hand may edit only files inside its own checkout"
+        if checkout and d.get("tool_name") in WRITE and any(not inside(full, checkout) or shared_file(full) for _, full in targets(d, checkout)):
+            owhy = "this Hand may edit only files inside its own checkout without additional hard links"
     except Exception as e:  # noqa: BLE001
         owhy = f"the Lab's check of where this call writes failed ({e!r})"
     if owhy:

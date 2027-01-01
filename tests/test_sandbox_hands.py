@@ -151,7 +151,16 @@ class Arguments(Base):
             self.assertNotIn(path, deny)
             command = settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
             os.symlink(root, os.path.join(path, "back"))
-            for target in ("draft", "back/draft", "../another/draft", ".git", "../../lab/state/draft", "../../draft", "CLAUDE.md"):
+            # A second Hand and links can appear after the first Hand's sandbox list was built.
+            later = worktrees.create(root, "later")["path"]
+            os.symlink(later, os.path.join(path, "peer"))
+            with open(os.path.join(later, "draft"), "w") as f:
+                f.write("second Hand")
+            os.link(os.path.join(later, "draft"), os.path.join(path, "alias"))
+            with open(os.path.join(path, "draft"), "w") as f:
+                f.write("first Hand")
+            for target in ("draft", "back/draft", "../another/draft", ".git", "../../lab/state/draft", "../../draft",
+                           "CLAUDE.md", "../later/new", "peer/new", "alias"):
                 for name, inp in (("Write", dict(file_path=target)), ("Bash", dict(command="echo ok > " + target))):
                     with self.subTest(target=target, name=name):
                         call = dict(tool_name=name, tool_input=inp, cwd=path, agent_type="hand")
