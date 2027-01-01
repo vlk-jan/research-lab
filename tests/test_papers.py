@@ -537,6 +537,27 @@ class PaperPage(unittest.TestCase):
         self.assertIn("BROKEN LINK in papers/a/index.md: /assets/no-such.css", out.getvalue())
         self.assertNotIn("owl", out.getvalue()); self.assertNotIn("app.css", out.getvalue())
 
+    def test_the_pdf_viewer_in_a_browser(self):
+        exe = os.environ.get("LAB_CHROMIUM")
+        if not exe or not os.path.isfile(exe):
+            self.skipTest("set LAB_CHROMIUM to a chromium or chrome-headless-shell")
+        url = f"http://127.0.0.1:{self.httpd.server_address[1]}/paper/a"
+        with tempfile.TemporaryDirectory(prefix="lab-test-papers-browser-") as d:
+            def load():
+                p = subprocess.run([exe, "--headless", "--disable-gpu", "--no-first-run", "--no-default-browser-check", f"--user-data-dir={d}/profile",
+                                    "--enable-logging=stderr", "--virtual-time-budget=10000", "--dump-dom", url],
+                                   capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
+                self.assertIn('<iframe class="paper-pdf"', p.stdout, p.stderr[-500:])
+                return p.stderr
+            self.assertNotIn("Content Security Policy", load())
+            import websec
+            headers = websec.headers
+            def unmarked(h, **kw):   # the control: without the page's own permission the browser says so
+                h.paper_page = False
+                headers(h, **kw)
+            with mock.patch.object(websec, "headers", unmarked):
+                self.assertIn("Content Security Policy", load())
+
     def test_pdf(self):
         url = f"http://127.0.0.1:{self.httpd.server_address[1]}/paper/a/main.pdf"
         with urllib.request.urlopen(url) as r:
