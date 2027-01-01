@@ -11,6 +11,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import types
 import unittest
 from unittest import mock
@@ -711,6 +712,65 @@ class TestBoundServerWiring(unittest.TestCase):
             self.assertEqual(self.call_approve(), (200, {"ok": True}))
             event.assert_any_call("probe_checked", name=J.NAME, tree=self.seal.CLICKS[J.NAME]["tree"],
                                   problems=["Select one partition explicitly allowed for probes."])
+
+    def cluster(self):
+        """A Lab whose machine `rci` is a cluster, and the launcher on PATH: as ~/rci-config's `rci submit`, without the cluster."""
+        import project
+        bin_dir = tempfile.mkdtemp(prefix="fake-rci-")
+        self.addCleanup(shutil.rmtree, bin_dir, True)
+        _make_executable(bin_dir, "rci", """#!/bin/bash
+set -euo pipefail
+[ "$1" = submit ]
+idx=$(mktemp); cp "$(git rev-parse --git-path index)" "$idx" 2>/dev/null || rm "$idx"
+GIT_INDEX_FILE=$idx git add -A; tree=$(GIT_INDEX_FILE=$idx git write-tree); rm -f "$idx"
+sha=$(git commit-tree "$tree" -m "rci snapshot")
+if [ -n "${RCI_EXPECT_TREE:-}" ] && [ "$tree" != "$RCI_EXPECT_TREE" ]; then
+    echo "rci: snapshot differs from the approved Git tree; submission stopped" >&2; exit 1
+fi
+printf '%s\\n' "${RCI_EXPECT_TREE:-}" "$@" >"$(dirname "$0")/seen"
+echo "rci: job 4711  commit ${sha:0:10}  snapshot /home/u/.rci/runs/proj-${sha:0:8}  cleanup 4712" >&2
+echo 4711
+""")
+        machine = dict(name="rci", label="Cluster", kind="slurm", ssh=["rci"], partitions=[], gpu_cap=None)
+        who = {f"GIT_{role}_{k}": v for role in ("AUTHOR", "COMMITTER") for k, v in (("NAME", "Test"), ("EMAIL", "test@example.org"))}
+        for p in (mock.patch.object(project, "config", return_value=dict(project.config(), machines=[machine])),
+                  mock.patch.dict(os.environ, who, PATH=bin_dir + os.pathsep + "/usr/bin:/bin"), mock.patch.object(self.server, "news_add")):
+            p.start()
+            self.addCleanup(p.stop)
+        os.environ.pop("RCI_EXPECT_TREE", None)
+        return os.path.join(bin_dir, "seen")
+
+    def approve_and_launch(self, argv):
+        """The owner's click, then the Lab's own start until its command has ended; (the approval page, the launch recorded)."""
+        J, X, server = self.J, self.X, self.server
+        J.ready("rci", argv=argv)
+        J.judge("may launch")
+        X.settle(J.NAME)
+        page = server.exp_header(J.NAME)[0]
+        self.assertEqual(self.call_approve(), (200, {"ok": True}))
+        self.assertTrue(server.lab_launch(J.NAME))
+        for _ in range(200):
+            if J.NAME not in server.EXP_PROCS:
+                break
+            time.sleep(0.05)
+        return page, X.load()[J.NAME]["launch"]
+
+    def test_a_submit_runs_end_to_end_from_the_approved_tree(self):
+        seen = self.cluster()
+        page, ln = self.approve_and_launch(["rci", "submit", "train.sh"])
+        tree = self.seal.CLICKS[self.J.NAME]["tree"]
+        with open(seen) as f:
+            self.assertEqual(f.read().splitlines(), [tree, "submit", "train.sh"])
+        self.assertEqual((ln["by"], ln["where"], ln["command"], ln["exit"], ln["job"], ln["jobs"], ln["followed"]),
+                         ("lab", "rci", "rci submit train.sh", 0, "4711", ["4711"], True))
+        record = ln["record"]
+        self.assertEqual(record["approved_tree"], tree)
+        self.assertEqual((record["rci_snapshot"]["job"], record["rci_snapshot"]["tree"]), ("4711", tree))
+        self.assertIsNone(self.X.load()[self.J.NAME]["ended"])   # its job still runs
+        self.assertNotIn("tree_unbound", record)
+        self.assertNotIn("not bound", page)
+        self.assertIn("Matches the approved tree", self.server.launch_page(self.J.NAME)[0])
+        self.assertNotIn("not bound", self.X.scoring_ask(self.J.NAME))
 
     def test_submit_receives_only_the_approved_tree(self):
         J, X, server = self.J, self.X, self.server
