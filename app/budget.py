@@ -4,9 +4,9 @@ Reads JSONL logs under <state_dir>/log/*.jsonl and sums today's logged
 `cost_usd` (or legacy `cost`) values across all characters.
 """
 import json
-import math
 import os
 import stat
+import sys
 import time
 
 WARN_RATIO = 0.8
@@ -22,7 +22,7 @@ def _day_str(today=None):
 
 
 def _finite_number(val):
-    return isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val)
+    return type(val) in (int, float) and abs(val) <= sys.float_info.max
 
 
 def _record_day(rec):
@@ -50,7 +50,7 @@ def today_cost(state_dir, today=None):
     """Sum today's logged cost_usd (or cost) across all character logs in <state_dir>/log/."""
     day = _day_str(today)
     log_dir = os.path.join(state_dir, "log")
-    if not os.path.isdir(log_dir):
+    if os.path.islink(log_dir) or not os.path.isdir(log_dir):
         return 0.0
     total = 0.0
     try:
@@ -62,22 +62,21 @@ def today_cost(state_dir, today=None):
             continue
         path = os.path.join(log_dir, name)
         try:
-            st = os.lstat(path)
-            if not stat.S_ISREG(st.st_mode):
-                continue
-            with open(path, encoding="utf-8") as f:
+            with open(path, "rb", opener=lambda p, flags: os.open(p, flags | os.O_NOFOLLOW | os.O_NONBLOCK)) as f:
+                if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+                    continue
                 for line in f:
                     line = line.strip()
                     if not line:
                         continue
                     try:
                         rec = json.loads(line)
-                    except ValueError:
+                    except (ValueError, RecursionError):
                         continue
                     if not isinstance(rec, dict):
                         continue
                     if _record_day(rec) == day:
-                        total += _record_cost(rec)
+                        total = min(sys.float_info.max, total + _record_cost(rec))
         except OSError:
             continue
     return round(total, 6)
@@ -90,7 +89,7 @@ def status(cfg, state_dir, today=None):
     spent = today_cost(state_dir, today=today)
     if limit is None:
         return dict(limit=None, spent=spent, ratio=None, warn=False, reached=False)
-    ratio = spent / limit
+    ratio = min(sys.float_info.max, spent / limit)
     return dict(
         limit=limit,
         spent=spent,

@@ -30,7 +30,6 @@ project is read from that folder; the app's own folder holds no project data.
 """
 import errno
 import json
-import math
 import os
 from pathlib import Path
 import re
@@ -368,7 +367,7 @@ def check_config(raw):
         bypass = True
     daily_budget = raw.get("daily_budget")
     if daily_budget is not None:
-        if isinstance(daily_budget, bool) or not isinstance(daily_budget, (int, float)) or not math.isfinite(daily_budget) or daily_budget <= 0:
+        if type(daily_budget) not in (int, float) or not 0 < daily_budget <= sys.float_info.max:
             problems.append(f"daily_budget {daily_budget!r} must be a positive number (USD) or null; unlimited is used")
             daily_budget = None
         else:

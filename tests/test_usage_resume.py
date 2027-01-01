@@ -93,6 +93,7 @@ class ParseResetAtTests(unittest.TestCase):
         self.assertAlmostEqual(usage_resume.parse_reset_at("Resets in 20 minutes", now=now), now + 1200.0, places=3)
         self.assertAlmostEqual(usage_resume.parse_reset_at("Resets in 2 hours", now=now), now + 7200.0, places=3)
         self.assertAlmostEqual(usage_resume.parse_reset_at("Resets in 1 hour 30 minutes", now=now), now + 5400.0, places=3)
+        self.assertEqual(usage_resume.parse_reset_at("Resets in 2h49m25s.", now=now), now + 10165)
         self.assertAlmostEqual(usage_resume.parse_reset_at("Rate limit exceeded, try again in 45s", now=now), now + 45.0, places=3)
         self.assertAlmostEqual(usage_resume.parse_reset_at("429 Too Many Requests. Retry-After: 120", now=now), now + 120.0, places=3)
 
@@ -148,6 +149,10 @@ class PersistenceTests(unittest.TestCase):
             f.write("{broken json")
         self.assertEqual(usage_resume.active(self.state, now=1000.0), {})
         self.assertIsNone(usage_resume.blocked_until(self.state, "claude", now=1000.0))
+
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump({"claude": {"reset_at": 10**400}, "gemini": {"reset_at": 1e100}}, f)
+        self.assertEqual(usage_resume.active(self.state, now=1000.0), {})
 
         with open(path, "w", encoding="utf-8") as f:
             json.dump(["not", "a", "dict"], f)
@@ -266,6 +271,24 @@ class ServerUsageResumeIntegrationTests(unittest.TestCase):
         self.assertEqual(held["status"], "waiting")
         self.assertAlmostEqual(held["not_before"], now + 120.0, places=3)
         self.assertEqual(held["usage_resumes"], 1)
+
+        with mock.patch.object(server.time, "time", return_value=now + 10):
+            rules.put("worker", "delayed", "later.md", "later", delay=600)
+            self._clear_pause_file()
+            server.rules_tick()
+            self.assertTrue(all(i["status"] == "waiting" for i in rules.load()))
+        usage_resume.record(server.STATE, "claude", now + 240, now=now + 10)
+        with mock.patch.object(server.time, "time", return_value=now + 20):
+            server.rules_tick()
+        self.assertEqual(next(i for i in rules.load() if i["id"] == item["id"])["not_before"], now + 240)
+        usage_resume.record(server.STATE, "claude", now + 60, now=now + 30)
+        with mock.patch.object(server.time, "time", return_value=now + 61):
+            server.rules_tick()
+        resumed, delayed = sorted(rules.load(), key=lambda i: i["id"] != item["id"])
+        self.assertEqual(resumed["status"], "running")
+        self.assertIsNone(resumed["note"])
+        self.assertNotIn("usage_family", resumed)
+        self.assertEqual(delayed["status"], "waiting")
 
     def test_rules_tick_skips_paused_provider_and_resumes_after_reset(self):
         t0 = 1780000000.0

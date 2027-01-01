@@ -6363,7 +6363,7 @@ def job_close(item, out, timeout, err):
             resumes = int(item.get("usage_resumes") or 0)
             if resumes < usage_resume.MAX_RESUMES and not item.get("no_retry"):
                 note = f"paused on {family} usage limit; resumes at {eu_when(reset_at)}"
-                rules.change(lambda items: [i.update(status="waiting", not_before=reset_at, started=None, ended=None, pid=None, usage_resumes=resumes + 1, note=note, error=None) for i in items if i.get("id") == jid])
+                rules.change(lambda items: [i.update(status="waiting", not_before=reset_at, usage_family=family, started=None, ended=None, pid=None, usage_resumes=resumes + 1, note=note, error=None) for i in items if i.get("id") == jid])
                 JOB_LIVE.pop(jid, None)
                 return
     report = (got.get("answer") or "").strip()
@@ -6920,10 +6920,11 @@ def rule_close(item, c, out, timeout, err):
             resumes = int(item.get("usage_resumes") or 0)
             if resumes < usage_resume.MAX_RESUMES and not item.get("no_retry") and item.get("because") != experiment.RULE_PARTIAL:
                 note = f"paused on {family} usage limit; resumes at {eu_when(reset_at)}"
-                rules.change(lambda items: [i.update(status="waiting", not_before=reset_at, started=None, ended=None, pid=None, usage_resumes=resumes + 1, note=note, error=None) for i in items if i.get("id") == rid])
+                rules.change(lambda items: [i.update(status="waiting", not_before=reset_at, usage_family=family, started=None, ended=None, pid=None, usage_resumes=resumes + 1, note=note, error=None) for i in items if i.get("id") == rid])
                 JOB_LIVE.pop(rid, None)
                 return
-            why = why.rstrip(".") + f". Reached the maximum of {usage_resume.MAX_RESUMES} usage-limit resumes."
+            if resumes >= usage_resume.MAX_RESUMES:
+                why = why.rstrip(".") + f". Reached the maximum of {usage_resume.MAX_RESUMES} usage-limit resumes."
         else:
             again = rule_retry(item, why)
             if again:
@@ -6987,13 +6988,31 @@ def rules_tick():
     global _BUDGET_LOGGED
     open(rules.ALIVE, "w").close()
     now, items = time.time(), rules.load()
+    # Keep a later reset report even if no slot is free when it expires. Missing state leaves the queue intact.
+    if any(i.get("usage_family") and i.get("status") == "waiting" for i in items):
+        reports = usage_resume.reported(STATE)
+
+        def changed_holds(rows):
+            for i in rows:
+                family = i.get("usage_family")
+                if i.get("status") == "waiting" and isinstance(family, str) and family in reports:
+                    reset = reports[family]["reset_at"]
+                    if reset != i.get("not_before"):
+                        yield i, family, reset
+
+        if any(changed_holds(items)):
+            def refresh(rows):
+                for i, family, reset in changed_holds(rows):
+                    i.update(not_before=reset, note=f"paused on {family} usage limit; resumes at {eu_when(reset)}")
+                return rows
+            items = rules.change(refresh)
     usage_resume.clear_expired(STATE, now=now)
     running = [i for i in items if i.get("status") == "running"]
     due = [i for i in items if i.get("status") == "waiting" and rules.num(i.get("not_before")) <= now]
     lost = [i for i in running if not (isinstance(i.get("id"), str) and i["id"] in RULE_LIVE)]   # a bad id counts as lost, so that pick refuses it
     cfg = project.config()
-    bstat = budget.status(cfg, STATE)
-    budget_reached = bstat["reached"]
+    bstat = budget.status(cfg, STATE) if cfg.get("daily_budget") else None
+    budget_reached = bool(bstat and bstat["reached"])
     if budget_reached:
         if due and not _BUDGET_LOGGED:
             print(f"budget: daily_budget reached (${bstat['spent']:.2f} / ${bstat['limit']:.2f}); pausing automatic runs", flush=True)
@@ -7051,6 +7070,8 @@ def rules_tick():
                     continue
                 kind = places.kind(i)
                 if places.free(kind) > 0:
+                    if i.pop("usage_family", None):
+                        i.update(note=None)
                     i.update(status="running", started=now)
                     places.used[kind] += 1
                     if not places.limits or kind == "hands":
@@ -14165,6 +14186,10 @@ def check():
         print(f"CONFIG {LABREL}/schedules.json: {p}"); bad += 1
     if sched_entries:
         print(f"NOTE {LABREL}/schedules.json: {len(sched_entries)} schedule{'s' if len(sched_entries) != 1 else ''} configured")
+        try:
+            schedules.load_state(STATE)
+        except ValueError as exc:
+            print(f"CONFIG Recurring schedules paused: {exc}"); bad += 1
     if cfg["mcp_servers"]:
         disabled = " (disabled: private_images is true)" if cfg["private_images"] else " (disabled: private is true)" if cfg["private"] else ""
         for name, spec in sorted(cfg["mcp_servers"].items()):

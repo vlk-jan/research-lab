@@ -15,7 +15,6 @@ permanently.
 from datetime import datetime, timezone
 import fcntl
 import json
-import math
 import os
 import re
 import stat
@@ -62,7 +61,7 @@ REL_PHRASE_RX = re.compile(
 )
 
 REL_PART_RX = re.compile(
-    r"(\d+(?:\.\d+)?)\s*(hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)\b",
+    r"(\d+(?:\.\d+)?)\s*(hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)(?=\b|\d)",
     re.I,
 )
 
@@ -70,7 +69,7 @@ RETRY_AFTER_RX = re.compile(r"\bretry[-_\s]+after\s*[:=]\s*(\d+(?:\.\d+)?)\b", r
 
 
 def _finite(val):
-    return isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val)
+    return isinstance(val, (int, float)) and not isinstance(val, bool) and abs(val) < 1e300
 
 
 def is_usage_limit(text):
@@ -157,7 +156,7 @@ def _clean_map(raw):
         if not isinstance(fam, str) or not FAMILY_RX.fullmatch(fam) or not isinstance(entry, dict):
             continue
         reset_at = entry.get("reset_at")
-        if not _finite(reset_at):
+        if not _finite(reset_at) or not 0 < reset_at < 253402214400:  # Leave room for local time before year 10000.
             continue
         rec = dict(reset_at=float(reset_at))
         if _finite(entry.get("recorded_at")):
@@ -171,7 +170,7 @@ def _clean_map(raw):
     return out
 
 
-def _read(state_dir):
+def reported(state_dir):
     path = os.path.join(state_dir, STATE_FILE)
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
@@ -229,7 +228,7 @@ def record(state_dir, family, reset_at, reason="", now=None):
     )
     with _lock_open(state_dir) as lk:
         fcntl.flock(lk, fcntl.LOCK_EX)
-        data = _read(state_dir)
+        data = reported(state_dir)
         data[fam] = entry
         _write(state_dir, data)
     return dict(entry)
@@ -238,7 +237,7 @@ def record(state_dir, family, reset_at, reason="", now=None):
 def active(state_dir, now=None):
     """Return currently active provider pauses (`reset_at > now`) keyed by family."""
     now = time.time() if now is None else float(now)
-    data = _read(state_dir)
+    data = reported(state_dir)
     out = {}
     for fam, entry in sorted(data.items()):
         if entry["reset_at"] > now:
@@ -263,7 +262,7 @@ def clear_expired(state_dir, now=None):
         return []
     with _lock_open(state_dir) as lk:
         fcntl.flock(lk, fcntl.LOCK_EX)
-        data = _read(state_dir)
+        data = reported(state_dir)
         expired = [fam for fam, entry in sorted(data.items()) if entry["reset_at"] <= now]
         if not expired:
             return []

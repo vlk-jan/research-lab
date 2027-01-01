@@ -63,7 +63,7 @@ class DailyBudgetConfigTests(unittest.TestCase):
             self.assertFalse(any("daily_budget" in p for p in problems))
 
     def test_invalid_daily_budget_reports_problem_and_falls_back_to_none(self):
-        for bad in (0, -1, -0.01, "10", "", True, False, [], {}, float("nan"), float("inf")):
+        for bad in (0, -1, 10**400, -0.01, "10", "", True, False, [], {}, float("nan"), float("inf")):
             with self.subTest(bad=bad):
                 cfg, problems = project.check_config({"daily_budget": bad})
                 self.assertIsNone(cfg["daily_budget"])
@@ -96,6 +96,14 @@ class BudgetCalculationTests(unittest.TestCase):
             f.write(json.dumps({"ended": now, "cost_usd": 0.5}) + "\n")
 
         self.assertAlmostEqual(budget.today_cost(self.state, today=today), 5.0, places=6)
+
+    def test_invalid_bytes_and_oversized_numbers_do_not_hide_later_costs(self):
+        now = time.time()
+        _write_log(self.state, "main", [{"ended": now, "cost_usd": 10**400}])
+        with open(os.path.join(self.state, "log", "main.jsonl"), "ab") as f:
+            f.write(b"\xff\n" + json.dumps({"ended": now, "cost_usd": 3}).encode() + b"\n")
+        os.mkfifo(os.path.join(self.state, "log", "pipe.jsonl"))
+        self.assertTrue(budget.status({"daily_budget": 3}, self.state)["reached"])
 
     def test_status_unlimited_warn_and_reached(self):
         now = time.time()
@@ -218,13 +226,14 @@ class SchedulesTests(unittest.TestCase):
             {"id": "no-timing", "kind": "check", "enabled": True},
             {"id": "bad-at", "kind": "briefing", "at": "25:99", "enabled": True},
             {"id": "bad-hours", "kind": "check", "every_hours": -2, "enabled": True},
+            {"id": "huge-hours", "kind": "check", "every_hours": 10**400},
             {"id": "rule-missing-who", "kind": "rule", "every_hours": 2, "request": "Do something", "enabled": True},
             {"id": "morning-brief", "kind": "briefing", "at": "09:00", "enabled": True},  # duplicate id
             "not-an-object",
         ])
         entries, problems = schedules.validate(self.path)
         self.assertEqual([e["id"] for e in entries], ["morning-brief", "hourly-check", "nightly-audit"])
-        self.assertEqual(len(problems), 8, problems)
+        self.assertEqual(len(problems), 9, problems)
 
     def test_validate_non_list_or_broken_json(self):
         with open(self.path, "w", encoding="utf-8") as f:
@@ -282,6 +291,28 @@ class SchedulesTests(unittest.TestCase):
         r3 = schedules.tick(self.root, self.state, cfg={"daily_budget": None}, now=t_next_day_0801, handlers=handlers)
         self.assertEqual(r3["triggered"], ["daily-brief"])
         self.assertEqual(called, ["daily-brief", "daily-brief"])
+
+    def test_damaged_history_does_not_replay_work_on_restart(self):
+        self._write_sched([dict(id="daily", kind="briefing", every_hours=24)])
+        path = os.path.join(self.state, schedules.STATE_FILE)
+        called = []
+
+        def tick(now=1000):
+            return schedules.tick(self.root, self.state, cfg={}, now=now, handlers={"briefing": called.append})
+
+        for raw in ('{"daily":', '[]', '{"daily":{"last_run":false}}', '{"daily":' + '9' * 400 + '}'):
+            with open(path, "w") as f:
+                f.write(raw)
+            self.assertIn(schedules.STATE_FILE, tick()["problems"][0])
+            with open(path) as f:
+                self.assertEqual(f.read(), raw)
+        os.unlink(path)
+        os.mkfifo(path)
+        self.assertIn(schedules.STATE_FILE, tick()["problems"][0])
+        schedules.save_state(self.state, {"daily": 900})
+        self.assertEqual(tick()["triggered"], [])
+        self.assertEqual(called, [])
+        self.assertEqual(tick(900 + 86400)["triggered"], ["daily"])
 
     def test_tick_respects_daily_budget_hard_stop(self):
         t0 = time.mktime((2026, 6, 15, 10, 0, 0, 0, 0, -1))

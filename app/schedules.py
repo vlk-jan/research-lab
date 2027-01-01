@@ -11,9 +11,10 @@ Last-run timestamps are persisted atomically in <state_dir>/schedules_state.json
 so schedules do not double-fire across server restarts.
 """
 import json
-import math
 import os
 import re
+import stat
+import sys
 import tempfile
 import time
 
@@ -38,13 +39,21 @@ def schedules_file(root):
     return p
 
 
+def _read(path):
+    with open(path, encoding="utf-8", opener=lambda p, flags: os.open(p, flags | os.O_NOFOLLOW | os.O_NONBLOCK)) as f:
+        if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+            raise ValueError("expected a regular file")
+        return json.load(f)
+
+
 def validate(path):
     """Validate schedules.json at path. Returns (valid_entries, problems). Never raises."""
-    if not path or not os.path.exists(path):
+    if not path:
         return [], []
     try:
-        with open(path, encoding="utf-8") as f:
-            raw = json.load(f)
+        raw = _read(path)
+    except FileNotFoundError:
+        return [], []
     except (OSError, ValueError, RecursionError) as e:
         return [], [f"schedules.json could not be read: {e}"]
     if not isinstance(raw, list):
@@ -89,7 +98,7 @@ def validate(path):
         clean = dict(id=sid, kind=kind, enabled=enabled)
         if has_every:
             eh = entry["every_hours"]
-            if isinstance(eh, bool) or not isinstance(eh, (int, float)) or not math.isfinite(eh) or eh <= 0:
+            if type(eh) not in (int, float) or not 0 < eh <= sys.float_info.max / 3600:
                 problems.append(f"{label}: every_hours {eh!r} must be a positive number")
                 continue
             clean["every_hours"] = float(eh)
@@ -132,14 +141,17 @@ def validate(path):
 
 
 def load_state(state_dir):
-    """Load persisted schedule state from <state_dir>/schedules_state.json."""
+    """Only a missing file is a first run. Losing history can replay paid work."""
     path = os.path.join(state_dir, STATE_FILE)
     try:
-        with open(path, encoding="utf-8") as f:
-            data = json.load(f)
-        return data if isinstance(data, dict) else {}
-    except (OSError, ValueError):
+        data = _read(path)
+    except FileNotFoundError:
         return {}
+    except (OSError, ValueError, RecursionError) as e:
+        raise ValueError(f"{STATE_FILE} could not be read: {e}") from e
+    if not isinstance(data, dict) or any(_last_run(data, sid) is None for sid in data):
+        raise ValueError(f"{STATE_FILE} contains invalid schedule history")
+    return data
 
 
 def save_state(state_dir, state):
@@ -166,7 +178,7 @@ def _last_run(state, sid):
     val = state.get(sid)
     if isinstance(val, dict):
         val = val.get("last_run")
-    if isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val):
+    if type(val) in (int, float) and 0 <= val <= sys.float_info.max:
         return float(val)
     return None
 
@@ -213,10 +225,13 @@ def tick(root, state_dir, *, cfg=None, now=None, handlers=None, schedules_path=N
             cfg = {}
 
     day = time.strftime("%Y-%m-%d", time.localtime(now))
-    if budget.status(cfg, state_dir, today=day)["reached"]:
+    if cfg.get("daily_budget") and budget.status(cfg, state_dir, today=day)["reached"]:
         return dict(triggered=[], paused_by_budget=True, problems=problems)
 
-    state = load_state(state_dir)
+    try:
+        state = load_state(state_dir)
+    except ValueError as e:
+        return dict(triggered=[], paused_by_budget=False, problems=[*problems, str(e)])
     ready = due(entries, state, now)
     if not ready:
         return dict(triggered=[], paused_by_budget=False, problems=problems)
