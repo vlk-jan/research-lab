@@ -77,6 +77,13 @@ Owner-postponed work includes phone notifications and the external T3 bridge. In
 - **Budget.** Record previously unlogged background job charges, account for resumed sessions and retries, and compare totals before display rounding. Replaying a close keeps the original charge date. Actual provider billing still needs live verification.
 - **Typed tools.** Consultations and editing tools reject invalid combinations before dispatch. The installed CLI trial and independent review remain open.
 
+### Trial tip102
+
+- **Probe preview.** Compare GPU requests with recent running jobs on the same cluster. Multiply per-node requests by allocated node counts and flag incomplete or stale checks. This remains advisory. Allocations missing from per-node reports, simultaneous starts and queued requests still need authoritative accounting.
+- **Writer.** Refresh Codex sessions after brief, lesson or writing guide edits using the existing transcript handoff. The Claude refresh trial remains open.
+- **Scheduled rules.** A failed enqueue leaves the rule due. A retained queue entry prevents replay after a crash between enqueue and the schedule history write. This protection expires when the entry leaves the queue.
+- **Gemini picture checks.** Recheck staged inputs before dispatch and discard findings when the source image changes. Offline tests only. P0-8 still gates live use.
+
 ### Next implementation batch
 
 1. **RCI rollout.** Verify launcher support on each submitting host. Implement the home-quota preflight against the host’s actual quota interface. Resource summaries are advisory. Enforce probe limits and promotion before enabling autonomous probes. Exercise interrupted submission and accounting on an approved small cluster trial. Decide how to handle changing Lab pages without excluding runnable inputs from snapshot verification.
