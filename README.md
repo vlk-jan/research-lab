@@ -69,6 +69,8 @@ Optional recurring schedules live in `lab/schedules.json` as a JSON list of entr
 
 When an automatic rule run or job fails with a provider usage, rate, or quota limit, the Lab parses any reported reset time (or falls back to a 15-minute cooldown), records the provider pause atomically in `state/usage_limits.json`, and holds the queued item with `not_before` instead of burning immediate retries. `rules_tick` skips queued items for paused providers, clears expired pauses automatically, and resumes held work once the reset time passes; active pauses are exposed under `"usage_pauses"` in `/api/status`.
 
+The Lab appends bounded lifecycle events (`job_closed`, `rule_closed`, `budget_paused`, `schedule_fired`, and wake retries) to `state/events.jsonl` (`app/events.py`, refusing symlinks and trimming old lines automatically). The owner session can read recent entries via `GET /api/events` with optional `?since=`, `?kind=`, and `?limit=` filters.
+
 ### Running without Codex
 
 Set `"family": "claude"` for the Writer, the Herald and the owl in `cast.json`, with a Claude model in their `settings`, and add the second model to `lab.json`:

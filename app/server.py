@@ -55,8 +55,17 @@ import findings_web  # noqa: E402  the findings: a page per finding, their list,
 from scrub import path_url  # noqa: E402
 import labjobs  # noqa: E402  the jobs the Lab launched, the only ones that are news (app/labjobs.py)
 import budget  # noqa: E402  daily USD budget tracking and hard-stop status (app/budget.py)
+import events  # noqa: E402  unified event log and wake-up retries (app/events.py)
 import schedules  # noqa: E402  recurring schedules from lab/schedules.json (app/schedules.py)
 import usage_resume  # noqa: E402  provider usage-limit detection and pause/resume (app/usage_resume.py)
+
+
+def emit_event(kind, **data):
+    """Best-effort append to state/events.jsonl; never interrupts a server lifecycle transition."""
+    try:
+        events.append(STATE, kind, **data)
+    except OSError as e:
+        print(f"events: {kind}: {e!r}", flush=True)
 
 ASSETS = os.path.join(HERE, "assets")
 WORK_TOOL = os.path.join(APP, "tools", "work.py")
@@ -6299,6 +6308,7 @@ def job_close(item, out, timeout, err):
     rules.change(lambda items: [i.update(status=status, ended=now, seconds=secs, note=why, wake="pending", report=report[:400], **use, **({"model_used": got["model"]} if got.get("model") else {}))
                                 for i in items if i.get("id") == jid])
     __import__("jobwake").closed(dict(item, status=status, ended=now, seconds=secs, note=why), report)
+    emit_event("job_closed", id=jid, name=item.get("name"), status=status, seconds=secs, page=item.get("page"))
     jobkeep.keep(joblib.find(jid))   # the queue drops old entries; send.py finds the ended one here
     with WORK_LOCK:   # an entry the Hand opened in the list of work and could not close (stopped, out of time, crashed)
         items = worklib.load()
@@ -6851,6 +6861,7 @@ def rule_close(item, c, out, timeout, err):
     if item.get("review_unverified"):
         use["review_unverified"] = True
     rules.change(lambda items: [i.update(status=status, ended=now, note=why, error=(tail[0][:300] if tail else None), **{k: v for k, v in use.items() if k != "blocked"}) for i in items if i.get("id") == rid])
+    emit_event("rule_closed", id=rid, who=who, status=status, because=item.get("because"), page=item.get("page"))
     for f in (out, out + ".err"):
         if not os.path.exists(f) or os.environ.get("LAB_RULE_KEEP"):
             continue
@@ -6892,6 +6903,7 @@ def rules_tick():
     if budget_reached:
         if due and not _BUDGET_LOGGED:
             print(f"budget: daily_budget reached (${bstat['spent']:.2f} / ${bstat['limit']:.2f}); pausing automatic runs", flush=True)
+            emit_event("budget_paused", spent=bstat["spent"], limit=bstat["limit"])
             _BUDGET_LOGGED = True
     else:
         _BUDGET_LOGGED = False
@@ -7150,7 +7162,7 @@ def schedules_tick():
             CHAT_BUSY["briefing"] = True
             threading.Thread(target=chat_briefing, daemon=True).start()
 
-    schedules.tick(
+    res = schedules.tick(
         ROOT,
         STATE,
         cfg=project.config(),
@@ -7161,6 +7173,8 @@ def schedules_tick():
             rule=lambda e: rules.put(e["who"], e.get("because") or f"schedule:{e['id']}", e.get("page"), e["request"]),
         ),
     )
+    for sid in res.get("triggered") or []:
+        emit_event("schedule_fired", id=sid)
 
 
 def rules_loop():
@@ -13566,6 +13580,29 @@ class H(BaseHTTPRequestHandler):
                 bstat = budget.status(project.config(), STATE)
                 with LOCK:
                     return self.send(json.dumps(dict(STATUS, hosts=hosts_for_page(), machines=machines_client(), agents=[dict(w, link=on_site(w.get("link"))) for w in work_file()], news=news_today(), digest=herald_view(nv := needs_view()), needs=nv, handed=needs_handed(), arch=dict(busy=ARCH_RUN["busy"], activity=ARCH_RUN["activity"], since=ARCH_RUN["since"], refused=arch_refused()), experiments=exp_running(), rules=rules_view(), cast_now=cast_now(), notices=private_notices(), advisors=advisors_now(), running=runlist.running(), budget=dict(bstat, paused=bstat["reached"]), usage_pauses=usage_resume.active(STATE), now=time.time())), "application/json")
+            if path == "/api/events":
+                import owner
+                err = owner.refusal(self, path)
+                if err:
+                    return self.send(json.dumps(dict(error=err)), "application/json", code=403)
+                since = None
+                if "since" in qs and qs["since"][0] != "":
+                    try:
+                        since = int(float(qs["since"][0]))
+                    except ValueError:
+                        return self.send(json.dumps(dict(error="Invalid 'since' timestamp.")), "application/json", code=400)
+                kind = (qs.get("kind") or [None])[0] or None
+                limit = 100
+                if "limit" in qs and qs["limit"][0] != "":
+                    try:
+                        limit = max(1, min(500, int(qs["limit"][0])))
+                    except ValueError:
+                        return self.send(json.dumps(dict(error="Invalid 'limit' parameter.")), "application/json", code=400)
+                try:
+                    rows = events.tail(STATE, since=since, kind=kind, limit=limit)
+                except OSError:
+                    return self.send(json.dumps(dict(error="Event log could not be read.")), "application/json", code=500)
+                return self.send(json.dumps(dict(events=rows)), "application/json")
             if path == "/api/archmage":
                 return self.send(json.dumps(arch_view(qs.get("thread", ["main"])[0])), "application/json")
             if path.startswith("/api/choices/"):   # the menu of a chat's box, asked for when it is opened: Codex is asked for its models
