@@ -345,19 +345,14 @@ def closure(it, job):
     ended = S.rules.num(it.get("ended"))
     if not 0 < ended < 1e11:
         return ""
-    kinds = ("job_closed", "job_wake") if job else ("rule_closed",)
+    kind = "job_closed" if job else "rule_closed"
     try:
         # Event timestamps are truncated to seconds, while the queue keeps fractional seconds.
-        rows = S.events.tail(S.STATE, since=int(ended), kind=kinds, limit=None)
+        rows = S.events.tail(S.STATE, since=int(ended), kind=kind, limit=None)
     except OSError:
         return ""
-    wake = ""
     for row in reversed(rows):
         if row.get("id") != it["id"] or row["t"] >= 1e11 or row.get("ended", ended) != ended:
-            continue
-        if row["kind"] == "job_wake":
-            if not wake and "ended" in row and row.get("status") in ("pending", "delivered"):
-                wake = "Report " + row["status"]
             continue
         if not isinstance(row.get("status"), str) or row["status"] != it.get("status"):
             continue
@@ -367,8 +362,6 @@ def closure(it, job):
         for field in ("page", "because"):
             if isinstance(row.get(field), str) and row[field]:
                 details.append(row[field][:300])
-        if wake:
-            details.append(wake)
         return '<p class="muted">Detailed steps are no longer available.</p><p>' + S.E(" · ".join(details)) + "</p>"
     return ""
 
@@ -382,18 +375,23 @@ def parts(rid, at=""):
     st, mark, raw, skip = None, "0", b"", 0
     it = S.joblib.find(rid) if job else next((i for i in S.rules.load() if i.get("id") == rid and i.get("kind") != "job"), None)
     folder = S.joblib.DIR if job else S.RULE_DIR
-    report, cut = None, ""
+    report, cut, delivery = None, "", ""
     if job and (not it or it.get("status") not in S.joblib.LIVE):
+        # A crash can separate a protected receipt from the queue update and the wake event.
+        import chat_pick
+        receipt = chat_pick.mine("report/" + rid)
         if it:
             report = S.read_inside(S.joblib.report_file(rid), S.STATE, REPORT)
             if report and len(report) == REPORT:
                 cut = '<p class="muted">Only the end of it is shown.</p>'
-        if not report or not report.strip():
-            # Only the owner API may recover a pending report. Never restore it to the editable job files.
-            import chat_pick
-            closed = chat_pick.mine("report/" + rid).get("closed")
-            if closed and closed.get("id") == rid and (not it or it.get("ended") == closed["ended"]):
-                it = it or closed
+        closed = receipt.get("closed")
+        if it and it.get("ended") and receipt.get("delivered") == it["ended"]:
+            delivery = "Report delivered"
+        elif closed and closed.get("id") == rid and (not it or it.get("ended") == closed["ended"]):
+            delivery = "Report pending"
+            it = it or closed
+            if not report or not report.strip():
+                # Only the owner API may recover a pending report. Never restore it to the editable job files.
                 text = closed["_closed_report"]
                 note = "Only the first 12,000 characters are available." if len(text) > 12000 else ""
                 cut = f'<p class="muted">Recovered from the pending delivery. {note}</p>'
@@ -436,7 +434,7 @@ def parts(rid, at=""):
         model = runlist.model(S, c, it) if live else it.get("launch_model") or it.get("model")
     label = "A Hand · Fix draft" if folder == S.RUN_DIR and it.get("hand") else c.get("name") or it.get("who")
     head = " · ".join(E(str(x)) for x in (label, model, ("since " if live else "started ") + S.f_when(it["started"]) if it.get("started") else "not started",
-                                          "ran " + S.f_dur(S.rules.num(it["ended"]) - S.rules.num(it["started"])) if it.get("started") and it.get("ended") else "") if x)
+                                          "ran " + S.f_dur(S.rules.num(it["ended"]) - S.rules.num(it["started"])) if it.get("started") and it.get("ended") else "", delivery) if x)
     head = (f'<p>{S.pill_raw({"running": "mid", "done": "good", "waiting": "warn"}.get(state, "bad"), state)} <span class="muted">{head}</span></p>'
             + (f'<p>{E(str(it["note"]))}</p>' if it.get("note") else "") + ("" if live else refused(rid)))
     if live and state != "stopping":

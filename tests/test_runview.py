@@ -314,10 +314,11 @@ class PrunedRuns(unittest.TestCase):
             events.append(state, "rule_closed", t=128, id=rule["id"], ended=128, status="failed", because="Wrong attempt")
             events.append(state, "rule_closed", t=90, id=rule["id"], status="failed", because="Earlier attempt")
             with mock.patch.object(server.joblib, "find", return_value=job), mock.patch.object(rules, "load", return_value=[rule]):
-                text = runview.parts(job["id"])["log"]
+                page = runview.parts(job["id"])
+                text = page["log"]
                 self.assertIn("17 s", text)
                 self.assertIn("example/&lt;b&gt;.md", text)
-                self.assertIn("Report delivered", text)
+                self.assertNotIn("Report delivered", page["head"] + text)
                 self.assertNotIn("private", text)
                 self.assertNotIn("pending", text)
                 text = runview.parts(rule["id"])["log"]
@@ -327,6 +328,20 @@ class PrunedRuns(unittest.TestCase):
                 self.assertIn("No events yet", runview.parts(rule["id"])["log"])
             with mock.patch.object(rules, "load", return_value=[]), mock.patch.object(runview, "turn", return_value=None):
                 self.assertIsNone(runview.parts(rule["id"]))
+
+    def test_receipt_survives_interrupted_settlement_and_expired_events(self):
+        import chat_pick
+        job = dict(id="j01239ae", who="worker", status="done", ended=101.75, wake="telling")
+        with tempfile.TemporaryDirectory() as state, mock.patch.object(server, "STATE", state), \
+                mock.patch.object(server.joblib, "find", return_value=job), \
+                mock.patch.object(chat_pick, "path", return_value=os.path.join(state, "chats.json")):
+            chat_pick.put("report/" + job["id"], closed=job)
+            chat_pick.put("report/" + job["id"], closed=None, delivered=job["ended"])
+            page = runview.parts(job["id"])
+            self.assertIn("Report delivered", page["head"])
+            self.assertIn("No events are kept", page["log"])
+            job.update(ended=102, wake="told")
+            self.assertNotIn("Report delivered", runview.parts(job["id"])["head"])
 
     def test_missing_damaged_or_linked_event_log_keeps_the_empty_state(self):
         rule = dict(id="ab35cf42", who="referee", status="failed", ended=123)
@@ -459,11 +474,21 @@ class Page(unittest.TestCase):
                     self.queue(**job)
                 got = self.ask(jid)
                 self.assertEqual((got["name"], got["live"]), ("Lost job", False))
+                self.assertIn("Report pending", got["head"])
                 self.assertIn("Saved report &lt;script&gt;", got["report"])
                 self.assertIn("12,000", got["report"])
                 self.assertNotIn("<script>", got["report"])
             self.queue(**dict(job, ended=3))
+            self.assertNotIn("Report pending", self.ask(jid)["head"])
             self.assertNotIn("Saved report", self.ask(jid)["report"])
+            self.queue(**job)
+            self.put(server.joblib.log_file(jid), STREAM)
+            self.put(server.joblib.report_file(jid), "Full report")
+            page = self.ask(jid)
+            self.assertIn("Report pending", page["head"])
+            self.assertIn("Full report", page["report"])
+            chat_pick.put("report/" + jid, closed=None, delivered=job["ended"])
+            self.assertIn("Report delivered", self.ask(jid)["head"])
 
     def test_finished_job_prefers_the_reported_model_then_the_launch_choice(self):
         jid = "j0123acd"
