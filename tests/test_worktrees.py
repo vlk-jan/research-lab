@@ -574,6 +574,14 @@ class WorktreeWiringTests(unittest.TestCase):
         self.assertFalse(by_id["j0000021"]["worktree_removed"])
         self.assertTrue(by_id["j0000021"]["worktree_diff"]["dirty"])
 
+    def test_worktrees_reconcile_preserves_checkouts_when_queue_is_unreadable(self):
+        with mock.patch.object(rules, "FILE", os.path.join(self.root, "damaged.json")):
+            with open(rules.FILE, "w") as f:
+                f.write("[")
+            with mock.patch.object(worktrees, "cleanup_stale") as cleanup:
+                self.assertIn("error", server.worktrees_reconcile())
+                cleanup.assert_not_called()
+
     def test_worktrees_reconcile_prunes_clean_orphans_only(self):
         wt_active = worktrees.create(self.root, "j0000030")
         wt_clean_orphan = worktrees.create(self.root, "j0000031")

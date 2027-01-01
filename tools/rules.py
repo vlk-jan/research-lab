@@ -46,12 +46,7 @@ TIMES = ("queued", "not_before", "started", "ended", "limit_s", "seconds")
 
 def load(*, writing=False):
     try:
-        with open(FILE, encoding="utf-8") as f:
-            d = json.load(f)
-        if not isinstance(d, list):
-            raise ValueError("Expected a list in rules.json")
-    except FileNotFoundError:
-        return []
+        d = cast.read_state(FILE, list)
     except (OSError, ValueError):
         if writing:   # A failed read must never replace outstanding work with an empty queue.
             raise

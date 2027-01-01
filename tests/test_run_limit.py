@@ -211,7 +211,7 @@ class RunLimit(unittest.TestCase):
                 mock.patch.object(jobwake, "due", return_value=[report]), mock.patch.object(jobwake, "take"), \
                 mock.patch.object(server, "job_wake_text", return_value="report"), \
                 mock.patch.object(server.experiment, "load", side_effect=record), \
-                mock.patch.object(server.experiment, "change", side_effect=lambda fn: fn(record())), \
+                mock.patch.object(server.experiment, "change", side_effect=lambda fn, **kw: fn(record())), \
                 mock.patch.object(server.castlib, "review_log", return_value=[returned]), \
                 mock.patch.object(server.chat, "load", return_value=dict(to_archmage=[dict(t=1, text="request")])), \
                 mock.patch.object(server.chat, "change"):

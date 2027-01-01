@@ -6358,7 +6358,7 @@ def worktrees_reconcile():
         return dict(removed=[], kept_dirty=[], kept_active=[])
     try:
         active_ids = {
-            i["id"] for i in rules.load()
+            i["id"] for i in rules.load(writing=True)
             if isinstance(i.get("id"), str) and i.get("status") in ("waiting", "running")
         } | set(RULE_LIVE)
         return worktrees.cleanup_stale(ROOT, active_ids)
@@ -7076,7 +7076,9 @@ def rules_tick():
                     adopt.append(dict(i))
                 else:   # the server stopped between taking the entry and starting it
                     i.update(status="waiting", started=None)
-        for i in items:   # a scoring starts only while its run may still be scored (experiment.may_score), the record read under its lock
+        # Keep scoring requests pending if the launch history cannot be read.
+        scoring = (experiment.RULE_PARTIAL, experiment.RULE_ENDED)
+        for i in items if exps is not None else ():
             m = re.fullmatch(r"experiments/(.+)/index\.md", str(i.get("page")))
             if i.get("status") == "waiting" and i.get("because") == experiment.RULE_PARTIAL:
                 import owner
@@ -7103,6 +7105,8 @@ def rules_tick():
             for i in sorted(items, key=lambda i: rules.num(i.get("queued"))):
                 if i.get("status") != "waiting" or rules.num(i.get("not_before")) > now:
                     continue
+                if exps is None and i.get("because") in scoring:
+                    continue
                 if usage_resume.blocked_until(STATE, rule_family(i, reg.get(i.get("who")) or {}), now=now) is not None:
                     continue
                 kind = places.kind(i)
@@ -7116,7 +7120,9 @@ def rules_tick():
                     start.append(dict(i))
     with ADV_LOCK:   # an advisor cannot start between the count and the pick; adv_start takes no lock of rules.json
         # the experiments' lock first, then the queue's, as queue_scoring takes them: no launch or end is recorded while a scoring is picked
-        experiment.change(lambda d: rules.change(lambda items: pick(items, d)))
+        def dispatch(d=None):
+            return rules.change(lambda items: pick(items, d))
+        experiment.change(dispatch, on_read_error=dispatch)
     for i, ad in [(i, False) for i in start] + [(i, True) for i in adopt]:
         if i["id"] not in RULE_LIVE:
             t = threading.Thread(target=rule_follow, args=(i, ad), daemon=True)
@@ -14300,6 +14306,13 @@ def check():
         print(f"CONFIG {LABREL}/lab.json: {p}"); bad += 1
     if cfg["daily_budget"] is not None:
         print(f"NOTE {LABREL}/lab.json: daily_budget is ${cfg['daily_budget']:.2f} USD")
+    import work
+    for path, kind in ((experiment.FILE, dict), (rules.FILE, list), (work.PATH, list)):
+        try:
+            castlib.read_state(path, kind)
+        except (OSError, ValueError) as exc:
+            print(f"STATE {LABREL}/state/{os.path.basename(path)}: {exc}. Restore a valid file before updating it.")
+            bad += 1
     sched_entries, sched_problems = schedules.validate(os.path.join(project.LAB, "schedules.json"))
     for p in sched_problems:
         print(f"CONFIG {LABREL}/schedules.json: {p}"); bad += 1

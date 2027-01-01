@@ -1464,10 +1464,13 @@ class LabJobsNews(unittest.TestCase):
         self.addCleanup(lambda: open(server.experiment.FILE, "wb").write(full))
         page = "experiments/cutshort/index.md"
         REAL_PUT("worker", "a page has changed", page, "look")
+        REAL_PUT("worker", server.experiment.RULE_ENDED, page, "score")
         self.addCleanup(server.rules.change, lambda items: [items.remove(i) for i in list(items) if i.get("page") == page])
         with mock.patch.object(server, "rule_follow"), mock.patch.dict(server.RULE_LIVE), mock.patch.dict(server.ADV_RUNS, clear=True):
             server.rules_tick()
         self.assertEqual(open(server.experiment.FILE, "rb").read(), raw)
+        statuses = {i["because"]: i["status"] for i in server.rules.load() if i.get("page") == page}
+        self.assertEqual(statuses, {"a page has changed": "running", server.experiment.RULE_ENDED: "waiting"})
 
     def test_scoring_held_for_attempts_comes_after_the_last(self):
         N, T, page = self.NAME, NOW - 60, f"experiments/{self.NAME}/index.md"

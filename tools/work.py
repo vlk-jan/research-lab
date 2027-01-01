@@ -55,7 +55,6 @@ import argparse
 import json
 import fcntl
 import os
-import stat
 import sys
 import time
 from contextlib import contextmanager
@@ -70,18 +69,7 @@ STATUS = {"start": "running", "done": "done", "fail": "failed", "wait": "waiting
 
 
 def read_items():
-    try:
-        fd = os.open(PATH, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
-    except FileNotFoundError:
-        return []
-    with os.fdopen(fd, "rb") as f:
-        st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
-            raise ValueError("The work list is not an ordinary file.")
-        items = json.load(f)
-        if not isinstance(items, list):
-            raise ValueError("Invalid work list.")
-        return items
+    return cast.read_state(PATH, list)
 
 
 def load():

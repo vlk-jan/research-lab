@@ -115,6 +115,39 @@ class Base(unittest.TestCase):
         X.settle(NAME)
 
 
+class StateRecovery(Base):
+    def test_bad_history_never_becomes_a_new_empty_history(self):
+        for raw in (b'{"launch":', b'[]', b'{"a": {}, "a": {}}', b'{"a":{"t":NaN}}', b'\xff'):
+            with self.subTest(raw=raw):
+                with open(X.FILE, "wb") as f:
+                    f.write(raw)
+                self.assertEqual(X.load(), {})
+                update = mock.Mock()
+                with self.assertRaises(ValueError):
+                    X.change(update)
+                update.assert_not_called()
+                with open(X.FILE, "rb") as f:
+                    self.assertEqual(f.read(), raw)
+        X.save({NAME: {"history": [{"ended": 1}]}})
+        X.change(lambda d: d[NAME].update(ended=2))
+        self.assertEqual(X.load()[NAME]["history"], [{"ended": 1}])
+
+    def test_state_read_errors_and_special_files_stop_updates(self):
+        X.save({NAME: {"ended": 1}})
+        with mock.patch.object(X.json, "load", side_effect=OSError("read failed")):
+            with self.assertRaises(OSError):
+                X.change(lambda d: d.clear())
+        self.assertEqual(X.load()[NAME]["ended"], 1)
+        os.unlink(X.FILE)
+        for link in (os.symlink, os.link, lambda _, path: os.mkfifo(path)):
+            link(os.path.join(LAB, "pages", PAGE), X.FILE)
+            try:
+                with self.assertRaises((ValueError, OSError)):
+                    X.change(lambda d: d.clear())
+            finally:
+                os.unlink(X.FILE)
+
+
 class ApprovalBinding(Base):
     """(a) an approval survives a Setup-only edit and is cancelled by an edit of the Bars or of the cost."""
 

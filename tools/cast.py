@@ -142,6 +142,26 @@ def state_lock(path):
         os.close(fd)
 
 
+def read_state(path, kind):
+    """Only a missing file initializes empty state. A failed read must stop updates."""
+    from agy_stream import unique_keys
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return kind()
+    with os.fdopen(fd, "rb") as f:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+            raise ValueError("Expected a regular state file with one link")
+        try:
+            data = json.load(f, object_pairs_hook=unique_keys, parse_constant=no_constant)
+        except RecursionError as exc:
+            raise ValueError("State is nested too deeply") from exc
+    if not isinstance(data, kind):
+        raise ValueError(f"Expected a JSON {kind.__name__}")
+    return data
+
+
 def write_atomic(path, text):
     if not project.writable(path):
         raise PermissionError(f"{path} lies outside the project, through a link or a .. in a name; nothing was written")

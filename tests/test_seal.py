@@ -755,8 +755,8 @@ class Seal(J.Base):
         marks = dict(bars_hash=st["marks"]["bars_hash"], cost_hash=st["marks"]["cost_hash"], shown=X.shown_mark(st))
         real, n, sealed = X.load, [0], []
 
-        def load():   # the first read finds an agent's record; every later one the record the owner was shown
-            d, n[0] = real(), n[0] + 1
+        def load(**kwargs):   # the first read finds an agent's record; every later one the record the owner was shown
+            d, n[0] = real(**kwargs), n[0] + 1
             if n[0] == 1:
                 d[NAME]["ready"].update(reading="done", relaunch=True)
             return d

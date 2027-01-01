@@ -523,13 +523,15 @@ def differences(old_bars, old_setup, new_bars, new_setup):
     return out
 
 
-def load():
+def load(*, writing=False):
     try:
-        d = json.load(open(FILE, encoding="utf-8"))
+        d = cast.read_state(FILE, dict)
     except (OSError, ValueError):
+        if writing:
+            raise
         return {}
     # written by agents: every record is fitted to SHAPE here, once for every reader (pages, `status`, the server's looks)
-    d = {k: r for k, r in d.items() if isinstance(r, dict)} if isinstance(d, dict) else {}   # a record that is not a dict is no record
+    d = {k: r for k, r in d.items() if isinstance(r, dict)}   # a record that is not a dict is no record
     for k, raw in d.items():
         d[k] = r = fit(raw, SHAPE)
         for x in ("ready", "approval"):   # what may start a run: one that held anything of the wrong type is none (fail closed)
@@ -596,15 +598,20 @@ def save(d):
     cast.write_atomic(FILE, json.dumps(d, indent=1, ensure_ascii=False) + "\n")
 
 
-def change(fn):
+def change(fn, *, on_read_error=None):
     """Apply fn(d) to the state under a lock and write it back: the tools, the scan for flags and the server all write
     this file. fn changes d in place; its return value is passed on."""
     os.makedirs(STATE, exist_ok=True)
     with cast.state_lock(FILE + ".lock"):
-        d = load()
+        try:
+            d = load(writing=True)
+        except (OSError, ValueError):
+            if on_read_error:
+                return on_read_error()
+            raise
         before = json.dumps(d, sort_keys=True)
         out = fn(d)
-        if json.dumps(d, sort_keys=True) != before:   # a look that changed nothing writes nothing: an unreadable file, loaded as {}, is not overwritten by it
+        if json.dumps(d, sort_keys=True) != before:   # a look that changed nothing writes nothing
             save(d)
     return out
 

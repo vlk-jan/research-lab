@@ -43,6 +43,18 @@ USER = dict(
 
 
 class Settings(unittest.TestCase):
+    def test_check_reports_damaged_experiment_state_without_rewriting_it(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "experiments.json")
+            with open(path, "w") as f:
+                f.write("{")
+            with mock.patch.object(server.experiment, "FILE", path), mock.patch("builtins.print") as out, \
+                    mock.patch.object(server, "all_pages", return_value=[]):
+                self.assertTrue(server.check())
+            self.assertTrue(any("state/experiments.json" in str(call) for call in out.call_args_list))
+            with open(path) as f:
+                self.assertEqual(f.read(), "{")
+
     def setUp(self):
         env = mock.patch.dict(os.environ, {"PATH": "/usr/bin:/bin", "HOME": os.path.join(TMP, "home")})   # no real claude, no real home
         env.start(); self.addCleanup(env.stop)
