@@ -91,6 +91,16 @@ class OutsideSources(unittest.TestCase):
             self.assertIn("error", sv.writer_post(q))
 
     def test_stdin_not_argv_and_no_outside_output(self):
+        paper = self.notes / "example"
+        paper.mkdir(mode=0o700)
+        source = paper / "main.tex"
+        source.write_text("test data for the draft")
+        cfg = json.loads(Path(project.CONFIG).read_text())
+        cfg.update(papers_dir=str(self.notes), outside_folders={})
+        cast.write_atomic(project.CONFIG, json.dumps(cfg))
+        project._CACHE["mtime"] = None
+        self.assertEqual(project.papers_dir_path(), str(self.notes))
+
         # A Codex fixture with no other provider on PATH.
         exe = self.home / "codex"
         exe.write_text(f"#!{sys.executable}\n" + r"""
@@ -104,9 +114,13 @@ Path(sys.argv[sys.argv.index("-o") + 1]).write_text("Draft.")
 """)
         exe.chmod(0o700)
         env = dict(PATH=str(self.home) + ":/usr/bin:/bin", HOME=str(self.home), LAB_DIR=project.LAB)
-        cmd = [sys.executable, write.__file__, "--quiet", "--by", "chatgpt", "Summarize", "--from", str(self.file)]
+        cmd = [sys.executable, write.__file__, "--quiet", "--by", "chatgpt", "Summarize", "--from", str(source)]
         with tempfile.TemporaryFile() as log:
             env["LAB_WRITER_ROW"] = str(log.fileno())
+            refused = subprocess.run(cmd, env=env, cwd=project.ROOT, capture_output=True, text=True, timeout=10, pass_fds=(log.fileno(),))
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertIn("outside the project", refused.stderr)
+            self.change(dict(read=[str(paper)], write=[]))
             rd = subprocess.run(cmd, env=env, cwd=project.ROOT, capture_output=True, text=True, timeout=10, pass_fds=(log.fileno(),))
         self.assertEqual(rd.returncode, 0, rd.stderr)
         self.assertIn("Draft.", rd.stdout)

@@ -1969,7 +1969,7 @@ function prefsFields(d) {
   const rows = [], add = (group, key, label, help, type = "text", attrs = "", id = "") =>
     rows.push({group, key, label, help, type, attrs, id, value: id ? d.cast[id][key] : d.lab[key]});
   add("General", "project", "Project name", "The name shown in the Lab and in page titles.");
-  add("General", "papers_dir", "Papers folder", "Source of the Papers tab, relative to the project root.", "text", "required");
+  add("General", "papers_dir", "Papers folder", "Use a project-relative path, an absolute path or a path starting with ~/. The Writer needs separate read permission for outside sources.", "text", "required");
   add("General", "report_dir", "Report folder", "Leave blank to find docs/report, report or paper automatically.");
   for (const [id, c] of Object.entries(d.cast)) {
     if (c.families.length) add("Agents", "family", c.name + " · Provider", "Changing provider clears the saved model for this agent.", c.families, "", id);
