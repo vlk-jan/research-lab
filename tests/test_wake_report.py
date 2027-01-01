@@ -577,6 +577,34 @@ class WakeReport(unittest.TestCase):
         self.assertEqual(self.started, [])
         self.assertFalse(server.ARCH_RUN["busy"])
 
+    def test_recovery_leaves_an_unreadable_queue_intact_and_retries(self):
+        self.job("j0000c14", wake="telling")
+        with open(rules.FILE, encoding="utf-8") as f:
+            original = f.read()
+        try:
+            for broken in (original[:-2], "{}"):
+                cast.write_atomic(rules.FILE, broken)
+                self.assertEqual(jobwake.due(), [])
+                self.assertTrue(jobwake.FIRST[0])
+                with open(rules.FILE, encoding="utf-8") as f:
+                    self.assertEqual(f.read(), broken)
+        finally:
+            cast.write_atomic(rules.FILE, original)
+        server.arch_inbox()
+        self.assertEqual(self.turns(), 1)
+        self.assertEqual(self.wake("j0000c14"), "told")
+
+    def test_settlement_retries_after_a_queue_read_error(self):
+        self.job("j0000c15", wake="telling")
+        jobwake.take([send.find("j0000c15")])
+
+        with mock.patch.object(rules.json, "load", side_effect=OSError("queue read failed")):
+            jobwake.settle(True, "main")
+        self.assertTrue(jobwake.OWED)
+        self.assertEqual(self.wake("j0000c15"), "telling")
+        self.assertEqual(jobwake.due(), [])
+        self.assertEqual(self.wake("j0000c15"), "told")
+
     def test_a_first_look_that_could_not_write_is_made_again(self):
         self.job("j0000c03", wake="telling")
         self.broken = 1

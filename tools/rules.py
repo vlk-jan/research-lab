@@ -45,12 +45,19 @@ def num(v):
 TIMES = ("queued", "not_before", "started", "ended", "limit_s", "seconds")
 
 
-def load():
+def load(*, writing=False):
     try:
-        d = json.load(open(FILE, encoding="utf-8"))
-    except (OSError, ValueError):
+        with open(FILE, encoding="utf-8") as f:
+            d = json.load(f)
+        if not isinstance(d, list):
+            raise ValueError("Expected a list in rules.json")
+    except FileNotFoundError:
         return []
-    items = [i for i in d if isinstance(i, dict)] if isinstance(d, list) else []   # written by agents: skip what is not an entry
+    except (OSError, ValueError):
+        if writing:   # A failed read must never replace outstanding work with an empty queue.
+            raise
+        return []
+    items = [i for i in d if isinstance(i, dict)]   # written by agents: skip what is not an entry
     for i in items:   # and a time that is no number is no time, for every reader of the queue at once
         i.update({k: None for k in TIMES if i.get(k) is not None and num(i[k]) is not i[k]})
     return items
@@ -61,7 +68,7 @@ def change(fn):
     os.makedirs(STATE, exist_ok=True)
     with open(FILE + ".lock", "w") as lk:
         fcntl.flock(lk, fcntl.LOCK_EX)
-        items = load()
+        items = load(writing=True)
         out = fn(items)
         live = [i for i in items if i.get("status") in ("waiting", "running") or i.get("wake") not in (None, "told")]   # a report not yet told is never dropped
         past = [i for i in items if i not in live]
