@@ -3477,7 +3477,7 @@ HOME_SECRETS = (".ssh", ".gnupg", ".codex", ".claude/.credentials.json", ".claud
                 ".netrc", ".git-credentials", ".config/git/credentials", ".npmrc", ".pypirc", "Library/Keychains")
 
 
-def arch_guard(sid, profile="archmage", role=None, text=""):
+def arch_guard(sid, profile="archmage", role=None, text="", *, checkout=None):
     """What is added to the command of Claude Code so that the Archmage cannot do the work himself: (arguments, notes
     file). A hook, given for this run only (in a file of the owner's folder, guard_home, and in no settings file of the
     project or the person), runs app/guard.py before every tool call.
@@ -3496,6 +3496,11 @@ def arch_guard(sid, profile="archmage", role=None, text=""):
     if not os.path.isfile(GUARD_HOOK["path"]):   # the owner removed it while the server ran
         guard_install()
     own, held = own_settings(), sandbox_profile(role, ROOT, LABREL, APP, output_areas(profile))
+    if checkout:
+        if role != "hand" or not held:
+            raise ValueError("Hand checkouts require an available shell sandbox.")
+        held = settings_merge(held, sandbox_profile(role, checkout, LABREL, APP))
+        held["sandbox"]["filesystem"]["denyWrite"].extend(confine(os.path.realpath(ROOT), [checkout]))
     if held:
         own = settings_merge(own, held)
         sb, fs = own["sandbox"], own["sandbox"]["filesystem"]
@@ -3524,6 +3529,9 @@ def arch_guard(sid, profile="archmage", role=None, text=""):
     top = own_skills.give(notes, text) if profile in ("archmage", "open") else None
     if top:   # --add-dir opens the folder to the commands of a sandbox, also of one that only the project's settings turn on
         own = settings_merge(own, dict(sandbox=dict(filesystem=dict(denyWrite=list(dict.fromkeys((top, os.path.realpath(top))))))))
+    if checkout:
+        st = os.stat(checkout, follow_symlinks=False)
+        venv_args = ["novenv", checkout, f"{st.st_dev}:{st.st_ino}"]
     hook = dict(type="command", command=" ".join(shlex.quote(x) for x in (stable_python(), GUARD_HOOK["path"], ROOT, LABREL, notes, profile, APP, *venv_args)) + " || exit 2", timeout=30)
     # the person's own settings (hooks, plugins, env, allow rules) are not loaded; what keeps them safe is carried over.
     # In a file of the owner's own, not on the command line: every account sees a command (ps), and one argument holds 128 KB
@@ -6226,7 +6234,7 @@ def rule_output(path):
     return out
 
 
-def rule_cmd(item, c):
+def rule_cmd(item, c, *, checkout=None):
     stub = os.environ.get("LAB_RULE_STUB")   # for testing the queue: a command that stands in for Claude Code
     if stub:
         return shlex.split(stub) + [item["who"], str(item.get("page") or ""), item["request"]]
@@ -6255,7 +6263,7 @@ def rule_cmd(item, c):
     # a follow-up may not name the machine that the job was sent to: what its session was asked before counts too
     asked = "\n".join(str(i.get("request")) for i in [item, *(joblib.jobs() if item.get("resume") else [])] if i.get("session") == item.get("session"))
     # the steward keeps her own profile however she was queued (send.py hand --as steward carries none)
-    cmd += arch_guard("rule_" + item["id"], ("steward" if c.get("id") == "steward" else ADV_PROFILE[c["id"]] + "-check" if c.get("id") in ADV_PROFILE else "open"), "hand" if c.get("subagent") == "hand" or c.get("kind") == "worker" else "reader", asked)[0]
+    cmd += arch_guard("rule_" + item["id"], ("steward" if c.get("id") == "steward" else ADV_PROFILE[c["id"]] + "-check" if c.get("id") in ADV_PROFILE else "open"), "hand" if c.get("subagent") == "hand" or c.get("kind") == "worker" else "reader", asked, checkout=checkout)[0]
     return cmd
 
 
@@ -6393,7 +6401,7 @@ def job_close(item, out, timeout, err):
     wt_meta = {}
     if isinstance(wt_path, str) and wt_path:
         try:
-            worktrees.existing(ROOT, jid, wt_path)
+            wt_path = worktrees.existing(ROOT, jid, wt_path)
             wt_diff = worktrees.diff_summary(wt_path)
         except Exception as e:  # noqa: BLE001
             wt_diff = dict(path=wt_path, dirty=True, error=str(e)[:200], files=[], changed_paths=[], stat="")
@@ -6719,15 +6727,15 @@ def rule_follow(item, adopt=False):
                                **logbook.give(rid, "rule", item["who"], sent_by="rule", because=item.get("because"), rule_run=rid))
                 if engines.off_claude(item, c) and castlib.family_now(c)[0] == "metacentrum":   # child_env strips it; Codex on MetaCentrum needs it
                     env.update((k, v) for k, v in castlib.codex_env("metacentrum").items() if k == "METACENTRUM_API_KEY")
-                cmd = rule_cmd(item, c)
-                if c.get("kind") == "worker" and c.get("subagent") == "hand" and not os.environ.get("LAB_RULE_STUB") and not engines.off_claude(item, c):
+                wt_path = hand_worktree_prepare(item) if job else None
+                cmd = rule_cmd(item, c, checkout=wt_path)
+                if not wt_path and c.get("kind") == "worker" and c.get("subagent") == "hand" and not os.environ.get("LAB_RULE_STUB") and not engines.off_claude(item, c):
                     try:
                         scratch = hand_scratch()
                         if scratch:
                             env["LAB_HAND_SCRATCH"] = scratch
                     except (OSError, ValueError):
                         pass   # a linked or shared state folder keeps the old shell environment
-                wt_path = hand_worktree_prepare(item) if job else None
                 cwd = wt_path or ROOT
                 if cwd != ROOT:
                     env["LAB_DIR"] = project.LAB

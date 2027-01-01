@@ -1,6 +1,6 @@
 """Per-Hand git worktree isolation and single-instance `serve.lock` guard.
 
-    base_dir(root)                      <root>/.claude/worktrees, validated inside root (no symlinks)
+    base_dir(root)                      <root>/.lab-work, validated inside root (no symlinks)
     create(root, job_id, base_ref=...)  create an isolated detached worktree for a Hand job
     list_active(root)                   list active Lab-managed worktrees with HEAD/branch and dirty state
     diff_summary(wt_path)               read-only changed files and `git diff --stat` inside a worktree
@@ -73,14 +73,9 @@ def _root_real(root):
 
 
 def base_dir(root):
-    """Return <root>/.claude/worktrees, validated to stay inside root and refusing symlinks."""
+    """Return <root>/.lab-work, validated to stay inside root and refusing symlinks."""
     top = _root_real(root)
-    claude = os.path.join(top, ".claude")
-    if os.path.islink(claude):
-        raise ValueError(f"Refusing symlinked directory: {claude}")
-    if os.path.lexists(claude) and not os.path.isdir(claude):
-        raise ValueError(f"Not a directory: {claude}")
-    wt = os.path.join(claude, "worktrees")
+    wt = os.path.join(top, ".lab-work")
     if os.path.islink(wt):
         raise ValueError(f"Refusing symlinked worktrees directory: {wt}")
     if os.path.lexists(wt) and not os.path.isdir(wt):
@@ -103,15 +98,30 @@ def _worktree_path(root, job_id):
     return bdir, wt
 
 
+def _prepare_dir(bdir, job_id):
+    os.makedirs(bdir, exist_ok=True)
+    if os.path.realpath(bdir) != bdir:
+        raise ValueError("The Hand work area changed.")
+    ignore = os.path.join(bdir, ".gitignore")
+    try:
+        with open(ignore, "x", encoding="utf-8") as f:
+            f.write("*\n")
+    except FileExistsError:
+        if os.path.islink(ignore) or not os.path.isfile(ignore):
+            raise ValueError("Invalid Hand work area ignore file.")
+    if _git(bdir, "check-ignore", "-q", "--", job_id)[0]:
+        raise ValueError("The Hand checkout must be ignored by the parent repository.")
+
+
 def create(root, job_id, *, base_ref="HEAD"):
-    """Create an isolated detached git worktree at <root>/.claude/worktrees/<job_id>."""
+    """Create an isolated detached git worktree at <root>/.lab-work/<job_id>."""
     validate_job_id(job_id)
     _validate_ref(base_ref)
     top = _root_real(root)
     bdir, wt_path = _worktree_path(top, job_id)
     if os.path.lexists(wt_path):
         raise FileExistsError(f"Worktree already exists: {wt_path}")
-    os.makedirs(bdir, exist_ok=True)
+    _prepare_dir(bdir, job_id)
     # Re-verify after makedirs in case a symlink appeared concurrently.
     bdir, wt_path = _worktree_path(top, job_id)
     code, out, err = _git(top, "worktree", "add", "--detach", wt_path, base_ref)
@@ -151,7 +161,20 @@ def _parse_porcelain(text):
 
 def existing(root, job_id, recorded=None):
     """Recover a Hand checkout after restart. A saved path is a claim, never a choice of cwd."""
-    _, path = _worktree_path(root, job_id)
+    bdir, path = _worktree_path(root, job_id)
+    legacy = os.path.join(_root_real(root), ".claude", "worktrees", job_id)
+    if recorded == legacy or (recorded is None and os.path.lexists(legacy)):
+        if os.path.lexists(legacy):
+            if os.path.realpath(legacy) != legacy or os.path.lexists(path):
+                raise ValueError("Ambiguous or linked legacy Hand checkout.")
+            old = next((w for w in list_active(root, only=job_id, legacy=True)
+                        if w["detached"] and not w["locked"] and not w["prunable"]), None)
+            if not old:
+                raise ValueError("Cannot verify the legacy Hand checkout.")
+            _prepare_dir(bdir, job_id)
+            if _git(root, "worktree", "move", legacy, path)[0]:
+                raise ValueError("Could not move the legacy Hand checkout. Its files were left in place.")
+        recorded = path  # A restart may occur after Git moved it but before the queue was saved.
     if recorded is None and not os.path.lexists(path):
         return None
     if recorded is not None and recorded != path:
@@ -162,10 +185,10 @@ def existing(root, job_id, recorded=None):
     raise ValueError("The Hand checkout is missing, unmanaged, locked or no longer detached.")
 
 
-def list_active(root, *, only=None):
+def list_active(root, *, only=None, legacy=False):
     """List active Lab-managed worktrees under base_dir(root) with their branch/HEAD and dirty status."""
     top = _root_real(root)
-    bdir = base_dir(top)
+    bdir = os.path.join(top, ".claude", "worktrees") if legacy else base_dir(top)
     code, out, err = _git(top, "worktree", "list", "--porcelain")
     if code != 0:
         msg = (err or out).strip() or f"exit status {code}"

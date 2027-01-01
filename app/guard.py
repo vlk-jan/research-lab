@@ -4748,6 +4748,12 @@ def scratch_state(notes, marker, publish=None):
 
 def main():
     root, labrel, notes = sys.argv[1:4]
+    checkout = sys.argv[7] if len(sys.argv) > 7 else None
+    if checkout:
+        st = os.stat(checkout, follow_symlinks=False)
+        if os.path.realpath(checkout) != checkout or not stat.S_ISDIR(st.st_mode) or sys.argv[8:] != [f"{st.st_dev}:{st.st_ino}"]:
+            print("The Hand checkout changed. Stop this job.", file=sys.stderr)
+            return 2
     TOOLS[:2] = [os.path.join(root, labrel, "tools"), root]
     profile = sys.argv[4] if len(sys.argv) > 4 else "archmage"
     here = os.path.abspath(__file__)   # the app's folder: from the hook line, or above app/ when this is app/guard.py itself; a copy without it knows none
@@ -4917,7 +4923,7 @@ def main():
     if gwhy:
         return git_refuse(dict(d, tool_name=tool), notes, labrel, judged + gwhy + narrow)
     try:   # then, for every profile and every helper: the briefs, lessons and settings are changed by the owner only
-        swhy = standing_refusal(d, root, labrel)
+        swhy = standing_refusal(d, root, labrel) or (checkout and standing_refusal(d, checkout, labrel))
     except Exception as e:  # noqa: BLE001
         swhy = f"the Lab's check of the standing instructions failed ({e!r})"
     if swhy:
@@ -4927,7 +4933,14 @@ def main():
               "say in your report what ought to change and why.", file=sys.stderr)
         return 2
     try:   # then, for every profile and every helper: the Lab's own code is not its agents' to change
-        pwhy = program_refusal(d, root, labrel, app, notes)
+        if checkout:
+            HELD[:] = [checkout]
+        try:
+            pwhy = program_refusal(d, root, labrel, app, notes)
+            if checkout and not pwhy:
+                pwhy = program_refusal(d, checkout, labrel, None, notes)
+        finally:
+            HELD.clear()
     except Exception as e:  # noqa: BLE001
         pwhy = f"the Lab's check of its own code failed ({e!r})"
     if pwhy:
@@ -4938,6 +4951,8 @@ def main():
         return 2
     try:   # and the editing tools stay in the project, a reviewer's in the folders of its reports
         owhy = outside_refusal(d, root, labrel) or (reviewer_refusal(d, root, labrel) if profile in ("archmage", "open") else None)
+        if checkout and d.get("tool_name") in WRITE and any(not inside(full, checkout) for _, full in targets(d, checkout)):
+            owhy = "this Hand may edit only files inside its own checkout"
     except Exception as e:  # noqa: BLE001
         owhy = f"the Lab's check of where this call writes failed ({e!r})"
     if owhy:

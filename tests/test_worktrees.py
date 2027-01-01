@@ -157,9 +157,7 @@ class WorktreeTests(unittest.TestCase):
     def test_refuses_symlinked_worktrees_dir(self):
         outside = os.path.join(self.tmp.name, "outside")
         os.makedirs(outside)
-        claude_dir = os.path.join(self.root, ".claude")
-        os.makedirs(claude_dir)
-        os.symlink(outside, os.path.join(claude_dir, "worktrees"))
+        os.symlink(outside, os.path.join(self.root, ".lab-work"))
 
         with self.assertRaises(ValueError):
             worktrees.base_dir(self.root)
@@ -170,13 +168,27 @@ class WorktreeTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             worktrees.remove(self.root, "job-1")
 
-    def test_refuses_symlinked_claude_dir(self):
-        outside = os.path.join(self.tmp.name, "outside-claude")
-        os.makedirs(outside)
-        os.symlink(outside, os.path.join(self.root, ".claude"))
+    def test_never_overwrite_an_existing_ignore_file_or_create_a_visible_checkout(self):
+        base = worktrees.base_dir(self.root)
+        os.mkdir(base)
+        with open(os.path.join(base, ".gitignore"), "w") as f:
+            f.write("!visible\n")
+        with self.assertRaisesRegex(ValueError, "ignored"):
+            worktrees.create(self.root, "visible")
+        self.assertFalse(os.path.exists(os.path.join(base, "visible")))
 
-        with self.assertRaises(ValueError):
-            worktrees.base_dir(self.root)
+    def test_legacy_checkout_moves_on_retry_without_losing_edits(self):
+        path = worktrees.create(self.root, "old")["path"]
+        legacy = os.path.join(os.path.realpath(self.root), ".claude", "worktrees", "old")
+        os.makedirs(os.path.dirname(legacy))
+        _git(self.root, "worktree", "move", path, legacy)
+        with open(os.path.join(legacy, "draft"), "w") as f:
+            f.write("first attempt")
+        self.assertEqual(worktrees.existing(self.root, "old", legacy), path)
+        self.assertEqual(worktrees.existing(self.root, "old", legacy), path)
+        with open(os.path.join(path, "draft")) as f:
+            self.assertEqual(f.read(), "first attempt")
+        self.assertFalse(_git(self.root, "status", "--porcelain").strip())
 
 
 class ServeLockTests(unittest.TestCase):

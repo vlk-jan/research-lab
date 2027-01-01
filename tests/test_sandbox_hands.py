@@ -131,6 +131,39 @@ class Arguments(Base):
                 self.assertEqual(model in turn("hi"), given)
 
 
+    def test_checkout_bounds_editing_and_shell_writes(self):
+        import worktrees
+        with tempfile.TemporaryDirectory(dir=TMP) as root:
+            git(root, "init", "-q")
+            git(root, "commit", "--allow-empty", "-qm", "Start")
+            os.makedirs(os.path.join(root, "lab", "state"))
+            with open(os.path.join(root, "lab", "lab.json"), "w") as f:
+                json.dump({}, f)
+            item = dict(id=cast.new_run(), who="worker", request="check", kind="job")
+            path = worktrees.create(root, item["id"])["path"]
+            sibling = worktrees.create(root, "another")["path"]
+            with mock.patch.multiple(server, ROOT=root, LABREL="lab"):
+                settings = self.settings(server.rule_cmd(item, cast.registry()["worker"], checkout=path))
+            deny = settings["sandbox"]["filesystem"]["denyWrite"]
+            self.assertIn(sibling, deny)
+            self.assertIn(os.path.join(root, "lab"), deny)
+            self.assertIn(os.path.join(path, ".git"), deny)
+            self.assertNotIn(path, deny)
+            command = settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+            os.symlink(root, os.path.join(path, "back"))
+            for target in ("draft", "back/draft", "../another/draft", ".git", "../../lab/state/draft", "../../draft", "CLAUDE.md"):
+                for name, inp in (("Write", dict(file_path=target)), ("Bash", dict(command="echo ok > " + target))):
+                    with self.subTest(target=target, name=name):
+                        call = dict(tool_name=name, tool_input=inp, cwd=path, agent_type="hand")
+                        got = subprocess.run(command, shell=True, cwd=path, input=json.dumps(call), text=True, capture_output=True)
+                        self.assertEqual(got.returncode, 0 if target == "draft" else 2, got.stderr)
+            os.rename(path, path + "-saved")
+            os.mkdir(path)
+            call = dict(tool_name="Write", tool_input=dict(file_path="draft"), cwd=path, agent_type="hand")
+            got = subprocess.run(command, shell=True, cwd=path, input=json.dumps(call), text=True, capture_output=True)
+            self.assertEqual(got.returncode, 2)
+            self.assertIn("checkout changed", got.stderr)
+
     def test_a_rule_run(self):
         c, item = cast.registry()["worker"], dict(id=cast.new_run(), who="worker", request="check - this", kind="job", session=str(uuid.uuid4()))
         self.assertEqual(server.rule_cmd(item, c)[2], "check - this")

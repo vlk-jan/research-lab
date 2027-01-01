@@ -359,7 +359,7 @@ class PathsInside(unittest.TestCase):
     def test_the_profile_comes_from_the_character(self):
         got = []
         reg = server.castlib.registry()
-        with mock.patch.object(server, "arch_guard", side_effect=lambda sid, profile, role=None, text="": got.append(profile) or ([], None)), mock.patch.dict(os.environ, LAB_RULE_MODEL="m"):
+        with mock.patch.object(server, "arch_guard", side_effect=lambda sid, profile, role=None, text="", *, checkout=None: got.append(profile) or ([], None)), mock.patch.dict(os.environ, LAB_RULE_MODEL="m"):
             for who in ("steward", "proof"):
                 server.rule_cmd(dict(id=cast.new_run(), who=who, request="r", profile="open"), reg[who])
         self.assertEqual(got, ["steward", "arithmancer-check"])

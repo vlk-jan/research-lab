@@ -28,7 +28,7 @@ def notes(guard, own, areas):
         starts.append(app)
     starts += [p for p in (os.path.join(lab, a) for a in areas) if project.inside(p, root)]   # an area that is a link out of the project is not followed
     # git and uv make hard links of their own there (a clone's objects, installed packages), by the thousand
-    return look([os.path.realpath(p) for p in starts], root, [os.path.join(app, ".git"), os.path.join(app, ".venv"), os.path.join(root, ".claude", "worktrees")])
+    return look([os.path.realpath(p) for p in starts], root, [os.path.join(app, ".git"), os.path.join(app, ".venv"), os.path.join(root, ".claude", "worktrees"), os.path.join(root, ".lab-work")])
 
 
 def look(starts, root, skip=()):
