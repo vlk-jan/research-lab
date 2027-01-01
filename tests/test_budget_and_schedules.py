@@ -105,6 +105,15 @@ class BudgetCalculationTests(unittest.TestCase):
         os.mkfifo(os.path.join(self.state, "log", "pipe.jsonl"))
         self.assertTrue(budget.status({"daily_budget": 3}, self.state)["reached"])
 
+    def test_budget_compares_the_unrounded_total_with_the_cap(self):
+        now = time.time()
+        _write_log(self.state, "worker", [{"ended": now, "cost_usd": x} for x in (0.1, 0.7)])
+        self.assertTrue(budget.status({"daily_budget": 0.8}, self.state)["reached"])
+        _write_log(self.state, "worker", [{"ended": now, "cost_usd": 0.0000004}])
+        self.assertTrue(budget.status({"daily_budget": 0.0000004}, self.state)["reached"])
+        _write_log(self.state, "worker", [{"ended": now, "cost_usd": 0.9999998}])
+        self.assertFalse(budget.status({"daily_budget": 1}, self.state)["reached"])
+
     def test_status_unlimited_warn_and_reached(self):
         now = time.time()
         today = time.strftime("%Y-%m-%d", time.localtime(now))
@@ -147,6 +156,31 @@ class BudgetServerIntegrationTests(unittest.TestCase):
         rules.put("referee", "auto rule", "a.md", "check")
         rules.put("worker", "auto job", "a.md", "do work")
         rules.change(lambda items: [i.update(kind="job") for i in items if i["who"] == "worker"])
+
+    def test_job_cost_survives_retry_and_replay_without_counting_logged_work_twice(self):
+        now = time.time()
+        with tempfile.TemporaryDirectory(dir=project.ROOT) as folder, \
+                mock.patch.object(server.castlib, "LOG_DIR", os.path.join(folder, "log")), \
+                mock.patch.object(server.joblib, "DIR", folder), mock.patch("jobkeep.keep"), \
+                mock.patch.object(server.usage_resume, "record"), mock.patch.object(server, "arch_wake"):
+            item = dict(id="j0000001", kind="job", who="worker", name="Job", status="running", started=now - 60)
+            rules.change(lambda items: items.append(item))
+            out = os.path.join(folder, "job.jsonl")
+            with open(out, "w") as f:
+                f.write(json.dumps(dict(type="result", total_cost_usd=2)) + "\n")
+            server.job_close(item, out, False, "429 Too Many Requests")
+            self.assertEqual(budget.today_cost(folder), 2)
+            item.update(usage_resumes=1, started=now - 10)
+            server.castlib.log_put(dict(run="task", who="worker", job=item["id"], started=now - 9, ended=now, cost_usd=1))
+            for _ in range(2):
+                server.job_close(item, out, False, None)
+            self.assertEqual(budget.today_cost(folder), 4)
+            budget.record_job(item, {"cost_usd": 2}, "done", now + 86400)
+            self.assertEqual(budget.today_cost(folder), 4)
+            item.update(id="j0000002", parent="j0000001", resume=True, session="same")
+            with mock.patch.object(server.joblib, "find", return_value=dict(session="same", cost_usd=1)):
+                server.job_close(item, out, False, None)
+            self.assertEqual(budget.today_cost(folder), 5)
 
     def test_rules_tick_pauses_automatic_runs_when_budget_reached_but_owner_chats_unblocked(self):
         reached = {"limit": 5.0, "spent": 5.5, "ratio": 1.1, "warn": True, "reached": True}

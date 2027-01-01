@@ -8,6 +8,7 @@ import os
 import stat
 import sys
 import time
+from decimal import Decimal
 
 WARN_RATIO = 0.8
 STOP_RATIO = 1.0
@@ -42,8 +43,34 @@ def _record_cost(rec):
     if val is None:
         val = rec.get("cost")
     if _finite_number(val) and val > 0:
-        return float(val)
-    return 0.0
+        return Decimal(str(val))
+    return Decimal(0)
+
+
+def record_job(item, result, status, now, parent=None):
+    """Keep a job's provider cost even if it did not write its own work log."""
+    import cast
+    cost = _record_cost(result)
+    if not cost:
+        return
+    if parent and item.get("session") and parent.get("session") == item["session"]:
+        previous = _record_cost(parent)
+        if cost >= previous:
+            cost -= previous
+    who, jid = item["who"], item["id"]
+    started = item.get("started") if _finite_number(item.get("started")) else now
+    run = f"job-{jid}-{item.get('usage_resumes', 0)}"
+    # A Hand may have already logged some or all of this attempt's cost.
+    for row in cast.log_read(who):
+        if not isinstance(row, dict) or row.get("job") != jid:
+            continue
+        if row.get("run") == run:
+            return  # Replaying a close after midnight must not move yesterday's charge.
+        if _finite_number(row.get("started")) and row["started"] >= started:
+            cost -= _record_cost(row)
+    if cost > 0:
+        cast.log_put(cast.record(run=run, who=who, job=jid, name=item.get("name"), started=started, ended=now,
+                                 status=status, model=result.get("model"), cost_usd=float(cost)))
 
 
 def today_cost(state_dir, today=None):
@@ -52,7 +79,7 @@ def today_cost(state_dir, today=None):
     log_dir = os.path.join(state_dir, "log")
     if os.path.islink(log_dir) or not os.path.isdir(log_dir):
         return 0.0
-    total = 0.0
+    total = Decimal(0)
     try:
         names = sorted(os.listdir(log_dir))
     except OSError:
@@ -76,10 +103,10 @@ def today_cost(state_dir, today=None):
                     if not isinstance(rec, dict):
                         continue
                     if _record_day(rec) == day:
-                        total = min(sys.float_info.max, total + _record_cost(rec))
+                        total += _record_cost(rec)
         except OSError:
             continue
-    return round(total, 6)
+    return min(sys.float_info.max, float(total))
 
 
 def status(cfg, state_dir, today=None):

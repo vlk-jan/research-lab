@@ -6382,6 +6382,12 @@ def job_close(item, out, timeout, err):
         why = err or (f"Claude Code ended with an error: {got['error'][:200]}" if got.get("error") else failure_words(out, out + ".err", got, None))
     else:
         status, why = "done", None
+    if got.get("cost_usd"):
+        try:
+            parent = joblib.find(item["parent"]) if item.get("resume") and item.get("parent") and rule_family(item) == "claude" else None
+            budget.record_job(item, got, status, now, parent)
+        except (OSError, ValueError) as e:
+            print(f"jobs: cost not logged for {jid}: {e!r}", flush=True)
     if status == "failed" and not stopped and not timeout:
         limit_text = "\n".join(x for x in (err, got.get("error"), got.get("answer"), why, read_text(out + ".err")) if isinstance(x, str) and x.strip())
         if usage_resume.is_usage_limit(limit_text):
