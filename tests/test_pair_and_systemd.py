@@ -206,6 +206,29 @@ class PairHttpTests(unittest.TestCase):
         st3, _, body3 = self.post("/api/pair/redeem", {"code": code})
         self.assertEqual(st3, 403, body3)
 
+    def test_paired_devices_restart_and_revoke_independently(self):
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(mock.patch.dict(os.environ, XDG_STATE_HOME=os.path.realpath(tmp)))
+        self.enterContext(mock.patch.multiple(owner, SAVED={}, SESSIONS=[], CODES={}, SESSION_FILE=None))
+        self.enterContext(mock.patch.object(server, "settings_file", return_value={}))
+        self.enterContext(mock.patch.object(sys, "platform", "darwin"))
+        self.assertIsNone(owner.restore())
+        devices = []
+        for _ in range(2):
+            code = pair.create_code(server.guard_home(), ttl_s=300)
+            status, _, body = self.post("/api/pair/redeem", {"code": code})
+            self.assertEqual(status, 200)
+            devices.append(json.loads(body)["owner"])
+        self.assertIsNone(owner.restore())
+        self.assertEqual(self.post("/api/pair/redeem", {"code": code})[0], 403)
+        self.assertEqual(self.post("/api/logout", {}, owner_secret=devices[0])[0], 200)
+        self.assertIsNone(owner.restore())
+        for secret, expected in zip(devices, (403, 200)):
+            self.assertEqual(self.post("/api/owner/cookie", {}, owner_secret=secret)[0], expected)
+        with mock.patch.object(sys, "platform", "linux"):
+            owner.restore()
+        self.assertIsNone(owner.secret_digest(devices[1]))
+
     def test_wrong_code_rejected_and_rate_limited(self):
         valid = pair.create_code(server.guard_home(), ttl_s=300)
         # Cross-site request is rejected before consuming the code

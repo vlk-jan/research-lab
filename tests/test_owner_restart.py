@@ -60,7 +60,11 @@ class Restart(unittest.TestCase):
             h.server = mock.Mock(server_address=("127.0.0.1", 8000))
             h.headers = {"Host": "127.0.0.1:8000", "Content-Length": "2", **headers}
             h.rfile = io.BytesIO(b"{}")
-            h.send = lambda s, mime, code=200: (code, json.loads(s))
+            def send(s, mime, code=200, headers=None):
+                if code == 200:
+                    self.assertIn(("Set-Cookie", owner.clear_cookie_header()), headers)
+                return code, json.loads(s)
+            h.send = send
             return h.do_POST()
         first, second = self.sign_in(), self.sign_in()
         self.assertEqual(post({})[0], 403)
