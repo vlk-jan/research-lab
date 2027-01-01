@@ -13,6 +13,8 @@
     lab doctor [<Lab folder>]            which optional tools are present, and whether each machine answers
     lab hub [project_dir ...] [--json] [--html <file>]
                                          read-only overview of multiple Research Lab projects
+    lab import-page <src> <dest_rel> [--lab <Lab folder>] [--overwrite] [--strict-private]
+                                         safely import a .md/.txt file into <Lab folder>/pages/<dest_rel>
     lab portraits <Lab folder> <folder of pictures> [--quality 80]
     lab portraits --app <folder of pictures>
 
@@ -476,6 +478,18 @@ def cmd_hub(a):
         print(hub.format_text(rows))
 
 
+def cmd_import_page(a):
+    use_lab(a.lab)
+    import page_import
+    try:
+        res = page_import.import_page(a.src, a.dest_rel, overwrite=a.overwrite, strict_private=a.strict_private)
+    except (ValueError, FileExistsError, OSError) as e:
+        sys.exit(f"import-page failed: {e}")
+    print(f"Imported {res['dest']} ({res['bytes']} bytes)")
+    for w in res["warnings"]:
+        print(f"WARNING: {w}")
+
+
 def cmd_portraits(a):
     sys.path.insert(0, os.path.join(APP, "tools"))
     import portraits
@@ -513,6 +527,12 @@ if __name__ == "__main__":
     p.add_argument("projects", nargs="*", metavar="project_dir", help="project folders (or read from ~/.local/state/research-lab/hub.json / LAB_HUB_FILE)")
     p.add_argument("--json", action="store_true", help="print the overview as JSON")
     p.add_argument("--html", metavar="FILE", help="write a standalone HTML overview to FILE")
+    p = sub.add_parser("import-page", help="safely import a .md or .txt file into pages/"); p.set_defaults(fn=cmd_import_page)
+    p.add_argument("src", help="path to the source .md or .txt file")
+    p.add_argument("dest_rel", help="relative .md path inside <Lab folder>/pages/")
+    p.add_argument("--lab", default=None, help="the Lab folder of the project (or set LAB_DIR)")
+    p.add_argument("--overwrite", action="store_true", help="replace an existing destination page")
+    p.add_argument("--strict-private", action="store_true", help="fail instead of warning if private_words appear")
     p = sub.add_parser("portraits", help="make portraits in four sizes from a folder of square pictures"); p.set_defaults(fn=cmd_portraits)
     p.add_argument("lab", nargs="?"); p.add_argument("folder", nargs="?")
     p.add_argument("--app", action="store_true", help="write the pictures that come with the app, not those of one project")

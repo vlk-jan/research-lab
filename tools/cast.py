@@ -17,13 +17,15 @@ read the same registry and write the same log. The paths in cast.json are writte
     set_settings(cid, changes, was, family)   settings and, if given, another provider for one character, saved in one step
     family_problem(family, gemini_ok=False)   a sentence when privacy settings, role support or a missing provider stop a call. Only a Gemini runner passes gemini_ok.
     forbidden(family)     what the privacy settings alone say against a family, to ask again right before a call; None when nothing
-    family_now(c)         (family, settings) a character runs on now: its own family, or its "fallback" with no settings when only the own family has a problem
+    family_now(c)         (family, settings) a character runs on now: its own family, or its "fallback" with no settings when only the own family has a problem or is paused by a usage limit
     fallback_of(c)        the "fallback" of a character; Claude when the privacy settings forbid its own family and it names no other that they allow
-    usable_fallback(c)    fallback_of(c) when it can be used and the privacy settings allow it, else None
+    usable_fallback(c)    fallback_of(c) when it can be used, is not paused by a usage limit, and the privacy settings allow it, else None
+    usage_paused(family)  True when state/usage_limits.json holds an active pause (reset_at > now) for family
     second_model()        the model of the reading check for flags and of the second derivation (second_model in lab.json)
 """
 import fcntl
 import json
+import math
 import os
 import re
 import shlex
@@ -533,6 +535,38 @@ def settings_file(path):
     return d
 
 
+def usage_paused(family, now=None):
+    """True when state/usage_limits.json records an active usage-limit pause (`reset_at > now`) for `family`.
+    Tolerates missing, symlinked, or corrupt state files and never imports app/server.py."""
+    fam = str(family or "").strip().lower()
+    if not re.fullmatch(r"[a-z0-9_-]{1,32}", fam):
+        return False
+    now = time.time() if now is None else float(now)
+    path = os.path.join(project.STATE, "usage_limits.json")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError:
+        return False
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            os.close(fd)
+            return False
+        with os.fdopen(fd, encoding="utf-8") as f:
+            raw = json.load(f)
+    except (OSError, ValueError, RecursionError):
+        return False
+    if not isinstance(raw, dict):
+        return False
+    entry = raw.get(fam)
+    if not isinstance(entry, dict):
+        return False
+    until = entry.get("reset_at")
+    if until is None:
+        until = entry.get("until")
+    return isinstance(until, (int, float)) and not isinstance(until, bool) and math.isfinite(until) and float(until) > now
+
+
 def fallback_of(c, *, gemini_ok=False):
     """The "fallback" of a character. Where the privacy settings forbid its own family and it names none, or one they forbid
     too, it is Claude: the owner forbade the provider, not the character. An unknown fallback is ignored."""
@@ -545,12 +579,13 @@ def fallback_of(c, *, gemini_ok=False):
 
 
 def usable_fallback(c, *, gemini_ok=False):
-    """The fallback of a character (fallback_of) when it is another family that has no problem and that the project's privacy
-    settings allow, else None. Every switch to another family asks here, whatever the reason for it."""
+    """The fallback of a character (fallback_of) when it is another family that has no problem, is not paused by a usage
+    limit, and that the project's privacy settings allow, else None. Every switch to another family asks here, whatever
+    the reason for it."""
     gemini_ok = gemini_ok or "gemini" in voice_families(c)
     family, fb = c.get("family"), fallback_of(c, gemini_ok=gemini_ok)
     family = "chatgpt" if family in (None, "") else family
-    return None if not fb or fb == family or family_problem(fb, gemini_ok=gemini_ok) else fb
+    return None if not fb or fb == family or usage_paused(fb) or family_problem(fb, gemini_ok=gemini_ok) else fb
 
 
 def family_now(c, *, gemini_ok=False):
@@ -558,14 +593,20 @@ def family_now(c, *, gemini_ok=False):
     problem is asked too, so a private project never falls back to ChatGPT or MetaCentrum
     (whether claude can be used depends on the PATH of the caller). A family these settings forbid gives
     way to Claude without a fallback named (fallback_of): the owl, the Herald, the briefing, the Writer and the second
-    model all ask here. The rule run of a reviewer does not take it (engines.rule_cmd)."""
+    model all ask here. When the primary family is paused by a usage limit in state/usage_limits.json and a healthy,
+    unpaused, allowed fallback is configured, it routes to `(fallback, {})`; otherwise it stays on the primary family
+    so existing pause/retry behavior holds. The rule run of a reviewer does not take it (engines.rule_cmd)."""
     gemini_ok = gemini_ok or "gemini" in voice_families(c)
     family, fb = c.get("family"), fallback_of(c, gemini_ok=gemini_ok)
     family = "chatgpt" if family in (None, "") else family   # as in family_problem: any other value is refused there
     if fb == "claude" and family != fb and forbidden(family) and not forbidden(fb):   # also when claude is missing: family_problem then names that, the real cause
         return fb, {}
-    if fb and fb != family and family_problem(family, gemini_ok=gemini_ok) and usable_fallback(c, gemini_ok=gemini_ok):   # its own family is asked first, and only when there is a fallback: asking Codex takes seconds
-        return fb, {}
+    if fb and fb != family:
+        if usage_paused(family):
+            if usable_fallback(c, gemini_ok=gemini_ok):
+                return fb, {}
+        elif family_problem(family, gemini_ok=gemini_ok) and usable_fallback(c, gemini_ok=gemini_ok):   # its own family is asked first, and only when there is a fallback: asking Codex takes seconds
+            return fb, {}
     return family, c.get("settings") or {}
 
 
