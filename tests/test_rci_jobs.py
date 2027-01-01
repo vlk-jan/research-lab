@@ -247,6 +247,30 @@ class TestBound(unittest.TestCase):
             bound.bind(self.state_dir, "exp-1", argv=["echo", "hi"], machine="rci", tree="a" * 40, key=key)
         self.assertFalse(bound.verify(self.state_dir, "exp-1", argv=["echo", "hi"], machine="rci", tree="a" * 40, key=key))
 
+    def test_probe_caps_end_at_script_and_first_executable_line(self):
+        script = """#!/bin/bash
+# training
+#SBATCH -a 0-19%4 --gpus-per-node=a100:2
+#SBATCH -N2 -n 8
+
+python train.py
+#SBATCH --gpus=1 --time=1
+"""
+        cmd = "/opt/bin/rci submit -J train --array=1-7:2%2 'job file.batch' --gpus=9 -t5"
+        self.assertEqual(bound.batch_script(cmd), "job file.batch")
+        caps = bound.probe_caps(cmd, script)
+        self.assertEqual(caps["array"], "1-7:2%2")
+        self.assertEqual(caps["gpus_per_node"], "a100:2")
+        self.assertEqual((caps["nodes"], caps["ntasks"]), ("2", "8"))
+        self.assertIsNone(caps.get("gpus"))
+        self.assertIsNone(caps["time"])
+        self.assertEqual(bound.probe_caps("sbatch -G4 -- job.sh -G1")["gpus"], "4")
+        self.assertIsNone(bound.batch_script("sbatch --wrap 'echo run.sh'"))
+        self.assertIsNone(bound.batch_script("sbatch --unknown data.sh job.sh"))
+        self.assertTrue(bound.export_problem(["--unknown", "value", "--export=NONE", "job.sh"]))
+        self.assertIsNone(bound.probe_caps("python run.py -t10")["time"])
+        self.assertEqual(bound.probe_caps("sbatch --cpus-per-task=² job.sh")["cpus_per_task"], "²")
+
     def test_probe_caps_parses_argv_and_sbatch(self):
         script = """#!/bin/bash
 #SBATCH --partition=gpufast
@@ -312,6 +336,18 @@ class TestRciGuardAndDoctor(unittest.TestCase):
     def test_guard_allows_safe_readonly_rci(self):
         self.assertIsNone(self._check_open_bash("rci status"))
         self.assertIsNone(self._check_open_bash("rci -- squeue -u me"))
+
+    def test_doctor_inspects_launchers_without_running_them(self):
+        import lab as lab_cli
+        path = os.path.join(self.tmp, "rci")
+        self.assertIn("not installed", lab_cli.rci_note(None))
+        self.assertIn("unable to inspect", lab_cli.rci_note(path))
+        with open(path, "w") as f:
+            f.write("#!/bin/sh\nexit 1\n")
+        self.assertIn("Update rci-config", lab_cli.rci_note(path))
+        with open(path, "a") as f:
+            f.write("echo $RCI_EXPECT_TREE\n")
+        self.assertIn("RCI_EXPECT_TREE detected", lab_cli.rci_note(path))
 
     def test_doctor_reports_rci_note_when_slurm_configured(self):
         import lab as lab_cli
@@ -429,6 +465,17 @@ class TestBoundServerWiring(unittest.TestCase):
             self.assertFalse(self.server.bound_check("exp-1", ["rci", "submit", "other.sh"], machine))
             self.assertFalse(self.server.bound_check("exp-1", argv, "other-box"))
 
+    def test_caps_summary_only_reads_the_batch_file(self):
+        with tempfile.TemporaryDirectory() as root, mock.patch.object(self.server, "ROOT", root):
+            for name, directive in [("job.batch", "--array=1-8%2 -Ga100:2"), ("data.sh", "--time=1")]:
+                with open(os.path.join(root, name), "w") as f:
+                    f.write("#SBATCH " + directive + "\n")
+            caps = self.server._probe_launch_caps(dict(argv=["rci", "submit", "job.batch", "data.sh", "-t1"]))
+            self.assertEqual(caps, {"array": "1-8%2", "gpus": "a100:2"})
+            summary = self.server._caps_summary(caps)
+            self.assertIn("1-8%2", summary)
+            self.assertIn("a100:2", summary)
+
     def test_exp_header_surfaces_sbatch_and_argv_caps(self):
         J, X, server = self.J, self.X, self.server
         script_path = os.path.join(J.PROJECT, "run_slurm.sh")
@@ -531,10 +578,17 @@ class TestBoundServerWiring(unittest.TestCase):
         self.assertNotIn(J.NAME, self.seal.CLICKS)
         self.assertIsNone(X.status(J.NAME)["seen"])
 
+    def test_rci_script_export_respects_cli_override(self):
+        script = "#!/bin/bash\n#SBATCH --export=NONE\ntrain\n"
+        self.assertTrue(bound.export_problem(["job.batch"], script))
+        self.assertIsNone(bound.export_problem(["--export=ALL", "job.batch"], script))
+        self.assertIsNone(bound.export_problem(["job.batch"], "train\n#SBATCH --export=NONE"))
+
     def test_rci_export_must_keep_snapshot_metadata(self):
-        for args in (["--export=ALL"], ["--export", "ALL,MODE=test"], ["--", "--export=data"]):
+        for args in (["--export=ALL"], ["--export", "ALL,MODE=test"], ["--", "--export=data"], ["-J", "train", "run.sh", "--export=data"]):
             self.assertIsNone(bound.export_problem(args))
-        for args in (["--export=NONE"], ["--export", "MODE=ALL"], ["--export"]):
+        for args in (["--export=NONE"], ["--export", "MODE=ALL"], ["--export"], ["--export=NONE", "--export=ALL"],
+                     ["--wrap", "echo ok", "--export=NONE"], ["-o", "logs/out", "--export=NONE", "train.sh"]):
             self.assertTrue(bound.export_problem(args))
         J, X = self.J, self.X
         J.ready("rci", argv=["rci", "submit", "--export=NONE", "train.sh"])

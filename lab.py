@@ -407,6 +407,20 @@ def version(cmd):
 CODEX_WITHOUT = "those that use ChatGPT stop: the owl says so, the Herald passes messages on unjudged, the Writer refuses, the reading check and the second derivation are left out"
 
 
+def rci_note(path):
+    """Report the local launcher interface without starting a submission."""
+    if not path:
+        return "not installed (needed for RCI submissions)"
+    try:
+        with open(path, "rb") as f:
+            source = f.read(65536)
+    except OSError:
+        return path + " — unable to inspect snapshot support"
+    if b"RCI_EXPECT_TREE" not in source:
+        return path + " — snapshot check not detected. Update rci-config before submitting approved runs."
+    return path + " — RCI_EXPECT_TREE detected in launcher source"
+
+
 def cmd_doctor(a):
     row = lambda ok, what, note: print(f"  {'ok     ' if ok else 'missing' if ok is False else 'note   '}  {what:22s}{note}")  # noqa: E731
     print("Needed:")
@@ -489,8 +503,7 @@ def cmd_doctor(a):
     row(not missing, "cast", f"{len(reg)} characters" + ("; missing files:" + "".join("\n" + " " * 35 + m for m in missing) if missing else ", every file they name is there"))
     print("Machines:" + ("" if cfg["machines"] else " none in lab.json (the Lab then shows no machines)"))
     if any(m.get("kind") == "slurm" for m in cfg["machines"]):
-        rci_bin = shutil.which("rci")
-        row(None, "rci", (rci_bin + "; used by tools/jobs.py for Slurm submission and reconciliation") if rci_bin else "not installed (optional; used by tools/jobs.py for Slurm submission and reconciliation)")
+        row(None, "rci", rci_note(shutil.which("rci")))
     for m in cfg["machines"]:
         err = "no ssh on this computer"
         for alias in m["ssh"] if shutil.which("ssh") else []:

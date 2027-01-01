@@ -93,6 +93,17 @@ class GitCheck(J.Base):
         for text in ('id="exp-approve"', "up to three relaunches", "Imported files and shell expansions"):
             self.assertIn(text, visible)
 
+    def test_rci_approval_describes_the_local_snapshot(self):
+        self.write("run.py")
+        self.commit()
+        self.write("run.py", "print(3)")
+        h = self.box("rci", ["rci", "submit", "run.py"])
+        self.assertIn("RCI snapshots the working tree", h)
+        self.assertIn("Git-ignored inputs", h)
+        self.assertIn("<li>run.py</li>", self.note(h))
+        self.assertNotIn("uses what is pushed", h)
+        self.assertNotIn("Only files named directly", h)
+
     def test_a_clean_tree_shows_nothing(self):
         h = self.box()
         self.assertNotIn("exp-git", h)

@@ -216,69 +216,97 @@ def verify(state_dir, exp_name, *, argv, machine, tree, key):
     return hmac.compare_digest(stored, expected)
 
 
-def _apply_tokens(tokens, caps):
-    """Parse Slurm resource flags from `tokens` into `caps` (later values override earlier ones)."""
-    i = 0
-    n = len(tokens)
-    while i < n:
-        tok = tokens[i]
-        if tok in ("--partition", "-p"):
-            if i + 1 < n:
-                caps["partition"] = tokens[i + 1]
-                i += 2
-                continue
-        elif tok.startswith("--partition="):
-            caps["partition"] = tok.split("=", 1)[1]
-        elif tok.startswith("-p") and len(tok) > 2 and not tok.startswith("--"):
-            caps["partition"] = tok[2:]
-        elif tok in ("--time", "-t"):
-            if i + 1 < n:
-                caps["time"] = tokens[i + 1]
-                i += 2
-                continue
-        elif tok.startswith("--time="):
-            caps["time"] = tok.split("=", 1)[1]
-        elif tok.startswith("-t") and len(tok) > 2 and not tok.startswith("--"):
-            caps["time"] = tok[2:]
-        elif tok == "--gres":
-            if i + 1 < n:
-                caps["gres"] = tokens[i + 1]
-                i += 2
-                continue
-        elif tok.startswith("--gres="):
-            caps["gres"] = tok.split("=", 1)[1]
-        elif tok in ("--cpus-per-task", "-c"):
-            if i + 1 < n:
-                val = tokens[i + 1]
-                caps["cpus_per_task"] = int(val) if val.isdigit() else val
-                i += 2
-                continue
-        elif tok.startswith("--cpus-per-task="):
-            val = tok.split("=", 1)[1]
-            caps["cpus_per_task"] = int(val) if val.isdigit() else val
-        elif tok.startswith("-c") and len(tok) > 2 and tok[2:].isdigit():
-            caps["cpus_per_task"] = int(tok[2:])
-        elif tok == "--mem":
-            if i + 1 < n:
-                caps["mem"] = tokens[i + 1]
-                i += 2
-                continue
-        elif tok.startswith("--mem="):
-            caps["mem"] = tok.split("=", 1)[1]
-        i += 1
+_SHORT = {"-p": "partition", "-t": "time", "-c": "cpus_per_task", "-a": "array", "-G": "gpus", "-n": "ntasks", "-N": "nodes"}
+_RESOURCES = {*_SHORT.values(), "gres", "mem", "gpus_per_node", "gpus_per_task", "gpus_per_socket"}
+# Non-resource options that consume a separate value before the batch filename.
+_VALUE_OPTIONS = {
+    "-A", "-C", "-D", "-d", "-e", "-i", "-J", "-L", "-M", "-m", "-o", "-q", "-w", "-x",
+    "--account", "--constraint", "--chdir", "--dependency", "--error", "--input", "--job-name",
+    "--licenses", "--clusters", "--distribution", "--output", "--qos", "--nodelist", "--exclude",
+    "--export", "--wrap", "--comment", "--expect-tree", "--begin", "--mail-type", "--mail-user", "--reservation", "--signal",
+    "--hint", "--acctg-freq", "--gpu-bind", "--time-min", "--tmp",
+    "--mem-per-cpu", "--mem-per-gpu", "--ntasks-per-node", "--ntasks-per-gpu", "--cpus-per-gpu",
+}
 
 
-def export_problem(argv):
-    """RCI sets snapshot and commit metadata in the environment passed to sbatch."""
-    for i, arg in enumerate(argv):
-        if arg == "--":
+def _apply_tokens(tokens, caps, exports=None):
+    """Stop at the batch filename. Options after it belong to the script."""
+    args = iter(tokens)
+    uncertain = False
+    for tok in args:
+        if tok == "--":
+            return next(args, None)
+        if not tok.startswith("-") or tok == "-":
+            if not uncertain:
+                return tok
+            # An unknown option may consume this word. Keep checking exports without guessing a filename.
+            if exports is None:
+                return None
+            continue
+        if tok.startswith("--"):
+            flag, sep, value = tok.partition("=")
+            key = flag[2:].replace("-", "_")
+            if key not in _RESOURCES and flag not in _VALUE_OPTIONS:
+                if not sep and flag not in ("--exclusive", "--requeue", "--no-requeue", "--parsable", "--wait", "--hold",
+                                            "--oversubscribe", "--contiguous", "--test-only", "--quiet", "--verbose"):
+                    uncertain = True
+                continue
+            if not sep:
+                value = next(args, "")
+        else:
+            key = _SHORT.get(tok[:2])
+            if not key and tok not in _VALUE_OPTIONS:
+                if len(tok) == 2 and tok not in ("-H", "-Q", "-v", "-W", "-s"):
+                    uncertain = True
+                continue
+            value = tok[2:] or next(args, "")
+        if key == "export" and exports is not None:
+            exports.append(value)
+        if key in _RESOURCES:
+            caps[key] = int(value) if key == "cpus_per_task" and re.fullmatch(r"[0-9]{1,9}", value) else value
+
+
+def _batch_args(argv):
+    if isinstance(argv, str):
+        try:
+            argv = shlex.split(argv)
+        except ValueError:
+            return []
+    tokens = [str(x) for x in argv or ()]
+    if tokens and os.path.basename(tokens[0]) == "rci" and tokens[1:2] == ["submit"]:
+        return tokens[2:]
+    if tokens and os.path.basename(tokens[0]) == "sbatch":
+        return tokens[1:]
+    return tokens if tokens and tokens[0].startswith("-") else []
+
+
+def batch_script(argv):
+    """The script argument of a direct sbatch or rci submit command, if present."""
+    return _apply_tokens(_batch_args(argv), {})
+
+
+def _directives(script_text):
+    for line in str(script_text or "").splitlines():
+        if line.strip() and not line.lstrip().startswith("#"):
             break
-        if not isinstance(arg, str):
-            return "RCI submission arguments must be strings."
-        if arg == "--export" or arg.startswith("--export="):
-            value = arg.partition("=")[2] if "=" in arg else (argv[i + 1] if i + 1 < len(argv) else "")
-            if not isinstance(value, str) or "ALL" not in value.split(","):
-                return "RCI needs --export=ALL to keep RCI_SNAPSHOT and RCI_COMMIT. Include ALL or remove --export."
+        if re.match(r"^#SBATCH\s", line):
+            try:
+                yield shlex.split(line[7:], comments=True)
+            except ValueError:
+                continue
+
+
+def export_problem(argv, script_text=""):
+    """RCI sets snapshot and commit metadata in the environment passed to sbatch."""
+    if not all(isinstance(arg, str) for arg in argv):
+        return "RCI submission arguments must be strings."
+    exports = []
+    _apply_tokens(argv, {}, exports)
+    if not exports:   # Command-line options override directives.
+        for tokens in _directives(script_text):
+            _apply_tokens(tokens, {}, exports)
+    if any("ALL" not in value.split(",") for value in exports):
+        return "RCI needs --export=ALL to keep RCI_SNAPSHOT and RCI_COMMIT. Include ALL or remove --export."
 
 
 def probe_caps(argv, script_text=""):
@@ -290,25 +318,7 @@ def probe_caps(argv, script_text=""):
         "cpus_per_task": None,
         "mem": None,
     }
-    if script_text:
-        for line in str(script_text).splitlines():
-            m = re.match(r"^\s*#SBATCH\s+(.+)$", line)
-            if not m:
-                continue
-            raw = m.group(1).strip()
-            try:
-                toks = shlex.split(raw, comments=True)
-            except ValueError:
-                toks = raw.split()
-            _apply_tokens(toks, caps)
-    if isinstance(argv, str):
-        try:
-            argv_tokens = shlex.split(argv)
-        except ValueError:
-            argv_tokens = argv.split()
-    elif argv:
-        argv_tokens = [str(x) for x in argv]
-    else:
-        argv_tokens = []
-    _apply_tokens(argv_tokens, caps)
+    for tokens in _directives(script_text):
+        _apply_tokens(tokens, caps)
+    _apply_tokens(_batch_args(argv), caps)
     return caps

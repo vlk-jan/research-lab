@@ -7395,44 +7395,31 @@ def bound_check(name, argv, machine):
         return False
 
 
+def _batch_text(cmd):
+    script = bound.batch_script(cmd)
+    raw = None
+    if script and "\0" not in script:
+        path = os.path.join(ROOT, script)
+        if inside(path, ROOT):
+            raw = read_inside(path, ROOT, head=65536)
+    return (raw or b"").decode("utf-8", errors="replace")
+
+
 def _probe_launch_caps(rd):
     """Extract Slurm resource caps from a ready record's command argv and referenced script inside ROOT."""
     if not isinstance(rd, dict):
         return {}
     argv = rd.get("argv") if isinstance(rd.get("argv"), list) else []
     cmd = argv[0] if len(argv) == 1 and isinstance(argv[0], str) else argv
-    if isinstance(cmd, str):
-        try:
-            tokens = shlex.split(cmd)
-        except ValueError:
-            tokens = cmd.split()
-    else:
-        tokens = [str(x) for x in argv]
-    candidates = []
-    if isinstance(rd.get("script"), str) and rd["script"].strip():
-        candidates.append(rd["script"].strip())
-    for tok in tokens:
-        if not tok or tok.startswith("-"):
-            continue
-        if tok.endswith((".sh", ".sbatch", ".slurm", ".bash")) or "/" in tok:
-            candidates.append(tok)
-    script_parts, seen_paths = [], set()
-    for rel in candidates:
-        raw_path = rel if os.path.isabs(rel) else os.path.join(ROOT, rel)
-        real = os.path.realpath(raw_path)
-        if real in seen_paths or not inside(real, ROOT):
-            continue
-        seen_paths.add(real)
-        raw = read_inside(raw_path, ROOT, head=65536)
-        if raw:
-            script_parts.append(raw.decode("utf-8", errors="replace"))
-    caps = bound.probe_caps(cmd, "\n".join(script_parts))
+    caps = bound.probe_caps(cmd, _batch_text(cmd))
     return {k: v for k, v in caps.items() if v is not None}
 
 
 def _caps_summary(caps):
     """Format non-empty Slurm resource caps as a concise muted summary string."""
-    labels = (("partition", "partition"), ("time", "time"), ("gres", "gres"), ("cpus_per_task", "cpus"), ("mem", "mem"))
+    labels = (("partition", "partition"), ("time", "time"), ("array", "array"), ("nodes", "nodes"), ("ntasks", "tasks"),
+              ("gres", "gres"), ("gpus", "GPUs"), ("gpus_per_node", "GPUs/node"), ("gpus_per_task", "GPUs/task"),
+              ("gpus_per_socket", "GPUs/socket"), ("cpus_per_task", "cpus"), ("mem", "mem"))
     return " · ".join(f"{label} {caps[k]}" for k, label in labels if caps.get(k) is not None)
 
 
@@ -8760,8 +8747,9 @@ def exp_header(name, out=None):
         remote = where.lower() not in ("local", "laptop")
         # Shell quoting in the displayed command can split a literal path at an apostrophe.
         args = rd["argv"] if st["command"] else ()
-        g = commitlib.launch_check("\n".join(str(x or "") for x in (st["setup_text"], *args, rd.get("script"))), remote)
-        no_up = remote and not g["error"] and not g["upstream"]
+        snapshot_run = _rci_submit(args)
+        g = commitlib.launch_check("\n".join(str(x or "") for x in (st["setup_text"], *args, rd.get("script"))), remote and not snapshot_run)
+        no_up = remote and not snapshot_run and not g["error"] and not g["upstream"]
         if no_up:
             reason = ("The repository is on no branch (a detached HEAD)" if g["detached"] else
                       "The branch tracks a local branch" if g["local_upstream"] else "The branch has no upstream")
@@ -8795,7 +8783,8 @@ def exp_header(name, out=None):
         ask = (f'<div class="exp-ask"><h3>Needs your approval</h3>{shown}<div class="cform-f">{first}<button type="button" id="exp-approve" data-name="{E(name)}" data-bars="{E(st["marks"]["bars_hash"] or "")}" '
                f'data-cost="{E(st["marks"]["cost_hash"] or "")}" data-cmd="{E(cmd)}" data-shown="{E(snapshot)}" data-token="{E(approve_token(approval_key(name, cmd, snapshot, remote_mark)))}">{label}</button><span class="form-msg muted small"></span></div>'
                '<p class="small">Your click covers this command and up to three relaunches after it ends. The bars, machine and command files must stay the same.</p>'
-               '<p class="small">Only files named directly in the command are checked. Imported files and shell expansions are outside this check.</p>'
+               + ('<p class="small">RCI snapshots the working tree, including uncommitted changes and new files. Git-ignored inputs on the cluster are outside this check.</p>' if snapshot_run else
+                  '<p class="small">Only files named directly in the command are checked. Imported files and shell expansions are outside this check.</p>') +
                '<details class="small"><summary>When a fresh check is needed</summary>'
                '<p>A lower cost is allowed. A corrected Setup needs a fresh ruling from the Lab’s Judge. Repeats and restarts need a new click.</p></details></div>')
     elif st["needs_approval"] and st["differs"] and st["last_seen"] and st["last_seen"]["of"] == name and pending:
@@ -13794,7 +13783,7 @@ class H(BaseHTTPRequestHandler):
                     import remote_launch
                     marks = dict(bars_hash=q.get("bars_hash") or None, cost_hash=q.get("cost_hash") or None, cmd=cmd, shown=shown)
                     argv_b = rd.get("argv") if isinstance(rd, dict) and isinstance(rd.get("argv"), list) else []
-                    if _rci_submit(argv_b) and (problem := bound.export_problem(argv_b[2:])):
+                    if _rci_submit(argv_b) and (problem := bound.export_problem(argv_b[2:], _batch_text(argv_b))):
                         return self.send(json.dumps(dict(error=problem)), "application/json")
                     err = remote_launch.approve(x.group(1), marks, rd, q.get("remote_folder", ""), remote_mark)
                     if not err:   # the command stored by `experiment.py ready`, never anything of this request, starts if nothing else is missing
