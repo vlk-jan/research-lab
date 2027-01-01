@@ -240,14 +240,23 @@ def tick(root, state_dir, *, cfg=None, now=None, handlers=None, schedules_path=N
     handlers = handlers or {}
     for entry in ready:
         sid, kind = entry["id"], entry["kind"]
+        queued = True
+        if kind == "rule" and kind not in handlers:
+            import rules
+            # The previous timestamp stays the same until the queue write has been acknowledged.
+            try:
+                queued = rules.put(entry["who"], entry.get("because") or f"schedule:{sid}", entry.get("page"), entry["request"],
+                                   schedule_slot=f"{sid}:{_last_run(state, sid)}")
+            except (OSError, ValueError) as e:
+                print(f"schedules: {sid} ({kind}): {e!r}", flush=True)
+                continue
         state[sid] = dict(last_run=now, kind=kind)
         save_state(state_dir, state)
+        if not queued:
+            continue
         try:
             if kind in handlers:
                 handlers[kind](entry)
-            elif kind == "rule":
-                import rules
-                rules.put(entry["who"], entry.get("because") or f"schedule:{sid}", entry.get("page"), entry["request"])
             elif kind == "briefing":
                 import chatelaine
                 chatelaine.write_briefing(direct=True)

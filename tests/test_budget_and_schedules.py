@@ -377,6 +377,32 @@ class SchedulesTests(unittest.TestCase):
         self.assertEqual(called, [])
         self.assertEqual(tick(900 + 86400)["triggered"], ["daily"])
 
+    def test_failed_rule_enqueue_remains_due(self):
+        self._write_sched([dict(id="audit", kind="rule", every_hours=1, who="audit", request="Check")])
+        with mock.patch.object(rules, "put", side_effect=OSError("queue unavailable")):
+            result = schedules.tick(self.root, self.state, cfg={}, now=1000)
+        self.assertEqual(result["triggered"], [])
+        self.assertEqual(schedules.load_state(self.state), {})
+
+    def test_restart_after_enqueue_before_history_save_does_not_repeat_a_finished_rule(self):
+        self._write_sched([dict(id="audit", kind="rule", every_hours=1, who="audit", request="Check")])
+        with tempfile.TemporaryDirectory(dir=project.ROOT) as folder, \
+                mock.patch.object(rules, "FILE", os.path.join(folder, "rules.json")), \
+                mock.patch.object(server, "STATE", self.state), mock.patch.object(project, "LAB", self.lab), \
+                mock.patch.object(project, "config", return_value={}), mock.patch.object(server, "emit_event") as event:
+            with mock.patch.object(schedules, "save_state", side_effect=OSError("disk full")):
+                with self.assertRaises(OSError):
+                    server.schedules_tick()
+            self.assertEqual(len(rules.load()), 1)
+            rules.change(lambda items: items[0].update(status="done"))
+            server.schedules_tick()
+            self.assertEqual(len(rules.load()), 1)
+            event.assert_not_called()
+            last = schedules.load_state(self.state)["audit"]["last_run"]
+            result = schedules.tick(self.root, self.state, cfg={}, now=last + 3600)
+            self.assertEqual(result["triggered"], ["audit"])
+            self.assertEqual(len(rules.load()), 2)
+
     def test_tick_respects_daily_budget_hard_stop(self):
         t0 = time.mktime((2026, 6, 15, 10, 0, 0, 0, 0, -1))
         _write_log(self.state, "main", [{"ended": t0, "cost_usd": 12.0}])

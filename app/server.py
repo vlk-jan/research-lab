@@ -7345,7 +7345,6 @@ def schedules_tick():
         handlers=dict(
             briefing=run_briefing,
             check=lambda _e: check(),
-            rule=lambda e: rules.put(e["who"], e.get("because") or f"schedule:{e['id']}", e.get("page"), e["request"]),
         ),
     )
     for sid in res.get("triggered") or []:
