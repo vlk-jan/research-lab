@@ -210,6 +210,26 @@ def summarize_project(root, today=None):
     )
 
 
+def summarize_projects(paths):
+    """Suggest distinct serve ports for offline projects without writing their configs."""
+    rows = [summarize_project(path) for path in paths]
+    reserved = {row["port"] for row in rows if row["ok"]}
+    claimed = {row["port"] for row in rows if row["alive"]}
+    available = (p for ports in (range(8000, 65536), range(1024, 8000))
+                 for p in ports if p not in reserved)
+    for row in sorted(rows, key=lambda r: r["lab_dir"]):
+        if not row["ok"] or row["alive"]:
+            continue
+        if row["port"] in claimed:
+            port = next(available, None)
+            if port is None:
+                row.update(ok=False, error="no distinct port available")
+                continue
+            row.update(configured_port=row["port"], port=port, url=f"http://127.0.0.1:{port}/")
+        claimed.add(row["port"])
+    return rows
+
+
 def _fmt_budget(b):
     spent = float((b or {}).get("spent") or 0.0)
     limit = (b or {}).get("limit")
@@ -222,6 +242,8 @@ def _fmt_budget(b):
 def _fmt_status(row):
     if not row.get("ok"):
         return f"error ({row.get('error') or 'unreadable'})"
+    if "configured_port" in row:
+        return f"down (serve with --port {row['port']})"
     return f"up (:{row['port']})" if row.get("alive") else f"down (:{row['port']})"
 
 

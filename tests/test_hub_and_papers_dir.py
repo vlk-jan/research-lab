@@ -347,6 +347,25 @@ class HubTests(unittest.TestCase):
             self.assertEqual(summary["port"], 8100)
             self.assertNotIn("<a href=", hub.render_html([summary]))
 
+    def test_hub_assigns_distinct_ports_without_changing_project_config(self):
+        import worktrees
+        with tempfile.TemporaryDirectory() as tmp:
+            first = self._make_project(Path(tmp, "one"), port=8000)
+            second = self._make_project(Path(tmp, "two"), port=8000, alive=True)
+            third = self._make_project(Path(tmp, "three"), port=8001)
+            cmd = [sys.executable, os.path.join(APP, "lab.py"), "hub", first, second, third, "--json"]
+            with worktrees.acquire_serve_lock(Path(second, "lab", "state")):
+                rows = json.loads(subprocess.check_output(cmd, text=True))
+            self.assertEqual([row["port"] for row in rows], [8002, 8000, 8001])
+            self.assertEqual(rows[0]["url"], "http://127.0.0.1:8002/")
+            self.assertIn("--port 8002", hub.format_text(rows))
+            self.assertNotIn(rows[0]["url"], hub.render_html(rows))
+            self.assertEqual(hub.summarize_project(first)["port"], 8000)
+            # With both offline the assignment stays stable across registry reordering.
+            for paths in ([first, second], [second, first]):
+                ports = {row["root"]: row["port"] for row in hub.summarize_projects(paths)}
+                self.assertEqual(ports, {first: 8000, second: 8001})
+
     def test_discover_registry_and_cli_json_and_html(self):
         with tempfile.TemporaryDirectory(prefix="lab-hub-cli-") as tmp:
             p1 = self._make_project(Path(tmp, "p1"), name="One", port=8201, alive=True)

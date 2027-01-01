@@ -510,7 +510,7 @@ def cmd_hub(a):
     sys.path.insert(0, os.path.join(APP, "app")); sys.path.insert(0, os.path.join(APP, "tools"))
     import hub
     paths = hub.discover(a.projects or None)
-    rows = [hub.summarize_project(p) for p in paths]
+    rows = hub.summarize_projects(paths)
     if a.html:
         target = os.path.abspath(a.html)
         write(target, hub.render_html(rows))
