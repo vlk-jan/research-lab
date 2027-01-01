@@ -298,6 +298,51 @@ class Timeline(unittest.TestCase):
         self.assertLess(len(page), 30000); self.assertIn("80000 more", page)
 
 
+class PrunedRuns(unittest.TestCase):
+    def test_only_retained_finished_runs_show_their_own_closure(self):
+        events = server.events
+        with tempfile.TemporaryDirectory() as state, mock.patch.object(server, "STATE", state):
+            job = dict(id="j01239ae", who="worker", status="done", ended=101.75)
+            rule = dict(id="ab35cf42", who="referee", status="failed", ended=123.5)
+            events.append(state, "job_closed", t=101, id=job["id"], ended=job["ended"], status="done", seconds=17, page="example/<b>.md")
+            events.append(state, "job_wake", t=102, id=job["id"], ended=job["ended"], status="delivered", turn="private")
+            events.append(state, "job_wake", t=103, id=job["id"], ended=99, status="pending")
+            events.append(state, "rule_closed", t=124, id=rule["id"], status="failed", because="Check <script>")
+            events.append(state, "rule_closed", t=125, id="other", status="failed", because="Other run")
+            events.append(state, "job_closed", t=126, id=rule["id"], status="failed", page="Wrong kind")
+            events.append(state, "rule_closed", t=127, id=rule["id"], status="done", because="Wrong status")
+            events.append(state, "rule_closed", t=128, id=rule["id"], ended=128, status="failed", because="Wrong attempt")
+            events.append(state, "rule_closed", t=90, id=rule["id"], status="failed", because="Earlier attempt")
+            with mock.patch.object(server.joblib, "find", return_value=job), mock.patch.object(rules, "load", return_value=[rule]):
+                text = runview.parts(job["id"])["log"]
+                self.assertIn("17 s", text)
+                self.assertIn("example/&lt;b&gt;.md", text)
+                self.assertIn("Report delivered", text)
+                self.assertNotIn("private", text)
+                self.assertNotIn("pending", text)
+                text = runview.parts(rule["id"])["log"]
+                self.assertIn("Check &lt;script&gt;", text)
+                self.assertNotRegex(text, "Other run|Wrong|Earlier attempt")
+                rule["status"] = "running"
+                self.assertIn("No events yet", runview.parts(rule["id"])["log"])
+            with mock.patch.object(rules, "load", return_value=[]), mock.patch.object(runview, "turn", return_value=None):
+                self.assertIsNone(runview.parts(rule["id"]))
+
+    def test_missing_damaged_or_linked_event_log_keeps_the_empty_state(self):
+        rule = dict(id="ab35cf42", who="referee", status="failed", ended=123)
+        with tempfile.TemporaryDirectory() as state, mock.patch.object(server, "STATE", state), mock.patch.object(rules, "load", return_value=[rule]):
+            path = os.path.join(state, server.events.FILE)
+            self.assertIn("No events are kept", runview.parts(rule["id"])["log"])
+            with open(path, "w") as f:
+                f.write("broken\n")
+            server.events.append(state, "rule_closed", t=10**100, id=rule["id"], status="failed")
+            self.assertIn("No events are kept", runview.parts(rule["id"])["log"])
+            server.events.append(state, "rule_closed", t=123, id=rule["id"], status="failed")
+            os.rename(path, path + ".real")
+            os.symlink(path + ".real", path)
+            self.assertIn("No events are kept", runview.parts(rule["id"])["log"])
+
+
 class Page(unittest.TestCase):
     def setUp(self):
         kept = open(rules.FILE, encoding="utf-8").read() if os.path.exists(rules.FILE) else None

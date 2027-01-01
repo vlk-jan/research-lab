@@ -121,6 +121,7 @@ def settle(ok, tid):
         write()
     except Exception as e:  # noqa: BLE001  kept in OWED: the next look or the next turn writes it
         print(f"jobwake: settle: {e!r}", flush=True)
+    return ids
 
 
 def write():

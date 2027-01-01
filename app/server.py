@@ -3891,7 +3891,9 @@ def arch_run(text, summon=None, rule=None, shown=None, headline=None, pick=None,
         receipts = __import__("jobwake").receipts() if (stopped or not err) and __import__("jobwake").HELD else {}
         chat_pick.put_many({"session/" + arch_key(tid): dict(session=sid, started=d["started"]), **receipts})
     # at once: the answer is saved, so a step below that fails must not send its reports again
-    __import__("jobwake").settle(bool(stopped or not err), tid)   # the reports this turn carried: told, or pending again
+    reports = __import__("jobwake").settle(bool(stopped or not err), tid)
+    for jid, ended in reports.items():
+        emit_event("job_wake", id=jid, ended=ended, turn=turn, status="delivered" if receipts else "pending")
     long = time.time() - t0 > 60
     cmdw = ["fail" if err and not stopped else "done", "Archmage", "--who", "main", "--note", "stopped" if stopped else ("answered in the chat" if not err else "did not finish")]
     if long and answer and not stopped:
@@ -6415,7 +6417,7 @@ def job_close(item, out, timeout, err):
     rules.change(lambda items: [i.update(status=status, ended=now, seconds=secs, note=why, wake="pending", report=report[:400], **use, **wt_meta, **({"model_used": got["model"]} if got.get("model") else {}))
                                 for i in items if i.get("id") == jid])
     __import__("jobwake").closed(dict(item, status=status, ended=now, seconds=secs, note=why, **wt_meta), report)
-    emit_event("job_closed", id=jid, name=item.get("name"), status=status, seconds=secs, page=item.get("page"), **wt_meta)
+    emit_event("job_closed", id=jid, ended=now, name=item.get("name"), status=status, seconds=secs, page=item.get("page"), **wt_meta)
     jobkeep.keep(joblib.find(jid))   # the queue drops old entries; send.py finds the ended one here
     with WORK_LOCK:   # an entry the Hand opened in the list of work and could not close (stopped, out of time, crashed)
         items = worklib.load()
@@ -6975,7 +6977,7 @@ def rule_close(item, c, out, timeout, err):
     if item.get("review_unverified"):
         use["review_unverified"] = True
     rules.change(lambda items: [i.update(status=status, ended=now, note=why, error=(tail[0][:300] if tail else None), **{k: v for k, v in use.items() if k != "blocked"}) for i in items if i.get("id") == rid])
-    emit_event("rule_closed", id=rid, who=who, status=status, because=item.get("because"), page=item.get("page"))
+    emit_event("rule_closed", id=rid, ended=now, who=who, status=status, because=item.get("because"), page=item.get("page"))
     for f in (out, out + ".err"):
         if not os.path.exists(f) or os.environ.get("LAB_RULE_KEEP"):
             continue

@@ -470,6 +470,26 @@ class WakeReport(unittest.TestCase):
         self.assertEqual(server.arch_view(tid)["chat"][-1]["told"], ["j0000d11"])
         self.assertEqual(sum("j0000d12" in text for text in self.texts), 1)
 
+    def test_delivery_events_follow_receipts_and_do_not_trigger_duplicate_turns(self):
+        import events
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(server, "emit_event", side_effect=lambda kind, **data: events.append(folder, kind, **data)):
+            jid = "j0000d33"
+            self.job(jid)
+            self.report(jid, "private report")
+            self.answer = BAD
+            server.arch_inbox()
+            self.assertEqual(self.turns(), 1)
+            self.answer = GOOD
+            self.assertIsNone(server.arch_start("hello"))
+            self.assertEqual(self.turns(), 2)
+            rows = events.tail(folder, kind="job_wake")
+            self.assertEqual([(r["id"], r["status"]) for r in rows], [(jid, "pending"), (jid, "delivered")])
+            self.assertEqual(rows[1]["turn"], server.arch_view()["chat"][-1]["turn"])
+            self.assertNotIn("private report", str(rows))
+            jobwake.FIRST[0] = True
+            server.arch_inbox()
+            self.assertEqual(self.turns(), 0)
+
     def test_a_failed_delivery_waits_for_the_next_good_turn(self):
         self.job("j0000a01")
         self.answer = BAD

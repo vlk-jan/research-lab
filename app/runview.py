@@ -339,6 +339,40 @@ def history_id(record, known=None):
                 return rid
 
 
+def closure(it, job):
+    """Only supplement a retained run. The event log cannot establish that a run still exists."""
+    import server as S
+    ended = S.rules.num(it.get("ended"))
+    if not 0 < ended < 1e11:
+        return ""
+    kinds = ("job_closed", "job_wake") if job else ("rule_closed",)
+    try:
+        # Event timestamps are truncated to seconds, while the queue keeps fractional seconds.
+        rows = S.events.tail(S.STATE, since=int(ended), kind=kinds, limit=None)
+    except OSError:
+        return ""
+    wake = ""
+    for row in reversed(rows):
+        if row.get("id") != it["id"] or row["t"] >= 1e11 or row.get("ended", ended) != ended:
+            continue
+        if row["kind"] == "job_wake":
+            if not wake and "ended" in row and row.get("status") in ("pending", "delivered"):
+                wake = "Report " + row["status"]
+            continue
+        if not isinstance(row.get("status"), str) or row["status"] != it.get("status"):
+            continue
+        details = ["Closed " + S.f_when(ended), row["status"]]
+        if job and 0 < S.rules.num(row.get("seconds")) < 1e11:
+            details.append(S.f_dur(row["seconds"]))
+        for field in ("page", "because"):
+            if isinstance(row.get(field), str) and row[field]:
+                details.append(row[field][:300])
+        if wake:
+            details.append(wake)
+        return '<p class="muted">Detailed steps are no longer available.</p><p>' + S.E(" · ".join(details)) + "</p>"
+    return ""
+
+
 def parts(rid, at=""):
     """name, request, state, live, at (the mark of the events: the file, its size, its time and whether the run is live), head, log (None when the
     reader's own, of the mark at, is still the one to show) and report: the last three as HTML."""
@@ -392,6 +426,8 @@ def parts(rid, at=""):
         lines = raw.decode("utf-8", "replace").split("\n")   # not splitlines, which also cuts at a U+2028 inside a string
         log = f'<p class="muted">Only the newest steps are shown: the first {skip >> 20} MB of the events stand in {E(os.path.relpath(f, S.ROOT))}.</p>' if skip else ""
         log += draw(timeline(lines[1:] if skip else lines), live)
+        if not st and not live and folder != S.RUN_DIR:
+            log = closure(it, job)
         log = log or f'<p class="muted">{"No events yet." if live else "No events are kept for this run."}</p>'
     state = "stopping" if live and (it.get("stop") or S.JOB_STOP.get(rid)) else str(it.get("status"))
     model = it.get("model_used")
