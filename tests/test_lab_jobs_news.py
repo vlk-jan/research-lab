@@ -315,6 +315,28 @@ class LabJobsNews(unittest.TestCase):
         self.assertEqual([len(g) for g in got], [0, 1], got)
         self.assertIn(self.NAME, got[1][0])
 
+    def test_a_failed_dependency_is_told_to_the_owner_once(self):
+        """squeue keeps a job whose parent failed as pending for good: the owner is told, and the run ends when the job is cancelled."""
+        name, X = self.NAME, server.experiment
+        X.change(lambda d: d.update({name: {"launch": {"t": NOW - 60, "where": "clusta", "by": "lab", "job": "4712", "jobs": ["4712"], "exit": 0, "exit_t": NOW - 50}}}))
+        self.addCleanup(X.change, lambda d: d.pop(name, None))
+        row = "4712|train|PENDING|0:00|1:00:00|gpu|1;gres/gpu:1|4|16G|({})\n"
+        waits, never = (slurm_text([], [("4711", "FAILED")], follow=[("4712", "PENDING")], queue=row.format(why)) for why in ("Dependency", "DependencyNeverSatisfied"))
+        with mock.patch.object(X, "item_wait") as wait, mock.patch.object(X, "item_close") as close:
+            self.polls(CLUSTER, [waits], None)
+            wait.assert_not_called()
+            self.polls(CLUSTER, [never, never], None)
+            self.restart()
+            self.polls(CLUSTER, [never], None)
+            wait.assert_called_once()
+            self.assertEqual(wait.call_args.args[0], f"Dependency: {name}")
+            self.assertIn("The job 4712 of printsjob on clusta can never start", wait.call_args.args[4])
+            self.assertIsNone(X.load()[name].get("ended"))
+            close.assert_not_called()
+            self.polls(CLUSTER, [slurm_text([], [("4712", "CANCELLED")])], None)
+            close.assert_called_once_with(f"Dependency: {name}", "the job has left the queue")
+        self.assertEqual(X.load()[name]["stopped"], "its job did not complete")
+
     def test_bare_number_waits_for_the_exit(self):   # a count printed before the submit line is not taken for the job
         self.assertIsNone(self.running("12\n").get("job"))
         with open(server.experiment.run_log(self.NAME), "a", encoding="utf-8") as f:

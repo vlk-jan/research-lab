@@ -815,6 +815,24 @@ echo 4711
             server.lab_launch(J.NAME, (X.cost_mark(rd["argv"]), X.force_mark(rd)))
         self.assertEqual(X.load()[J.NAME]["launch"]["record"]["tree_unbound"], "the launch was forced")
 
+    def test_a_dependency_without_cancel_on_failure_is_warned_of(self):
+        cli = ["rci", "submit", "--dependency=afterok:41"]
+        for command, script, want in ((" ".join(cli), "", True), ("rci submit -d afterok:41 a.sh", "", True), ("sbatch -dsingleton a.sh", "", True),
+                                      ('j=$(rci submit a.sh); rci submit --dependency="afterok:$j" b.sh', "", True), ("rci submit a.sh", "#SBATCH --dependency=afterok:41\n", True),
+                                      ("rci submit --dependency=afterok:41 --kill-on-invalid-dep=yes a.sh", "", False), (" ".join(cli), "#SBATCH --kill-on-invalid-dep=yes\n", False),
+                                      ("rci submit --dependency=afterok:41 --kill-on-invalid-dep=no a.sh", "#SBATCH --kill-on-invalid-dep=yes\n", True),
+                                      ("rci submit -p gpu a.sh", "echo --dependency\n", False), ("python run.py -d data", "", False)):
+            self.assertEqual(bool(bound.dependency_problem(command, script)), want, (command, script))
+        J, X, server = self.J, self.X, self.server
+        for extra, want in (([], True), (["--kill-on-invalid-dep=yes"], False)):
+            self.setUp()
+            J.ready("rci", argv=[*cli, *extra, "train.sh"])
+            J.judge("may launch")
+            X.settle(J.NAME)
+            page = server.exp_header(J.NAME)[0]
+            self.assertIn('id="exp-approve"', page)
+            self.assertEqual("Add --kill-on-invalid-dep=yes" in page, want)
+
     def test_only_launches_aimed_at_slurm_are_marked(self):
         self.cluster()
         for where, command, want in (("rci", "python x.py", True), ("CLUSTER", "", True), ("dasenka", "python x.py", False), ("local", "sbatch -p gpu a.sh", True),

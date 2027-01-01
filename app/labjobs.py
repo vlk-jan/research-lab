@@ -17,6 +17,7 @@ Only these are news; every job of the owner still counts for capacity and is lis
                    recorded or not, is there with the state UNKNOWN,
                    and the newest 14 ended jobs in h["done"], the list shown; in h["ends"] {key: the accounting's states} of those in h["acct"],
                    on a box {key: {}} of the launches whose process is gone: the ends of jobs the Lab's record acts on (app/server.py);
+                   on a cluster h["never"], the keys of the recorded launches with a job that waits for a dependency that failed;
                    on both, a launch older than DAYS that no check follows is in h["acct"] with the state UNKNOWN, after the machine's first answer
     ended(p, c, h) one sentence per launch or mark present at the last check (p) and gone now (c), and per launch in h["acct"]:
                    [(the launch's key, or None for a mark's, sentence)]
@@ -44,6 +45,7 @@ HELD = {}   # per machine, the box processes that shared a mark with a launch: t
 FILE = os.path.join(experiment.STATE, "herald_jobs.json")   # the three above across a restart; agents can write it too
 TERMINAL = experiment.JOB_TERMINAL
 UNKNOWN = "state unknown"
+NEVER = "DependencyNeverSatisfied"   # squeue's reason of a waiting job whose parent failed
 KEY = re.compile("(" + experiment.NAME.pattern + r")\|(\d{1,11}(?:\.\d+)?)\|([^|]{1,80})|mark:(" + WORDS + ")")   # a launch's key, as own() makes it, or a mark's
 
 
@@ -157,6 +159,8 @@ def mark(h, m, out="", p=None, launches=None, old=None):
             if job in running or job not in accounted or not answered:
                 h.setdefault("array_tasks", {})[k] = sorted(tasks)
     h["lab"] = {k: [n, j, m["label"]] + tag(k) for k, n, j in launches if base(j) in running}
+    never = {base(j["id"]) for j in h["jobs"] if j["state"] == "pending" and NEVER in j["where"]}
+    h["never"] = [k for k, _, j in launches if k in have and base(j) in never]
     h["marks"] = sorted({marked(j["name"]) for j in live} - {None})
     h["lab"].update({j["lab"]: [j["lab"][5:], "", m["label"]] for j in live if str(j.get("lab")).startswith("mark:")})
     if not h.get("queue_complete"):   # marks have no accounting query of their own; a partial queue cannot prove they ended

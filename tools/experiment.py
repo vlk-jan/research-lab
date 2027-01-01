@@ -559,7 +559,7 @@ RECORD = {"t": NUMBER, "command": str, "cwd": str, "machine": str, "host": str, 
 LAUNCH = {"bars_hash": str, "setup_hash": str, "cost_hash": str, "bars": str, "setup": str, "t": TIME, "where": str, "job": str, "minutes": NUMBER, "forced": str, "followed": bool,
           "missing": [str], "judge": bool, "seen": {"t": NUMBER, "of": str, "own": bool, "lowered": [str], "_need": ("t", "of")}, "note": str, "by": str, "pid": int, "pid_t": NUMBER, "command": str,
           "record": RECORD, "judge_notes": [NOTE], "cost": COST, "exit": int, "exit_t": NUMBER, "scoring_queued": NUMBER, "force_asked": str,
-          "until_exit": bool, "start_unknown": NUMBER, "start_over": NUMBER, "jobs": [str], "jobs_ended": {"*": {"*": int}},
+          "until_exit": bool, "start_unknown": NUMBER, "start_over": NUMBER, "jobs": [str], "jobs_never": [str], "jobs_ended": {"*": {"*": int}},
           "missing_tasks": {"*": {"*": [str]}}, "job_ended": NUMBER, "job_states": {"*": int}, "owner_stop": {"t": NUMBER, "label": str, "n": NUMBER}}
 RUN = {"launch": LAUNCH, "partial": str, "ended": NUMBER, "scored": NUMBER, "estimate": {"t": TIME, "ends": NUMBER, "by": str, "_need": ("ends",)}, "returns": [{"run": str, "who": str, "t": NUMBER, "action": str}], "stopped": str}
 WITHDRAWAL = {"t": NUMBER, "reason": str, "by": str, "ready": READY, "approval": APPROVAL, "until": NUMBER, "how": str}
@@ -1015,7 +1015,7 @@ def item_clear(name, note):
 def items_done(name, note):
     """Close everything that waited for a launch of this page."""
     item_clear(name, note)
-    for what in ("Request", "Attempt", "Approval cancelled", "Stuck", "Start unknown"):
+    for what in ("Request", "Attempt", "Approval cancelled", "Stuck", "Start unknown", "Dependency"):
         item_close(item_name(name, what), note)
     for f in cards.all_flags():
         item_close(item_name(name, f"Flag {f['id']}"), note)

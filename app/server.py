@@ -576,6 +576,11 @@ def poll_machines():
         hosts = dict(STATUS["hosts"])
     try:
         events = news_update(PREV, hosts)
+        for k in [k for h in hosts.values() for k in h.get("never") or []]:
+            try:
+                exp_job_never(k)
+            except Exception as e:  # noqa: BLE001
+                print(f"rules: job {k}: {e!r}", flush=True)
         for h in hosts.values():   # the jobs that ended end their runs; one that fails loses none of the news
             for k, states in (h.get("ends") or {}).items():
                 try:
@@ -7698,6 +7703,9 @@ def exp_job_ended(key, states, tasks=None):
             return dict(ln)
         return False   # its start command still runs, or the run was scored or stopped before
     ln = experiment.change(put)
+    now_ln = (experiment.load().get(name) or {}).get("launch") or {}
+    if now_ln.get("jobs_never") and set(now_ln["jobs_never"]) <= set(now_ln.get("jobs_ended") or {}):
+        experiment.item_close(experiment.item_name(name, "Dependency"), "the job has left the queue")
     if ln:
         exp_run_ended(name, ln, ln.get("exit"))
     elif ln is None and labjobs.UNKNOWN in states:   # a launch replaced since, whose job left the queue with no accounting: nothing to end or score, but nobody knows how it ended
@@ -7705,6 +7713,25 @@ def exp_job_ended(key, states, tasks=None):
         experiment.item_wait(experiment.item_name(name, "Earlier job"), "main", f"experiments/{name}/index.md", "the end of a job is not known",
                              f"For the Archmage: the job {job} of an earlier launch of {name} has left the queue of its machine, and its accounting has no record of it: "
                              "how it ended is not known. Nothing is scored.")
+
+
+def exp_job_never(key):
+    """A machine check found a job of a launch waiting for a dependency that failed (key as in exp_job_ended): the owner is told once.
+    Nothing is cancelled and the run goes on; once the job has left the queue its end is recorded as any other."""
+    name, _, job = key.split("|", 2)
+
+    def put(d):
+        ln = (d.get(name) or {}).get("launch") or {}
+        if f"{name}|{ln.get('t')}|{job}" != key or job not in experiment.job_ids(ln) or job in (ln.get("jobs_never") or []):
+            return None
+        ln["jobs_never"] = (ln.get("jobs_never") or []) + [job]
+        return dict(ln)
+    if ln := experiment.change(put):
+        many = len(ln["jobs_never"]) > 1
+        experiment.item_wait(experiment.item_name(name, "Dependency"), "main", f"experiments/{name}/index.md", "a job of an experiment can never start",
+                             f"The job{'s' * many} {', '.join(ln['jobs_never'])} of {name} on {ln.get('where')} can never start: a job {'they depend' if many else 'it depends'} on failed (Slurm: {labjobs.NEVER}). "
+                             f"Slurm keeps {'them' if many else 'it'} in the queue until someone cancels {'them' if many else 'it'}, and the run counts as running until then. "
+                             "The Lab cancelled nothing. Look at the job that failed, cancel the waiting one and launch again.")
 
 
 def exp_end(rec, ln, now):
@@ -8696,6 +8723,9 @@ def exp_header(name, out=None):
     unbound = ('<p class="exp-note warn">Warning! This launch on Slurm is not bound to a Git tree. The Lab cannot check that the job runs the code as it is now. '
                'Only a start command given as separate words, <code>rci submit …</code>, that the Lab starts after your approval is bound.</p>'
                if pending and any(experiment.slurm_target(w, st["command"]) for w in (rd.get("where"), (rd.get("force") or {}).get("where"))) else "")
+    chain = ""
+    if pending and st["command"] and (issue := bound.dependency_problem(st["command"], _batch_text(rd["argv"][0] if len(rd["argv"]) == 1 else rd["argv"]))):
+        chain = f'<p class="exp-note warn">Warning! {E(issue)}</p>'
     caps_text = _caps_summary(_probe_launch_caps(rd)) if pending and (st["command"] or rd.get("script")) else ""
     if pending:
         # the Judge's "not yet" and the approval are shown in their own boxes, with the badge: not repeated here
@@ -8814,7 +8844,7 @@ def exp_header(name, out=None):
         # Shell quoting in the displayed command can split a literal path at an apostrophe.
         args = rd["argv"] if st["command"] else ()
         snapshot_run = _rci_submit(args)
-        shown += "" if snapshot_run else unbound
+        shown += ("" if snapshot_run else unbound) + chain
         g = commitlib.launch_check("\n".join(str(x or "") for x in (st["setup_text"], *args, rd.get("script"))), remote and not snapshot_run)
         no_up = remote and not snapshot_run and not g["error"] and not g["upstream"]
         if no_up:
@@ -8863,7 +8893,7 @@ def exp_header(name, out=None):
         cmd = experiment.force_mark(rd)   # this exact command with this request's reason, machine, minutes, job and time
         tok = approve_token(f"force:{name}:{cmd}")   # none of them may change between the page and the click
         ask += (f'<div class="exp-judge block"><h3>A launch without your approval waits for you</h3><p>Reason given: {E(str(fo.get("reason") or ""))}</p>'
-                + "".join(f"<p>Missing: {E(m)}</p>" for m in experiment.missing(st)[0]) + f'<pre class="exp-cmd">{E(st["command"])}</pre>' + unbound +
+                + "".join(f"<p>Missing: {E(m)}</p>" for m in experiment.missing(st)[0]) + f'<pre class="exp-cmd">{E(st["command"])}</pre>' + unbound + chain +
                 f'<div class="cform-f"><button type="button" id="exp-force" data-name="{E(name)}" data-cmd="{E(cmd)}" data-token="{E(tok)}">Start it without approval</button>'
                 '<span class="form-msg muted small"></span></div></div>')
     if click := withdrawal_click(name, ap, cut):

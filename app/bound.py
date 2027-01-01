@@ -346,6 +346,15 @@ def _directives(script_text, *, probe=False):
                 continue
 
 
+def dependency_problem(command, script_text=""):
+    """A job whose dependency failed stays in the queue for good unless Slurm is told to cancel it."""
+    # ponytail: read as text, so that a chain of submits in a shell string counts too; an option of the script itself can look the same
+    text = "\n".join([*(" ".join(tokens) for tokens in _directives(script_text)), command])   # the command last: it overrides the directives
+    if (re.search(r"""(?:^|[\s'"])(?:--dependency\b|-d[\s'"]*(?:after|singleton|expand))""", text)
+            and re.findall(r"--kill-on-invalid-dep[=\s]+['\"]?(\w+)", text)[-1:] != ["yes"]):
+        return "If the job it depends on fails, this job stays in the queue and never starts. Add --kill-on-invalid-dep=yes to let Slurm cancel it."
+
+
 def export_problem(argv, script_text=""):
     """RCI sets snapshot and commit metadata in the environment passed to sbatch."""
     if not all(isinstance(arg, str) for arg in argv):
