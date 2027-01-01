@@ -2058,7 +2058,7 @@ def ask_owl_claude(prompt, s, ran):
     try:
         a = castlib.claude_json(prompt, None, want, s.get("effort"), read=True, timeout=240)
         if a["error"]:
-            if re.search(castlib.LIMIT_RX, a["error"], re.I):
+            if usage_resume.is_usage_limit(a["error"]):
                 return None, "Claude is over its usage limit; ask again later. (" + a["error"] + ")"
             return None, "Claude gave no answer: " + a["error"]
         status = "done"
@@ -2079,7 +2079,7 @@ HERALD_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["
     "type": "object", "additionalProperties": False, "required": ["key", "importance", "headline", "text", "needs_you"],
     "properties": {"key": {"type": "string"}, "importance": {"type": "string", "enum": ["now", "later", "skip"]}, "headline": {"type": "string"},
                    "text": {"type": "string"}, "needs_you": {"type": "boolean"}}}}}}
-HERALD_RUN = dict(busy=False, since=0, n=0)
+HERALD_RUN = dict(busy=False, since=0, n=0, told=False)   # told: the error that keeps her from answering is in News
 HERALD_LOCK = threading.Lock()   # herald.json is written by her loop and by the verdict buttons of her page
 
 
@@ -2138,7 +2138,7 @@ def herald_once():
             castlib.write_atomic(HERALD_FILE, json.dumps(digests, indent=1))
         return
     prompt = with_lessons("herald", brief("herald") + "\n\nTheir own statement of what matters, which you follow. Use \"now\" only when they must act or decide now. A finished check that leaves them no decision can wait.\n\n" + matters) + "\n\nItems:\n" + json.dumps(items, indent=1)
-    got, r, a, run, t0 = {}, None, None, castlib.new_run(), time.time()
+    got, r, a, err, run, t0 = {}, None, None, None, castlib.new_run(), time.time()
     HERALD_RUN.update(busy=True, since=t0, n=len(pend))
     try:
         if family in ("claude", "gemini"):
@@ -2147,6 +2147,7 @@ def herald_once():
                 a = agy.agy_json(prompt, HERALD_SCHEMA, s.get("model"), timeout=300, effort=s.get("effort"), notice_for="herald")
             else:
                 a = castlib.claude_json(prompt, HERALD_SCHEMA, s.get("model"), s.get("effort"), read=True, timeout=300)
+            err = a["error"]
             got = {d["key"]: d for d in (a["answer"] or {}).get("items", [])}
         else:
             import tempfile
@@ -2159,10 +2160,22 @@ def herald_once():
                                           family=family, notice=("herald", prompt), timeout=300, env=castlib.codex_env(family))
                 answer = castlib.fits(engines.codex_output(r, out), HERALD_SCHEMA)
                 got = {d["key"]: d for d in (answer or {}).get("items", [])}
-    except Exception:  # noqa: BLE001
-        got = {}
+    except subprocess.TimeoutExpired:   # its words hold the whole prompt
+        got, err = {}, "no answer within 300 seconds"
+    except Exception as e:  # noqa: BLE001
+        got, err = {}, castlib.codex_error(r.stdout, r.stderr) if r and r.returncode else repr(e)[:300]
     finally:
         HERALD_RUN.update(busy=False)
+    if got:
+        HERALD_RUN["told"] = False
+    elif err:
+        usage_pause(family, err)
+        if not HERALD_RUN["told"]:   # once until she answers again, not at every message
+            try:
+                news_add("local", "The Herald could not judge the messages: " + err[:300])
+                HERALD_RUN["told"] = True
+            except OSError as e:
+                print(f"herald: news: {e!r}", flush=True)
     for w in pend:   # enforced here, after her answer, and not left to the prompt
         k, d = item_key(w), got.get(item_key(w))
         if d is None:
@@ -2179,7 +2192,7 @@ def herald_once():
         tin, tout = (a["tokens_in"], a["tokens_out"]) if a else castlib.codex_usage(r.stdout if r else "")
         n = {i: sum(d.get("importance") == i for d in got.values()) for i in ("now", "later", "skip")}
         castlib.log_put(castlib.record(run=run, who="herald", name="Judging", asked=f"{len(pend)} message{'s' if len(pend) != 1 else ''}", started=t0, ended=time.time(),
-                                       status="done" if got else "failed", result=f"{n['now']} now, {n['later']} later, {n['skip']} left out" if got else "no answer" + (": " + a["error"] if a and a["error"] else ""),
+                                       status="done" if got else "failed", result=f"{n['now']} now, {n['later']} later, {n['skip']} left out" if got else "no answer" + (": " + err if err else ""),
                                        model=a["model"] if a else castlib.codex_model("herald", s) or family, tokens_in=tin, tokens_out=tout, keys=[item_key(w) for w in pend if item_key(w) in got]))
     except Exception:  # noqa: BLE001
         pass
@@ -3242,6 +3255,8 @@ def claude_follow(cmd, env, run, trace, notes, unarmed):
             threading.Thread(target=stop_group, args=(run["proc"].pid,), daemon=True).start()
     if dump:
         dump.close()
+    if err:
+        usage_pause("claude", err)
     if compactions:
         for c in compactions:
             if context_window:
@@ -4286,6 +4301,7 @@ def advisor_gemini(cid, t, text, run):
     if run["stopped"]:
         return "Stopped."
     result = agy.agy_json(prompt, schema, files=files, strict=True, timeout=240, advisor_run=run, notice_for=cid)
+    usage_pause("gemini", result["error"])
     obj = result["answer"]
     if result["error"] or engine_run.bad(obj, schema) or not obj["answer"] or any(
             any(0xd800 <= ord(ch) <= 0xdfff for ch in value) for value in obj.values()):
@@ -4470,6 +4486,8 @@ def writer_codex(system, prompt, family, s, run, turn, *, resume_id=None):
         tin, tout = castlib.codex_usage(said)
         sid = (castlib.codex_session_id(said) or resume_id) if (proc.returncode == 0 and answer) else None
         got.update(answer=answer, err=None if answer else castlib.codex_error(said, side), model=model, tin=tin, tout=tout, session_id=sid)
+        if got["err"]:
+            usage_pause(family, got["err"])
     except castlib.ProviderBlocked as e:
         got.update(err=str(e), blocked=True)
     except OSError as e:
@@ -11928,23 +11946,31 @@ def writer_run(argv, env, origin=None, by=None):
                 except (OSError, ValueError, TypeError) as e:
                     r.stderr += f"\n(log not written: {e})\n"
             return r
+
+    def provider_said(r):
+        """(whether Claude wrote, what the provider answered instead of a text)"""
+        m = re.match(r"The Writer( \(Claude\))? returned nothing: (.*)", r.stderr, re.S) if r.returncode else None   # only at the very start: a refusal of write.py itself repeats file names, which may read like this
+        return bool(m and m.group(1)), " ".join(m.group(2).partition("\n(log not written:")[0].split()) if m else ""   # a local log error cannot trigger a paid retry
     if by:
-        return run("--by", by)
+        r = run("--by", by)
+        usage_pause("claude" if by == "opus" else by, provider_said(r)[1])
+        return r
     r = run()
-    m = re.match(r"The Writer( \(Claude\))? returned nothing: (.*)", r.stderr, re.S)   # only at the very start: a refusal of write.py itself repeats file names, which may read like this
-    said = " ".join(m.group(2).partition("\n(log not written:")[0].split()) if m else ""   # a local log error cannot trigger a paid retry
-    if r.returncode == 0 or not re.search(castlib.LIMIT_RX, said, re.I):
+    claude, said = provider_said(r)
+    if not usage_resume.is_usage_limit(said):
         return r
     w = castlib.registry().get("writer") or {}   # read now, with lab.json: the call took a while, and the settings may forbid the fallback since
     ran, fb = castlib.family_now(w)[0], castlib.usable_fallback(w)
+    usage_pause("claude" if claude else next((f for f in (ran, w.get("fallback")) if f in castlib.CODEX_FAMILIES), "chatgpt"), said)   # after ran is read: family_now leaves a paused family
     by = {"claude": "opus", "chatgpt": "chatgpt"}.get(fb)   # ponytail: --by cannot name MetaCentrum, so a fallback to it is not tried
-    if not by or fb == ran or (ran == "claude") != bool(m.group(1)):   # he was on his fallback already, also when the answer about Codex kept here is a minute old
+    if not by or fb == ran or (ran == "claude") != claude:   # he was on his fallback already, also when the answer about Codex kept here is a minute old
         return r
     name = dict(claude="Claude", chatgpt="ChatGPT", metacentrum="MetaCentrum")
     # Report the outcome once, after write.py has checked the fallback again. A settings change can still refuse it.
     try:
         r = run("--by", by, LAB_WRITER_FALLBACK="1")
         outcome = "failed" if r.returncode else "succeeded"
+        usage_pause(fb, provider_said(r)[1])
     except (subprocess.TimeoutExpired, OSError) as exc:
         outcome = "timed out" if isinstance(exc, subprocess.TimeoutExpired) else "could not run"
         r = subprocess.CompletedProcess([sys.executable, WRITE_TOOL, "--by", by, *argv], 1, "", "")

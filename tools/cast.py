@@ -461,7 +461,6 @@ FAMILIES = (*VOICE_FAMILIES, "gemini")
 CLAUDE_MODEL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._\[\]-]{0,59}")
 CLAUDE_MODELS = ("opus", "sonnet", "haiku")   # the aliases offered in the menu of a chat (app/chat_pick.py)
 CLAUDE_EFFORTS = ("low", "medium", "high", "xhigh", "max")   # what `claude --effort` takes: offered where only Claude can be picked
-LIMIT_RX = r"usage limit|rate limit|(?:hour|weekly|session|opus|sonnet) limit reached|out of extra usage|hit your (?:(?:usage|session|weekly|opus|sonnet) )?limit|quota exceeded|exceeded your current quota"   # how a command line says it is over its limit, never that a text is too long for the model; searched without regard to case
 
 
 def forbidden(family):

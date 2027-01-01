@@ -427,6 +427,25 @@ with mock.patch.object(server.threading, 'Thread') as thread, mock.patch.object(
         self.assertEqual(server.usage_pause("claude", "Usage limit reached", now + 60), (now + 172800, False))
         self.assertIsNone(server.usage_pause("claude", "stream disconnected", now))
 
+    def test_a_chat_turn_that_hits_a_limit_pauses_its_provider(self):
+        """The Archmage's and an advisor's turns (claude_follow), and the Writer's chat through Codex."""
+        start = subprocess.Popen
+
+        def provider(event):
+            code = f"print({json.dumps(json.dumps(event))})\nraise SystemExit(1)"
+            return mock.patch.object(server.castlib, "provider_start", lambda family, cmd, **kw: start([sys.executable, "-c", code], **kw))
+        says = "You've hit your usage limit. Try again in 2 hours."
+        with mock.patch.object(server.shutil, "which", return_value="claude"):
+            for text, paused in (("API error: stream disconnected", []), (says, ["claude"])):
+                with provider(dict(type="result", is_error=True, result=text)):
+                    got = server.claude_follow(["claude"], dict(os.environ), dict(partial=""), server.Trace("t9", time.time()), None, "UNARMED")
+                self.assertEqual(got["err"], text)
+                self.assertEqual(list(usage_resume.active(server.STATE)), paused)
+        with provider(dict(type="turn.failed", error=dict(message=says))), mock.patch.object(server.castlib, "codex_args", return_value=[]):
+            got = server.writer_codex("system", "question", "chatgpt", {}, {}, "t9")
+        self.assertEqual(got["err"], says)
+        self.assertEqual(sorted(usage_resume.active(server.STATE)), ["chatgpt", "claude"])
+
     def test_bad_resume_counter_cannot_restart_a_job_or_rule(self):
         with tempfile.TemporaryDirectory() as folder, mock.patch.object(server, "arch_wake"):
             out = os.path.join(folder, "run.jsonl")

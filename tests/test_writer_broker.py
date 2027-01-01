@@ -51,6 +51,7 @@ LIMITS = {n: os.path.join(TMP, n + "-says") for n in ("codex", "claude")}
 CODEX_LIMIT, CLAUDE_LIMIT = "You've hit your usage limit. Upgrade to Pro, or try again at 2:07 PM.", "You've hit your limit · resets 2pm"
 SERVER_JSON = os.path.join(project.STATE, "server.json")
 SOURCES = os.path.join(project.LAB, "state", "writer_sources.json")
+PAUSES = os.path.join(server.STATE, server.usage_resume.STATE_FILE)
 STUB = f"""#!{sys.executable}
 import json, os, sys, time
 args = sys.argv[1:]
@@ -106,7 +107,7 @@ class Broker(unittest.TestCase):
         cls.httpd.shutdown(); cls.httpd.server_close()
 
     def setUp(self):
-        kept = {p: open(p, encoding="utf-8").read() if os.path.exists(p) else None for p in (SERVER_JSON, SOURCES, cast.log_path("writer"), cast.REGISTRY, project.CONFIG, server.NEWS_FILE)}   # the Lab is shared with the other tests
+        kept = {p: open(p, encoding="utf-8").read() if os.path.exists(p) else None for p in (SERVER_JSON, SOURCES, PAUSES, cast.log_path("writer"), cast.REGISTRY, project.CONFIG, server.NEWS_FILE)}   # the Lab is shared with the other tests
         self.addCleanup(lambda: [cast.write_atomic(p, t) if t is not None else os.path.exists(p) and os.remove(p) for p, t in kept.items()])
         self.addCleanup(project._CACHE.update, mtime=None)
         shutil.rmtree(BIN, ignore_errors=True); os.makedirs(BIN)
@@ -224,7 +225,7 @@ class Broker(unittest.TestCase):
         for n, text in says.items():
             with open(LIMITS[n], "w", encoding="utf-8") as f:
                 f.write(text)
-        for p in (server.NEWS_FILE, cast.log_path("writer"), CALLS):
+        for p in (server.NEWS_FILE, cast.log_path("writer"), CALLS, PAUSES):
             if os.path.exists(p):
                 os.remove(p)
         os.makedirs(os.path.join(TMP, "home"), exist_ok=True)
@@ -299,9 +300,25 @@ class Broker(unittest.TestCase):
         for says in (CODEX_LIMIT, CLAUDE_LIMIT, "Usage limit reached", "5-hour limit reached", "Weekly limit reached", "Rate limit reached for the model",
                      "You've hit your session limit · resets 3:45pm", "You've hit your weekly limit", "You've hit your Opus limit", "You've hit your Sonnet limit", "Opus limit reached",
                      "Quota exceeded. Check your plan and billing details.", "You exceeded your current quota"):
-            self.assertRegex(says, "(?i)" + cast.LIMIT_RX)
+            self.assertTrue(server.usage_resume.is_usage_limit(says), says)
         for says in ("stream disconnected", "Context limit reached", "Token limit reached", "Output token limit reached", "You've hit your context limit", "You exceeded your current context"):
-            self.assertNotRegex(says, "(?i)" + cast.LIMIT_RX)
+            self.assertFalse(server.usage_resume.is_usage_limit(says), says)
+
+    def test_a_limit_pauses_the_provider_that_reported_it(self):
+        for family, fallback, says, by, paused in (
+                ("chatgpt", "claude", dict(codex=CODEX_LIMIT), None, ["chatgpt"]),
+                ("chatgpt", None, dict(codex=CODEX_LIMIT), None, ["chatgpt"]),
+                ("claude", "chatgpt", dict(claude=CLAUDE_LIMIT), None, ["claude"]),
+                ("chatgpt", "claude", dict(codex=CODEX_LIMIT, claude=CLAUDE_LIMIT), None, ["chatgpt", "claude"]),
+                ("chatgpt", None, dict(claude=CLAUDE_LIMIT), "opus", ["claude"]),
+                ("chatgpt", "claude", dict(codex="stream disconnected"), None, [])):
+            with self.subTest(family=family, fallback=fallback, says=says, by=by):
+                self.limited(family, fallback, says)
+                self.post(dict(task="Write.", quiet=True, **(dict(by=by) if by else {})))
+                self.assertEqual(sorted(server.usage_resume.active(server.STATE)), paused)
+                for p in LIMITS.values():
+                    if os.path.exists(p):
+                        os.remove(p)
 
     def test_both_at_their_limit_is_one_call_each(self):
         self.limited("chatgpt", "claude", dict(codex=CODEX_LIMIT, claude=CLAUDE_LIMIT))
@@ -463,7 +480,7 @@ class Broker(unittest.TestCase):
         self.limited("chatgpt", "claude", dict(claude=CLAUDE_LIMIT))
         os.remove(os.path.join(BIN, "codex"))   # so he is on his fallback already
         self.one_call("claude", CLAUDE_LIMIT)
-        os.remove(CALLS)
+        os.remove(CALLS); os.remove(PAUSES)
         cast._CODEX.update(t=time.time(), problem=None)   # the server still has the answer from before
         self.one_call("claude", CLAUDE_LIMIT)
 

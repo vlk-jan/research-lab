@@ -129,6 +129,8 @@ class Base(unittest.TestCase):
         directory = mock.patch.object(chatelaine, "BRIEF_DIR", briefings.name)
         directory.start(); self.addCleanup(directory.stop)
         self.kept = {p: open(p, encoding="utf-8").read() for p in (project.CONFIG, cast.REGISTRY)}
+        pauses = os.path.join(server.STATE, server.usage_resume.STATE_FILE)   # a limit said here pauses the provider for no other test
+        self.addCleanup(lambda: os.path.exists(pauses) and os.remove(pauses))
         shutil.rmtree(BIN, ignore_errors=True); os.makedirs(BIN)
         for name in ("claude", "codex"):
             p = os.path.join(BIN, name)
@@ -141,7 +143,7 @@ class Base(unittest.TestCase):
         path = mock.patch.dict(os.environ, {"PATH": BIN + os.pathsep + "/usr/bin" + os.pathsep + "/bin", "CLAUDECODE": "1", "HOME": os.path.join(TMP, "home")})   # a Writer started here reads no real settings file
         path.start(); self.addCleanup(path.stop)
         cast._CODEX.update(t=0, problem=None)
-        server.HERALD_TRIES.clear()
+        server.HERALD_TRIES.clear(); server.HERALD_RUN["told"] = False
 
     def tearDown(self):
         for p, text in self.kept.items():
@@ -238,6 +240,33 @@ class Herald(Base):
         self.assertEqual(set(d), set(self.keys))
         self.assertTrue(all(x["unjudged"] for x in d.values()))
         self.assertIn("usage limit reached", cast.log_read("herald")[-1]["result"])
+
+    def test_an_error_of_her_provider_is_told_once_and_a_limit_pauses_it(self):
+        def news():
+            return [c.args[1] for c in add.call_args_list]
+        with mock.patch.object(server, "news_add") as add:
+            herald("chatgpt")
+            fallback("herald", None)
+            cast._CODEX.update(t=time.time(), problem=None)
+            failed = subprocess.CompletedProcess([], 1, json.dumps(dict(type="turn.failed", error=dict(message="You've hit your usage limit. Try again in 2 hours."))), "")
+            with mock.patch.object(cast, "provider_text", return_value=failed):
+                server.herald_once()
+                server.HERALD_TRIES.clear()
+                server.herald_once()
+            self.assertEqual(len(news()), 1)
+            self.assertIn("usage limit", news()[0])
+            self.assertEqual(list(server.usage_resume.active(server.STATE)), ["chatgpt"])
+            self.assertIn("usage limit", cast.log_read("herald")[-1]["result"])
+            herald("claude")
+            answer(dict(items=[self.item(0)]))
+            server.HERALD_TRIES.clear()
+            server.herald_once()   # she answers: the next outage is told again
+            with mock.patch.object(cast, "claude_json", side_effect=subprocess.TimeoutExpired(["claude", "SECRET usage limit"], 300)):
+                server.HERALD_TRIES.clear()
+                server.herald_once()
+            self.assertEqual(len(news()), 2)
+            self.assertNotIn("SECRET", news()[1])
+            self.assertEqual(list(server.usage_resume.active(server.STATE)), ["chatgpt"])
 
     def test_without_claude_all_are_passed_on_at_once(self):
         herald("claude")
