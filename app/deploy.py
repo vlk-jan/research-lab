@@ -72,10 +72,13 @@ def systemd_unit(root, *, labrel="lab", python_exe=None, port=None, name=None):
     exec_parts = [_systemd_escape(py), _systemd_escape(lab_py), "serve", _systemd_escape(lab_dir)]
     if port is not None:
         exec_parts.extend(["--port", str(port)])
-    exec_start = " ".join(exec_parts)
+    exec_start = " ".join(exec_parts).replace("$", "$$")
 
     desc_name = unit_name.replace("%", "%%")
-    rw_paths = f"{_systemd_escape(abs_root)} %h/.local/state/research-lab"
+    # WorkingDirectory consumes the entire value, including any quotes.
+    working_dir = abs_root.replace("%", "%%")
+    if working_dir.endswith((" ", "\\")):
+        working_dir += "/"
 
     lines = [
         "[Unit]",
@@ -84,14 +87,16 @@ def systemd_unit(root, *, labrel="lab", python_exe=None, port=None, name=None):
         "",
         "[Service]",
         "Type=simple",
-        f"WorkingDirectory={_systemd_escape(abs_root)}",
+        f"WorkingDirectory={working_dir}",
         f"ExecStart={exec_start}",
         "Restart=on-failure",
         "RestartSec=5",
         "NoNewPrivileges=yes",
         "PrivateTmp=yes",
         "ProtectSystem=strict",
-        f"ReadWritePaths={rw_paths}",
+        "StateDirectory=research-lab",
+        "StateDirectoryMode=0700",
+        f"ReadWritePaths={_systemd_escape(abs_root)}",
         "",
         "[Install]",
         "WantedBy=default.target",

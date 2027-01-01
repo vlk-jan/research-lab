@@ -262,7 +262,7 @@ class SystemdUnitTests(unittest.TestCase):
         self.assertIn("[Unit]", unit)
         self.assertIn("Description=Research Lab (demo-lab) on 127.0.0.1", unit)
         self.assertIn("[Service]", unit)
-        self.assertIn('WorkingDirectory="/srv/my project/demo"', unit)
+        self.assertIn("WorkingDirectory=/srv/my project/demo", unit.splitlines())
         self.assertIn("ExecStart=/usr/bin/python3 ", unit)
         self.assertIn('serve "/srv/my project/demo/lab" --port 8123', unit)
         self.assertIn("Restart=on-failure", unit)
@@ -270,7 +270,9 @@ class SystemdUnitTests(unittest.TestCase):
         self.assertIn("NoNewPrivileges=yes", unit)
         self.assertIn("PrivateTmp=yes", unit)
         self.assertIn("ProtectSystem=strict", unit)
-        self.assertIn('ReadWritePaths="/srv/my project/demo" %h/.local/state/research-lab', unit)
+        self.assertIn("StateDirectory=research-lab", unit.splitlines())
+        self.assertIn("StateDirectoryMode=0700", unit.splitlines())
+        self.assertIn('ReadWritePaths="/srv/my project/demo"', unit.splitlines())
         self.assertIn("[Install]", unit)
         self.assertIn("WantedBy=default.target", unit)
 
@@ -278,6 +280,14 @@ class SystemdUnitTests(unittest.TestCase):
         unit = deploy.systemd_unit("/srv/100%proj", python_exe="/usr/bin/python3", name="lab%1")
         self.assertIn("Description=Research Lab (lab%%1) on 127.0.0.1", unit)
         self.assertIn("WorkingDirectory=/srv/100%%proj", unit)
+
+    def test_project_paths_are_literal_in_each_directive(self):
+        lines = deploy.systemd_unit("/srv/${USER} project", python_exe="/usr/bin/python3").splitlines()
+        self.assertIn("WorkingDirectory=/srv/${USER} project", lines)
+        self.assertIn('ReadWritePaths="/srv/${USER} project"', lines)
+        self.assertIn('serve "/srv/$${USER} project/lab"', next(s for s in lines if s.startswith("ExecStart=")))
+        for suffix in (" ", "\\"):
+            self.assertIn(f"WorkingDirectory=/srv/a{suffix}/", deploy.systemd_unit("/srv/a" + suffix).splitlines())
 
     def test_systemd_unit_rejects_newline_and_control_injection(self):
         for bad_root in ("/srv/proj\nExecStart=/bin/sh", "/srv/proj\r\nX=1", "/srv/proj\x00x", ""):
