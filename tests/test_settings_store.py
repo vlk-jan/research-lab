@@ -29,7 +29,8 @@ class Settings(unittest.TestCase):
         self.state.mkdir(parents=True)
         self.lab, self.cast = folder / "lab.json", folder / "cast.json"
         self.data = dict(project="Before", machines=[dict(kind="box", name="alpha", skills=["/hidden"], future="hidden")],
-                         skills=["/hidden"], mcp_servers=[dict(api_key="hidden")], private_words=["hidden"], future="hidden")
+                         skills=["/hidden"], mcp_servers=dict(hidden=dict(command=["/hidden/mcp"], profiles=["librarian"], tools=["hidden_tool"])),
+                         private_words=["hidden"], future="hidden")
         self.lab.write_text(json.dumps(self.data))
         self.reg = json.loads((Path(APP) / "template" / "cast.json").read_text())
         self.reg["extension"] = "hidden"

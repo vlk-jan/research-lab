@@ -37,6 +37,7 @@ import stat
 import subprocess
 import sys
 import threading
+import urllib.parse
 
 APP = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.@-]*")   # a machine name, an ssh alias, a partition: never starts with a dash
@@ -45,7 +46,11 @@ POLL_S = 90
 CLAUDE_MODEL = "claude-opus-5-6"   # the Claude model of the Herald and of the second model when none is named
 SCHEMES = {"current": "Current neutral", "slate": "Night slate", "oak": "Lamp and oak", "desk": "Lit desk"}   # app/assets/app.css holds their colors
 KEYS = ("project", "port", "machines", "private_words", "watch", "commit_large_file_mb", "builder_evening", "report_dir", "papers_dir", "colors", "chatelaine_morning", "chatelaine_evening",
-        "screen_width", "second_model", "run_limit", "run_limits", "archmage_bypass", "private", "private_images", "lab_is_project", "papers", "skills", "outside_folders")   # every key of lab.json the Lab knows: check_config reads them, and the guard reads lab_is_project (app/guard.py)
+        "screen_width", "second_model", "run_limit", "run_limits", "archmage_bypass", "private", "private_images", "lab_is_project", "papers", "skills", "outside_folders", "mcp_servers")   # every key of lab.json the Lab knows: check_config reads them, and the guard reads lab_is_project (app/guard.py)
+MCP_PROFILES = ("archmage", "open", "steward", "reader", "librarian", "librarian-check",
+                "arithmancer", "arithmancer-check", "duelist", "duelist-check")
+MCP_NAME = re.compile(r"[a-z0-9_-]+")
+MCP_TOOL = re.compile(r"[A-Za-z0-9_.:-]+")
 IMAGES = "This project may hold private images (private_images in lab.json, or a lab.json that cannot be trusted): the Lab calls no model for it until OS-level separation exists."
 
 
@@ -157,6 +162,55 @@ def outside_lists(value, problems):
     return dict(read=list(value.get("read", [])), write=[])
 
 
+def mcp_servers_cfg(value, problems):
+    """Validate optional external mcp_servers map; invalid entries are reported and dropped (never failing open)."""
+    if not isinstance(value, dict):
+        problems.append("mcp_servers must be an object mapping server names to configurations; none is used")
+        return {}
+    out = {}
+    for name, spec in value.items():
+        if not isinstance(name, str) or name == "lab" or "__" in name or not MCP_NAME.fullmatch(name):
+            problems.append(f"mcp_servers.{name!r}: server name must match [a-z0-9_-]+ (no \"__\") and may not be reserved \"lab\"; ignored")
+            continue
+        if not isinstance(spec, dict):
+            problems.append(f"mcp_servers.{name}: entry must be an object; ignored")
+            continue
+        extra = set(spec) - {"command", "url", "profiles", "tools"}
+        if extra:
+            problems.append(f"mcp_servers.{name}: unknown keys {', '.join(sorted(map(repr, extra)))}; ignored")
+            continue
+        has_cmd, has_url = "command" in spec, "url" in spec
+        if has_cmd == has_url:
+            problems.append(f"mcp_servers.{name}: must give either \"command\" or \"url\" (not both or neither); ignored")
+            continue
+        if has_cmd:
+            cmd = spec["command"]
+            if not isinstance(cmd, list) or not cmd or not all(isinstance(x, str) and x and "\0" not in x for x in cmd):
+                problems.append(f"mcp_servers.{name}: command must be a non-empty list of non-empty strings; ignored")
+                continue
+        else:
+            url = spec["url"]
+            parsed = urllib.parse.urlsplit(url) if isinstance(url, str) else None
+            if not isinstance(url, str) or not url.startswith("https://") or any(c.isspace() or ord(c) < 32 for c in url) or not parsed.netloc:
+                problems.append(f"mcp_servers.{name}: url must be an https:// URL; ignored")
+                continue
+        profs = spec.get("profiles")
+        if not isinstance(profs, list) or not profs or not all(isinstance(p, str) and p in MCP_PROFILES for p in profs):
+            problems.append(f"mcp_servers.{name}: profiles must be a non-empty list of known guard profiles; ignored")
+            continue
+        tools = spec.get("tools")
+        if not isinstance(tools, list) or not tools or not all(isinstance(t, str) and t and "*" not in t and MCP_TOOL.fullmatch(t) for t in tools):
+            problems.append(f"mcp_servers.{name}: tools must be a non-empty list of exact tool names (no wildcards *); ignored")
+            continue
+        entry = dict(profiles=list(dict.fromkeys(profs)), tools=list(dict.fromkeys(tools)))
+        if has_cmd:
+            entry["command"] = list(cmd)
+        else:
+            entry["url"] = url
+        out[name] = entry
+    return out
+
+
 def check_config(raw):
     """(config, problems). The config always has every field; a machine with a problem is left out and named."""
     problems = []
@@ -170,7 +224,7 @@ def check_config(raw):
         return []
     if not isinstance(raw, dict):
         return dict(project="", port=8000, machines=[], private_words=[], watch=[], commit_large_file_mb=1, builder_evening="18:00", report_dir=None, papers_dir="papers", colors="current",
-                    chatelaine_morning="07:00", chatelaine_evening="19:00", screen_width=1500, second_model=dict(family="chatgpt", model=""), run_limit=4, run_limits={}, archmage_bypass=True, private=True, private_images=True, papers=None, skills=[], outside_folders=dict(read=[], write=[])), ["lab.json must hold one object"]
+                    chatelaine_morning="07:00", chatelaine_evening="19:00", screen_width=1500, second_model=dict(family="chatgpt", model=""), run_limit=4, run_limits={}, archmage_bypass=True, private=True, private_images=True, papers=None, skills=[], outside_folders=dict(read=[], write=[]), mcp_servers={}), ["lab.json must hold one object"]
     port = raw.get("port", 8000)
     if not isinstance(port, int) or not 1024 <= port <= 65535:
         problems.append(f"port {port!r} is not a number from 1024 to 65535; 8000 is used"); port = 8000
@@ -274,7 +328,8 @@ def check_config(raw):
                 private = images = True
     return dict(project=str(raw.get("project") or "")[:80], port=port, machines=machines, private_words=[w.strip() for w in words if w.strip()], watch=watch,
                 commit_large_file_mb=big, builder_evening=eve, report_dir=rep, papers_dir=papers_dir, colors=colors, screen_width=width, second_model=second, run_limit=limit, run_limits=dict(limits), archmage_bypass=bypass,
-                private=private, private_images=images, papers=reg, skills=skills(raw), outside_folders=outside_lists(raw.get("outside_folders", {}), problems), **hours), problems
+                private=private, private_images=images, papers=reg, skills=skills(raw), outside_folders=outside_lists(raw.get("outside_folders", {}), problems),
+                mcp_servers=mcp_servers_cfg(raw.get("mcp_servers", {}), problems), **hours), problems
 
 
 def _once(pairs):

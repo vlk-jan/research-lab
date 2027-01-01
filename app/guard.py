@@ -287,7 +287,8 @@ def strings(x):
     if isinstance(x, str):
         yield x
     elif isinstance(x, dict):
-        for v in x.values():
+        for k, v in x.items():
+            yield from strings(k)
             yield from strings(v)
     elif isinstance(x, list):
         for v in x:
@@ -451,6 +452,44 @@ LAB_TOOLS = {
     "experiment_stuck": ("experiment.py stuck", "experiment text"), "experiment_settle": ("experiment.py settle", "experiment"),
     "commit_finding": ("commit.py finding", "title"), "commit_findings": ("commit.py findings", ""), "chatelaine_check": ("chatelaine.py check", ""), "chatelaine_list": ("chatelaine.py list", ""),
 }
+
+
+MCP_PROFILES = frozenset(("archmage", "open", "steward", "reader", "librarian", "librarian-check",
+                          "arithmancer", "arithmancer-check", "duelist", "duelist-check"))
+MCP_NAME = re.compile(r"[a-z0-9_-]+")
+MCP_TOOL = re.compile(r"[A-Za-z0-9_.:-]+")
+
+
+def external_mcp_servers(raw):
+    """Valid external mcp_servers entries from lab.json; invalid entries are dropped (never failing open)."""
+    val = raw.get("mcp_servers") if isinstance(raw, dict) else None
+    if not isinstance(val, dict):
+        return {}
+    out = {}
+    for name, spec in val.items():
+        if not isinstance(name, str) or name == "lab" or "__" in name or not MCP_NAME.fullmatch(name):
+            continue
+        if not isinstance(spec, dict) or set(spec) - {"command", "url", "profiles", "tools"}:
+            continue
+        has_cmd, has_url = "command" in spec, "url" in spec
+        if has_cmd == has_url:
+            continue
+        if has_cmd:
+            cmd = spec["command"]
+            if not isinstance(cmd, list) or not cmd or not all(isinstance(x, str) and x and "\0" not in x for x in cmd):
+                continue
+        else:
+            url = spec["url"]
+            parsed = urllib.parse.urlsplit(url) if isinstance(url, str) else None
+            if not isinstance(url, str) or not url.startswith("https://") or any(c.isspace() or ord(c) < 32 for c in url) or not parsed.netloc:
+                continue
+        profs, tools = spec.get("profiles"), spec.get("tools")
+        if not isinstance(profs, list) or not profs or not all(isinstance(p, str) and p in MCP_PROFILES for p in profs):
+            continue
+        if not isinstance(tools, list) or not tools or not all(isinstance(t, str) and t and "*" not in t and MCP_TOOL.fullmatch(t) for t in tools):
+            continue
+        out[name] = dict(profiles=frozenset(profs), tools=frozenset(tools))
+    return out
 
 
 def typed(tool, profile):
@@ -4673,6 +4712,49 @@ def main():
     session, profile = profile, as_ or profile   # a helper shares the server of the session
     tool, judged = str(d.get("tool_name")), ""
     if tool.startswith("mcp__"):   # in every profile and for every helper; a Searcher, who only reads and searches, has none
+        helper_blocked = bool(d.get("agent_id")) and (
+            (profile.partition("-")[0] in ADVISOR and as_ in (None, "librarian")) or session == "steward"
+        )
+        if not tool.startswith("mcp__lab__"):
+            # External MCP servers: strictly opt-in via lab.json mcp_servers, never allowed when private or private_images,
+            # restricted to configured server/profile/tool allowlists, and checked against private_words (fail closed).
+            server_name, sep, ext_tool = tool.removeprefix("mcp__").partition("__")
+            if "mcp_server" in d:
+                srv = d["mcp_server"]
+                from_dynamic = isinstance(srv, dict) and srv.get("source") == "dynamic" and ("name" not in srv or srv.get("name") == server_name)
+            else:
+                from_dynamic = True
+            private = raw.get("private", False) is not False or os.path.lexists(os.path.join(root, labrel, "state", "settings.pending"))
+            servers = external_mcp_servers(raw)
+            why, is_private = "", False
+            if not sep or not server_name or not ext_tool or server_name == "lab":
+                why = "is not a valid external MCP tool name"
+            elif not from_dynamic:
+                why = "is from an MCP server that is not a dynamic server configured by the Lab"
+            elif private or images:
+                why, is_private = "is refused because this project is private", True
+            elif server_name not in servers:
+                why = "is not a configured external MCP server in lab.json"
+            elif helper_blocked or profile not in servers[server_name]["profiles"] or session not in servers[server_name]["profiles"]:
+                why = "is not allowed for this profile"
+            elif ext_tool not in servers[server_name]["tools"]:
+                why = "is not on the allowed tool list for this MCP server"
+            elif not isinstance(d.get("tool_input"), dict):
+                why = "could not be read by the Lab's check (tool_input must be an object)"
+            else:
+                verdict, pwhy, _ = web(d["tool_input"], root, labrel)
+                if verdict == "refuse":
+                    why, is_private = pwhy, True
+            if why:
+                note(notes, blocked=tool, what=asked(d), why=why[:KEPT],
+                     **(dict(private=True) if is_private else {}),
+                     **(dict(agent=str(d.get("agent_type") or "helper")) if d.get("agent_id") else {}))
+                if is_private and why.startswith(("this would send", "the list of private words")):
+                    print(f"Refused by the Lab: {why}. Do not try another way.", file=sys.stderr)
+                else:
+                    print(f"Refused by the Lab: {tool[:200]} {why}. Do not try another way; if the work needs it, say so in your answer.", file=sys.stderr)
+                return 2
+            return 0
         # a name can be copied: Claude Code says where the server comes from, and "dynamic" is --mcp-config, which only the Lab gives
         if "mcp_server" in d:
             srv = d["mcp_server"]
@@ -4680,9 +4762,6 @@ def main():
         else:
             ours = True
         name = tool.removeprefix("mcp__lab__")
-        helper_blocked = bool(d.get("agent_id")) and (
-            (profile.partition("-")[0] in ADVISOR and as_ in (None, "librarian")) or session == "steward"
-        )
         why = ""
         try:
             labmcp_mod, schema_mod = _load_typed_modules(root, labrel, app)

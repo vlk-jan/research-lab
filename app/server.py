@@ -3323,10 +3323,19 @@ def arch_guard(sid, profile="archmage", role=None, text=""):
         import labmcp
         settings["enableArtifact"] = False
         names = sorted(labmcp.allowed_tools(profile=profile))
-        if names:
+        mcp_servers = labmcp.config(stable_python(), names, profile=profile)["mcpServers"] if names else {}
+        cfg = project.config()
+        if not cfg["private"] and not cfg["private_images"]:
+            for srv_name, spec in cfg["mcp_servers"].items():
+                if profile in spec["profiles"]:
+                    mcp_servers[srv_name] = (
+                        dict(command=spec["command"][0], args=spec["command"][1:])
+                        if "command" in spec else dict(type="http", url=spec["url"])
+                    )
+        if mcp_servers:
             mp = mcp_file(notes)
             with os.fdopen(os.open(mp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600), "w", encoding="utf-8") as f:
-                json.dump(labmcp.config(stable_python(), names, profile=profile), f)
+                json.dump(dict(mcpServers=mcp_servers), f)
             mcp_args = ["--mcp-config", mp]
     with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600), "w", encoding="utf-8") as f:
         # the commands in a skill's text would run as it is loaded, and PreToolUse is not asked about them
@@ -13484,8 +13493,13 @@ def skill_overlaps():
 
 def check():
     bad = 0
-    for p in project.config()["problems"]:
+    cfg = project.config()
+    for p in cfg["problems"]:
         print(f"CONFIG {LABREL}/lab.json: {p}"); bad += 1
+    if cfg["mcp_servers"]:
+        disabled = " (disabled: private_images is true)" if cfg["private_images"] else " (disabled: private is true)" if cfg["private"] else ""
+        for name, spec in sorted(cfg["mcp_servers"].items()):
+            print(f"NOTE {LABREL}/lab.json: mcp_servers.{name}: profiles [{', '.join(spec['profiles'])}], tools [{', '.join(spec['tools'])}]{disabled}")
     import engines
     for cid, c in castlib.registry().items():
         allowed = engines.families(c)
