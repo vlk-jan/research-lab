@@ -6288,6 +6288,56 @@ def rule_family(item, c=None):
     return "claude"
 
 
+def _is_git_repo(path):
+    """True when path is inside a git work tree."""
+    if not path or not os.path.isdir(path):
+        return False
+    code, out, _ = worktrees._git(path, "rev-parse", "--is-inside-work-tree", timeout=10)
+    return code == 0 and out.strip() == "true"
+
+
+def hand_worktree_prepare(item):
+    """Create an isolated git worktree for a Hand job when lab.json enables hand_worktrees."""
+    if not isinstance(item, dict) or not project.config().get("hand_worktrees"):
+        return None
+    if isinstance(item.get("worktree"), str) and os.path.isdir(item["worktree"]):
+        return item["worktree"]
+    who = item.get("who")
+    is_hand = item.get("kind") == "worker"
+    if not is_hand and (item.get("kind") == "job" or item.get("job")):
+        if who == "worker":
+            is_hand = True
+        elif who:
+            try:
+                c = castlib.registry().get(who) or {}
+            except Exception:  # noqa: BLE001
+                c = {}
+            is_hand = c.get("kind") == "worker" or c.get("subagent") == "hand"
+    if not is_hand:
+        return None
+    jid = item.get("id")
+    if not jid or not _is_git_repo(ROOT):
+        return None
+    info = worktrees.create(ROOT, jid)
+    item["worktree"] = info["path"]
+    return info["path"]
+
+
+def worktrees_reconcile():
+    """Prune clean orphaned Hand worktrees not belonging to any waiting or running job."""
+    if not _is_git_repo(ROOT):
+        return dict(removed=[], kept_dirty=[], kept_active=[])
+    try:
+        active_ids = {
+            i["id"] for i in rules.load()
+            if isinstance(i.get("id"), str) and i.get("status") in ("waiting", "running")
+        } | set(RULE_LIVE)
+        return worktrees.cleanup_stale(ROOT, active_ids)
+    except (OSError, ValueError, RuntimeError) as e:
+        print(f"worktrees: reconcile: {e}", flush=True)
+        return dict(removed=[], kept_dirty=[], kept_active=[], error=str(e))
+
+
 def job_close(item, out, timeout, err):
     """Write down how a job ended and mark it for the Archmage's wake-up."""
     import jobkeep
@@ -6316,14 +6366,34 @@ def job_close(item, out, timeout, err):
                 JOB_LIVE.pop(jid, None)
                 return
     report = (got.get("answer") or "").strip()
+    wt_path = item.get("worktree")
+    wt_meta = {}
+    if isinstance(wt_path, str) and wt_path and os.path.isdir(wt_path):
+        try:
+            wt_diff = worktrees.diff_summary(wt_path)
+        except Exception as e:  # noqa: BLE001
+            wt_diff = dict(path=wt_path, dirty=True, error=str(e)[:200], files=[], changed_paths=[], stat="")
+        wt_removed = False
+        if not wt_diff.get("dirty"):
+            try:
+                wt_removed = worktrees.remove(ROOT, jid, force=False)
+            except Exception as e:  # noqa: BLE001
+                wt_diff["remove_error"] = str(e)[:200]
+        wt_meta = dict(worktree_diff=wt_diff, worktree_removed=wt_removed)
+        if wt_diff.get("dirty"):
+            changed = ", ".join(wt_diff.get("changed_paths") or []) or "(uncommitted changes)"
+            wt_note = f"\n\n---\nWorktree preserved at `{wt_path}` (dirty: {changed})."
+            if wt_diff.get("stat"):
+                wt_note += f"\n```\n{wt_diff['stat']}\n```"
+            report = (report + wt_note).strip()
     os.makedirs(joblib.DIR, exist_ok=True)
     castlib.write_atomic(joblib.report_file(jid), report + "\n")
     secs = round(now - (item.get("started") or now), 1)
     use = {k: got[k] for k in ("tokens_in", "tokens_out", "cost_usd") if got.get(k) is not None}
-    rules.change(lambda items: [i.update(status=status, ended=now, seconds=secs, note=why, wake="pending", report=report[:400], **use, **({"model_used": got["model"]} if got.get("model") else {}))
+    rules.change(lambda items: [i.update(status=status, ended=now, seconds=secs, note=why, wake="pending", report=report[:400], **use, **wt_meta, **({"model_used": got["model"]} if got.get("model") else {}))
                                 for i in items if i.get("id") == jid])
-    __import__("jobwake").closed(dict(item, status=status, ended=now, seconds=secs, note=why), report)
-    emit_event("job_closed", id=jid, name=item.get("name"), status=status, seconds=secs, page=item.get("page"))
+    __import__("jobwake").closed(dict(item, status=status, ended=now, seconds=secs, note=why, **wt_meta), report)
+    emit_event("job_closed", id=jid, name=item.get("name"), status=status, seconds=secs, page=item.get("page"), **wt_meta)
     jobkeep.keep(joblib.find(jid))   # the queue drops old entries; send.py finds the ended one here
     with WORK_LOCK:   # an entry the Hand opened in the list of work and could not close (stopped, out of time, crashed)
         items = worklib.load()
@@ -6631,10 +6701,16 @@ def rule_follow(item, adopt=False):
                             env["LAB_HAND_SCRATCH"] = scratch
                     except (OSError, ValueError):
                         pass   # a linked or shared state folder keeps the old shell environment
+                if job and not item.get("worktree"):
+                    hand_worktree_prepare(item)
+                wt_path = item.get("worktree")
+                cwd = wt_path if isinstance(wt_path, str) and os.path.isdir(wt_path) else ROOT
+                if cwd != ROOT:
+                    env["LAB_DIR"] = project.LAB
                 with open(stream_open(out), "w") as fo, open(stream_open(out + ".err"), "w") as fe:
                     # The reviewer wrapper receives the chosen family as its first argument.
                     family = cmd[2] if engines.off_claude(item, c) and not os.environ.get("LAB_RULE_STUB") else "claude"
-                    proc = castlib.provider_start(family, cmd, cwd=ROOT, env=env, stdin=subprocess.DEVNULL, stdout=fo, stderr=fe, start_new_session=True)
+                    proc = castlib.provider_start(family, cmd, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=fo, stderr=fe, start_new_session=True)
                 pid = proc.pid
                 if not job:
                     REVIEW_PROCS[rid] = proc
@@ -6642,6 +6718,8 @@ def rule_follow(item, adopt=False):
                 launch = {}
                 if job and not os.environ.get("LAB_RULE_STUB"):
                     launch["launch_model"] = cmd[cmd.index("--model") + 1] if "--model" in cmd else "inherit"
+                if wt_path and cwd == wt_path:
+                    launch["worktree"] = wt_path
                 rules.change(lambda items: [i.update(pid=pid, **launch) for i in items if i.get("id") == rid])
                 if job and JOB_STOP.get(rid):   # a Stop that came before there was a pid to signal
                     stop_group(pid)
@@ -14156,6 +14234,7 @@ def serve(port=None):
                 asset_load()
             guard_install()
             revoke_interrupted_reviews()
+            worktrees_reconcile()
             import seal
             seal.start()   # a new key: an approval counts only when this run of the Lab recorded it
             exp_tick()   # before it answers a request: every approval in the file that could still start something is one this run did not record, so it is cut and offered again

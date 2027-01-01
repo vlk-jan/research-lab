@@ -1,14 +1,19 @@
 """Unit tests for per-Hand git worktree isolation and single-instance serve.lock (app/worktrees.py)."""
+import json
 import os
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
-APP = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, os.path.join(APP, "app"))
-
+from test_run_log import APP, project, server
+import events  # noqa: E402
+import jobkeep  # noqa: E402
+import rules  # noqa: E402
+import send as joblib  # noqa: E402
+import work as worklib  # noqa: E402
 import worktrees  # noqa: E402
 
 
@@ -259,6 +264,219 @@ class ServeLockTests(unittest.TestCase):
         # After clean shutdown of srv1, serve.lock is released and can be acquired immediately
         with worktrees.acquire_serve_lock(os.path.join(lab, "state")) as lk:
             self.assertEqual(lk.pid, os.getpid())
+
+
+class WorktreeWiringTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = os.path.join(self.tmp.name, "repo")
+        os.makedirs(self.root)
+        self.head = _init_repo(self.root)
+        self.lab = os.path.join(self.root, "lab")
+        self.state = os.path.join(self.lab, "state")
+        os.makedirs(self.state, exist_ok=True)
+        self.lab_json = os.path.join(self.lab, "lab.json")
+        self._write_cfg({"project": "WTTest"})
+
+        self.rules_file = os.path.join(self.state, "rules.json")
+        self.jobs_dir = os.path.join(self.state, "jobs")
+        patches = [
+            mock.patch.multiple(
+                project,
+                LAB=self.lab,
+                ROOT=self.root,
+                STATE=self.state,
+                CONFIG=self.lab_json,
+                PAGES=os.path.join(self.lab, "pages"),
+                _CACHE=dict(mtime=None, value=None),
+            ),
+            mock.patch.multiple(
+                server,
+                ROOT=self.root,
+                STATE=self.state,
+                RULE_LIVE={},
+            ),
+            mock.patch.multiple(rules, FILE=self.rules_file, STATE=self.state),
+            mock.patch.multiple(joblib, DIR=self.jobs_dir, STATE=self.state),
+            mock.patch.multiple(jobkeep, DIR=self.jobs_dir),
+            mock.patch.object(worklib, "PATH", os.path.join(self.state, "work.json")),
+        ]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+
+    def _write_cfg(self, data):
+        with open(self.lab_json, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+        project._CACHE["mtime"] = None
+
+    def test_hand_worktrees_config_validation(self):
+        self.assertIn("hand_worktrees", project.KEYS)
+
+        cfg, problems = project.check_config({})
+        self.assertFalse(cfg["hand_worktrees"])
+        self.assertEqual(problems, [])
+
+        cfg, problems = project.check_config({"hand_worktrees": True})
+        self.assertTrue(cfg["hand_worktrees"])
+        self.assertEqual(problems, [])
+
+        for bad in ("yes", 1, 0, None, []):
+            with self.subTest(bad=bad):
+                cfg, problems = project.check_config({"hand_worktrees": bad})
+                self.assertFalse(cfg["hand_worktrees"])
+                self.assertTrue(any("hand_worktrees" in p for p in problems), problems)
+
+        cfg, problems = project.check_config("not-a-dict")
+        self.assertFalse(cfg["hand_worktrees"])
+        self.assertTrue(problems)
+
+    def test_hand_worktree_prepare_opt_in_and_opt_out(self):
+        # Default (hand_worktrees: false) skips worktree creation
+        item_off = {"id": "j0000001", "kind": "job", "who": "worker"}
+        self.assertIsNone(server.hand_worktree_prepare(item_off))
+        self.assertNotIn("worktree", item_off)
+        self.assertEqual(worktrees.list_active(self.root), [])
+
+        # Opt-in (hand_worktrees: true) creates worktree for Hand jobs
+        self._write_cfg({"project": "WTTest", "hand_worktrees": True})
+        item_on = {"id": "j0000002", "kind": "job", "who": "worker"}
+        wt_path = server.hand_worktree_prepare(item_on)
+        self.assertIsNotNone(wt_path)
+        self.assertEqual(item_on["worktree"], wt_path)
+        self.assertTrue(os.path.isdir(wt_path))
+
+        # Also accepts dict shape with job=True and who="worker"
+        item_job_flag = {"id": "j0000003", "job": True, "who": "worker"}
+        wt_path2 = server.hand_worktree_prepare(item_job_flag)
+        self.assertIsNotNone(wt_path2)
+        self.assertEqual(item_job_flag["worktree"], wt_path2)
+
+        # Reviewer job is not a Hand job -> skipped
+        item_rev = {"id": "j0000004", "kind": "job", "who": "referee"}
+        self.assertIsNone(server.hand_worktree_prepare(item_rev))
+        self.assertNotIn("worktree", item_rev)
+
+        # Non-git ROOT -> skipped
+        nongit = os.path.join(self.tmp.name, "nongit")
+        os.makedirs(nongit)
+        with mock.patch.object(server, "ROOT", nongit):
+            item_ng = {"id": "j0000005", "kind": "job", "who": "worker"}
+            self.assertIsNone(server.hand_worktree_prepare(item_ng))
+            self.assertNotIn("worktree", item_ng)
+
+    def test_rule_follow_uses_worktree_cwd_and_shared_lab_dir(self):
+        self._write_cfg({"project": "WTTest", "hand_worktrees": True})
+        item = {
+            "id": "j0000010",
+            "kind": "job",
+            "who": "worker",
+            "name": "wt-run",
+            "request": "check cwd",
+            "status": "running",
+            "started": time.time(),
+            "limit_s": 60,
+        }
+        rules.change(lambda items: items.append(dict(item)))
+        captured = {}
+
+        class FakeProc:
+            pid = 424242
+            def poll(self):
+                return 0
+            def wait(self, timeout=None):
+                return 0
+
+        def fake_start(family, cmd, *, cwd=None, env=None, stdout=None, **kw):
+            captured["cwd"] = cwd
+            captured["lab_dir"] = (env or {}).get("LAB_DIR")
+            if stdout:
+                stdout.write(json.dumps({"type": "result", "subtype": "success", "result": "ok"}) + "\n")
+                stdout.flush()
+            return FakeProc()
+
+        with mock.patch.dict(os.environ, {"LAB_RULE_STUB": "true"}), \
+                mock.patch.object(server.castlib, "provider_start", side_effect=fake_start), \
+                mock.patch.object(server, "arch_wake"):
+            server.rule_follow(item, adopt=False)
+
+        self.assertIn("worktree", item)
+        self.assertEqual(captured["cwd"], item["worktree"])
+        self.assertEqual(captured["lab_dir"], self.lab)
+        # Clean worktree was automatically removed on job_close
+        self.assertFalse(os.path.exists(item["worktree"]))
+
+    def test_job_close_diff_summary_cleans_clean_and_preserves_dirty(self):
+        self._write_cfg({"project": "WTTest", "hand_worktrees": True})
+        os.makedirs(self.jobs_dir, exist_ok=True)
+
+        # 1. Clean Hand job worktree -> removed on close
+        clean_item = {"id": "j0000020", "kind": "job", "who": "worker", "name": "clean-job", "started": time.time()}
+        clean_wt = server.hand_worktree_prepare(clean_item)
+        rules.change(lambda items: items.append(dict(clean_item, status="running")))
+        clean_out = os.path.join(self.jobs_dir, "j0000020.jsonl")
+        with open(clean_out, "w", encoding="utf-8") as f:
+            f.write(json.dumps({"type": "result", "subtype": "success", "result": "all clean"}) + "\n")
+
+        with mock.patch.object(server, "arch_wake"):
+            server.job_close(clean_item, clean_out, False, None)
+
+        self.assertFalse(os.path.exists(clean_wt))
+        clean_rec = next(i for i in rules.load() if i["id"] == "j0000020")
+        self.assertTrue(clean_rec["worktree_removed"])
+        self.assertFalse(clean_rec["worktree_diff"]["dirty"])
+
+        # 2. Dirty Hand job worktree -> preserved on close with diff_summary recorded
+        dirty_item = {"id": "j0000021", "kind": "job", "who": "worker", "name": "dirty-job", "started": time.time()}
+        dirty_wt = server.hand_worktree_prepare(dirty_item)
+        with open(os.path.join(dirty_wt, "code.py"), "w", encoding="utf-8") as f:
+            f.write("x = 123\n")
+        rules.change(lambda items: items.append(dict(dirty_item, status="running")))
+        dirty_out = os.path.join(self.jobs_dir, "j0000021.jsonl")
+        with open(dirty_out, "w", encoding="utf-8") as f:
+            f.write(json.dumps({"type": "result", "subtype": "success", "result": "edited code"}) + "\n")
+
+        with mock.patch.object(server, "arch_wake"):
+            server.job_close(dirty_item, dirty_out, False, None)
+
+        self.assertTrue(os.path.isdir(dirty_wt))
+        dirty_rec = next(i for i in rules.load() if i["id"] == "j0000021")
+        self.assertFalse(dirty_rec["worktree_removed"])
+        self.assertTrue(dirty_rec["worktree_diff"]["dirty"])
+        self.assertIn("code.py", dirty_rec["worktree_diff"]["changed_paths"])
+        with open(joblib.report_file("j0000021"), encoding="utf-8") as f:
+            rep_text = f.read()
+        self.assertIn("Worktree preserved", rep_text)
+        self.assertIn("code.py", rep_text)
+
+        # Verify job_closed events carry worktree_diff and worktree_removed
+        evts = events.tail(self.state, kind="job_closed", limit=10)
+        by_id = {e["id"]: e for e in evts}
+        self.assertTrue(by_id["j0000020"]["worktree_removed"])
+        self.assertFalse(by_id["j0000020"]["worktree_diff"]["dirty"])
+        self.assertFalse(by_id["j0000021"]["worktree_removed"])
+        self.assertTrue(by_id["j0000021"]["worktree_diff"]["dirty"])
+
+    def test_worktrees_reconcile_prunes_clean_orphans_only(self):
+        wt_active = worktrees.create(self.root, "j0000030")
+        wt_clean_orphan = worktrees.create(self.root, "j0000031")
+        wt_dirty_orphan = worktrees.create(self.root, "j0000032")
+        with open(os.path.join(wt_dirty_orphan["path"], "code.py"), "w", encoding="utf-8") as f:
+            f.write("x = 777\n")
+
+        rules.change(lambda items: items.extend([
+            {"id": "j0000030", "kind": "job", "who": "worker", "status": "running"},
+            {"id": "j0000031", "kind": "job", "who": "worker", "status": "done"},
+        ]))
+
+        res = server.worktrees_reconcile()
+        self.assertEqual(res["removed"], ["j0000031"])
+        self.assertEqual(res["kept_dirty"], ["j0000032"])
+        self.assertEqual(res["kept_active"], ["j0000030"])
+        self.assertFalse(os.path.exists(wt_clean_orphan["path"]))
+        self.assertTrue(os.path.isdir(wt_active["path"]))
+        self.assertTrue(os.path.isdir(wt_dirty_orphan["path"]))
 
 
 if __name__ == "__main__":
