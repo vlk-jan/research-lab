@@ -1784,14 +1784,27 @@ def shell(title, cur, body, toc=(), extra="", chat=None, page_marks=()):
     marks = {"experiments"} if experiments else set()
     side = nav_html(cur, experiments, marks)
     key_button, key = marks_popup(marks.union(page_marks))
+    offline = use_offline_assets(cfg)
+    has_local_katex = websec.local_katex(ASSETS)
+    fonts_link = "" if offline else '<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;600&family=JetBrains+Mono:wght@400;500&display=swap">\n'
+    if has_local_katex:
+        katex_css = '<link rel="stylesheet" href="/assets/vendor/katex/katex.min.css">\n'
+        katex_js = (f'<script nonce="{n}" defer src="/assets/vendor/katex/katex.min.js"></script>\n'
+                    f'<script nonce="{n}" defer src="/assets/vendor/katex/auto-render.min.js"></script>\n')
+    elif offline:
+        katex_css = ""
+        katex_js = ""
+    else:
+        sri = websec.KATEX_SRI
+        katex_css = f'<link rel="stylesheet" href="{websec.KATEX}dist/katex.min.css" integrity="{sri["katex.min.css"]}" crossorigin="anonymous" referrerpolicy="no-referrer">\n'
+        katex_js = (f'<script nonce="{n}" defer src="{websec.KATEX}dist/katex.min.js" integrity="{sri["katex.min.js"]}" crossorigin="anonymous" referrerpolicy="no-referrer"></script>\n'
+                    f'<script nonce="{n}" defer src="{websec.KATEX}dist/contrib/auto-render.min.js" integrity="{sri["auto-render.min.js"]}" crossorigin="anonymous" referrerpolicy="no-referrer"></script>\n')
     return f"""<!doctype html><html lang="en" data-theme="dark" data-colors="{E(cfg["colors"])}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <script nonce="{n}" src="/assets/theme.js?v={asset_v()}"></script>
 <script nonce="{n}">try {{ if (localStorage.getItem("nb-bar") === "auto") document.documentElement.dataset.bar = "auto"; }} catch (e) {{}}</script>
 <script nonce="{n}">(() => {{ const m = /^#owner=([A-Za-z0-9_-]+)$/.exec(location.hash); if (!m) return; window.LAB_OWNER = m[1]; try {{ localStorage.setItem("lab-owner", m[1]); }} catch (e) {{}} history.replaceState(null, "", location.pathname + location.search); }})();</script>
 <title>{html.escape(title)}{" · " + html.escape(pname) if pname else ""} · Research Lab</title>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;600&family=JetBrains+Mono:wght@400;500&display=swap">
-<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
-<link rel="icon" type="image/svg+xml" href="/assets/favicon.svg">
+{fonts_link}{katex_css}<link rel="icon" type="image/svg+xml" href="/assets/favicon.svg">
 <link rel="stylesheet" href="/assets/app.css?v={asset_v()}">
 <link rel="stylesheet" href="/assets/theme.css?v={asset_v()}">
 {nc(READ_JS)}
@@ -1806,9 +1819,7 @@ def shell(title, cur, body, toc=(), extra="", chat=None, page_marks=()):
 <div id="owl-sel" class="sel-menu" hidden><button type="button" data-sel="owl">{pic(face_of("owl", "owl"), 18, 'class="round" alt=""')}Ask the owl</button>{sel_more}</div>
 <div class="frame"><aside class="side" id="side">{side}{key_button}{key}</aside>{nc(PANEL_JS)}<main class="main{' wide' if not toc else ''}">{body}</main>{tocs}</div>
 {settings_ui.dialog() if cur != "/settings" else ""}
-<script nonce="{n}" defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
-<script nonce="{n}" defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"></script>
-<script nonce="{n}">window.NB_CAST = {json.dumps(cast_client()).replace("<", "\\u003c")}; window.NB_LAB = {json.dumps(lab).replace("<", "\\u003c")};</script>
+{katex_js}<script nonce="{n}">window.NB_CAST = {json.dumps(cast_client()).replace("<", "\\u003c")}; window.NB_LAB = {json.dumps(lab).replace("<", "\\u003c")};</script>
 <script nonce="{n}" defer src="/assets/app.js?v={asset_v()}"></script>{nc(extra)}</body></html>"""
 
 
@@ -13161,7 +13172,7 @@ class H(BaseHTTPRequestHandler):
 
     def end_headers(self):
         import websec
-        websec.headers(self)
+        websec.headers(self, assets_dir=ASSETS, offline_fonts=use_offline_assets())
         super().end_headers()
 
     def send(self, body, ctype="text/html; charset=utf-8", code=200, keep=0, headers=None):
@@ -13807,9 +13818,10 @@ class H(BaseHTTPRequestHandler):
                 if rel not in ASSET_MEM:
                     asset_load()
                 return self.send(ASSET_MEM[rel], mimetypes.guess_type(rel)[0] or "application/octet-stream", keep=3600 if "v" in qs else 0)
-            if rel.lower().startswith("assets" + os.sep):   # the app's own script, look and portraits; a project may put its own portraits in pages/assets/cast
+            if rel.lower().startswith("assets" + os.sep):   # the app's own script, look, vendor assets and portraits; a project may put its own portraits in pages/assets/cast
                 own = os.path.join(ASSETS, rel[7:])
-                if os.path.isfile(own) and inside(own, ASSETS) and (rel in APP_ONLY or not os.path.isfile(full)):
+                is_vendor = rel.lower().startswith(os.path.join("assets", "vendor") + os.sep)
+                if os.path.isfile(own) and inside(own, ASSETS) and (rel in APP_ONLY or is_vendor or not os.path.isfile(full)):
                     full = own
             sm = re.fullmatch(r"(experiments/[^/]+)/short(?:\.md)?", rel.replace(os.sep, "/"))
             if sm and short_of(sm.group(1) + "/index.md"):   # the short page is shown at the experiment's own address
@@ -13860,6 +13872,15 @@ ASSET_MEM = {}
 
 def dev_mode():
     return os.environ.get("LAB_DEV") == "1"
+
+
+def use_offline_assets(cfg=None):
+    import websec
+    if websec.offline_assets_env():
+        return True
+    if cfg is None:
+        cfg = project.config()
+    return bool(cfg.get("offline_assets"))
 
 
 def asset_load():
