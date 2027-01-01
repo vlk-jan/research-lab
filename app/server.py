@@ -88,7 +88,7 @@ echo "#mine"; { ps -u "$USER" -ww -o pid=,etime=,pcpu=,rss=,args= --sort=-pcpu &
 echo "#pids"; ps -u "$USER" -o pid=
 echo "#marks"; grep -a -s -z -H -o '^LAB_MARK=[A-Za-z0-9._-]*$' /proc/[0-9]*/environ | tr '\0' '\n' | head -n 400
 echo "#end"'''
-SLURM_CMD = r'''echo "#jobs"; squeue -u "$USER" -h -o "%i|%j|%T|%M|%l|%P|%b|%C|%m|%R" && echo "#queue-ok"
+SLURM_CMD = r'''echo "#jobs"; squeue -u "$USER" -h -o "%i|%j|%T|%M|%l|%P|%D;%b|%C|%m|%R" && echo "#queue-ok"
 echo "#nodes"; sinfo -h -N PARTS -O "Partition:|,NodeList:|,StateCompact:|,CPUsState:|,Gres:|,GresUsed:|,Time:|"
 echo "#done"; sacct -u "$USER" -S today -n -P -o JobID,JobName,State,Elapsed,Timelimit,ReqMem,MaxRSS,AllocCPUS,TotalCPU,Partition
 echo "#end"'''
@@ -317,13 +317,25 @@ def probe_slurm(out, names=None):
     b = blocks(out)
     jobs, skipped, lost = [], 0, set()   # skipped: lines of the answer that could not be read; lost: the job of each such row of the queue, "" when its id could not be read
     counts = collections.Counter()
+    in_use = 0
     for ln in b.get("jobs", []):
         p = ln.split("|")
         i = labjobs.base(p[0]) if len(p) > 1 else ""   # an id with nothing after it may be cut short
         p[1:-8] = ["|".join(p[1:-8])] if len(p) > 10 else p[1:-8]   # a "|" in the job's name: no other field can hold one
         if len(p) != 10 or not i or not p[2].strip():
             skipped += 1; lost.add(i); continue
-        jobs.append(dict(id=p[0], name=p[1], state=p[2].lower(), elapsed=p[3], limit=p[4], partition=p[5], gres=p[6].replace("gres/", ""), cpus=p[7], mem=p[8], where=p[9]))
+        nodes, _, resources = p[6].rpartition(";")   # %b is per node. Older reports have no %D prefix.
+        gres = resources.replace("gres/", "")
+        if p[2].lower() == "running" and in_use is not None:
+            for resource in gres.split(","):
+                if not resource.startswith("gpu"):
+                    continue
+                count = re.fullmatch(r"gpu:(?:[\w.-]+:)?([0-9]{1,9})", resource)
+                if not count or (";" in p[6] and not re.fullmatch(r"[1-9][0-9]{0,8}", nodes)):
+                    in_use = None
+                    break
+                in_use += int(count[1]) * int(nodes or 1)
+        jobs.append(dict(id=p[0], name=p[1], state=p[2].lower(), elapsed=p[3], limit=p[4], partition=p[5], gres=gres, cpus=p[7], mem=p[8], where=p[9]))
         state = jobs[-1]["state"]
         if "_[" in p[0]:
             tasks = machine_stop.waiting_tasks(p[0])
@@ -432,8 +444,6 @@ def probe_slurm(out, names=None):
     dot = "mine" if jobs else ("free" if free_g else "other")
     say = ", ".join(summary) if jobs else (f"{free_g} GPUs free" if free_g else "no GPU free")
     answered = "queue-ok" in b and "follow-ok" in b   # both the queue and the followed jobs' accounting answered: a job neither has is gone
-    in_use = sum(int(count) for j in jobs if j["state"] == "running"
-                 for count in re.findall(r"(?:^|,)gpu:(?:[\w.-]+:)?([0-9]{1,9})(?=,|$)", j["gres"]))
     complete = "queue-ok" in b and not lost
     state = say if jobs else "no jobs of mine"
     if not complete:
@@ -7431,12 +7441,15 @@ def _probe_assessment(rd, tree=None):
     m = matches[0]
     h = STATUS["hosts"].get(m["name"]) or {}
     limits = {}
+    remaining = None if m.get("gpu_cap") else 1  # At most one GPU per probe even without a cluster cap.
     if h.get("ok") and _same_machine(m, h) and h.get("checked") and 0 <= time.time() - h["checked"] <= 2 * POLL_S:
+        if m.get("gpu_cap") and h.get("queue_complete") and h.get("gpus_in_use") is not None:
+            remaining = m["gpu_cap"] - h["gpus_in_use"]
         for pool in h.get("pools", {}).values():
             for part, seconds in pool.get("limits", {}).items():
                 if seconds and part in m["probe_partitions"]:
                     limits[part] = min(seconds, limits.get(part, seconds))
-    return bound.probe_problems(argv, script, partitions=m["probe_partitions"], partition_seconds=limits)
+    return bound.probe_problems(argv, script, partitions=m["probe_partitions"], partition_seconds=limits, gpu_remaining=remaining)
 
 
 def _probe_launch_caps(rd):

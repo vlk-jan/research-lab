@@ -6,7 +6,7 @@
     verify(state_dir, exp_name, *, argv, machine, tree, key)
                                                     True only when <state_dir>/bound.json holds a valid matching binding
     probe_caps(argv, script_text="")                extract Slurm resource caps from argv and #SBATCH directives
-    probe_problems(argv, script_text, *, partitions, partition_seconds=None)  per-submission limits only
+    probe_problems(argv, script_text, *, partitions, partition_seconds=None, gpu_remaining=1)  per-submission limits only
 
 Why: `git commit-tree` changes the commit hash without changing a single file, while a git tree hash identifies the
 exact file contents. Binding an owner approval to (exp_name, argv, machine, tree) with an HMAC key held by the server
@@ -389,7 +389,7 @@ def _array_size(spec):
     return count, min(count, int(throttle)) if throttle else count
 
 
-def probe_problems(argv, script_text, *, partitions, partition_seconds=None):
+def probe_problems(argv, script_text, *, partitions, partition_seconds=None, gpu_remaining=1):
     """Check one structured RCI request. Global quotas and live job counts are separate."""
     if not (isinstance(argv, (list, tuple)) and len(argv) >= 3 and all(isinstance(t, str) and "\0" not in t and t != ":" for t in argv)
             and os.path.basename(argv[0]) == "rci" and argv[1] == "submit"):
@@ -446,6 +446,11 @@ def probe_problems(argv, script_text, *, partitions, partition_seconds=None):
         gpu = re.fullmatch((r"gpu:" if key == "gres" else "") + r"(?:[A-Za-z0-9_.-]+:)?([0-9]{1,9})", value)
         if not gpu or int(gpu[1]) * multiplier * concurrent > 1:
             problems.append("A probe may use at most one GPU across concurrent array jobs.")
+        elif int(gpu[1]):
+            if gpu_remaining is None:
+                problems.append("Cannot check the GPU cap without a recent, complete queue and GPU count.")
+            elif gpu_remaining < 1:
+                problems.append("Your running jobs already meet or exceed the configured GPU cap.")
         if "h200" in value.lower() and "h200" not in part.lower():
             problems.append("H200 probes require an explicitly allowed H200 partition.")
     return problems

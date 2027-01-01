@@ -208,6 +208,26 @@ class MachinesReport(unittest.TestCase):
         self.assertEqual([j["id"] for j in h["done"]], ["11_0"])
         self.assertEqual(h["job_states"]["13"], "suspended")
 
+    def test_gpu_probe_checks_running_allocations_across_nodes_only_on_fresh_complete_polls(self):
+        machine = dict(name="lab", label="Cluster", kind="slurm", ssh=["lab"], probe_partitions=["poolx"], gpu_cap=4)
+        row = "41|train|RUNNING|0:00|1:00|poolx|2;gres/gpu:a100:2|4|16G|node[1-2]"
+        host = server.probe_slurm(sample(jobs=[row, "#queue-ok"]))
+        self.assertEqual(host["gpus_in_use"], 4)
+        self.assertEqual(host["jobs"][0]["gres"], "gpu:a100:2")
+        host.update(kind="slurm", via="lab", checked=1000)
+        rd = dict(where="Cluster", argv=["rci", "submit", "-G1", "job"])
+        with mock.patch.object(server, "machines_cfg", return_value=[machine]), mock.patch.dict(server.STATUS, hosts={"lab": host}), \
+                mock.patch.object(server.time, "time", return_value=1001), mock.patch.object(server, "_batch_text", return_value="#SBATCH -p poolx -t 10\ntrain"):
+            self.assertIn("already meet", server._probe_assessment(rd)[0])
+            machine["gpu_cap"] = 5
+            self.assertEqual(server._probe_assessment(rd), [])
+            for change in (dict(checked=0), dict(queue_complete=False), dict(via="old"), dict(gpus_in_use=None)):
+                with mock.patch.dict(host, change):
+                    self.assertIn("Cannot check", server._probe_assessment(rd)[0])
+                    self.assertEqual(server._probe_assessment(dict(rd, argv=["rci", "submit", "job"])), [])
+        for bad in (row.replace("2;", "?;"), row.replace("a100:2", "a100:?")):
+            self.assertIsNone(server.probe_slurm(sample(jobs=[bad]))["gpus_in_use"])
+
     def test_only_running_gpu_resources_count_toward_my_gpus(self):
         rows = [f"{i}|train|{state}|0:00|1:00|gpu|{gres}|4|16G|node" for i, state, gres in (
             (11, "RUNNING", "gres/gpu:a100:2,gres/gpu:h100:1,gres/scratch:50"),
