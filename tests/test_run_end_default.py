@@ -31,7 +31,7 @@ class RunEndDefault(J.Base):
         return X.load()[NAME]["ready"]["until_exit"]
 
     def declare(self, *args):
-        r = self.tool("ready", NAME, "--where", "dasenka", "--minutes", "10", *args)
+        r = self.tool("ready", NAME, "--where", "workbox", "--minutes", "10", *args)
         self.assertEqual(r.returncode, 0, r.stderr)
 
     def test_exit_ends_the_run_by_default(self):
@@ -52,7 +52,7 @@ class RunEndDefault(J.Base):
 
     def test_relaunch_is_declared_with_the_default(self):
         self.ruled_may_launch()
-        X.change(lambda d: d[NAME].update(launch=dict(X.status(NAME)["marks"], t=time.time() - 60, where="dasenka", minutes=10, by="lab", until_exit=False)))
+        X.change(lambda d: d[NAME].update(launch=dict(X.status(NAME)["marks"], t=time.time() - 60, where="workbox", minutes=10, by="lab", until_exit=False)))
         r = self.tool("relaunch", NAME, "--", "echo", "run")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIs(self.until_exit(), True)
@@ -63,7 +63,7 @@ class RunEndDefault(J.Base):
     def test_exit_of_a_command_with_no_job_ends_and_scores(self):
         self.declare("--", "echo", "run")
         put = mock.MagicMock()
-        X.change(lambda d: d[NAME].update(launch=dict(t=time.time() - 60, where="dasenka", by="lab", pid=4242, until_exit=self.until_exit())))
+        X.change(lambda d: d[NAME].update(launch=dict(t=time.time() - 60, where="workbox", by="lab", pid=4242, until_exit=self.until_exit())))
         with mock.patch.object(server.experiment.rules, "put", put), mock.patch.object(server, "news_add"):
             server.exp_exited(NAME, 0)
         self.assertTrue(X.load()[NAME].get("ended"))

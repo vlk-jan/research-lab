@@ -4,7 +4,7 @@ from unittest import mock
 from test_seal import J, NAME, X, seal, server
 import remote_launch as remote
 
-MACHINE = dict(name="dasenka", label="Box", kind="box", ssh=["box", "backup"])
+MACHINE = dict(name="workbox", label="Box", kind="box", ssh=["box", "backup"])
 FOLDER = "/local/research/run-01"
 
 
@@ -20,7 +20,7 @@ class RemoteLaunch(J.Base):
                       mock.patch.object(server, "ssh", side_effect=AssertionError("unexpected machine access"))):
             patch.start()
             self.addCleanup(patch.stop)
-        X.make_ready(NAME, ["echo", "run"], where="dasenka", minutes=10, until_exit=True)
+        X.make_ready(NAME, ["echo", "run"], where="workbox", minutes=10, until_exit=True)
         J.judge("may launch")
         st = X.status(NAME)
         self.rd = st["ready"]
@@ -126,7 +126,7 @@ class RemoteLaunch(J.Base):
         previous = X.load()
         server.exp_exited(NAME, 1, previous[NAME]["launch"]["t"])
         self.assertEqual(remote.lookup(NAME, MACHINE), FOLDER)
-        X.make_ready(NAME, ["echo", "run"], where="dasenka", minutes=10, relaunch=True, until_exit=True)
+        X.make_ready(NAME, ["echo", "run"], where="workbox", minutes=10, relaunch=True, until_exit=True)
         self.start()
         self.assertIsNone(remote.lookup(NAME, MACHINE))
         with mock.patch.object(X, "load", return_value=previous):

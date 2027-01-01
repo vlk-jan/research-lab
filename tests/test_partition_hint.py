@@ -3,6 +3,7 @@
     python3 -m unittest discover -s tests        (from the top of the app; no server, no model is called)
 """
 import os
+import re
 import sys
 import unittest
 from unittest import mock
@@ -19,7 +20,7 @@ LIMITS = dict(poolz=DAY, poolzquick=4 * H, poolzlong=3 * DAY)
 
 
 def setup(req="clx, partition poolz, 1 node, 2 hours"):
-    return J.SETUP.replace("dasenka, 4 cores pinned with taskset", req)
+    return re.sub(r"(?m)^(- machine request: ).*", rf"\g<1>{req}", J.SETUP, count=1)
 
 
 class Hint(J.Base):

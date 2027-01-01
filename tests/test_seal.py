@@ -71,6 +71,11 @@ class Seal(J.Base):
     def off(self):
         seal.KEY, X.sealed = None, None
 
+    def ruled_may_launch(self):
+        J.ready("workbox")
+        J.judge("may launch")
+        X.settle(NAME)
+
     @staticmethod
     def command(k):   # an experiment's start command, not a run of the Judge
         return k.get("start_new_session") and "LAB_RULE_RUN" not in (k.get("env") or {})
@@ -233,7 +238,7 @@ class Seal(J.Base):
         self.addCleanup(shutil.rmtree, X.state_dir(other), True)
         self.ruled_may_launch()
         self.route(launch=False)
-        X.make_ready(other, ["echo", "run"], where="dasenka", minutes=10)
+        X.make_ready(other, ["echo", "run"], where="workbox", minutes=10)
         with mock.patch.object(J, "PAGE", f"experiments/{other}/index.md"):
             J.judge("may launch")
         self.assertEqual(X.status(other)["approved_on"], NAME)
@@ -281,7 +286,7 @@ class Seal(J.Base):
         self.route()
         server.EXP_PROCS.pop(NAME)
         X.end_record(NAME)
-        X.make_ready(NAME, ["echo", "run"], where="dasenka", minutes=10, relaunch=True)
+        X.make_ready(NAME, ["echo", "run"], where="workbox", minutes=10, relaunch=True)
         J.finish_rule_runs()   # the Judge queued by the first `ready` has been and gone
         self.assertFalse(server.lab_launch(NAME))
         self.assertIn("approval_cut", X.load()[NAME])
@@ -292,19 +297,19 @@ class Seal(J.Base):
     def test_old_page_approves_nothing_newer(self):   # the button of a page shown before a corrected Setup, another ruling or another `ready`
         def setup():
             J.write_page(setup=J.SETUP.replace("- output: results/test.json", "- output: results/other.json"))
-            J.ready()
+            J.ready("workbox")
             self.judge_run()
 
         def ruling():
             self.judge_run()
 
         def ready():
-            J.ready()
+            J.ready("workbox")
             J.judge("may launch")
         for change in (setup, ruling, ready):
             with self.subTest(change.__name__):
                 J.Base.setUp(self); server.EXP_PROCS.clear(); self.po.reset_mock()
-                J.ready()
+                J.ready("workbox")
                 self.judge_run()
                 X.settle(NAME)
                 h = self.head()   # the page as the owner opened it
@@ -324,7 +329,7 @@ class Seal(J.Base):
         self.route(launch=False)
         J.finish_rule_runs()
         J.write_page(setup=J.SETUP.replace("- output: results/test.json", "- output: results/other.json"))
-        J.ready()
+        J.ready("workbox")
         self.judge_run()
         self.assertTrue(server.lab_launch(NAME))
         self.assertEqual(self.starts(), [["echo", "run"]])
@@ -373,7 +378,7 @@ class Seal(J.Base):
         self.assertFalse(seal.approved(NAME, X.load()[NAME]["approval"]))
 
     def test_restart_without_a_command(self):
-        X.make_ready(NAME, None, where="dasenka", minutes=10)
+        X.make_ready(NAME, None, where="workbox", minutes=10)
         J.judge("may launch")
         X.settle(NAME)
         self.route(launch=False)
@@ -437,7 +442,7 @@ class Seal(J.Base):
     def test_fewer_minutes_do_not_unblock_a_flag(self):
         flag = dict(id="F9", family="x", state="open", share=0.5, what="slow loop")
         with mock.patch.object(X.cards, "flag", lambda fid: dict(flag) if fid == "F9" else None), mock.patch.object(X.cards, "put_off_for", lambda f, n: False):
-            J.ready("dasenka", 30)
+            J.ready("workbox", 30)
             J.judge("may launch")
             X.settle(NAME)
             X.change(lambda d: d[NAME]["ready"].update(flags=[dict(id="F9", how="code", why="in run.py")]))
@@ -485,7 +490,7 @@ class Seal(J.Base):
         self.addCleanup(shutil.rmtree, os.path.dirname(path), True)
         self.addCleanup(X.change, lambda d: d.pop(two, None))
         self.addCleanup(shutil.rmtree, X.state_dir(two), True)
-        X.make_ready(two, ["echo", "two"], where="dasenka", minutes=10)
+        X.make_ready(two, ["echo", "two"], where="workbox", minutes=10)
         with mock.patch.object(J, "PAGE", f"experiments/{two}/index.md"):
             J.judge("may launch")
         X.settle(two)
@@ -493,7 +498,7 @@ class Seal(J.Base):
 
     # ---- the honest flows, with runs of the Judge this server starts
     def test_prepared_ruled_clicked_launched(self):
-        J.ready()
+        J.ready("workbox")
         self.judge_run()
         X.settle(NAME)
         self.route()
@@ -517,7 +522,7 @@ class Seal(J.Base):
         self.route(launch=False)
         X.withdraw(NAME, "not now")
         server.exp_tick()
-        J.ready()
+        J.ready("workbox")
         self.judge_run()
         X.settle(NAME)
         self.assertFalse(server.lab_launch(NAME))
@@ -567,13 +572,13 @@ class Seal(J.Base):
         self.assertTrue(X.load()[other].get("launch"))
 
     def test_ruling_overwritten_before_the_close(self):
-        J.ready()
+        J.ready("workbox")
         J.judge("may launch")
         X.settle(NAME)
         self.route(launch=False)
         J.finish_rule_runs()
         J.write_page(setup=J.SETUP.replace("- output: results/test.json", "- output: results/other.json"))
-        J.ready()
+        J.ready("workbox")
         close = self.judge_run(close=False)
         rid = [i for i in rules.load() if i["who"] == "referee"][-1]["id"]
         with mock.patch.dict(os.environ, LAB_SENT_BY="rule", LAB_RULE_RUN=rid):   # a line of the same run, written after his
@@ -763,7 +768,7 @@ class Seal(J.Base):
 
     # ---- the exit of a start command ends the launch it was started for, by that launch's own --until-exit
     def exited_after_relaunch(self, first, *relaunch):
-        X.make_ready(NAME, ["echo", "run"], where="dasenka", minutes=10, until_exit=first)
+        X.make_ready(NAME, ["echo", "run"], where="workbox", minutes=10, until_exit=first)
         J.judge("may launch")
         X.settle(NAME)
         self.route()
@@ -826,7 +831,7 @@ class Seal(J.Base):
         self.assertEqual((X.load()[name].get("launch") or {}).get("t"), launched)   # nothing recorded
 
     def by_hand(self):
-        X.make_ready(NAME, None, where="dasenka", minutes=10)
+        X.make_ready(NAME, None, where="workbox", minutes=10)
         J.judge("may launch")
         X.settle(NAME)
         self.route()
@@ -836,9 +841,9 @@ class Seal(J.Base):
         r = self.tool("launch", NAME, "--job", "7")
         self.assertEqual(r.returncode, 0, r.stderr)
         ln = X.load()[NAME]["launch"]
-        self.assertEqual((ln["by"], ln["where"], ln["minutes"], ln["job"]), ("hand", "dasenka", 10, "7"))
+        self.assertEqual((ln["by"], ln["where"], ln["minutes"], ln["job"]), ("hand", "workbox", 10, "7"))
         self.assertEqual(self.tool("end", NAME).returncode, 0)
-        self.refused(self.tool("launch", NAME, "--where", "dasenka", "--minutes", "10"), launched=ln["t"])   # the same request again
+        self.refused(self.tool("launch", NAME, "--where", "workbox", "--minutes", "10"), launched=ln["t"])   # the same request again
         self.declared_then_refused(ln["t"])
         self.assertEqual(self.starts(), [])
 
@@ -904,7 +909,7 @@ class Seal(J.Base):
             with self.subTest(h):
                 self.assertEqual(self.ask(NAME, h), 403)
         self.assertEqual(self.ask(NAME, {"Sec-Fetch-Site": "cross-site"}, method="GET"), 404)
-        for body in (dict(minutes=True), dict(minutes=-1), dict(minutes=0), dict(where=["dasenka"]), dict(argv="echo"), dict(job=[7]), dict(force="why", argv=[1]),
+        for body in (dict(minutes=True), dict(minutes=-1), dict(minutes=0), dict(where=["workbox"]), dict(argv="echo"), dict(job=[7]), dict(force="why", argv=[1]),
                      dict(state=os.path.dirname(X.STATE))):   # the last: the state folder of another project
             with self.subTest(body):
                 self.assertIn("error", self.ask(NAME, **body))
@@ -926,7 +931,7 @@ class Seal(J.Base):
 
     # ---- a pause between a check and what it guards
     def test_replaced_between_the_check_and_the_approval(self):
-        J.ready()
+        J.ready("workbox")
         self.judge_run()
         X.settle(NAME)
         h = self.head()   # the page as the owner opened it
@@ -936,7 +941,7 @@ class Seal(J.Base):
 
         def late(*a, **k):   # after the route's own checks: another Setup output, `ready` again and a new "may launch", bars, cost and command the same
             J.write_page(setup=J.SETUP.replace("- output: results/test.json", "- output: results/other.json"))
-            J.ready()
+            J.ready("workbox")
             J.judge("may launch")
             return real(*a, **k)
         with mock.patch.object(X, "approve", late):
@@ -998,7 +1003,7 @@ class Seal(J.Base):
             self.assertIn("error", self.ask(NAME))
         self.assertIn("error", self.ask(NAME, minutes=0))
         self.assertNotIn("launch", X.load()[NAME])
-        X.make_ready(NAME, ["echo", "run"], where="dasenka", minutes=0)   # clicked for 0 minutes
+        X.make_ready(NAME, ["echo", "run"], where="workbox", minutes=0)   # clicked for 0 minutes
         J.judge("may launch")
         X.settle(NAME)
         self.route()

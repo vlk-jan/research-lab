@@ -50,7 +50,7 @@ PAGE = f"experiments/{NAME}/index.md"
 BARS = """- B1: the error is below 0.1; it holds when the mean over 10 cases is below 0.1.
 - B2: the run takes under 10 minutes."""
 SETUP = """- script: run.py
-- machine request: dasenka, 4 cores pinned with taskset
+- machine request: workbox, 4 cores pinned with taskset
 - cases: 10
 - seeds: 1 to 10
 - training length: none
@@ -185,7 +185,7 @@ class ReadingCheck(unittest.TestCase):
 
     def make_pending_ready(self, relaunch=False):
         with mock.patch.dict(os.environ, {"LAB_CALLER": "run1.secret", "LAB_PORT": "12345"}):
-            X.make_ready(NAME, ["echo", "run"], where="dasenka", minutes=10, relaunch=relaunch)
+            X.make_ready(NAME, ["echo", "run"], where="workbox", minutes=10, relaunch=relaunch)
         rd = X.load()[NAME]["ready"]
         self.assertEqual(rd["reading"], "pending")
         return rd
@@ -253,7 +253,7 @@ class ReadingCheck(unittest.TestCase):
         ]
         for i, (bad_script, expected_note) in enumerate(cases, 1):
             with self.subTest(script=bad_script):
-                X.save({NAME: dict(ready=dict(t=1000.0 + i, argv=["echo", "run"], where="dasenka", minutes=10,
+                X.save({NAME: dict(ready=dict(t=1000.0 + i, argv=["echo", "run"], where="workbox", minutes=10,
                                               script=bad_script, flags=[], reading="pending", done=False,
                                               bars_hash="a", setup_hash="b"))})
                 server.exp_tick()
@@ -303,7 +303,7 @@ class ReadingCheck(unittest.TestCase):
     def test_ready_skips_local_flagscan_under_running_lab_and_starts_without_lab(self):
         # 1. Under a running Lab (LAB_CALLER + LAB_PORT): ready leaves reading="pending" and spawns no local flagscan.
         env_lab = dict(os.environ, LAB_DIR=LAB, LAB_CALLER="run1.secret", LAB_PORT="12345")
-        r = subprocess.run([sys.executable, EXP_TOOL, "ready", NAME, "--where", "dasenka", "--minutes", "10", "--", "echo", "run"],
+        r = subprocess.run([sys.executable, EXP_TOOL, "ready", NAME, "--where", "workbox", "--minutes", "10", "--", "echo", "run"],
                            capture_output=True, text=True, env=env_lab, cwd=PROJECT)
         self.assertEqual(r.returncode, 0, r.stderr)
         time.sleep(0.25)
@@ -318,7 +318,7 @@ class ReadingCheck(unittest.TestCase):
         # 2. Without a running Lab (no LAB_CALLER/LAB_PORT, no rules_alive): ready still spawns local flagscan.
         env_term = {k: v for k, v in os.environ.items() if k not in ("LAB_CALLER", "LAB_PORT")}
         env_term["LAB_DIR"] = LAB
-        r = subprocess.run([sys.executable, EXP_TOOL, "ready", NAME, "--where", "dasenka", "--minutes", "10", "--", "echo", "run"],
+        r = subprocess.run([sys.executable, EXP_TOOL, "ready", NAME, "--where", "workbox", "--minutes", "10", "--", "echo", "run"],
                            capture_output=True, text=True, env=env_term, cwd=PROJECT)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertTrue(wait_until(lambda: X.load()[NAME]["ready"]["reading"] == "done", timeout=5.0),

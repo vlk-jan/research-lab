@@ -18,7 +18,7 @@ class Reuse(J.Base):
         J.judge("may launch")
         self.assertIsNone(X.approve(NAME, seal=seal.sign))
 
-    def declare(self, again=False, minutes=10, where="dasenka"):
+    def declare(self, again=False, minutes=10, where="workbox"):
         X.make_ready(NAME, ["echo", "run"], where=where, minutes=minutes, relaunch=again, until_exit=True)
 
     def launch(self):

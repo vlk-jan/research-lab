@@ -180,7 +180,7 @@ class FixButton(J.Base):
 
     # ---- the tick that lets one round change the Bars, the cost or the machine as the owner's note says
     def allowed_round(self, note="raise the time limit to 4 hours"):
-        J.ready()
+        J.ready("workbox")
         J.judge("not yet", blocking=["B2 is too tight for this machine"])
         self.assertEqual(self.click(dict(token=self.token(), note=note, allow=True)), (200, dict(ok=True)))
 
@@ -251,39 +251,39 @@ class FixButton(J.Base):
         box = head[head.index("Needs your approval"):]
         self.assertIn("Changed in the round you allowed", box)
         self.assertTrue(re.search(r"<li>B2: [^<]*10 minutes[^<]*→[^<]*30 minutes", box), box)
-        self.assertIn(server.E("machine: dasenka → box2"), box)
+        self.assertIn(server.E("machine: workbox → box2"), box)
         self.assertNotIn("<b>BAD", head)
         self.assertIn(server.E("<b>BAD"), head)
 
     def test_owner_round_without_allow_still_stops(self):
-        J.ready()
+        J.ready("workbox")
         J.judge("not yet", blocking=["point"])
         self.assertEqual(self.click(dict(token=self.token(), note="change B2")), (200, dict(ok=True)))
-        self.assertIn("stuck: bars changed by the Hand", self.change_in_round(where="dasenka"))
+        self.assertIn("stuck: bars changed by the Hand", self.change_in_round(where="workbox"))
         J.Base.setUp(self)
-        J.ready()
+        J.ready("workbox")
         J.judge("not yet", blocking=["point"])
         self.assertEqual(self.click(dict(token=self.token(), note="use the other machine")), (200, dict(ok=True)))
-        self.assertIn("stuck: cost changed by the Hand", self.change_in_round(bars=J.BARS, setup=J.SETUP + "\n- changed in this round: dasenka to box2"))
-        self.assertIn("machine: dasenka → box2", X.status(NAME)["stuck"]["text"])
+        self.assertIn("stuck: cost changed by the Hand", self.change_in_round(bars=J.BARS, setup=J.SETUP + "\n- changed in this round: workbox to box2"))
+        self.assertIn("machine: workbox → box2", X.status(NAME)["stuck"]["text"])
         J.Base.setUp(self)
         J.write_page(setup=J.SETUP + "\n- time limit: 2 hours")
-        J.ready()
+        J.ready("workbox")
         J.judge("not yet", blocking=["point"])
         self.assertEqual(self.click(dict(token=self.token(), note="raise the time limit")), (200, dict(ok=True)))
-        self.assertIn("stuck: cost changed by the Hand", self.change_in_round(bars=J.BARS, where="dasenka", setup=J.SETUP + "\n- time limit: 4 hours"))
+        self.assertIn("stuck: cost changed by the Hand", self.change_in_round(bars=J.BARS, where="workbox", setup=J.SETUP + "\n- time limit: 4 hours"))
         self.assertIn("2 → 4", X.status(NAME)["stuck"]["text"])
 
     def test_allow_that_is_not_true_allows_nothing(self):
         for v in ("true", 1, "on"):
             J.Base.setUp(self)
-            J.ready()
+            J.ready("workbox")
             J.judge("not yet", blocking=["point"])
             self.assertEqual(self.click(dict(token=self.token(), note="change B2", allow=v)), (200, dict(ok=True)), v)
             self.assertIsNone(self.rounds()[-1].get("allow"), v)
             self.assertIn("it does not let you change a bar", self.fixes()[0]["request"], v)
             self.assertNotIn("approval_cut", X.load().get(NAME) or {}, v)
-            self.assertIn("stuck: bars changed by the Hand", self.change_in_round(where="dasenka"), v)
+            self.assertIn("stuck: bars changed by the Hand", self.change_in_round(where="workbox"), v)
 
     def test_allowed_for_one_round_only(self):
         self.allowed_round()
@@ -299,13 +299,13 @@ class FixButton(J.Base):
         for forged in (dict(allow=True, note="change B2"), dict(allow=True, by="owner"), dict(allow="yes", by="owner", note="change B2"),
                        dict(allow=True, by="owner", note="change B2")):   # the last: as the owner's tick would write it, but not clicked
             J.Base.setUp(self)
-            J.ready()
+            J.ready("workbox")
             J.judge("not yet", blocking=["point"])
             self.assertIn("round 1 queued", X.settle(NAME))
             X.change(lambda d: d[NAME]["fixer"]["rounds"][-1].update(forged))
             if forged["allow"] == "yes":
                 self.assertIsNone(self.rounds()[-1].get("allow"), "a value of the wrong type reads as none")
-            self.assertIn("stuck: bars changed by the Hand", self.change_in_round(where="dasenka"), forged)
+            self.assertIn("stuck: bars changed by the Hand", self.change_in_round(where="workbox"), forged)
 
     def test_state_pill_stays_short_and_the_reason_sits_beside_it(self):
         J.ready()

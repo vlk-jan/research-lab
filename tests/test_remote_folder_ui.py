@@ -29,7 +29,7 @@ import server  # noqa: E402
 class RemoteFolderUI(J.Base):
     def setUp(self):
         super().setUp()
-        self.machine = dict(name="dasenka", label="Test", kind="box", ssh=["test-host"])
+        self.machine = dict(name="workbox", label="Test", kind="box", ssh=["test-host"])
         git = dict(error="", files=[], others=0, ahead=0, upstream=True, proposal=False)
         for patch in (mock.patch.object(server, "machines_cfg", return_value=[self.machine]),
                       mock.patch.object(server.commitlib, "launch_check", return_value=git),
@@ -39,7 +39,9 @@ class RemoteFolderUI(J.Base):
                       mock.patch.object(seal, "SAW", {})):
             patch.start()
             self.addCleanup(patch.stop)
-        self.ruled_may_launch()
+        J.ready("workbox")
+        J.judge("may launch")
+        J.X.settle(J.NAME)
 
     def page(self):
         return "".join(server.exp_header(J.NAME))

@@ -492,10 +492,10 @@ class OnThePage(unittest.TestCase):
     def test_no_link_names_a_machine_whose_drawer_it_would_open(self):
         for x in ("CONTROLS", "RESERVED"):
             p = mock.patch.object(scrub, x, set(getattr(scrub, x))); p.start(); self.addCleanup(p.stop)
-        with mock.patch.object(self.sv.project, "config", return_value=dict(machines=[dict(name="dasenka")])):
+        with mock.patch.object(self.sv.project, "config", return_value=dict(machines=[dict(name="workbox")])):
             self.sv.machines_cfg()
-        self.assertEqual(S('<a href="/finding/x#dasenka">a</a><a href="x.md#dasenka">b</a><h2 id="dasenka">c</h2>'),
-                         '<a href="/finding/x#pg-dasenka">a</a><a href="x.md#pg-dasenka">b</a><h2 id="pg-dasenka">c</h2>')
+        self.assertEqual(S('<a href="/finding/x#workbox">a</a><a href="x.md#workbox">b</a><h2 id="workbox">c</h2>'),
+                         '<a href="/finding/x#pg-workbox">a</a><a href="x.md#pg-workbox">b</a><h2 id="pg-workbox">c</h2>')
 
     def test_figure_and_svg_stay_and_script_and_style_go(self):
         body = self.get("/scrub-fig.md")
