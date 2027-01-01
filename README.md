@@ -89,7 +89,9 @@ Run `lab systemd [<Lab folder>] [--out <path>] [--name <unit>] [--port N]` to ge
 
 For a structured `rci submit` command, the Lab binds the Git tree, arguments and machine to the owner's click. A missing or changed signed binding cancels the approval before launch. The Lab passes `RCI_EXPECT_TREE` to the launcher. Use the `rci-config` launcher from commit `0522541` or later on every submitting host. It checks the staged tree and selected commit before transfer. Older versions ignore this variable and provide only the Lab's preflight check. Ignored files linked on RCI are outside the tree check. Shell strings and explicit force releases keep their existing approval paths.
 
-Include `ALL` in any `--export` argument so the job receives the snapshot metadata. The Lab checks these arguments up to a standalone `--`. Review the displayed Slurm caps before approving. If a restart loses the launcher's exit status and no complete submit line establishes a job ID, the Lab holds the launch for confirmation. A later complete submit line allows tracking to resume. Check the machine before deciding whether to relaunch.
+For Slurm projects, `lab doctor` looks for `RCI_EXPECT_TREE` in the local launcher source. This is a compatibility hint. It cannot verify how a wrapper or remote installation behaves.
+
+Include `ALL` in the effective Slurm `--export` option so the job receives snapshot metadata. For recognized submissions the Lab checks scheduler options before the batch filename and reads active `#SBATCH` directives in the first 64 KiB of a readable project script. Command-line options take precedence. Review the displayed Slurm request before approving. Unknown options or unreadable files can leave the summary incomplete. Explicit disk quota errors in the local launch output appear in existing failure alerts. If a restart loses the launcher's exit status and no complete submit line establishes a job ID, the Lab holds the launch for confirmation. A later complete submit line allows tracking to resume. Check the machine before deciding whether to relaunch.
 
 ### Running without Codex
 

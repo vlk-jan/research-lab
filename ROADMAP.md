@@ -47,9 +47,15 @@ Owner-postponed work includes phone notifications and the external T3 bridge. In
 - **Interrupted launches.** A lost exit status and a missing or incomplete submit record leave the launch pending. A fixture verifies that a later full record recovers the ID without a second launch or duplicate scoring.
 - **Parallel jobs.** Hand hooks reject writes through a hard link to another checkout. The two-server hub test checks independent startup, ports and shutdown. Real loopback binding is unavailable in the current test environment.
 
+### Trial tip97
+
+- **RCI and Slurm.** Approval pages describe local snapshots and show GPU, task, node and array requests. Recognized submissions use only scheduler options and the active header of the selected batch script. The Lab checks Slurm export settings for snapshot metadata. `lab doctor` reports whether the local launcher source contains the snapshot variable. Explicit disk quota diagnostics enrich existing alerts. Later failures need a diagnostic and launch marker within the last 64 KiB of the local log.
+- **Hand isolation.** Added macOS and Linux checkout tests using the generated denial lists. Settings and hook checks ran locally. Kernel enforcement still needs verification on hosts that can run those sandboxes.
+- **Sustained work and pairing.** Provider reset clocks handle the repeated hour at the end of daylight saving time. Invalid zones and skipped clock times use the normal cooldown. An isolated two-device test covers pairing, restart, single-device logout and rejection of reused codes.
+
 ### Next implementation batch
 
-1. **RCI rollout.** Verify launcher support on each submitting host. Exercise quota checks, probe limits, interrupted submission and accounting on an approved small cluster trial. Decide how to handle changing Lab pages without excluding runnable inputs from snapshot verification.
+1. **RCI rollout.** Verify launcher support on each submitting host. Implement the home-quota preflight against the host’s actual quota interface. Resource summaries are advisory. Enforce probe limits and promotion before enabling autonomous probes. Exercise interrupted submission and accounting on an approved small cluster trial. Decide how to handle changing Lab pages without excluding runnable inputs from snapshot verification.
 2. **Hand isolation acceptance.** Verify the OS sandbox on macOS and Linux, including shared tools, scratch directories and paths changed between checks. Keep the feature opt-in.
 3. **Sustained work.** Run the hub acceptance test with live sockets. Verify provider reset messages and interrupted delivery under sustained use. Confirm the budget unit and turn deadlines before changing settings.
 4. Proceed with the provider, browser and deployment gates in steps 3 and 4 above. Local fixtures cannot establish those results.
