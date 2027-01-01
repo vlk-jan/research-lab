@@ -96,6 +96,25 @@ class Gemini(Base):
             self.assertEqual((notice["who"], notice["provider"]), ("owl", "Gemini"))
             self.assertNotIn("orchid", str(notice))
 
+    def test_a_failure_quotes_the_end_of_its_standard_error(self):
+        for stdout in ("", "not JSON"):
+            with self.subTest(stdout=stdout):
+                Path(sm.BIN, "agy").write_text(f"""#!{sys.executable}
+import sys
+if sys.argv[1:] != ["--version"]:
+    sys.stderr.write("START " + "x" * 200000 + "\\nRESOURCE_EXHAUSTED: quota\\n")
+    print({stdout!r})
+    sys.exit(1)
+print("1.6.3")
+""")
+                got = agy.agy_json("Explain.")
+                self.assertIsNone(got["answer"])
+                self.assertTrue(got["error"].startswith("agy failed ("), got)
+                self.assertTrue(got["error"].endswith("RESOURCE_EXHAUSTED: quota"), got)
+                self.assertNotIn("START", got["error"])
+                self.assertLess(len(got["error"]), 1100)
+                self.assertTrue(sm.server.usage_resume.is_usage_limit(got["error"]))
+
     def test_plan_and_bundle(self):
         agy_answer("ok")
         with tempfile.TemporaryDirectory(dir=sm.project.ROOT) as folder:

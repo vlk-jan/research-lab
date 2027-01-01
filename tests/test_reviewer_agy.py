@@ -356,6 +356,22 @@ class Reviewer(Base):
             self.assertIn("changed during review", Path(self.out).read_text())
             record.assert_not_called()
 
+    def test_a_gemini_limit_holds_the_run_and_pauses_gemini(self):
+        pauses = Path(sm.server.STATE, sm.server.usage_resume.STATE_FILE)
+        self.addCleanup(pauses.unlink, missing_ok=True)
+        Path(sm.BIN, "agy").write_text(f"""#!{sys.executable}
+import sys
+if sys.argv[1:] != ["--version"]:
+    sys.exit("details " * 50 + "RESOURCE_EXHAUSTED: Quota exceeded for quota metric")
+print("1.6.3")
+""")
+        with open(self.out + ".err", "w") as side, mock.patch.object(sys, "stderr", side):
+            self.invoke(1)
+        sm.server.rule_close(self.item, self.c, self.out, False, None)
+        held, = rules.load()
+        self.assertEqual((held["status"], held["usage_family"]), ("waiting", "gemini"))
+        self.assertEqual(list(sm.server.usage_resume.active(sm.server.STATE)), ["gemini"])
+
     def test_skeptic(self):
         def work(argv, env):
             self.assertEqual((Path(argv[0]).name, argv[1]), ("work.py", "done"))

@@ -17,6 +17,7 @@ from agy_stream import MAX_OUTPUT, results, unique_keys, valid_usage
 from project import ROOT
 
 MAX_BUNDLE = 4 * 1024 * 1024
+MAX_SIDE = 1000   # bytes: the end of its standard error, which its error quotes
 
 
 def allowed(path):
@@ -88,8 +89,9 @@ def _run(args, folder, timeout, run=None, notice=None):
     env["AGY_CLI_DISABLE_AUTO_UPDATE"] = "1"
     cmd = ["agy", *args]
     deadline = time.monotonic() + timeout
-    with cast.provider_start("gemini", cmd, cwd=folder, env=env, start_new_session=run is not None, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                          stderr=subprocess.DEVNULL) as proc, selectors.DefaultSelector() as selector:
+    # ponytail: a file, so that a child left holding standard error delays nothing; its size is bounded only by the timeout
+    with tempfile.TemporaryFile() as side, cast.provider_start("gemini", cmd, cwd=folder, env=env, start_new_session=run is not None, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                          stderr=side) as proc, selectors.DefaultSelector() as selector:
         try:
             if run is not None:
                 run["proc"] = proc
@@ -111,7 +113,8 @@ def _run(args, folder, timeout, run=None, notice=None):
                     raise ValueError("agy output exceeds its byte limit")
                 data.extend(chunk)
             code = proc.wait(timeout=max(0, deadline - time.monotonic()))
-            return subprocess.CompletedProcess(cmd, code, data.decode())
+            side.seek(max(0, side.seek(0, os.SEEK_END) - MAX_SIDE))
+            return subprocess.CompletedProcess(cmd, code, data.decode(), " ".join(side.read(MAX_SIDE).decode("utf-8", "replace").split()))
         finally:
             if run is not None:
                 run["proc"] = None
@@ -134,6 +137,7 @@ def version():
 def agy_json(prompt, schema=None, model=None, files=(), timeout=900, *, effort=None, strict=False, advisor_run=None, verify_bundle=None, notice_for=None, bundle_dir=None):
     """Return the same fields as cast.claude_json. P0-8 still needs to confirm live schema and sandbox behavior."""
     out = dict(answer=None, error=None, model="gemini", tokens_in=None, tokens_out=None)
+    side = ""
     try:
         if why := cast.forbidden("gemini") or problem():
             return dict(out, error=why)
@@ -165,6 +169,7 @@ def agy_json(prompt, schema=None, model=None, files=(), timeout=900, *, effort=N
             if verify_bundle and not verify_bundle(folder):
                 return dict(out, error="The review inputs changed. Nothing was sent.")
             r = _run(args, folder, timeout, advisor_run, (notice_for, "gemini", prompt) if notice_for else None)
+        side = " It wrote: " + r.stderr if r.stderr else ""   # where a usage limit can show
         result = next(results(r.stdout), {})
         usage = result.get("usage", {})
         if not valid_usage(usage):
@@ -172,7 +177,7 @@ def agy_json(prompt, schema=None, model=None, files=(), timeout=900, *, effort=N
         if usage:
             out.update(tokens_in=usage.get("input_tokens", 0) + usage.get("cache_read_tokens", 0), tokens_out=usage.get("output_tokens"))
         if r.returncode or result.get("status") != "SUCCESS":
-            return dict(out, error=f"agy failed ({result.get('status') or 'no result'}, exit {r.returncode}).")
+            return dict(out, error=f"agy failed ({result.get('status') or 'no result'}, exit {r.returncode}).{side}")
         text = result.get("response")
         if not isinstance(text, str) or not text.strip():
             return dict(out, error="agy returned no usable answer.")
@@ -188,7 +193,7 @@ def agy_json(prompt, schema=None, model=None, files=(), timeout=900, *, effort=N
     except subprocess.TimeoutExpired:
         return dict(out, error="agy timed out.")
     except Exception as e:  # noqa: BLE001  a broken stream or file must not stop the Lab
-        return dict(out, error=f"agy failed ({type(e).__name__}).")
+        return dict(out, error=f"agy failed ({type(e).__name__}).{side}")
 
 
 def ask_owl(prompt, files, model, effort, *, running=None, ran=None):

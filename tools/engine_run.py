@@ -393,6 +393,8 @@ def main(argv):
             result = agy.agy_json(prompt, REVIEW_SCHEMA, s.get("model") or None, files=files, effort=s.get("effort"), strict=True, verify_bundle=verify, notice_for=cid)
             tin, tout = result["tokens_in"], result["tokens_out"]
             why = result["error"]
+            if why:   # whole: the server cuts the result line, and a usage limit may stand at its end
+                print(why, file=sys.stderr)
             if not why and not verify():
                 why = "The review inputs or privacy settings changed during review. Nothing was recorded."
             if not why:
