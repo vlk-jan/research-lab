@@ -52,6 +52,29 @@ class RunLimit(unittest.TestCase):
     def test_the_limit_counts_jobs_and_rule_runs_together(self):
         self.assertEqual(self.running(), 2)
 
+    def test_ten_simultaneous_usage_resumes_share_the_limit(self):
+        for n in range(3, 10):
+            rules.put("referee", f"test {n}", "a.md", "look")
+        reset = server.time.time() + 60
+        rules.change(lambda items: [i.update(usage_family="claude", usage_resumes=1, not_before=reset) for i in items])
+        queued = [i["id"] for i in rules.load()]
+        self.assertEqual(len(queued), 10)
+        with tempfile.TemporaryDirectory() as state, mock.patch.object(server, "STATE", state), \
+                mock.patch.object(server.threading, "Thread") as thread, mock.patch.object(server.time, "time") as clock:
+            clock.return_value = reset - 1
+            server.usage_resume.record(state, "claude", reset)
+            self.assertEqual(self.running(), 0)
+            thread.assert_not_called()
+            clock.return_value = reset
+            for n in range(2, 11, 2):
+                self.assertEqual(self.running(), 2)
+                self.assertEqual(self.running(), 2)   # repeated polls cannot start another copy
+                self.assertEqual([call.kwargs["args"][0]["id"] for call in thread.call_args_list], queued[:n])
+                rules.change(lambda items: [i.update(status="done") for i in items if i["status"] == "running"])
+                server.RULE_LIVE.clear()
+            self.assertEqual(self.running(), 0)
+            self.assertEqual(thread.call_count, 10)
+
     def test_a_busy_advisor_takes_a_place(self):
         server.ADV_RUNS["t"] = dict(busy=True)
         self.assertEqual(self.running(), 1)
