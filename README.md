@@ -83,6 +83,8 @@ Run `lab pair [<Lab folder>] [--ttl N]` to mint a short-lived, high-entropy one-
 
 Run `lab systemd [<Lab folder>] [--out <path>] [--name <unit>] [--port N]` to generate a hardened `systemd --user` `.service` unit (`NoNewPrivileges=yes`, `PrivateTmp=yes`, `ProtectSystem=strict`, `ReadWritePaths=` scoped to the project and `%h/.local/state/research-lab`) for running `lab serve` on `127.0.0.1` on a Linux host.
 
+For Slurm launches through `rci`, `app/bound.py` computes the current git tree hash (`git_tree`), persists HMAC-SHA256-signed approval bindings in `state/bound.json` (`bind` / `verify`, using atomic writes and `O_NOFOLLOW`), and extracts Slurm resource caps (`probe_caps`) from both `argv` and `#SBATCH` directives. `tools/jobs.py` wraps `rci submit --expect-tree <tree>` (`submit`) and `sacct -X -j` job reconciliation (`reconcile`, filtering out `rci-cleanup` helper jobs and reporting `"unknown"` when RCI is unreachable). `app/guard.py` inspects remote commands passed through `rci` (like `ssh`), and `lab doctor` reports an informational `rci` note when a Slurm machine is configured.
+
 ### Running without Codex
 
 Set `"family": "claude"` for the Writer, the Herald and the owl in `cast.json`, with a Claude model in their `settings`, and add the second model to `lab.json`:

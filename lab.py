@@ -488,6 +488,9 @@ def cmd_doctor(a):
             missing.append(f"{cid}: no portrait named {c.get('portrait')}")
     row(not missing, "cast", f"{len(reg)} characters" + ("; missing files:" + "".join("\n" + " " * 35 + m for m in missing) if missing else ", every file they name is there"))
     print("Machines:" + ("" if cfg["machines"] else " none in lab.json (the Lab then shows no machines)"))
+    if any(m.get("kind") == "slurm" for m in cfg["machines"]):
+        rci_bin = shutil.which("rci")
+        row(None, "rci", (rci_bin + "; used by tools/jobs.py for Slurm submission and reconciliation") if rci_bin else "not installed (optional; used by tools/jobs.py for Slurm submission and reconciliation)")
     for m in cfg["machines"]:
         err = "no ssh on this computer"
         for alias in m["ssh"] if shutil.which("ssh") else []:

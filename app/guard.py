@@ -896,7 +896,7 @@ SHELLS = {"bash", "sh", "zsh", "dash", "ksh", "fish", "busybox"}
 INTERP = {"python", "python3", "python2", "perl", "ruby", "node", "php", "lua", "rscript", "deno", "bun", "pypy3", "ipython", "jshell"}
 WRAPPERS = {"env", "sudo", "doas", "command", "exec", "builtin", "nohup", "time", "nice", "ionice", "timeout", "stdbuf", "xargs", "setsid", "taskset", "flock",
             "watch", "strace", "ltrace", "chronic", "unbuffer", "script", "parallel", "uv", "uvx", "poetry", "pipenv", "conda", "mamba", "pixi", "npx", "pnpm",
-            "srun", "ssh", "su", "chroot", "systemd-run", "firejail", "nsenter", "unshare", "caffeinate", "coproc", "then", "do", "else", "elif", "if", "while", "until", "!"}
+            "srun", "ssh", "rci", "su", "chroot", "systemd-run", "firejail", "nsenter", "unshare", "caffeinate", "coproc", "then", "do", "else", "elif", "if", "while", "until", "!"}
 GIT_WORDS = "|".join(re.escape(w) for w in sorted(set(GIT_NEVER) - {"apply"}, key=len, reverse=True))
 # git's options before the verb: an option that takes a value and a value that is no option itself, or any option, each up to its end, so that a text
 # reads in one way only (a pattern that may cut a run of dashes anywhere tries every way); then the verb, also glued to the last of them
@@ -2752,8 +2752,9 @@ def words_refusal(words, cwd, raw, depth):
                 why = shell_refusal("env " + v, cwd, depth + 1)   # its words are env's own: -i, -u NAME, -C DIR and -- before the program
                 if why:
                     return why
-        if prog in ("watch", "ssh", "srun", "parallel", "flock", "script", "su") and rest:   # these hand their words to a shell
-            why = shell_refusal(" ".join(rest), cwd, depth + 1)
+        if prog in ("watch", "ssh", "srun", "rci", "parallel", "flock", "script", "su") and rest:   # these hand their words to a shell
+            remote = rest[rest.index("--") + 1:] if prog == "rci" and "--" in rest else rest
+            why = remote and shell_refusal(" ".join(remote), cwd, depth + 1)
             if why:
                 return why
         # after ssh, $USER, $LOGNAME and $HOME are the remote login's own (both shells set them) and name no program, unless the line names them elsewhere (USER=..., SendEnv=USER)
@@ -4294,7 +4295,7 @@ def line_writes(raw, cwd, guarded, names, tools, root, depth=0, filled=False, pa
                 why = key in SSH_RUNS and line_writes(val, at, guarded, names, tools, root, depth + 1)
                 if why:
                     return why
-            for v in [" ".join(s[1:])] + fed_by(s, " ".join(s[1:])) if w0 == "eval" else ["env " + v for v in split_strings(s[1:])] if w0 == "env" else net_runs(w0, s[1:]):   # eval and env -S run their words as a line, also one word with no space ('ev\\il'); env -S's are env's own
+            for v in [" ".join(s[1:])] + fed_by(s, " ".join(s[1:])) if w0 == "eval" else ["env " + v for v in split_strings(s[1:])] if w0 == "env" else [" ".join(s[s.index("--") + 1:])] if w0 == "rci" and "--" in s[1:] else net_runs(w0, s[1:]):   # eval and env -S run their words as a line, also one word with no space ('ev\\il'); env -S's are env's own
                 why = line_writes(v, at, guarded, names, tools, root, depth + 1)
                 if why:
                     return why
