@@ -279,6 +279,31 @@ class ServerUsageResumeIntegrationTests(unittest.TestCase):
         # Provider pause persisted in state/usage_limits.json
         self.assertAlmostEqual(usage_resume.blocked_until(server.STATE, "claude", now=now), now + 1800.0, places=3)
 
+    def test_an_answer_that_mentions_a_limit_pauses_nobody(self):
+        """Only the error channels of the provider count: the reviewer speaks of limits, and gave no ruling."""
+        says = "The client does not handle HTTP 429: the API's rate limit exceeded, resets in 6 days."
+        with tempfile.TemporaryDirectory(dir=project.STATE) as folder, mock.patch.object(server, "arch_wake"), mock.patch.object(server.subprocess, "run"):
+            out = os.path.join(folder, "run.jsonl")
+            with open(out, "w", encoding="utf-8") as f:
+                f.write(json.dumps(dict(type="result", result=says)) + "\n")
+            item = rules.put("referee", "check", "a.md", "review it")
+            server.rule_close(item, server.castlib.registry()["referee"], out, False, None)
+            self.assertEqual(usage_resume.reported(server.STATE), {})
+            closed, again = rules.load()   # an ordinary failure: tried once more
+            self.assertEqual((closed["status"], again["retry_of"]), ("failed", item["id"]))
+            self.assertIn("rate limit", closed["note"])
+            job = dict(id="j0000044", kind="job", who="worker", name="job", status="running")
+            rules.change(lambda items: (items.clear(), items.append(job)))
+            with open(out, "w", encoding="utf-8") as f:
+                f.write(json.dumps(dict(type="result", result=says)) + "\n")
+            server.job_close(job, out, False, "the process ended")
+            self.assertEqual(usage_resume.reported(server.STATE), {})
+            self.assertEqual(rules.load()[0]["status"], "failed")
+            with open(out, "w", encoding="utf-8") as f:   # the same words as the provider's error do pause it
+                f.write(json.dumps(dict(type="result", is_error=True, result="Rate limit exceeded, resets in 2 hours")) + "\n")
+            server.job_close(job, out, False, None)
+            self.assertEqual(list(usage_resume.reported(server.STATE)), ["claude"])
+
     def test_restart_resumes_a_clock_hold_once(self):
         item = rules.put("referee", "check", "a.md", "review it")
         now = datetime(2026, 6, 15, 13).timestamp()

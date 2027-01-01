@@ -6392,6 +6392,12 @@ def worktrees_reconcile():
         return dict(removed=[], kept_dirty=[], kept_active=[], error=str(e))
 
 
+def limit_words(*said):
+    """What is read for a usage limit: what the provider or its command line reported as an error. Never the answer, nor
+    the reason in words (failure_words quotes the answer): a review may speak of usage limits."""
+    return "\n".join(x for x in said if isinstance(x, str) and x.strip())
+
+
 def job_close(item, out, timeout, err):
     """Write down how a job ended and mark it for the Archmage's wake-up."""
     import jobkeep
@@ -6414,7 +6420,7 @@ def job_close(item, out, timeout, err):
         except (OSError, ValueError) as e:
             print(f"jobs: cost not logged for {jid}: {e!r}", flush=True)
     if status == "failed" and not stopped and not timeout:
-        limit_text = "\n".join(x for x in (err, got.get("error"), got.get("answer"), why, read_text(out + ".err")) if isinstance(x, str) and x.strip())
+        limit_text = limit_words(err, got.get("error"), read_text(out + ".err"))
         if usage_resume.is_usage_limit(limit_text):
             family = rule_family(item)
             reset_at = usage_resume.parse_reset_at(limit_text, now=now)
@@ -6974,7 +6980,7 @@ def rule_close(item, c, out, timeout, err):
                 family = model_now(c)["family"]
                 program = "Codex" if family in castlib.CODEX_FAMILIES else "Gemini" if family == "gemini" else str(family)
             why = failure_words(out, out + ".err", got, use.get("blocked"), program)
-        limit_text = "\n".join(x for x in (err, got.get("error"), got.get("answer"), why, read_text(out + ".err")) if isinstance(x, str) and x.strip())
+        limit_text = limit_words(err, got.get("error"), read_text(out + ".err"))
         if usage_resume.is_usage_limit(limit_text):
             family = rule_family(item, c)
             reset_at = usage_resume.parse_reset_at(limit_text, now=now)
