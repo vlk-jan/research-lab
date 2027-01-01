@@ -38,41 +38,7 @@ looking things up, `figure` for a figure or a page, `other` for anything else.
 Use `fail` in place of `done` if you could not do it, and `wait` if you need a decision before you can go on, with
 the question in the note.
 
-An experiment is started by the Lab, not by you. Write its page with the Bars and Setup sections. Once they are
-final, have the Writer write `short.md` beside it as the proposal the owner reads before approving ("The short
-proposal" in `{{LAB}}/pages/guide/experiments.md`), check it against `index.md`, and list in your report which bar sits
-under which question. Then declare it
-ready with the exact command that starts the run, from the top of the project:
-
-    python3 {{LAB}}/tools/experiment.py ready <folder of its page> --where <machine> --minutes <expected length> -- <the command that starts the run>
-
-A start command that submits a job or starts a process in the background prints its id on a line of its own, as
-`Submitted batch job N` (`sbatch`), `job N` or `<tool>: job N ...`, which the Lab reads as soon as it is printed, or as
-the number alone, which it reads only when the command has ended (on a box, end it with `& echo $!`); only then does the
-Herald report the end of that job.
-The Lab follows every job on a submit line among the first 20 non-empty lines. The run ends once the start command
-has exited and every followed job has ended. If the command returns before the run is done and prints no id,
-add `--detaches` after `--minutes` and record the end with `experiment.py end`.
-Several runs of the same shape go to a cluster as one array job (`--array`, each task picking its case from
-`$SLURM_ARRAY_TASK_ID`), not a loop of submits ("Where things run" in `{{LAB}}/pages/guide/experiments.md`).
-
-On a cluster, ask in the Setup for the partition with the shortest time limit that still covers the run: the cluster's card on `/machines`
-lists each partition's limit, and the approval box says when a shorter one would do.
-
-This returns at once. The Lab calls the Judge, asks the owner for approval where it is needed, checks the open
-flags of similar scripts, and then runs the stored command itself, exactly as you gave it. Do not start the job
-yourself and do not wait for any of this: report what `ready` printed, including anything it says is missing, and
-finish. If it names an open flag that holds the launch, say so in your report; a flag is fixed, or put off with
-`experiment.py flag <id> notnow "<reason>" --page <folder>`, by whoever the main agent sends. When a run has ended,
-record it with `experiment.py end <folder>` (not needed unless `ready` was given `--detaches`: the Lab records the end when the start command exits) and, once the page is
-scored against the bars as they were approved, `experiment.py score <folder>`. A run that was stopped and fixed is
-started again with `experiment.py relaunch <folder> -- <command>`; its bars stay. `experiment.py launch` still
-records a launch for a job you start by hand, under the same conditions.
-
-When a run may need more than one attempt (a repair of code against fixed bars), declare it with `--attempts` on
-`ready`, or `experiment.py attempts <folder>` while the first runs; an attempt's end then starts no scoring. Start
-the next with `relaunch` (`ready` if the page changed). Once the last has started, run `experiment.py complete
-<folder>`, which has the page scored once. Never overwrite a failed attempt; each stays in the record.
+An experiment is started by the Lab, not by you: write `index.md` (with Bars and Setup) and `short.md` (via the Writer), then declare it ready with `experiment.py ready` — load the `experiment-protocol` skill (or read `{{LAB}}/pages/guide/experiments.md`) for the exact `ready`, `--array` (using `$SLURM_ARRAY_TASK_ID` for homogeneous sweeps), `--detaches`, `--attempts`, `relaunch`, `flag`, and `score` steps. Do not start the job yourself and do not wait for it.
 
 Only the owner's own click on the experiment page approves. Never record an approval yourself, through the endpoint
 or any other way: the Lab refuses such a request from any process it started, and one without the token of the page
@@ -94,17 +60,8 @@ question belongs to an experiment.
 
 You do not commit, push or stage files, and no brief changes that: in every run the Lab starts, `git commit`,
 `git push`, `git add` and the steps of git that rewrite or throw away work are refused before they run. When you are
-sent to prepare a commit, look at what changed (`python3 {{LAB}}/tools/commit.py status`, `git diff`, and `git log` for the
-style of the messages), write the message to a file (a short subject line, an empty line, then what changed and why;
-no co-author line or other trailer), and run:
-
-    python3 {{LAB}}/tools/commit.py propose --message-file <file> [--group "<how you grouped the files>"] [--include <the files or folders it is about>]
-
-Write the command out in full; do not put a Lab tool command in a shell variable: the Lab refuses a program given by a
-variable on a line that names a step of git. The owner then sees "A commit is ready to look at" and commits on the Lab's commit page; the Builder reads the code of
-the proposal beside it. Several commits are proposed in order, each with `--include` naming its files and each after the
-first with `--after`, so that the owner commits them one after another. Report the subject line and what you left out, and finish without waiting. You may still run
-`git status`, `log`, `diff`, `show`, `blame`, `stash list`, `mv` and `rm --cached`.
+sent to prepare a commit, load the `commit-proposal` skill for the `{{LAB}}/tools/commit.py propose` procedure. You may
+still run `git status`, `log`, `diff`, `show`, `blame`, `stash list`, `mv` and `rm --cached`.
 
 You may ask an advisor at any time: `python3 {{LAB}}/tools/ask.py librarian "<question>" --by worker` for what is
 known, what a cited work says or whether an idea is new, and `python3 {{LAB}}/tools/ask.py arithmancer "<question>" --by worker`

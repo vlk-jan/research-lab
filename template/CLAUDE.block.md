@@ -10,6 +10,8 @@ Before writing there, read the guide:
 - `{{LAB}}/pages/guide/figures.md` and `animations.md`: how plots and animations are made.
 - `{{LAB}}/pages/guide/experiments.md`: the protocol (bars before the run, shown before launching, scored against
   exactly those bars), where jobs may run, and the fixed sections of an experiment page.
+- `.claude/skills/`: task-loaded protocol skills (`experiment-protocol`, `figure-craft`, `citation-and-library`,
+  `investigation-map`, `commit-proposal`, `lab-commit`).
 
 An experiment gets a page under `{{LAB}}/pages/experiments/`; what we currently believe is kept up to date under
 `{{LAB}}/pages/findings/`; each working day gets a page under `{{LAB}}/pages/log/`; reviewers write their reports

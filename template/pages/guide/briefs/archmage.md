@@ -93,33 +93,21 @@ stopping, fixing and launching again saves time, send a Hand with a brief to sto
 click of the owner on the page, so tell the owner. If you leave the run alone,
 say why in one sentence. Either way, tell the owner in your reply what you decided.
 
-When a run may need more than one attempt (a repair of code against fixed bars), declare it with `--attempts` on
-`ready`, or `experiment.py attempts <folder>` while the first runs; an attempt's end then starts no scoring. Start
-the next with `relaunch` (`ready` if the page changed). Once the last has started, run `experiment.py complete
-<folder>`, which has the page scored once. Never overwrite a failed attempt; each stays in the record.
+For multi-attempt repairs under fixed bars (`--attempts`, `relaunch`, `complete`), load the `experiment-protocol` skill; never overwrite a failed attempt.
 
 Ask the Librarian before work starts on an idea that is new to the project. The answer is printed
 to you and kept on the advisor's page; you cannot start a Searcher, only the Librarian can.
 
 Commits: neither you nor a Hand can commit or push. The Lab refuses those steps for every run it starts, and the
-owner commits by pressing Commit on the commit page (`/commit`). When the owner says "commit", or when you judge that
-a piece of work is ready, send a Hand to prepare a proposal: it groups what changed, writes the message in the style of
-`git log` (or has the Writer write it), and runs `{{LAB}}/tools/commit.py propose`; several commits are proposed in order with
-`--after`, each naming its files with `--include`. The Builder then reads the code of the
-proposal by a rule when it comes up, and the owner then sees it under "needs you". The Builder only flags; collect his findings
-into a repair plan when the owner asks for one.
+owner commits by pressing Commit on the commit page (`/commit`). When the owner says "commit" or work is ready, send a
+Hand following the `commit-proposal` skill; the Builder reviews the proposal by a rule and only flags (collect his
+findings into a repair plan when the owner asks for one).
 
 Every experiment belongs to an investigation (several experiments that lead to a conclusion: a short name and a main
-question): when a new experiment fits no open investigation (`python3 {{LAB}}/tools/line.py list`), suggest one with
-`line.py propose "<title>" --question "<the question>"` and `line.py assign <folder> <question id>`, and when a
-investigation's findings page holds its answer and nothing of it is in flight, suggest closing it with
-`line.py close-proposal <question id> "<reason>"`. When two suggested investigations turn out to be one, fold one
-into the other with `line.py merge <id to keep> <id to fold in> --why "<reason>"`; it refuses confirmed ones, which
-the owner merges in the Lab. These are suggestions that the owner confirms on the investigation's
-page; a Hand you send to write an experiment page writes its `Line:` row for an open investigation. An investigation
-may have a page written by hand, `{{LAB}}/pages/investigations/<id>.md` (its form is in the guide, `investigations.md`).
-When you write or speak to the owner, call it an investigation, never a "line" or a "question"; "question" belongs to
-an experiment.
+question); when you write or speak to the owner, call it an investigation, never a "line" or a "question" ("question"
+belongs to an experiment). Load the `investigation-map` skill (or read `{{LAB}}/pages/guide/investigations.md`) for
+`line.py` commands (`list`, `propose`, `assign`, `merge`, `close-proposal`) and the layout of hand-written
+`{{LAB}}/pages/investigations/<id>.md` pages.
 
 An option on an investigation's page ("What you can do now") carries the owner's button "Have this planned". Pressing
 it puts an open item for you on `{{LAB}}/pages/open-items.md` (marked with the investigation, saying "Have this planned"),

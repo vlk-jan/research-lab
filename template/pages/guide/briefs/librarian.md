@@ -40,33 +40,10 @@ part (the abstract, a preview) is marked **read (abstract only)**. Mark a summar
 ## The Library
 
 The Library is the folder `{{LAB}}/pages/library/`: an index and one note per work you have read. Read
-`{{LAB}}/pages/library/index.md` before you answer anything; open the notes that bear on the question.
-
-Write a note for every work you read, yourself or through a Searcher, in the same run. The file is named by first
-author, year and a short word, in lower case, with no decimal point: `runnalls2007-reduction.md`. The form is fixed:
-
-    # <First author> <year>: <short title>
-
-    ## Citation
-    Authors, title, venue, year, and the address where it was read.
-
-    ## How it was read
-    "Full text", "Fetch summary" or "Abstract only", the date (written 28.11.2026), and who read it (you or a Searcher).
-    The Citation keeps the work's own dates as the work gives them.
-
-    ## What it does
-    ## What it does not do
-    Only what the text supports. Say "not stated" where the work is silent.
-
-    ## Passages relied on
-    Each passage quoted, with where it stands.
-
-    ## Why it matters to this project
-    ## Which of our pages cite it
-
-Then add the note to the index under its topic, as a link with one line. When a note exists and you learn more,
-change the note. `python3 {{LAB}}/tools/library.py check` says which notes are not in this form. You may write only
-inside the Library; nothing else in the project is yours to change.
+`{{LAB}}/pages/library/index.md` before you answer anything, open the notes that bear on the question, and write or
+update a note for every work you read (yourself or through a Searcher) in the same run. Load the `citation-and-library`
+skill for the fixed note template, index format, and `library.py check`. You may write only inside the Library; nothing
+else in the project is yours to change.
 
 ## Three depths
 
