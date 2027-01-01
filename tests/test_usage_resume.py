@@ -72,6 +72,20 @@ class UsageLimitDetectionTests(unittest.TestCase):
 
 
 class ParseResetAtTests(unittest.TestCase):
+    def test_claude_and_codex_clock_messages(self):
+        now = datetime(2026, 6, 15, 13).timestamp()
+        for message, hour, minute in (
+            ("You've hit your limit · resets 2pm", 14, 0),
+            ("You've hit your session limit · resets 3:45pm", 15, 45),
+            ("You've hit your usage limit. Upgrade to Pro, or try again at 2:07 PM.", 14, 7),
+        ):
+            self.assertTrue(usage_resume.is_usage_limit(message))
+            self.assertEqual(usage_resume.parse_reset_at(message, now), datetime(2026, 6, 15, hour, minute).timestamp())
+        utc = datetime(2026, 6, 15, 21, 30, tzinfo=timezone.utc).timestamp()
+        self.assertEqual(usage_resume.parse_reset_at("resets 12am (Europe/Prague)", utc), utc + 1800)
+        for message in ("resets 1pm", "resets 1:60pm", "resets 14pm", "resets 2pm (Unknown/Zone)"):
+            self.assertEqual(usage_resume.parse_reset_at(message, now), now + usage_resume.DEFAULT_COOLDOWN)
+
     def test_iso_timestamp_utc_and_offset(self):
         now = datetime(2026, 6, 15, 12, 0, 0, tzinfo=timezone.utc).timestamp()
         target = datetime(2026, 6, 15, 14, 30, 0, tzinfo=timezone.utc).timestamp()
@@ -226,6 +240,31 @@ class ServerUsageResumeIntegrationTests(unittest.TestCase):
 
         # Provider pause persisted in state/usage_limits.json
         self.assertAlmostEqual(usage_resume.blocked_until(server.STATE, "claude", now=now), now + 1800.0, places=3)
+
+    def test_restart_resumes_a_clock_hold_once(self):
+        item = rules.put("referee", "check", "a.md", "review it")
+        now = datetime(2026, 6, 15, 13).timestamp()
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(server.time, "time", return_value=now):
+            server.rule_close(item, {}, os.path.join(folder, "run"), False, "You've hit your limit · resets 2pm")
+        reset = datetime(2026, 6, 15, 14).timestamp()
+        self.assertEqual(usage_resume.blocked_until(server.STATE, "claude", now), reset)
+        # A fresh server process has only persisted queue and pause data.
+        code = """
+import server, sys
+from unittest import mock
+with mock.patch.object(server.threading, 'Thread') as thread, mock.patch.object(server.time, 'time') as clock:
+    clock.return_value = float(sys.argv[1]) - 1
+    server.rules_tick()
+    thread.assert_not_called()
+    clock.return_value += 1
+    server.rules_tick()
+    server.rules_tick()
+    thread.assert_called_once()
+"""
+        subprocess.run([sys.executable, "-c", code, str(reset)], cwd=os.path.join(APP, "app"),
+                       env=dict(os.environ, LAB_DIR=project.LAB), check=True)
+        resumed, = rules.load()
+        self.assertEqual((resumed["id"], resumed["status"], resumed["usage_resumes"]), (item["id"], "running", 1))
 
     def test_rule_close_fails_permanently_after_max_resumes(self):
         item = rules.put("referee", "check", "a.md", "review it")

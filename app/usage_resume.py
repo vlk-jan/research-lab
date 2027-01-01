@@ -12,7 +12,7 @@ permanently.
     blocked_until(state_dir, family, now=None) reset epoch if family is paused, else None
     clear_expired(state_dir, now=None)        drop expired pauses from disk; return cleared families
 """
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import fcntl
 import json
 import os
@@ -20,6 +20,7 @@ import re
 import stat
 import tempfile
 import time
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 STATE_FILE = "usage_limits.json"
 LOCK_FILE = ".usage_limits.lock"
@@ -66,6 +67,11 @@ REL_PART_RX = re.compile(
 )
 
 RETRY_AFTER_RX = re.compile(r"\bretry[-_\s]+after\s*[:=]\s*(\d+(?:\.\d+)?)\b", re.I)
+
+CLOCK_RX = re.compile(
+    r"\b(?:resets?(?: at)?|try again at)\s+(0?[1-9]|1[0-2])(?::([0-5]\d))?\s*(am|pm)\b"
+    r"(?:\s*\(([A-Za-z0-9_+/-]+)\))?", re.I,
+)
 
 
 def _finite(val):
@@ -152,6 +158,20 @@ def parse_reset_at(text, now=None):
         got = _bound(now + secs, now)
         if got is not None:
             return got
+
+    # Claude and Codex print a wall clock, local to the CLI unless a zone is shown.
+    for hour, minute, meridiem, zone in CLOCK_RX.findall(text):
+        try:
+            local = datetime.fromtimestamp(now, ZoneInfo(zone) if zone else None)
+        except (ValueError, ZoneInfoNotFoundError, OSError, OverflowError):
+            continue
+        h = int(hour) % 12 + (12 if meridiem.lower() == "pm" else 0)
+        reset = local.replace(hour=h, minute=int(minute or 0), second=0, microsecond=0)
+        if reset == local.replace(second=0, microsecond=0):
+            continue  # Minute precision cannot tell us whether this reset has already passed.
+        if reset < local:
+            reset += timedelta(days=1)
+        return reset.timestamp()
 
     return now + DEFAULT_COOLDOWN
 
