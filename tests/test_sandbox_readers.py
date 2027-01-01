@@ -216,8 +216,8 @@ class Lists(Readers):
             with self.subTest(args=args), self.assertRaisesRegex(ValueError, "pattern"):
                 server.sandbox_profile("reader", *args, server.output_areas("open"))
 
-    def test_only_on_macos(self):
-        with mock.patch.object(sys, "platform", "linux"):
+    def test_not_elsewhere(self):   # Linux: test_sandbox_linux.py
+        with mock.patch.object(sys, "platform", "freebsd14"):
             self.assertEqual(server.sandbox_profile("reader", ROOT, "lab", APP, server.output_areas("open")), {})
 
 

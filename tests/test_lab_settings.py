@@ -91,6 +91,7 @@ class Settings(unittest.TestCase):
             self.assertNotIn("mod", server._GUARD)   # another thread would be given it
 
     def test_a_retry_outside_the_sandbox_stays_refused(self):
+        p = mock.patch.object(sys, "platform", "darwin"); p.start(); self.addCleanup(p.stop)
         self.user(dict(sandbox=dict(enabled=True, allowUnsandboxedCommands=True, failIfUnavailable=False, network="x", filesystem=["/"])))
         sb = self.settings(server.arch_guard("a1b2", "open")[0])["sandbox"]
         self.assertEqual((sb["allowUnsandboxedCommands"], sb["failIfUnavailable"], sb["network"], sb["filesystem"]), (False, False, dict(allowLocalBinding=True), {}))
@@ -101,7 +102,7 @@ class Settings(unittest.TestCase):
         self.assertEqual((sb["failIfUnavailable"], sb["allowUnsandboxedCommands"]), (True, False))
 
     def test_a_sandbox_that_cannot_start_is_said(self):
-        which = lambda missing: lambda p: None if p in missing else "/usr/bin/" + p  # noqa: E731
+        which = lambda missing: lambda p, path=None: None if p in missing else "/usr/bin/true"   # a bwrap that works  # noqa: E731
         self.user(dict(sandbox=dict(enabled=True)))
         with mock.patch.object(sys, "platform", "linux"), mock.patch.object(server.shutil, "which", which({"socat"})):
             w = server.sandbox_unavailable()
@@ -121,7 +122,7 @@ class Settings(unittest.TestCase):
             self.assertIn("stops", server.sandbox_unavailable())
         self.user(dict(sandbox=dict(enabled=False)))
         with mock.patch.object(sys, "platform", "linux"), mock.patch.object(server.shutil, "which", which({"bwrap", "socat"})):
-            self.assertIsNone(server.sandbox_unavailable())
+            self.assertIn("Claude Code's sandbox cannot start on this computer: bwrap and socat are not installed", server.sandbox_unavailable())   # the Lab would turn it on
 
     def test_no_sandbox_when_it_is_not_on(self):
         for sb in (None, dict(enabled=False, excludedCommands=["x"]), dict(enabled="true")):

@@ -3216,13 +3216,13 @@ def confine(root, areas):
 
 
 def sandbox_profile(role, root, labrel, app, areas=()):
-    """The settings that hold the shell commands of a run in which a Hand works, on macOS; {} for no role and
-    elsewhere. With role "reader" (a reviewer, the steward, an advisor) what stands in the project outside the areas,
+    """The settings that hold the shell commands of a run in which a Hand works, on macOS and on a Linux where the
+    sandbox can start; {} for no role and elsewhere (sandbox_unavailable() says so to the owner). With role "reader" (a reviewer, the steward, an advisor) what stands in the project outside the areas,
     given from the Lab folder, is closed too. The commands write in the project and $TMPDIR only, and there not in .git, the Lab's code, the log of the
     runs (the server alone writes it), the standing instructions or the settings of the agents (the guard's own lists); they cannot leave the sandbox, and where it
     cannot start the run does not start. Claude Code hands the Read deny rules to the sandbox too. The editing tools
     run outside it: the guard holds them. Raises ValueError where the lists could not be trusted."""
-    if role not in ("hand", "reader") or sys.platform != "darwin":
+    if role not in ("hand", "reader") or not (sys.platform == "darwin" or sys.platform.startswith("linux") and (SANDBOX_WORKED["ok"] or not sandbox_missing("bwrap", "socat"))):
         return {}
     import tempfile
     guard = guard_module()
@@ -3247,8 +3247,8 @@ def sandbox_profile(role, root, labrel, app, areas=()):
         raise ValueError(f"{bad} has *, ?, [ or ] in its path, which the sandbox reads as a pattern, so the run is not started; rename it")
     if role == "reader":
         deny = list(dict.fromkeys(deny + confine(root, [os.path.normpath(os.path.join(root, labrel, a)) for a in areas])))
-    deny += [os.path.join(d, "**", p) for d in [root, *temps] for p in (".claude", ".claude/**")]   # patterns, on purpose: also in a folder made later, as guard.nested_claude
-    return dict(sandbox=dict(enabled=True, failIfUnavailable=True, allowUnsandboxedCommands=False, filesystem=dict(disabled=False, denyWrite=deny), network=dict(allowLocalBinding=True)),
+    deny += [os.path.join(d, "**", p) for d in [root, *temps] for p in (".claude", ".claude/**")]   # patterns, on purpose: also in a folder made later, as guard.nested_claude. On Linux Claude Code reads only a last /** as one: there the guard alone holds the deeper ones
+    return dict(sandbox=dict(enabled=True, failIfUnavailable=True, allowUnsandboxedCommands=False, filesystem=dict(disabled=False, denyWrite=deny), network=lab_network()),
                 permissions=dict(deny=[f"Read({at})" for n in HOME_SECRETS for at in (f"~/{n}", f"~/{n}/**")] + [f"Read({at}/{n})" for at in ("**", "//**") for n in (".env", ".env.*", ".envrc")]))
 
 
@@ -3374,24 +3374,59 @@ def own_settings():
             return x if not isinstance(x, str) or x.startswith(("/", "~/")) else "~/.claude/" + x.removeprefix("./")
         fs = sb.get("filesystem") if isinstance(sb.get("filesystem"), dict) else {}
         net = sb.get("network") if isinstance(sb.get("network"), dict) else {}
-        # ponytail: on Linux allowLocalBinding does nothing and each sandboxed command has its own loopback, so a copied
-        # sandbox cuts the Lab's tools off from the Lab there, as the person's own sandbox does today
         out["sandbox"] = dict(sb, filesystem={k: [home(x) for x in v] if isinstance(v, list) else v for k, v in fs.items()},
-                              allowUnsandboxedCommands=False, network=dict(net, allowLocalBinding=True))
+                              allowUnsandboxedCommands=False, network=settings_merge(net, lab_network()))
     return out
 
 
+def lab_network():
+    """How a sandboxed command reaches the Lab. On macOS localhost is opened. On Linux that key does nothing and each
+    command has a loopback of its own, so the sandbox's proxy may lead to this one address (ask.fetch goes through it)."""
+    net = dict(allowLocalBinding=True)
+    if sys.platform.startswith("linux"):
+        net["allowedDomains"] = [f"127.0.0.1:{SERVER['port'] or project.config()['port']}"]
+    return net
+
+
+def sandbox_program(name):
+    """The path of a program the sandbox is built with, or None; one in the project does not count, an agent may have written it."""
+    p = shutil.which(name, path=child_env()["PATH"])
+    return p if p and not inside(p, ROOT) and not inside(os.path.dirname(p), ROOT) else None
+
+
+# on Linux a sandbox could start since the Lab runs: from then on a run whose sandbox cannot start stops, and never goes on without it
+SANDBOX_WORKED = dict(ok=False)
+
+
+def sandbox_missing(*need):
+    """Why no sandbox can start on this Linux, in words: a program of `need` is not there, or bwrap may not make one. None when it can."""
+    miss = [p for p in need if not sandbox_program(p)]
+    if miss:
+        return f"{' and '.join(miss)} {'is' if len(miss) == 1 else 'are'} not installed here"
+    try:   # as Claude Code and the figure runner start it: a system may forbid the namespaces, or a new /proc in a container
+        r = subprocess.run([sandbox_program("bwrap"), "--ro-bind", "/", "/", "--dev", "/dev", "--unshare-net", "--unshare-pid", "--proc", "/proc", "true"],
+                           capture_output=True, text=True, errors="replace", timeout=20, stdin=subprocess.DEVNULL, env=dict(PATH="/usr/bin:/bin"))
+        said = r.stderr.strip()[-200:] if r.returncode else None
+    except (OSError, subprocess.TimeoutExpired) as e:
+        said = str(e)[:200]
+    if said is None and "socat" in need:
+        SANDBOX_WORKED["ok"] = True
+    return None if said is None else f"bwrap is installed but cannot make a sandbox here ({said or 'it says no reason'})"
+
+
 def sandbox_unavailable():
-    """The sentence the owner is shown when his settings turn the sandbox on and it cannot start here, so that the
-    Lab's agents run outside it (or stop, where his file sets failIfUnavailable); None otherwise. On macOS the sandbox
-    needs nothing installed."""
+    """The sentence the owner is shown when the sandbox cannot start here, so that the Lab's agents run outside it (or
+    stop, where his settings turn it on with failIfUnavailable); None otherwise. On macOS the sandbox needs nothing
+    installed."""
     try:
         sb = own_settings().get("sandbox")
     except ValueError as e:   # no agent starts: said at start and by lab check
         return str(e)
-    miss = [p for p in ("bwrap", "socat") if not shutil.which(p)] if sys.platform.startswith("linux") and sb else []
-    if miss:
-        return (f"Your ~/.claude/settings.json turns the sandbox on, but {' and '.join(miss)} {'is' if len(miss) == 1 else 'are'} not installed here, so the sandbox cannot start and "
+    why = sandbox_missing("bwrap", "socat") if sys.platform.startswith("linux") else None
+    if why and not sb:
+        return f"Claude Code's sandbox cannot start on this computer: {why}. The shell commands of the Lab's agents run without it, held by the Lab's guard only. The sandbox needs bubblewrap and socat."
+    if why:
+        return (f"Your ~/.claude/settings.json turns the sandbox on, but {why}, so the sandbox cannot start and "
                 + ("every agent of the Lab stops (failIfUnavailable)." if sb.get("failIfUnavailable") is True else "the Lab's agents run without it."))
 
 
@@ -10819,9 +10854,9 @@ FIGURE = threading.Lock()   # /api/figure: one figure at a time, for the same re
 SANDBOX_EXEC = "/usr/bin/sandbox-exec"
 FIG_SECRETS = (*HOME_SECRETS, ".claude")
 # set before the sandbox starts, for the script and all it starts: 15 minutes of processor time each, 256 MB a file, 1024 open
-# files, 200 processes more than the person has now (Linux counts threads there). ponytail: macOS holds no limit on memory
+# files, and as many processes as the first argument says (Linux counts threads there). ponytail: no limit on memory
 FIG_LIMITS = """import os, resource as r, sys
-for k, n in ((r.RLIMIT_CPU, 900), (r.RLIMIT_FSIZE, 256 << 20), (r.RLIMIT_NOFILE, 1024), *([(r.RLIMIT_NPROC, int(sys.argv[1]) + 200)] if sys.platform == "darwin" else [])):
+for k, n in ((r.RLIMIT_CPU, 900), (r.RLIMIT_FSIZE, 256 << 20), (r.RLIMIT_NOFILE, 1024), (r.RLIMIT_NPROC, int(sys.argv[1]))):
     top = r.getrlimit(k)[1]
     n = n if top == r.RLIM_INFINITY else min(n, top)
     r.setrlimit(k, (n, n))
@@ -10854,9 +10889,78 @@ FIG_PROFILE = r"""(version 1)
 """ + "".join(f'(deny file-read* (subpath (param "NO{i}")))\n' for i in range(len(FIG_SECRETS)))
 
 
+def figure_hidden(root, skip):
+    """What of the project the script of a figure may not open: every .env and .envrc, and what is no file, folder or
+    link (a program may listen on a socket). ponytail: looks through the whole project before each figure."""
+    out, todo = [], [root]
+    while todo:
+        try:
+            entries = list(os.scandir(todo.pop()))
+        except OSError:   # closed to this account, so to the script too
+            continue
+        for e in entries:
+            if e.is_symlink():   # what it names is found by its own name
+                continue
+            d = e.is_dir(follow_symlinks=False)
+            if re.fullmatch(r"\.env(rc)?(\..*)?", e.name, re.I | re.S) or not d and not e.is_file(follow_symlinks=False):
+                out.append(e.path)
+            elif d and e.path != skip:
+                todo.append(e.path)
+    return out
+
+
+def figure_box(bwrap, fig, tmp, py, base):
+    """The words before the script's command on Linux, for the limits of FIG_PROFILE: the system, the Python, the app's
+    tools and the project are there to read, fig/ and the temporary folder to write, and nothing else of the disk is
+    there at all; no network, and no process but the script's own, which all end with it."""
+    root, tools, state = os.path.realpath(ROOT), os.path.join(os.path.realpath(APP), "tools"), os.path.realpath(STATE)
+    under = lambda p, tops: any((p + os.sep).startswith(t.rstrip(os.sep) + os.sep) for t in tops)  # noqa: E731
+    seen = ["/usr", base, tools, root]
+    cmd = [bwrap, "--unshare-all", "--die-with-parent", "--dev", "/dev", "--proc", "/proc"]
+    system = ("/bin", "/sbin", "/lib", "/lib32", "/lib64", "/etc/ld.so.cache", "/etc/alternatives", "/etc/localtime", "/etc/fonts", "/etc/ssl", "/etc/pki", "/etc/ca-certificates")
+    for p in system:
+        cmd += ["--ro-bind-try", p, p]
+    for p in seen:
+        cmd += ["--ro-bind", p, p]
+    hop = py
+    for _ in range(40):   # a venv may name its Python by a link to the folder of the installation: the same folder, by that name too
+        if not os.path.islink(hop):
+            break
+        hop = os.path.normpath(os.path.join(os.path.dirname(hop), os.readlink(hop)))
+        at = os.path.dirname(os.path.dirname(hop))
+        if os.path.realpath(at) == base and not under(at, seen):
+            cmd += ["--ro-bind", base, at]; seen.append(at)
+        if os.path.islink(hop) and not under(hop, [*seen, *system]):   # a link on the way, in a folder that is not there
+            cmd += ["--symlink", os.readlink(hop), hop]
+    cmd += ["--bind", fig, fig]
+    hide = [os.path.join(os.path.expanduser("~"), n) for n in FIG_SECRETS] + [state, os.path.dirname(os.path.dirname(guard_home())), "/usr/local/etc", "/usr/local/var", *figure_hidden(root, state)]
+    gone = []   # over what was opened above, so after it; a folder on the way to one that was opened is closed with it
+    for p in sorted({os.path.realpath(p) for p in hide if os.path.exists(p)}):
+        if under(p, gone) or not (under(p, seen) or any(under(s, [p]) for s in seen)):
+            continue
+        if not os.path.isdir(p):
+            cmd += ["--ro-bind", os.devnull, p]; continue
+        gone.append(p)
+        home = os.path.join(p, "lab_home")   # where lab/tools/nbfig.py finds the app's figure helper, in tools
+        cmd += ["--tmpfs", p, *(["--ro-bind", home, home] if p == state and os.path.isfile(home) and not os.path.islink(home) else []), "--remount-ro", p]
+    return [*cmd, "--bind", tmp, tmp, "--remount-ro", "/", "--chdir", os.path.dirname(fig)]
+
+
+def figure_claude(fig):
+    """Every .claude in fig/, whose skills and agents Claude Code would load as the project's. FIG_PROFILE lets none be made; bwrap knows no names,
+    so on Linux those a script made are removed after it."""
+    os.chmod(fig, os.stat(fig).st_mode | 0o700)
+    for up, ds, fs in os.walk(fig):
+        yield from (os.path.join(up, n) for n in ds + fs if n.casefold() == ".claude")
+        ds[:] = [d for d in ds if d.casefold() != ".claude"]
+        for d in ds:   # one the script closed is looked into too
+            if not os.path.islink(os.path.join(up, d)):
+                os.chmod(os.path.join(up, d), os.stat(os.path.join(up, d)).st_mode | 0o700)
+
+
 def figure_left(run):
     """Ends the programs a figure run left in sessions of their own. A program cannot leave its sandbox, and only the sandbox of
-    this run allows the service name `run` and no other. The kernel is asked just before each program is ended, so one that was
+    this run allows the service name `run` and no other. On Linux they ended with their process namespace. The kernel is asked just before each program is ended, so one that was
     given the process id of an ended one is not touched."""
     import ctypes
     ask = getattr(ctypes.CDLL(None), "sandbox_check", None)
@@ -10878,14 +10982,17 @@ def figure_left(run):
 
 
 def figure_post(q):
-    """/api/figure: `lab figure` of an agent. Runs the fig.py of one page folder in a macOS sandbox (FIG_PROFILE) that writes
+    """/api/figure: `lab figure` of an agent. Runs the fig.py of one page folder in a sandbox (FIG_PROFILE on macOS, figure_box on Linux) that writes
     only the fig/ beside it and a temporary folder of this run; the answer is its code and the end of what it printed."""
     import tempfile
     state, folder = q.get("state"), q.get("folder")
     if not isinstance(state, str) or "\0" in state or os.path.realpath(state) != os.path.realpath(STATE):   # a stale port of one project may now be another project's Lab
         return dict(error="Not drawn: the Lab that answered is the Lab of another project.")
-    if sys.platform != "darwin":
-        return dict(error="The figure sandbox runs only on macOS for now.")
+    linux = sys.platform.startswith("linux")
+    if sys.platform != "darwin" and not linux:
+        return dict(error="The figure sandbox runs only on macOS and Linux.")
+    if linux and (why := sandbox_missing("bwrap")):
+        return dict(error=f"Not drawn: {why}, and a figure is drawn only in a sandbox (bubblewrap).")
     bad = dict(error="Not drawn: name the folder of an experiment or of a finding of this project that holds its own fig.py. The folder, fig.py and fig/ may not be links, and no file in fig/ a hard link.")
     if not isinstance(folder, str) or "\0" in folder or not os.path.isabs(folder):
         return bad
@@ -10906,6 +11013,8 @@ def figure_post(q):
             return bad
         if any(os.lstat(os.path.join(d, n)).st_nlink > 1 for d, _, names in os.walk(fig) for n in names):   # writing it would change the same file elsewhere
             return bad
+        if linux and any(figure_claude(fig)):   # so that those there after the run are the script's
+            return dict(error="Not drawn: fig/ holds a .claude folder, whose skills and agents would be standing instructions. The owner removes it.")
         venv = project_venv()
         py = os.path.join(venv, "bin", "python") if venv else shutil.which("python3", path=child_env()["PATH"])
         # a python3 of the PATH may be a script or a program that picks one: asked for itself and the folder of its installation, with
@@ -10921,7 +11030,7 @@ def figure_post(q):
         py, base = py if venv else said[0], os.path.realpath(said[1])
         if base == os.sep or inside(os.path.join(os.path.expanduser("~"), "x"), base):   # opening it would open the home
             return dict(error=f"Not drawn: the Python {py} is installed in {base}, not in a folder of its own.")
-        mine = subprocess.run(["ps", "-U", str(os.getuid()), "-o", "pid="], capture_output=True, text=True).stdout.split()
+        mine = subprocess.run(["ps", "-U", str(os.getuid()), *(["-L", "-o", "lwp="] if linux else ["-o", "pid="])], capture_output=True, text=True).stdout.split()
         if not mine:
             return dict(error="Not drawn: the Lab cannot count the running processes, which limits those of the script.")
         tmp = os.path.realpath(tempfile.mkdtemp(prefix="lab-figure-"))
@@ -10929,9 +11038,10 @@ def figure_post(q):
         no = [x for i, n in enumerate(FIG_SECRETS) for x in ("-D", f"NO{i}=" + os.path.realpath(os.path.join(os.path.expanduser("~"), n)))]
         read = dict(ROOT=ROOT, PY=base, TOOLS=os.path.join(APP, "tools"), STATE=STATE, GUARD=os.path.dirname(os.path.dirname(guard_home())))
         no += [x for k, v in read.items() for x in ("-D", f"{k}=" + os.path.realpath(v))] + ["-D", "LABHOME=" + os.path.join(os.path.realpath(STATE), "lab_home"), "-D", "RUN=" + os.path.basename(tmp)]
-        cmd = [SANDBOX_EXEC, "-D", "FIG=" + fig, "-D", "TMP=" + tmp, *no, "-p", FIG_PROFILE, py, "-E", "-s", "-B", "fig.py"]
+        box = figure_box(sandbox_program("bwrap"), fig, tmp, py, base) if linux else [SANDBOX_EXEC, "-D", "FIG=" + fig, "-D", "TMP=" + tmp, *no, "-p", FIG_PROFILE]
+        cmd = [*box, py, "-E", "-s", "-B", "fig.py"]
         end, said = time.monotonic() + 300, b""
-        with subprocess.Popen([sys.executable, "-I", "-S", "-c", FIG_LIMITS, str(len(mine)), *cmd], cwd=folder, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        with subprocess.Popen([sys.executable, "-I", "-S", "-c", FIG_LIMITS, str(len(mine) + (1000 if linux else 200)), *cmd], cwd=folder, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                               env=dict(PATH="/usr/bin:/bin", HOME=tmp, TMPDIR=tmp, MPLCONFIGDIR=tmp, LANG="en_US.UTF-8"), start_new_session=True) as p:
             os.set_blocking(p.stdout.fileno(), False)
 
@@ -10959,9 +11069,13 @@ def figure_post(q):
                 more()
             return dict(code=p.returncode, out=said.decode("utf-8", "replace"))
     finally:
-        if tmp:
-            shutil.rmtree(tmp, ignore_errors=True)
-        FIGURE.release()
+        try:
+            if tmp:
+                shutil.rmtree(tmp, ignore_errors=True)
+                for p in list(figure_claude(fig)) if linux else []:
+                    os.remove(p) if os.path.islink(p) or not os.path.isdir(p) else __import__("own_skills").remove(p)
+        finally:
+            FIGURE.release()
 
 
 def writer_deny():

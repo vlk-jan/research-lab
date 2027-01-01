@@ -46,6 +46,10 @@ SYSTEM = "/usr/bin" + os.pathsep + "/bin"   # no claude, codex or uv
 DRAW = 'open("fig/a.svg", "w").write("<svg/>")\n'
 os.makedirs(BIN); os.makedirs(HOME)
 os.symlink(sys.executable, os.path.join(BIN, "python3"))
+if sys.platform.startswith("linux"):   # its limit counts threads, and a test that says darwin has the server count processes
+    with open(os.path.join(BIN, "ps"), "w", encoding="utf-8") as f:
+        f.write('#!/bin/sh\n[ "$1" = -U ] && exec /usr/bin/ps -eLo lwp=\nexec /usr/bin/ps "$@"\n')
+    os.chmod(os.path.join(BIN, "ps"), 0o755)
 with open(STUB, "w", encoding="utf-8") as f:
     f.write(f"""#!{sys.executable}
 import json, os, subprocess, sys, time
@@ -275,10 +279,10 @@ class Runner(unittest.TestCase):
         self.assertEqual(got[0][1].get("code"), 0, got)
         self.assertEqual(self.post()[1].get("code"), 0)   # the lock was given back
 
-    def test_only_on_a_mac(self):
+    def test_only_where_there_is_a_sandbox(self):   # Linux: test_sandbox_linux.py
         put(os.path.join(self.page, "fig.py"), DRAW)
-        with mock.patch.object(sys, "platform", "linux"), mock.patch.object(server, "peer_same_user", lambda *a: True):
-            self.assertEqual(self.post()[1].get("error"), "The figure sandbox runs only on macOS for now.")
+        with mock.patch.object(sys, "platform", "freebsd14"):
+            self.assertEqual(self.post()[1].get("error"), "The figure sandbox runs only on macOS and Linux.")
         self.assertEqual(calls(), [])
 
     def test_lab_figure_of_an_agent_needs_no_uv(self):

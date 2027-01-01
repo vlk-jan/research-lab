@@ -2238,11 +2238,12 @@ def main():
                 sys.exit(f"Not launched: the ready record of {name} changed while the launch was being recorded, so nothing was recorded. Look at it with  {tool} status {name}  and run the command again.")
         else:   # only the running Lab knows whether the owner's click covers this launch (app/seal.py): it decides, and records it
             import urllib.request
+            import ask
             try:   # the address the running Lab of this project wrote for the tools (server.json)
                 port = int(json.load(open(os.path.join(STATE, "server.json"), encoding="utf-8"))["port"])
                 req = urllib.request.Request(f"http://127.0.0.1:{port}/api/experiment/{name}/hand", data=json.dumps(dict(state=STATE, where=a.where, minutes=a.minutes, job=a.job, argv=cmd or None)).encode(),
                                              headers={"Content-Type": "application/json"})
-                got = json.loads(urllib.request.urlopen(req, timeout=30).read())
+                got = json.loads(ask.fetch(req, 30).read())
             except (OSError, ValueError, KeyError, TypeError) as e:
                 sys.exit(f"Not launched: only the running Lab of this project can tell whether the owner's click covers a launch by hand, and none answered ({e}). "
                          f"Start it with `{LABREL}/lab serve`; the launch then waits for the owner's click on the page /{st['page']}.")

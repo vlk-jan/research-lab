@@ -426,6 +426,9 @@ def cmd_doctor(a):
     import project
     import server
     cfg = project.config()
+    if sys.platform.startswith("linux"):
+        w = server.sandbox_missing("bwrap", "socat")
+        row(not w, "sandbox", (w + "; without it: the shell commands of the agents are held by the Lab's guard only, and `lab figure` needs bwrap") if w else "bwrap and socat work; the shell commands of the agents run in Claude Code's sandbox")
     print(f"Project: {cfg['project'] or '(no name in lab.json)'}")
     row(None, "Lab folder", f"{project.LAB}   (top of the project: {project.ROOT}; port {cfg['port']})")
     for p in cfg["problems"]:

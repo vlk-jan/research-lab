@@ -1,5 +1,5 @@
 """`lab figure` run by an agent of the Lab: the app's `lab` script calls this. It asks the running Lab, which runs the
-fig.py of the page in a macOS sandbox that writes only the fig/ folder beside it, and prints what the script printed.
+fig.py of the page in a sandbox that writes only the fig/ folder beside it, and prints what the script printed.
 
     LAB_DIR=<Lab folder> python3 <app>/tools/figure.py <page folder>
 

@@ -222,9 +222,9 @@ class Profile(Base):
                 self.assertEqual(os.path.join(os.path.realpath(tempfile.gettempdir()), "**", ".claude") in d, not on)   # its own tests make projects there
                 self.assertIn(os.path.join(root, "lab", "tools"), d)
 
-    def test_only_a_hand_and_only_on_macos(self):
+    def test_only_a_hand_and_not_elsewhere(self):   # Linux: test_sandbox_linux.py
         self.assertEqual(server.sandbox_profile(None, ROOT, "lab", APP), {})
-        with mock.patch.object(sys, "platform", "linux"):
+        with mock.patch.object(sys, "platform", "freebsd14"):
             self.assertEqual(server.sandbox_profile("hand", ROOT, "lab", APP), {})
 
     def test_a_linked_worktree(self):

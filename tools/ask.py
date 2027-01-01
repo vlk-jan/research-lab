@@ -24,11 +24,13 @@ environment the Lab gave the run: the Archmage's turn, a job, a rule run, an adv
 The Lab must be running (`<Lab folder>/lab serve`). A consultation cannot start another consultation.
 """
 import argparse
+import base64
 import json
 import os
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 import cast
@@ -50,10 +52,21 @@ class Offline(SystemExit):
     """No connection to the Lab. A refusal or a malformed reply is a different failure."""
 
 
+def fetch(req, timeout):
+    """urlopen of a request to the running Lab. In Claude Code's sandbox on Linux 127.0.0.1 is the command's own, so
+    the request goes through the sandbox's proxy, which NO_PROXY would skip for that address."""
+    p = urllib.parse.urlsplit(os.environ.get("HTTP_PROXY") or "")
+    if sys.platform.startswith("linux") and os.environ.get("SANDBOX_RUNTIME") and p.hostname:
+        req.set_proxy(p.netloc.rpartition("@")[2], "http")
+        if p.username:
+            req.add_header("Proxy-Authorization", "Basic " + base64.b64encode(urllib.parse.unquote(f"{p.username}:{p.password or ''}").encode()).decode())
+    return urllib.request.urlopen(req, timeout=timeout)
+
+
 def call(path, body=None, timeout=30, headers=None, at=None):
     req = urllib.request.Request(f"http://127.0.0.1:{at or port()}{path}", data=None if body is None else json.dumps(body).encode(), headers={"Content-Type": "application/json", **(headers or {})})
     try:
-        return json.loads(urllib.request.urlopen(req, timeout=timeout).read())
+        return json.loads(fetch(req, timeout).read())
     except (urllib.error.URLError, OSError, ValueError) as e:
         failure = Offline if isinstance(e, OSError) and not isinstance(e, urllib.error.HTTPError) else SystemExit
         raise failure(f"The Lab did not answer ({e}). This tool asks through the running Lab" + (". An agent cannot start it: tell the owner, and go on with what does not need the answer."

@@ -6,7 +6,7 @@ A figure shows one thing. If it needs a paragraph of instructions, it is two fig
 
 - Every figure is produced by a script that sits in the same folder as the page (`fig.py`) from numbers kept in
   that folder (`data/`). Running the script again reproduces the figure. No figure is drawn by hand or pasted in.
-- Run a figure script with `{{LAB}}/lab figure <its folder>` (on a Mac): it runs in a sandbox, writes only `fig/` beside it, may
+- Run a figure script with `{{LAB}}/lab figure <its folder>` (on a Mac, or on Linux with bubblewrap): it runs in a sandbox, writes only `fig/` beside it, may
   import what it needs, and reads no data outside the project.
 - Figures are SVG, written into the page itself, so they stay sharp, can be searched and follow the light or dark
   theme.
