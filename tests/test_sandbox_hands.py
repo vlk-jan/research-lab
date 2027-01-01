@@ -80,6 +80,20 @@ class Base(unittest.TestCase):
         with open(cmd[cmd.index("--settings") + 1], encoding="utf-8") as f:
             return json.load(f)
 
+    def checkout(self, root):
+        import worktrees
+        git(root, "init", "-q")
+        git(root, "commit", "--allow-empty", "-qm", "Start")
+        os.makedirs(os.path.join(root, "lab", "state"))
+        with open(os.path.join(root, "lab", "lab.json"), "w") as f:
+            json.dump({}, f)
+        item = dict(id=cast.new_run(), who="worker", request="check", kind="job")
+        path = worktrees.create(root, item["id"])["path"]
+        sibling = worktrees.create(root, "another")["path"]
+        with mock.patch.multiple(server, ROOT=root, LABREL="lab"):
+            settings = self.settings(server.rule_cmd(item, cast.registry()["worker"], checkout=path))
+        return path, sibling, settings
+
     def held(self, s):
         """The profile of a Hand is in the settings s."""
         self.assertIn(server.GUARD_HOOK["path"], s["hooks"]["PreToolUse"][0]["hooks"][0]["command"])
@@ -134,16 +148,7 @@ class Arguments(Base):
     def test_checkout_bounds_editing_and_shell_writes(self):
         import worktrees
         with tempfile.TemporaryDirectory(dir=TMP) as root:
-            git(root, "init", "-q")
-            git(root, "commit", "--allow-empty", "-qm", "Start")
-            os.makedirs(os.path.join(root, "lab", "state"))
-            with open(os.path.join(root, "lab", "lab.json"), "w") as f:
-                json.dump({}, f)
-            item = dict(id=cast.new_run(), who="worker", request="check", kind="job")
-            path = worktrees.create(root, item["id"])["path"]
-            sibling = worktrees.create(root, "another")["path"]
-            with mock.patch.multiple(server, ROOT=root, LABREL="lab"):
-                settings = self.settings(server.rule_cmd(item, cast.registry()["worker"], checkout=path))
+            path, sibling, settings = self.checkout(root)
             deny = settings["sandbox"]["filesystem"]["denyWrite"]
             self.assertIn(sibling, deny)
             self.assertIn(os.path.join(root, "lab"), deny)
@@ -314,16 +319,29 @@ class Kernel(Base):
     """The lists under the kernel's sandbox, with a small profile that allows writes in the project only. It is not the one
     Claude Code builds: the lists do not hold a rename of a folder above a denied path (`mv lab l2`), which rests on Claude Code's own rules."""
 
-    def run_in(self, root, line):
-        fs = server.sandbox_profile("hand", root, "lab", APP)["sandbox"]["filesystem"]
+    def run_in(self, root, line, *, fs=None, cwd=None):
+        if fs is None:
+            fs = server.sandbox_profile("hand", root, "lab", APP)["sandbox"]["filesystem"]
         paths = lambda ps: " ".join(f"(subpath {json.dumps(p)})" for p in ps)  # noqa: E731
         sb = f'(version 1)(allow default)(deny file-write*)(allow file-write* (literal "/dev/null") {paths([root])})(deny file-write* {paths(fs["denyWrite"])})'
-        return subprocess.run([SANDBOX, "-p", sb, "/bin/sh", "-c", line], cwd=root, capture_output=True, text=True)
+        return subprocess.run([SANDBOX, "-p", sb, "/bin/sh", "-c", line], cwd=cwd or root, capture_output=True, text=True)
 
-    def refused(self, root, line):
+    def refused(self, root, line, **kwargs):
         with self.subTest(line=line):
-            r = self.run_in(root, line)
+            r = self.run_in(root, line, **kwargs)
             self.assertNotEqual(r.returncode, 0); self.assertIn("Operation not permitted", r.stderr)
+
+    def test_checkout_writes_under_the_generated_deny_list(self):
+        with tempfile.TemporaryDirectory(dir=TMP) as root:
+            os.mkdir(os.path.join(root, "src"))
+            path, sibling, settings = self.checkout(root)
+            fs = settings["sandbox"]["filesystem"]
+            # Allow the whole project first so the generated denials must protect its other entries.
+            os.symlink(sibling, os.path.join(path, "peer"))
+            result = self.run_in(root, "cat ../../lab/lab.json > draft", fs=fs, cwd=path)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            for target in ("../../src/new", "../../lab/state/new", "../another/new", "peer/new", ".git", "../../.git/config", "CLAUDE.md"):
+                self.refused(root, "echo x > " + target, fs=fs, cwd=path)
 
     def test_writes(self):
         root = os.path.join(TMP, "kernel"); self.addCleanup(shutil.rmtree, root)
