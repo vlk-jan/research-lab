@@ -604,12 +604,16 @@ class QueuedCommits(unittest.TestCase):
         import owner
         code, loc = self.send(owner.login_url(self.port).split(str(self.port), 1)[1], headers={"Sec-Fetch-Site": "none", "Sec-Fetch-Dest": "document", "User-Agent": "Mozilla/5.0"})
         self.assertEqual(code, 302)
-        html = self.send("/commit", headers={"Sec-Fetch-Site": "none", "Sec-Fetch-Dest": "document", "User-Agent": "Mozilla/5.0"})[1]
+        self.session = loc.split("=", 1)[1]
+        html = self.owner_page()
         tok = re.search(r'id="cm-form" data-token="([^"]*)"', html).group(1)
-        return loc.split("=", 1)[1], dict(token=tok, once=re.search(r'id="cm-series" data-once="([^"]+)"', html).group(1))
+        return self.session, dict(token=tok, once=re.search(r'id="cm-series" data-once="([^"]+)"', html).group(1))
+
+    def owner_page(self):
+        return self.send("/commit", owner=self.session, headers={"Sec-Fetch-Site": "none", "Sec-Fetch-Dest": "document", "User-Agent": "Mozilla/5.0"})[1]
 
     def edit_body(self, messages):
-        html = self.page()
+        html = self.owner_page()
         return dict(token=re.search(r'id="cm-form" data-token="([^"]*)"', html)[1],
                     once=re.search(r'id="cm-save" data-once="([^"]+)"', html)[1], messages=messages)
 
@@ -687,11 +691,11 @@ class QueuedCommits(unittest.TestCase):
 
     def test_two_presses_at_once_commit_one_series(self):
         self.two()
-        (s, b1), (_, b2) = self.pressed(), self.pressed()
+        presses = [self.pressed(), self.pressed()]
         got, go = [], threading.Barrier(2)
-        def press(b):
-            go.wait(); got.append(self.send("/api/commit/all", b, owner=s))
-        ts = [threading.Thread(target=press, args=(b,)) for b in (b1, b2)]
+        def press(session, body):
+            go.wait(); got.append(self.send("/api/commit/all", body, owner=session))
+        ts = [threading.Thread(target=press, args=p) for p in presses]
         [t.start() for t in ts]; [t.join() for t in ts]
         self.assertEqual(sorted(c for c, _ in got), [200, 403], got)
         self.assertEqual(self.log(), ["Change x", "Change a", "one"])
