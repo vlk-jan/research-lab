@@ -15,6 +15,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import tempfile
 import time
 
@@ -83,11 +84,27 @@ def bundle(image_path, caption, rules_text, dest):
         raise ValueError("Bundle destination cannot be a symbolic link.")
     dest_path.mkdir(parents=True, exist_ok=True)
     image_name = "picture" + rel.suffix.casefold()
-    _write_new(dest_path / image_name, data)
-    _write_new(dest_path / "caption.txt", caption_bytes)
-    _write_new(dest_path / "rules.md", rules_bytes)
+    inputs = {image_name: data, "caption.txt": caption_bytes, "rules.md": rules_bytes}
+    for name, content in inputs.items():
+        _write_new(dest_path / name, content)
+
+    def current(folder=None):
+        if folder is not None:
+            if set(os.listdir(folder)) != inputs.keys():
+                return False
+            for name, content in inputs.items():
+                fd = os.open(Path(folder, name), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+                with os.fdopen(fd, "rb") as f:
+                    info = os.fstat(fd)
+                    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or f.read(len(content) + 1) != content:
+                        return False
+        try:
+            return agy.project_bytes(rel, len(data)) == data
+        except OSError:
+            return False
+
     return dict(dir=str(dest_path), image=image_name, caption="caption.txt", rules="rules.md",
-                files=[image_name, "caption.txt", "rules.md"], source=str(rel))
+                files=list(inputs), source=str(rel), current=current)
 
 
 def schema():
@@ -187,13 +204,15 @@ def run(image_path, caption, *, page=None, rules_text="", record=False, model=No
     try:
         try:
             staged = bundle(image_path, caption, rules_text, dest)
-        except ValueError as e:
+        except (OSError, ValueError) as e:
             return dict(out, error=str(e))
-        res = agy.agy_json(_prompt(staged), schema=schema(), model=model, files=(), timeout=timeout,
-                           effort=effort, strict=True, bundle_dir=dest, notice_for="second-look")
+        res = agy.agy_json(_prompt(staged), schema=schema(), model=model, files=staged["files"], timeout=timeout,
+                           effort=effort, strict=True, bundle_dir=dest, verify_bundle=staged["current"], notice_for="second-look")
         out.update(model=res.get("model") or "gemini", tokens_in=res.get("tokens_in"), tokens_out=res.get("tokens_out"))
         if res.get("error"):
             return dict(out, error=res["error"])
+        if not staged["current"]():
+            return dict(out, error="The picture changed during review. No findings were recorded.")
         try:
             parsed = parse_findings(res.get("answer"))
         except ValueError as e:

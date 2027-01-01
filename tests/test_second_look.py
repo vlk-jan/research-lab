@@ -176,6 +176,35 @@ class SecondLook(Base):
         self.assertEqual((log[0]["who"], log[0]["name"], log[0]["status"]), ("gemini", "Gemini second look", "done"))
         self.assertEqual(sm.cast.log_read("viewer"), [])
 
+    def test_changed_bundle_never_reaches_gemini(self):
+        run = agy.agy_json
+
+        def altered(*args, **kwargs):
+            folder = Path(kwargs["bundle_dir"])
+            (folder / name).write_bytes(b"unexpected")
+            return run(*args, **kwargs)
+
+        with mock.patch.object(second_look, "VERIFIED", True), mock.patch.object(agy, "agy_json", altered), \
+                mock.patch.object(agy, "version", return_value="offline"), mock.patch.object(agy, "_run") as dispatch:
+            for name in ("extra.md", "rules.md", "caption.txt", "picture.png"):
+                with self.subTest(name=name):
+                    result = second_look.run(self.rel_img, "Caption", record=True)
+                    self.assertIn("inputs changed", result["error"])
+                    dispatch.assert_not_called()
+        self.assertEqual(sm.cast.log_read("gemini"), [])
+
+    def test_picture_replaced_during_review_discards_findings(self):
+        def answer(*args, **kwargs):
+            self.img.write_bytes(PNG_1X1 + b"changed")
+            return dict(answer=self.valid_payload)
+
+        with mock.patch.object(second_look, "VERIFIED", True), mock.patch.object(agy, "agy_json", answer):
+            result = second_look.run(self.rel_img, "Caption", record=True)
+        self.assertFalse(result["ok"])
+        self.assertIn("picture changed", result["error"])
+        self.assertEqual(result["findings"], [])
+        self.assertEqual(sm.cast.log_read("gemini"), [])
+
     def test_strict_parser_rejects_malformed_without_dropping_points(self):
         bad_inputs = [
             "not json",
