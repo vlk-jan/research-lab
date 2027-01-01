@@ -6398,6 +6398,22 @@ def limit_words(*said):
     return "\n".join(x for x in said if isinstance(x, str) and x.strip())
 
 
+def usage_pause(family, said, now=None):
+    """Pause a provider whose own error `said` (limit_words) reports a usage limit. Returns (until when, whether the error
+    named that time), or None when it reports none."""
+    if not usage_resume.is_usage_limit(said):
+        return None
+    now = time.time() if now is None else now
+    reset = usage_resume.reported_reset(said, now)
+    # an error that names no time does not shorten a pause whose end another one named
+    until = reset or max(usage_resume.parse_reset_at(None, now), usage_resume.blocked_until(STATE, family, now) or 0)
+    try:
+        usage_resume.record(STATE, family, until, reason=said, now=now)
+    except OSError as e:   # the run is held, or its error shown, all the same
+        print(f"usage limit of {family} not saved: {e!r}", flush=True)
+    return until, reset is not None
+
+
 def job_close(item, out, timeout, err):
     """Write down how a job ended and mark it for the Archmage's wake-up."""
     import jobkeep
@@ -6423,14 +6439,13 @@ def job_close(item, out, timeout, err):
         limit_text = limit_words(err, got.get("error"), read_text(out + ".err"))
         if usage_resume.is_usage_limit(limit_text):
             family = rule_family(item)
-            reset_at = usage_resume.parse_reset_at(limit_text, now=now)
-            usage_resume.record(STATE, family, reset_at, reason=why or limit_text[:200], now=now)
-            resumes = item.get("usage_resumes", 0)
-            if problem := usage_resume.resume_problem(resumes):
+            reset_at, dated = usage_pause(family, limit_text, now)
+            count, problem = usage_resume.next_hold(item, dated, got.get("tokens_out") or got.get("cost_usd"))
+            if problem:
                 why = why.rstrip(".") + ". " + problem
             elif not item.get("no_retry"):
                 note = f"paused on {family} usage limit; resumes at {eu_when(reset_at)}"
-                rules.change(lambda items: [i.update(status="waiting", not_before=reset_at, usage_family=family, started=None, ended=None, pid=None, usage_resumes=resumes + 1, note=note, error=None) for i in items if i.get("id") == jid])
+                rules.change(lambda items: [i.update(status="waiting", not_before=reset_at, usage_family=family, started=None, ended=None, pid=None, note=note, error=None, **count) for i in items if i.get("id") == jid])
                 JOB_LIVE.pop(jid, None)
                 return
     report = (got.get("answer") or "").strip()
@@ -6983,20 +6998,19 @@ def rule_close(item, c, out, timeout, err):
         limit_text = limit_words(err, got.get("error"), read_text(out + ".err"))
         if usage_resume.is_usage_limit(limit_text):
             family = rule_family(item, c)
-            reset_at = usage_resume.parse_reset_at(limit_text, now=now)
-            usage_resume.record(STATE, family, reset_at, reason=why or limit_text[:200], now=now)
-            resumes = item.get("usage_resumes", 0)
-            if problem := usage_resume.resume_problem(resumes):
+            reset_at, dated = usage_pause(family, limit_text, now)
+            count, problem = usage_resume.next_hold(item, dated, got.get("tokens_out") or got.get("cost_usd"))
+            if problem:
                 why = why.rstrip(".") + ". " + problem
             elif not item.get("no_retry") and item.get("because") != experiment.RULE_PARTIAL:
                 note = f"paused on {family} usage limit; resumes at {eu_when(reset_at)}"
                 if any(use.get(k) for k in ("tokens_in", "tokens_out", "cost_usd")):
                     try:   # a row per attempt, as for a job (budget.record_job); without rule_run, which would make it the review of the next attempt
-                        castlib.log_put(castlib.record(run=f"rule-{rid}-{resumes}", who=who, name=(c.get("label") or who).capitalize(), asked=item.get("request"), started=item.get("started"), ended=now,
+                        castlib.log_put(castlib.record(run=f"rule-{rid}-{usage_resume.attempt(item)}", who=who, name=(c.get("label") or who).capitalize(), asked=item.get("request"), started=item.get("started"), ended=now,
                                                        status="failed", result=note, sent_by="rule", because=item.get("because"), **use))
                     except (OSError, ValueError) as e:
                         print(f"rules: usage not logged for {rid}: {e!r}", flush=True)
-                rules.change(lambda items: [i.update(status="waiting", not_before=reset_at, usage_family=family, started=None, ended=None, pid=None, usage_resumes=resumes + 1, note=note, error=None) for i in items if i.get("id") == rid])
+                rules.change(lambda items: [i.update(status="waiting", not_before=reset_at, usage_family=family, started=None, ended=None, pid=None, note=note, error=None, **count) for i in items if i.get("id") == rid])
                 JOB_LIVE.pop(rid, None)
                 return
         else:

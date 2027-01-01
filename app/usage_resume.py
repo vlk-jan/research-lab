@@ -6,7 +6,8 @@ and holds the queued item until `reset_at` instead of burning retries or failing
 permanently.
 
     is_usage_limit(text)                      True if text reports a provider usage/rate/quota limit
-    parse_reset_at(text, now=None)            extract reset epoch seconds, or bounded default cooldown
+    reported_reset(text, now=None)            the reset epoch seconds the provider reported, or None
+    parse_reset_at(text, now=None)            the same, or a bounded default cooldown
     record(state_dir, family, reset_at, ...)  atomically persist a provider pause
     active(state_dir, now=None)               dict of currently active provider pauses
     blocked_until(state_dir, family, now=None) reset epoch if family is paused, else None
@@ -28,6 +29,7 @@ LOCK_FILE = ".usage_limits.lock"
 DEFAULT_COOLDOWN = 900      # 15 minutes when no reset time is reported
 MAX_COOLDOWN = 7 * 86400    # 7 days upper bound against bogus far-future timestamps
 MAX_RESUMES = 3             # max automatic holds per queued item before failing permanently
+MAX_WAITS = MAX_COOLDOWN // DEFAULT_COOLDOWN   # the same for holds without a reported reset whose attempt used nothing
 
 FAMILY_RX = re.compile(r"[a-z0-9_-]{1,32}")
 
@@ -82,12 +84,28 @@ def _finite(val):
     return isinstance(val, (int, float)) and not isinstance(val, bool) and abs(val) < 1e300
 
 
-def resume_problem(count):
+def resume_problem(count, most=MAX_RESUMES):
     """An invalid queue counter must never grant another automatic attempt."""
     if type(count) is not int or count < 0:
         return "The usage-limit resume count is invalid."
-    if count >= MAX_RESUMES:
-        return f"Reached the maximum of {MAX_RESUMES} usage-limit resumes."
+    if count >= most:
+        return f"Reached the maximum of {most} usage-limit resumes."
+
+
+def next_hold(item, dated, spent):
+    """(the counter of `item` raised by one hold, None), or (None, why it is not held again). A limit that names no reset
+    (not dated) is asked again each DEFAULT_COOLDOWN, so an attempt it refused before any work (not spent) does not use up
+    MAX_RESUMES: a weekly limit would end the run within the hour."""
+    used = "usage_resumes" if dated or spent else "usage_waits"
+    for key, most in (("usage_resumes", MAX_RESUMES), ("usage_waits", MAX_WAITS)):
+        if problem := resume_problem(item.get(key, 0), most if key == used else float("inf")):
+            return None, problem
+    return {used: item.get(used, 0) + 1}, None
+
+
+def attempt(item):
+    """Which attempt of a queued item this is: part of the key under which its usage is logged."""
+    return f"{item.get('usage_resumes', 0)}" + (f"-{item['usage_waits']}" if item.get("usage_waits") else "")
 
 
 def is_usage_limit(text):
@@ -104,10 +122,17 @@ def _bound(ts, now):
 
 
 def parse_reset_at(text, now=None):
-    """Extract a future reset epoch timestamp from `text`, or fall back to `now + DEFAULT_COOLDOWN`."""
+    """The reset that `text` reports, or `now + DEFAULT_COOLDOWN`."""
+    now = time.time() if now is None else float(now)
+    got = reported_reset(text, now)
+    return now + DEFAULT_COOLDOWN if got is None else got
+
+
+def reported_reset(text, now=None):
+    """Extract a future reset epoch timestamp from `text`, or None."""
     now = time.time() if now is None else float(now)
     if not isinstance(text, str) or not text.strip():
-        return now + DEFAULT_COOLDOWN
+        return None
 
     # 1. Explicit ISO-8601 timestamp
     for m in ISO_RX.finditer(text):
@@ -186,7 +211,7 @@ def parse_reset_at(text, now=None):
             if target > local:
                 break
 
-    return now + DEFAULT_COOLDOWN
+    return None
 
 
 def _clean_map(raw, now=None):

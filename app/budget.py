@@ -12,6 +12,8 @@ import sys
 import time
 from decimal import Decimal
 
+import usage_resume
+
 WARN_RATIO = 0.8
 STOP_RATIO = 1.0
 
@@ -61,7 +63,7 @@ def record_job(item, result, status, now, parent=None):
             cost -= previous
     who, jid = item["who"], item["id"]
     started = item.get("started") if _finite_number(item.get("started")) else now
-    run = f"job-{jid}-{item.get('usage_resumes', 0)}"
+    run = f"job-{jid}-{usage_resume.attempt(item)}"
     # A Hand may have already logged some or all of this attempt's cost.
     for row in cast.log_read(who):
         if not isinstance(row, dict) or row.get("job") != jid:

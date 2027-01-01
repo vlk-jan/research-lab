@@ -384,7 +384,7 @@ with mock.patch.object(server.threading, 'Thread') as thread, mock.patch.object(
         with tempfile.TemporaryDirectory() as folder, mock.patch.object(server, "arch_wake") as wake:
             out = os.path.join(folder, "job.jsonl")
             for count in range(4):
-                server.job_close(item, out, False, "429 Too Many Requests")
+                server.job_close(item, out, False, "429 Too Many Requests. Retry-After: 60")
                 item, = rules.load()
                 if count < 3:
                     self.assertEqual((item["status"], item["usage_resumes"]), ("waiting", count + 1))
@@ -396,6 +396,36 @@ with mock.patch.object(server.threading, 'Thread') as thread, mock.patch.object(
             self.assertEqual(item["status"], "failed")
             self.assertIn("maximum of 3", item["note"])
             wake.assert_called_once()
+
+    def test_a_limit_without_a_reset_time_does_not_use_up_the_resumes(self):
+        item = dict(id="j0000045", kind="job", who="worker", name="job", status="running")
+        rules.change(lambda items: items.append(item))
+        with tempfile.TemporaryDirectory(dir=project.STATE) as folder, mock.patch.object(server, "arch_wake"):
+            out = os.path.join(folder, "job.jsonl")
+            for count in range(1, 6):   # refused at the start, as on a weekly limit whose reset the Lab cannot read
+                server.job_close(item, out, False, "You've hit your weekly limit")
+                item, = rules.load()
+                self.assertEqual((item["status"], item["usage_waits"], item.get("usage_resumes")), ("waiting", count, None))
+            self.assertEqual(usage_resume.attempt(item), "0-5")
+            with open(out, "w", encoding="utf-8") as f:   # an attempt that had worked counts: each one costs again
+                f.write(json.dumps(dict(type="result", is_error=True, result="Rate limit exceeded", total_cost_usd=1)) + "\n")
+            with mock.patch.object(server.budget, "record_job"):
+                for count in range(1, 4):
+                    server.job_close(item, out, False, None)
+                    item, = rules.load()
+                    self.assertEqual((item["status"], item["usage_resumes"]), ("waiting", count))
+                server.job_close(item, out, False, None)
+            self.assertEqual(rules.load()[0]["status"], "failed")
+            os.remove(out)   # and the waits end too
+            rules.change(lambda items: items[0].update(status="running", usage_resumes=0, usage_waits=usage_resume.MAX_WAITS))
+            server.job_close(rules.load()[0], out, False, "You've hit your weekly limit")
+            self.assertEqual(rules.load()[0]["status"], "failed")
+
+    def test_an_undated_limit_does_not_shorten_a_dated_pause(self):
+        now = time.time()
+        self.assertEqual(server.usage_pause("claude", "Usage limit reached. Resets in 2 days", now), (now + 172800, True))
+        self.assertEqual(server.usage_pause("claude", "Usage limit reached", now + 60), (now + 172800, False))
+        self.assertIsNone(server.usage_pause("claude", "stream disconnected", now))
 
     def test_bad_resume_counter_cannot_restart_a_job_or_rule(self):
         with tempfile.TemporaryDirectory() as folder, mock.patch.object(server, "arch_wake"):
