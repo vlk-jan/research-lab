@@ -185,6 +185,26 @@ def existing(root, job_id, recorded=None):
     raise ValueError("The Hand checkout is missing, unmanaged, locked or no longer detached.")
 
 
+def _linked_checkout(path):
+    """The launch marker alone can belong to a sibling if its .git file was copied here."""
+    gitfile = os.path.join(path, ".git")
+    if os.path.islink(gitfile) or not os.path.isfile(gitfile):
+        return False
+    code, directory, _ = _git(path, "rev-parse", "--absolute-git-dir")
+    if code:
+        return False
+    directory = directory.rstrip("\n")
+    backlink = os.path.join(directory, "gitdir")
+    if os.path.islink(backlink) or not os.path.isfile(backlink):
+        return False
+    try:
+        with open(backlink, "rb") as f:
+            target = os.fsdecode(f.read(8192).rstrip(b"\r\n"))
+        return os.path.realpath(os.path.join(directory, target)) == gitfile
+    except (OSError, ValueError):
+        return False
+
+
 def list_active(root, *, only=None, legacy=False):
     """List active Lab-managed worktrees under base_dir(root) with their branch/HEAD and dirty status."""
     top = _root_real(root)
@@ -208,8 +228,7 @@ def list_active(root, *, only=None, legacy=False):
             validate_job_id(job_id)
         except ValueError:
             continue
-        gitfile = os.path.join(wt_real, ".git")
-        if os.path.islink(gitfile) or not os.path.isfile(gitfile):
+        if not _linked_checkout(wt_real):
             continue
         code, start, _ = _git(wt_real, "rev-parse", "--verify", "-q", START + "^{commit}")
         if code:
@@ -243,6 +262,8 @@ def diff_summary(wt_path):
     if not os.path.isdir(raw):
         raise FileNotFoundError(f"Worktree directory not found: {raw}")
     wt_real = os.path.realpath(raw)
+    if not _linked_checkout(wt_real):
+        raise RuntimeError("The Hand checkout no longer matches its Git registration.")
 
     code, raw_status, err = _git_bytes(wt_real, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames", "--ignored=matching")
     if code != 0:

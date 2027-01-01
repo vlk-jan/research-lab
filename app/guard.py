@@ -4762,8 +4762,12 @@ def main():
     root, labrel, notes = sys.argv[1:4]
     checkout = sys.argv[7] if len(sys.argv) > 7 else None
     if checkout:
-        st = os.stat(checkout, follow_symlinks=False)
-        if os.path.realpath(checkout) != checkout or not stat.S_ISDIR(st.st_mode) or sys.argv[8:] != [f"{st.st_dev}:{st.st_ino}"]:
+        try:
+            st = os.lstat(checkout)
+            valid = stat.S_ISDIR(st.st_mode) and os.path.realpath(checkout, strict=True) == checkout and sys.argv[8:] == [f"{st.st_dev}:{st.st_ino}"]
+        except OSError:
+            valid = False  # A hook traceback exits 1, which does not block the tool.
+        if not valid:
             print("The Hand checkout changed. Stop this job.", file=sys.stderr)
             return 2
     TOOLS[:2] = [os.path.join(root, labrel, "tools"), root]

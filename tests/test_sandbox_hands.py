@@ -172,11 +172,17 @@ class Arguments(Base):
                         got = subprocess.run(command, shell=True, cwd=path, input=json.dumps(call), text=True, capture_output=True)
                         self.assertEqual(got.returncode, 0 if target == "draft" else 2, got.stderr)
             os.rename(path, path + "-saved")
-            os.mkdir(path)
             call = dict(tool_name="Write", tool_input=dict(file_path="draft"), cwd=path, agent_type="hand")
-            got = subprocess.run(command, shell=True, cwd=path, input=json.dumps(call), text=True, capture_output=True)
-            self.assertEqual(got.returncode, 2)
-            self.assertIn("checkout changed", got.stderr)
+            for replacement in ("missing", "link", "directory"):
+                if replacement == "link":
+                    os.symlink(sibling, path)
+                elif replacement == "directory":
+                    os.unlink(path)
+                    os.mkdir(path)
+                with self.subTest(replacement=replacement):
+                    got = subprocess.run(command, shell=True, cwd=path + "-saved", input=json.dumps(call), text=True, capture_output=True)
+                    self.assertEqual(got.returncode, 2)
+                    self.assertIn("checkout changed", got.stderr)
 
     def test_a_rule_run(self):
         c, item = cast.registry()["worker"], dict(id=cast.new_run(), who="worker", request="check - this", kind="job", session=str(uuid.uuid4()))

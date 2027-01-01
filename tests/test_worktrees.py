@@ -144,6 +144,19 @@ class WorktreeTests(unittest.TestCase):
         self.assertTrue(os.path.isdir(wt_dirty_orphan["path"]))
         self.assertEqual([w["job_id"] for w in worktrees.list_active(self.root)], ["job-active", "job-dirty-orphan"])
 
+    def test_recovery_and_cleanup_refuse_a_siblings_git_pointer(self):
+        first = worktrees.create(self.root, "first")["path"]
+        second = worktrees.create(self.root, "second")["path"]
+        with open(os.path.join(second, ".git")) as source, open(os.path.join(first, ".git"), "w") as target:
+            target.write(source.read())
+        with self.assertRaises(ValueError):
+            worktrees.existing(self.root, "first", first)
+        with self.assertRaises(RuntimeError):
+            worktrees.remove(self.root, "first", force=True)
+        self.assertEqual(worktrees.cleanup_stale(self.root, ["second"])["removed"], [])
+        self.assertTrue(os.path.isdir(first))
+        self.assertEqual(worktrees.existing(self.root, "second"), second)
+
     def test_refuses_bad_job_ids_and_refs(self):
         for bad in ("../escape", "/abs", "-flag", ".hidden", "a..b", "a/b", "", "x" * 65, "bad id"):
             with self.subTest(job_id=bad):
