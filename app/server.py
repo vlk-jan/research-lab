@@ -6316,11 +6316,12 @@ def _is_git_repo(path):
 
 
 def hand_worktree_prepare(item):
-    """Create an isolated git worktree for a Hand job when lab.json enables hand_worktrees."""
-    if not isinstance(item, dict) or not project.config().get("hand_worktrees"):
+    """Reuse a Hand's managed checkout across retries or create one when enabled."""
+    if not isinstance(item, dict):
         return None
-    if isinstance(item.get("worktree"), str) and os.path.isdir(item["worktree"]):
-        return item["worktree"]
+    recorded = item.get("worktree")
+    if recorded is None and not project.config().get("hand_worktrees"):
+        return None
     who = item.get("who")
     is_hand = item.get("kind") == "worker"
     if not is_hand and (item.get("kind") == "job" or item.get("job")):
@@ -6332,14 +6333,13 @@ def hand_worktree_prepare(item):
             except Exception:  # noqa: BLE001
                 c = {}
             is_hand = c.get("kind") == "worker" or c.get("subagent") == "hand"
-    if not is_hand:
-        return None
     jid = item.get("id")
-    if not jid or not _is_git_repo(ROOT):
+    if not is_hand or not jid or not _is_git_repo(ROOT):
+        if recorded is not None:
+            raise ValueError("Cannot verify this job's saved Hand checkout.")
         return None
-    info = worktrees.create(ROOT, jid)
-    item["worktree"] = info["path"]
-    return info["path"]
+    item["worktree"] = worktrees.existing(ROOT, jid, recorded) or worktrees.create(ROOT, jid)["path"]
+    return item["worktree"]
 
 
 def worktrees_reconcile():
@@ -6387,8 +6387,9 @@ def job_close(item, out, timeout, err):
     report = (got.get("answer") or "").strip()
     wt_path = item.get("worktree")
     wt_meta = {}
-    if isinstance(wt_path, str) and wt_path and os.path.isdir(wt_path):
+    if isinstance(wt_path, str) and wt_path:
         try:
+            worktrees.existing(ROOT, jid, wt_path)
             wt_diff = worktrees.diff_summary(wt_path)
         except Exception as e:  # noqa: BLE001
             wt_diff = dict(path=wt_path, dirty=True, error=str(e)[:200], files=[], changed_paths=[], stat="")
@@ -6399,8 +6400,10 @@ def job_close(item, out, timeout, err):
             except Exception as e:  # noqa: BLE001
                 wt_diff["remove_error"] = str(e)[:200]
         wt_meta = dict(worktree_diff=wt_diff, worktree_removed=wt_removed)
-        if wt_diff.get("dirty"):
-            changed = ", ".join(wt_diff.get("changed_paths") or []) or ("HEAD changed" if wt_diff.get("start") else "could not verify the checkout")
+        if wt_diff.get("error"):
+            report = (report + "\n\nThe Lab could not verify the Hand checkout. Check it before continuing.").strip()
+        elif wt_diff.get("dirty"):
+            changed = ", ".join(wt_diff.get("changed_paths") or []) or "HEAD changed"
             wt_note = f"\n\n---\nWorktree preserved at `{wt_path}` (dirty: {changed})."
             if wt_diff.get("stat"):
                 wt_note += f"\n```\n{wt_diff['stat']}\n```"
@@ -6720,10 +6723,8 @@ def rule_follow(item, adopt=False):
                             env["LAB_HAND_SCRATCH"] = scratch
                     except (OSError, ValueError):
                         pass   # a linked or shared state folder keeps the old shell environment
-                if job and not item.get("worktree"):
-                    hand_worktree_prepare(item)
-                wt_path = item.get("worktree")
-                cwd = wt_path if isinstance(wt_path, str) and os.path.isdir(wt_path) else ROOT
+                wt_path = hand_worktree_prepare(item) if job else None
+                cwd = wt_path or ROOT
                 if cwd != ROOT:
                     env["LAB_DIR"] = project.LAB
                 with open(stream_open(out), "w") as fo, open(stream_open(out + ".err"), "w") as fe:

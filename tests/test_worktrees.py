@@ -416,6 +416,38 @@ class WorktreeWiringTests(unittest.TestCase):
             self.assertIsNone(server.hand_worktree_prepare(item_ng))
             self.assertNotIn("worktree", item_ng)
 
+    def test_retry_reuses_only_its_original_managed_checkout(self):
+        self._write_cfg({"hand_worktrees": True})
+        item = dict(id="j0000008", kind="job", who="worker")
+        path = worktrees.create(self.root, item["id"])["path"]  # crash before the queue saved the path
+        edited = os.path.join(path, "draft")
+        with open(edited, "w") as f:
+            f.write("first attempt")
+        self.assertEqual(server.hand_worktree_prepare(item), path)
+        self.assertEqual(server.hand_worktree_prepare(dict(item)), path)
+        with self.assertRaises(ValueError):
+            server.hand_worktree_prepare(dict(item, worktree=self.root))
+        with self.assertRaises(ValueError):
+            server.hand_worktree_prepare(dict(item, id="j0000009"))
+        with open(edited) as f:
+            self.assertEqual(f.read(), "first attempt")
+        _git(self.root, "worktree", "lock", path)
+        with self.assertRaises(ValueError):
+            server.hand_worktree_prepare(item)
+        _git(self.root, "worktree", "unlock", path)
+        _git(path, "update-ref", "-d", worktrees.START)
+        with self.assertRaises(ValueError):
+            server.hand_worktree_prepare(item)
+
+    def test_missing_worktree_is_not_replaced_or_redirected_to_root(self):
+        self._write_cfg({"hand_worktrees": True})
+        item = dict(id="j0000009", kind="job", who="worker")
+        path = server.hand_worktree_prepare(item)
+        worktrees.remove(self.root, item["id"])
+        with self.assertRaises(ValueError):
+            server.hand_worktree_prepare(item)
+        self.assertFalse(os.path.exists(path))
+
     def test_rule_follow_uses_worktree_cwd_and_shared_lab_dir(self):
         self._write_cfg({"project": "WTTest", "hand_worktrees": True})
         item = {
@@ -456,6 +488,15 @@ class WorktreeWiringTests(unittest.TestCase):
         self.assertEqual(captured["lab_dir"], self.lab)
         # Clean worktree was automatically removed on job_close
         self.assertFalse(os.path.exists(item["worktree"]))
+
+        # A stale queue entry must not direct a retry or the closing diff into another folder.
+        item["worktree"] = self.root
+        with mock.patch.dict(os.environ, {"LAB_RULE_STUB": "true"}), \
+                mock.patch.object(server.castlib, "provider_start") as start, \
+                mock.patch.object(worktrees, "diff_summary") as diff, mock.patch.object(server, "arch_wake"):
+            server.rule_follow(item)
+        start.assert_not_called()
+        diff.assert_not_called()
 
     def test_job_close_diff_summary_cleans_clean_and_preserves_dirty(self):
         self._write_cfg({"project": "WTTest", "hand_worktrees": True})

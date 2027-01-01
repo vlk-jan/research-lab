@@ -149,7 +149,20 @@ def _parse_porcelain(text):
     return stanzas
 
 
-def list_active(root):
+def existing(root, job_id, recorded=None):
+    """Recover a Hand checkout after restart. A saved path is a claim, never a choice of cwd."""
+    _, path = _worktree_path(root, job_id)
+    if recorded is None and not os.path.lexists(path):
+        return None
+    if recorded is not None and recorded != path:
+        raise ValueError("The saved worktree path does not belong to this job.")
+    for wt in list_active(root, only=job_id):
+        if wt["detached"] and not wt["locked"] and not wt["prunable"]:
+            return path
+    raise ValueError("The Hand checkout is missing, unmanaged, locked or no longer detached.")
+
+
+def list_active(root, *, only=None):
     """List active Lab-managed worktrees under base_dir(root) with their branch/HEAD and dirty status."""
     top = _root_real(root)
     bdir = base_dir(top)
@@ -166,11 +179,16 @@ def list_active(root):
         if os.path.dirname(wt_real) != bdir:
             continue
         job_id = os.path.basename(wt_real)
+        if only is not None and job_id != only:
+            continue
         try:
             validate_job_id(job_id)
         except ValueError:
             continue
-        code, start, _ = _git(wt_real, "rev-parse", "--verify", "-q", START)
+        gitfile = os.path.join(wt_real, ".git")
+        if os.path.islink(gitfile) or not os.path.isfile(gitfile):
+            continue
+        code, start, _ = _git(wt_real, "rev-parse", "--verify", "-q", START + "^{commit}")
         if code:
             continue  # Other tools also create checkouts in .claude/worktrees.
         scode, sout, _ = _git(wt_real, "status", "--porcelain=v1", "--untracked-files=all", "--ignored=matching")
