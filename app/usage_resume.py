@@ -72,6 +72,14 @@ def _finite(val):
     return isinstance(val, (int, float)) and not isinstance(val, bool) and abs(val) < 1e300
 
 
+def resume_problem(count):
+    """An invalid queue counter must never grant another automatic attempt."""
+    if type(count) is not int or count < 0:
+        return "The usage-limit resume count is invalid."
+    if count >= MAX_RESUMES:
+        return f"Reached the maximum of {MAX_RESUMES} usage-limit resumes."
+
+
 def is_usage_limit(text):
     """Return True when `text` looks like a Claude, Codex, or Gemini usage/rate/quota limit error."""
     if not isinstance(text, str) or not text.strip():

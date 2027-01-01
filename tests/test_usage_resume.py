@@ -251,6 +251,43 @@ class ServerUsageResumeIntegrationTests(unittest.TestCase):
         self.assertEqual(all_items[0]["status"], "failed")
         self.assertIn("maximum", all_items[0]["note"])
 
+    def test_job_stops_after_three_resumes_and_reports_the_limit(self):
+        item = dict(id="j0000042", kind="job", who="worker", name="job", status="running")
+        rules.change(lambda items: items.append(item))
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(server, "arch_wake") as wake:
+            out = os.path.join(folder, "job.jsonl")
+            for count in range(4):
+                server.job_close(item, out, False, "429 Too Many Requests")
+                item, = rules.load()
+                if count < 3:
+                    self.assertEqual((item["status"], item["usage_resumes"]), ("waiting", count + 1))
+                    wake.assert_not_called()
+                    with mock.patch.object(server.time, "time", return_value=item["not_before"] + 1):
+                        server.rules_tick()
+                    item, = rules.load()
+                    self.assertEqual(item["status"], "running")
+            self.assertEqual(item["status"], "failed")
+            self.assertIn("maximum of 3", item["note"])
+            wake.assert_called_once()
+
+    def test_bad_resume_counter_cannot_restart_a_job_or_rule(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(server, "arch_wake"):
+            out = os.path.join(folder, "run.jsonl")
+            for job in (True, False):
+                for count in (-1, 1.5, True, None, "invalid", []):
+                    with self.subTest(job=job, count=count):
+                        item = dict(id="j0000043", who="worker", name="work", status="running", usage_resumes=count)
+                        if job:
+                            item["kind"] = "job"
+                        rules.change(lambda items: (items.clear(), items.append(item)))
+                        if job:
+                            server.job_close(item, out, False, "Rate limit exceeded")
+                        else:
+                            server.rule_close(item, {}, out, False, "Rate limit exceeded")
+                        failed, = rules.load()
+                        self.assertEqual(failed["status"], "failed")
+                        self.assertIn("invalid", failed["note"])
+
     def test_job_close_holds_rate_limited_job(self):
         item = rules.put("worker", "sent as a job", "a.md", "run job")
         rules.change(lambda items: [i.update(kind="job", status="running", started=1000.0) for i in items if i["id"] == item["id"]])

@@ -6380,8 +6380,10 @@ def job_close(item, out, timeout, err):
             family = rule_family(item)
             reset_at = usage_resume.parse_reset_at(limit_text, now=now)
             usage_resume.record(STATE, family, reset_at, reason=why or limit_text[:200], now=now)
-            resumes = int(item.get("usage_resumes") or 0)
-            if resumes < usage_resume.MAX_RESUMES and not item.get("no_retry"):
+            resumes = item.get("usage_resumes", 0)
+            if problem := usage_resume.resume_problem(resumes):
+                why = why.rstrip(".") + ". " + problem
+            elif not item.get("no_retry"):
                 note = f"paused on {family} usage limit; resumes at {eu_when(reset_at)}"
                 rules.change(lambda items: [i.update(status="waiting", not_before=reset_at, usage_family=family, started=None, ended=None, pid=None, usage_resumes=resumes + 1, note=note, error=None) for i in items if i.get("id") == jid])
                 JOB_LIVE.pop(jid, None)
@@ -6938,14 +6940,14 @@ def rule_close(item, c, out, timeout, err):
             family = rule_family(item, c)
             reset_at = usage_resume.parse_reset_at(limit_text, now=now)
             usage_resume.record(STATE, family, reset_at, reason=why or limit_text[:200], now=now)
-            resumes = int(item.get("usage_resumes") or 0)
-            if resumes < usage_resume.MAX_RESUMES and not item.get("no_retry") and item.get("because") != experiment.RULE_PARTIAL:
+            resumes = item.get("usage_resumes", 0)
+            if problem := usage_resume.resume_problem(resumes):
+                why = why.rstrip(".") + ". " + problem
+            elif not item.get("no_retry") and item.get("because") != experiment.RULE_PARTIAL:
                 note = f"paused on {family} usage limit; resumes at {eu_when(reset_at)}"
                 rules.change(lambda items: [i.update(status="waiting", not_before=reset_at, usage_family=family, started=None, ended=None, pid=None, usage_resumes=resumes + 1, note=note, error=None) for i in items if i.get("id") == rid])
                 JOB_LIVE.pop(rid, None)
                 return
-            if resumes >= usage_resume.MAX_RESUMES:
-                why = why.rstrip(".") + f". Reached the maximum of {usage_resume.MAX_RESUMES} usage-limit resumes."
         else:
             again = rule_retry(item, why)
             if again:
