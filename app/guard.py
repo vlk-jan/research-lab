@@ -37,11 +37,14 @@ known, or the check itself fails or takes longer than SECONDS, the call is refus
     reader                   the owl, the Writer and the Herald on Claude: Read, Grep and Glob, and only inside the project
                              (by the real path, so a link out of it is refused; a pattern may not be absolute, hold
                              a ~ or a .., and the folder before its first wildcard must lie inside. One brace list
-                             of plain names is checked both literally and expanded). Nothing else, and no helpers.
+                             of plain names is checked both literally and expanded; safe .venv, .git and node_modules
+                             trees are skipped while counting matches). Read may also read files inside this project's
+                             own Claude tool-results folder (no symlinks or ..). Nothing else, and no helpers.
     The advisors and the Chatelaine may also load a skill that stands in the project's own .claude/skills, and no other (skill_refusal).
     The advisors' and the Chatelaine's reading (an advisor's own and a Searcher's) and the words of their grep, rg, find,
-    cat, head, tail, wc, ls and git stay inside the project the same way; what a pattern or a wildcard matches now is
-    looked at too, and the options that follow links (grep -R, -S, rg -L, find -L, -H, -follow) are refused.
+    cat, head, tail, wc, ls and git stay inside the project the same way (with head, cat and grep also allowed on this
+    project's own Claude tool-results files); what a pattern or a wildcard matches now is looked at too, and the options
+    that follow links (grep -R, -S, rg -L, find -L, -H, -follow) are refused.
 
 In every profile, and for the calls of every helper (a Hand, a reviewer, a Searcher), the steps of git that commit,
 push, stage files, rewrite commits or throw work away are refused first (see "nobody but the owner commits" below):
@@ -334,8 +337,10 @@ def bash_advisor(cmd, cwd, root, labrel, p, check):
         return "it is empty"
     if w[0] in SEARCH or w[0] in ("ls", "git"):   # what they read stays in the project: no word, nor the value of an option, names a place outside it
         # every tail of a short option may be a glued value (-rf/etc/hosts), and the shell expands a wildcard before the command runs
+        allow_tr = w[0] in ("head", "cat", "grep")
         out = next((a for a in w[1:] for v in ([a.split("=", 1)[-1]] if a.startswith("--") else [a[i:] for i in range(2, len(a))] if a.startswith("-") else [a])
-                    if leads_out(v, cwd, root) or any(leads_out(m, cwd, root) for m in globbing.glob(os.path.join(cwd, v)))), None)
+                    if (leads_out(v, cwd, root) and not (allow_tr and own_tool_result(v, cwd, root)))
+                    or any(leads_out(m, cwd, root) and not (allow_tr and own_tool_result(m, cwd, root)) for m in globbing.glob(os.path.join(cwd, v)))), None)
         if out:
             return f"{out} names a place outside the project (a path from /, ~, .. or through a link); a text to search for that begins with / can be written without it"
     if w[0] == "pwd":
@@ -618,12 +623,152 @@ def leads_out(p, cwd, root):
     return p.startswith("~") or ".." in re.split(r"[\\/]", p) or not all(same(f, root) or inside(f, root) for f in (os.path.join(cwd, p), os.path.join(cwd, pre if pre == p else pre[:pre.rfind("/") + 1])))
 
 
+SKIP_DIRS = frozenset({".venv", ".git", "node_modules"})
+
+
+def claude_project_names(root):
+    """The folder names Claude Code uses under ~/.claude/projects for this project root."""
+    return {re.sub(r"[^A-Za-z0-9-]", "-", os.path.normpath(r)) for r in (os.path.abspath(root), os.path.realpath(root))}
+
+
+def own_tool_result(p, cwd, root):
+    """Whether p names a path inside this project's own Claude tool-results folder, with no .., wildcard or symlink."""
+    if not p or "\0" in p or any(ch in p for ch in "*?[]") or ".." in re.split(r"[\\/]", p):
+        return False
+    if p.startswith("~") and not p.startswith("~/"):
+        return False
+    full = os.path.normpath(os.path.join(cwd, os.path.expanduser(p) if p.startswith("~/") else p))
+    bases = (os.path.normpath(os.path.abspath(CLAUDE_PROJECTS)), os.path.realpath(CLAUDE_PROJECTS))
+    base = next((b for b in bases if full.startswith(b + os.sep)), None)
+    if base is None or os.path.islink(base):
+        return False
+    parts = full[len(base) + 1:].split(os.sep)
+    if len(parts) < 3 or parts[0] not in claude_project_names(root):
+        return False
+    try:
+        idx = parts.index("tool-results", 1)
+    except ValueError:
+        return False
+    if idx >= len(parts) - 1 or any(x.casefold() == "memory" for x in parts[1:idx]):
+        return False
+    cur = base
+    for part in parts:
+        cur = os.path.join(cur, part)
+        if os.path.islink(cur):
+            return False
+    tr_dir = os.path.join(base, *parts[:idx + 1])
+    if os.path.lexists(tr_dir) and not os.path.isdir(tr_dir):
+        return False
+    return inside(full, tr_dir)
+
+
+def dir_has_outside_link(folder, root, limit=50000):
+    """Whether folder itself is a symlink or contains any symlink leading outside root (or too many entries to verify)."""
+    if os.path.islink(folder):
+        return True
+    stack, seen = [folder], 0
+    while stack:
+        cur = stack.pop()
+        try:
+            with os.scandir(cur) as it:
+                for entry in it:
+                    seen += 1
+                    if seen > limit:
+                        return True
+                    if entry.is_symlink():
+                        if leads_out(entry.path, root, root):
+                            return True
+                    elif entry.is_dir(follow_symlinks=False):
+                        stack.append(entry.path)
+        except OSError:
+            return True
+    return False
+
+
+def _walk_glob(folder, segs, root, seen=frozenset(), dir_only=False):
+    """Yield paths under folder matching glob segments segs, skipping safe .venv/.git/node_modules trees."""
+    if not segs:
+        if not dir_only or os.path.isdir(folder):
+            yield folder
+        return
+    head, tail = segs[0], segs[1:]
+    if head == "**":
+        try:
+            st = os.stat(folder)
+            key = (st.st_dev, st.st_ino)
+        except OSError:
+            return
+        if key in seen:
+            return
+        seen = seen | {key}
+        if tail:
+            yield from _walk_glob(folder, tail, root, seen, dir_only)
+        else:
+            yield folder
+        try:
+            with os.scandir(folder) as it:
+                entries = list(it)
+        except OSError:
+            return
+        for entry in entries:
+            if entry.name in SKIP_DIRS and not entry.is_symlink() and entry.is_dir(follow_symlinks=False) and not dir_has_outside_link(entry.path, root):
+                continue
+            if entry.is_dir(follow_symlinks=True):
+                yield from _walk_glob(entry.path, segs, root, seen, dir_only)
+            elif not tail and not dir_only:
+                yield entry.path
+        return
+    if not any(ch in head for ch in "*?["):
+        child = os.path.join(folder, head)
+        if not os.path.lexists(child):
+            return
+        if tail:
+            if head in SKIP_DIRS and not os.path.islink(child) and os.path.isdir(child) and not dir_has_outside_link(child, root):
+                return
+            if os.path.isdir(child):
+                yield from _walk_glob(child, tail, root, seen, dir_only)
+        elif not dir_only or os.path.isdir(child):
+            yield child
+        return
+    try:
+        with os.scandir(folder) as it:
+            entries = list(it)
+    except OSError:
+        return
+    for entry in entries:
+        if not fnmatch.fnmatchcase(entry.name, head):
+            continue
+        if tail:
+            if entry.name in SKIP_DIRS and not entry.is_symlink() and entry.is_dir(follow_symlinks=False) and not dir_has_outside_link(entry.path, root):
+                continue
+            if entry.is_dir(follow_symlinks=True):
+                yield from _walk_glob(entry.path, tail, root, seen, dir_only)
+        elif not dir_only or entry.is_dir(follow_symlinks=True):
+            yield entry.path
+
+
+def _iter_pattern_hits(base, q, root):
+    """Yield matches for one pattern q under base, skipping safe .venv/.git/node_modules directories."""
+    if not q:
+        return
+    if "/" not in q and "\\" not in q and "**" not in q:
+        yield from globbing.iglob(os.path.join(globbing.escape(base), q), recursive=True, include_hidden=True)
+        return
+    raw_segs = [s for s in re.split(r"[\\/]", q) if s and s != "."]
+    segs = [s for i, s in enumerate(raw_segs) if not (s == "**" and i > 0 and raw_segs[i - 1] == "**")]
+    if not segs:
+        return
+    yield from _walk_glob(base, segs, root, dir_only=q.endswith(("/", "\\")))
+
+
 def read_refusal(name, inp, cwd, root):
     """Why a call of a tool that reads (Read, Grep, Glob, LS, NotebookRead) may reach outside the project, or None.
     For the reader and the advisors."""
     for k in ("file_path", "path", "notebook_path"):
         p = inp.get(k)
         if p is not None and leads_out(str(p), cwd, root):
+            if name == "Read" and k == "file_path" and own_tool_result(str(p), cwd, root):
+                continue
             return f"{p} is outside the project"
     for k in ("pattern", "glob") if name == "Glob" else ("glob",):   # Grep's pattern is a regular expression, not a path
         p, base = str(inp.get(k) or ""), os.path.join(cwd, str(inp.get("path") or ""))
@@ -638,7 +783,7 @@ def read_refusal(name, inp, cwd, root):
         if any(os.path.isabs(q) or q.startswith(("/", "\\")) or "~" in q or ".." in q or leads_out(q, base, root) for q in patterns):
             return f"the pattern {p} may reach outside the project"
         # A wildcard before the first folder ([s]ecret_dir/x) hides a link from the test above. Share the limit across choices.
-        hits = (h for q in patterns for h in globbing.iglob(os.path.join(globbing.escape(base), q), recursive=True, include_hidden=True))
+        hits = (h for q in patterns for h in _iter_pattern_hits(base, q, root))
         if any(i == 5000 or leads_out(h, base, root) for i, h in enumerate(hits, 1)):
             return f"the pattern {p} may reach outside the project (it matches a file outside, or too many files to look at)"
     return None
