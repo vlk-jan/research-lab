@@ -6,6 +6,7 @@
     verify(state_dir, exp_name, *, argv, machine, tree, key)
                                                     True only when <state_dir>/bound.json holds a valid matching binding
     probe_caps(argv, script_text="")                extract Slurm resource caps from argv and #SBATCH directives
+    probe_problems(argv, script_text, *, partitions)  per-submission limits only, never permission to start a job
 
 Why: `git commit-tree` changes the commit hash without changing a single file, while a git tree hash identifies the
 exact file contents. Binding an owner approval to (exp_name, argv, machine, tree) with an HMAC key held by the server
@@ -32,11 +33,11 @@ def _git_env():
     return {k: v for k, v in os.environ.items() if k != "METACENTRUM_API_KEY"}
 
 
-def _run_git(root, args, env=None):
+def _run_git(root, args, env=None, *, raw=False):
     r = subprocess.run(
         ["git", "-C", str(root), *args],
         capture_output=True,
-        text=True,
+        text=not raw,
         stdin=subprocess.DEVNULL,
         env=_git_env() if env is None else env,
         timeout=30,
@@ -44,7 +45,7 @@ def _run_git(root, args, env=None):
     if r.returncode != 0:
         msg = (r.stderr or r.stdout or "").strip()
         raise RuntimeError(f"git {' '.join(args)} failed: {msg}")
-    return r.stdout.strip()
+    return r.stdout if raw else r.stdout.strip()
 
 
 def git_tree(root):
@@ -218,6 +219,8 @@ def verify(state_dir, exp_name, *, argv, machine, tree, key):
 
 _SHORT = {"-p": "partition", "-t": "time", "-c": "cpus_per_task", "-a": "array", "-G": "gpus", "-n": "ntasks", "-N": "nodes"}
 _RESOURCES = {*_SHORT.values(), "gres", "mem", "gpus_per_node", "gpus_per_task", "gpus_per_socket"}
+_PROBE_FLAGS = {*_SHORT, *("--" + k.replace("_", "-") for k in _RESOURCES),
+                "-A", "-J", "-q", "-e", "-o", "--account", "--job-name", "--qos", "--error", "--output", "--export"}
 # Non-resource options that consume a separate value before the batch filename.
 _VALUE_OPTIONS = {
     "-A", "-C", "-D", "-d", "-e", "-i", "-J", "-L", "-M", "-m", "-o", "-q", "-w", "-x",
@@ -229,7 +232,7 @@ _VALUE_OPTIONS = {
 }
 
 
-def _apply_tokens(tokens, caps, exports=None):
+def _apply_tokens(tokens, caps, exports=None, *, probe=False):
     """Stop at the batch filename. Options after it belong to the script."""
     args = iter(tokens)
     uncertain = False
@@ -243,6 +246,10 @@ def _apply_tokens(tokens, caps, exports=None):
             if exports is None:
                 return None
             continue
+        if probe:
+            flag = tok.partition("=")[0] if tok.startswith("--") else tok[:2]
+            if flag not in _PROBE_FLAGS:
+                raise ValueError("The probe uses a Slurm option whose resource effects cannot be verified.")
         if tok.startswith("--"):
             flag, sep, value = tok.partition("=")
             key = flag[2:].replace("-", "_")
@@ -255,11 +262,13 @@ def _apply_tokens(tokens, caps, exports=None):
                 value = next(args, "")
         else:
             key = _SHORT.get(tok[:2])
-            if not key and tok not in _VALUE_OPTIONS:
+            if not key and tok[:2] not in _VALUE_OPTIONS:
                 if len(tok) == 2 and tok not in ("-H", "-Q", "-v", "-W", "-s"):
                     uncertain = True
                 continue
             value = tok[2:] or next(args, "")
+        if probe and (not value or value.startswith("-") or key in caps):
+            raise ValueError("A probe option has a missing, ambiguous or repeated value.")
         if key == "export" and exports is not None:
             exports.append(value)
         if key in _RESOURCES:
@@ -285,14 +294,33 @@ def batch_script(argv):
     return _apply_tokens(_batch_args(argv), {})
 
 
-def _directives(script_text):
+def snapshot_script(root, tree, argv):
+    """Read only a regular batch file in the approved tree, preserving directive indentation."""
+    script = batch_script(argv)
+    if not script or os.path.isabs(script) or ".." in script.split("/") or not TREE_RE.fullmatch(tree):
+        return ""
+    try:
+        entry = _run_git(root, ["--literal-pathspecs", "ls-tree", "-l", tree, "--", script])
+        blob = re.fullmatch(r"100(?:644|755) blob ([0-9a-f]{40,64}) +([0-9]+)\t[^\n]+", entry)
+        if blob and int(blob[2]) <= 65536:
+            return _run_git(root, ["cat-file", "blob", blob[1]], raw=True).decode("utf-8")
+    except (RuntimeError, ValueError, OSError, subprocess.SubprocessError):
+        pass
+    return ""
+
+
+def _directives(script_text, *, probe=False):
     for line in str(script_text or "").splitlines():
         if line.strip() and not line.lstrip().startswith("#"):
             break
+        if probe and line.lstrip().startswith(("#SBATCH", "#SLURM")) and not re.match(r"^#SBATCH\s", line):
+            raise ValueError("The batch script has an ambiguous Slurm directive.")
         if re.match(r"^#SBATCH\s", line):
             try:
                 yield shlex.split(line[7:], comments=True)
             except ValueError:
+                if probe:
+                    raise ValueError("The batch script has an unreadable Slurm directive.")
                 continue
 
 
@@ -322,3 +350,77 @@ def probe_caps(argv, script_text=""):
         _apply_tokens(tokens, caps)
     _apply_tokens(_batch_args(argv), caps)
     return caps
+
+
+def _array_size(spec):
+    """Count all elements and the largest simultaneous group without expanding ranges."""
+    ranges, _, throttle = spec.partition("%")
+    if "%" in spec and not re.fullmatch(r"[1-9][0-9]{0,8}", throttle):
+        raise ValueError("The array concurrency limit needs a positive integer.")
+    count = 0
+    for part in ranges.split(","):
+        match = re.fullmatch(r"([0-9]{1,9})(?:-([0-9]{1,9})(?::([1-9][0-9]{0,8}))?)?", part)
+        if not match or int(match[2] or match[1]) < int(match[1]):
+            raise ValueError("The probe array size cannot be verified.")
+        count += 1 + (int(match[2] or match[1]) - int(match[1])) // int(match[3] or 1)
+    return count, min(count, int(throttle)) if throttle else count
+
+
+def probe_problems(argv, script_text, *, partitions):
+    """Check one structured RCI request. Global quotas and live job counts are separate."""
+    if not (isinstance(argv, (list, tuple)) and len(argv) >= 3 and all(isinstance(t, str) and "\0" not in t and t != ":" for t in argv)
+            and os.path.basename(argv[0]) == "rci" and argv[1] == "submit"):
+        return ["Probes require rci submit with separate arguments."]
+    if not isinstance(script_text, str) or not script_text.strip() or "\0" in script_text:
+        return ["The probe needs a readable batch script."]
+    caps, cli = {}, {}
+    try:
+        for tokens in _directives(script_text, probe=True):
+            if not tokens or "--" in tokens or _apply_tokens(tokens, caps, probe=True) is not None:
+                return ["The batch script has an ambiguous Slurm directive."]
+        script = _apply_tokens(argv[2:], cli, probe=True)
+        if not script or script == "-" or os.path.isabs(script) or ".." in script.split("/"):
+            return ["The probe needs a project-relative batch file."]
+        caps.update(cli)
+        size, concurrent = _array_size(caps.get("array", "0"))
+    except ValueError as e:
+        return [str(e)]
+
+    export = export_problem(argv[2:], script_text)
+    problems = [export] if export else []
+    part = caps.get("partition", "")
+    if not part or isinstance(partitions, str) or part not in (partitions or ()) or "," in part:
+        problems.append("Select one partition explicitly allowed for probes.")
+    # Slurm reads two fields as minutes:seconds and three as hours:minutes:seconds.
+    duration = caps.get("time", "")
+    seconds = 0
+    if re.fullmatch(r"[0-9]{1,4}(?::[0-5]?[0-9]){0,2}", duration):
+        for field in duration.split(":"):
+            seconds = seconds * 60 + int(field)
+        if ":" not in duration:
+            seconds *= 60
+    if not 0 < seconds <= 240 * 60:
+        problems.append("Set a positive probe time of at most 240 minutes.")
+
+    if any(not re.fullmatch(r"[1-9][0-9]{0,8}", caps[k]) for k in ("nodes", "ntasks") if k in caps):
+        return problems + ["Probe node and task counts must be positive integers."]
+    nodes = int(caps.get("nodes", 1))
+    tasks = max(nodes, int(caps.get("ntasks", 1)))
+    if tasks * size > 100:
+        problems.append("A probe may request at most 100 tasks across the entire array.")
+
+    # GRES applies per node. Without a node count tasks may land on separate nodes.
+    per_node = nodes if "nodes" in caps else tasks
+    gpu_args = [(k, n) for k, n in (("gres", per_node), ("gpus_per_node", per_node),
+                                    ("gpus_per_task", tasks), ("gpus", 1)) if k in caps]
+    if "gpus_per_socket" in caps or len(gpu_args) > 1:
+        problems.append("Use one GPU option with a verifiable total.")
+    elif gpu_args:
+        key, multiplier = gpu_args[0]
+        value = caps[key]
+        gpu = re.fullmatch((r"gpu:" if key == "gres" else "") + r"(?:[A-Za-z0-9_.-]+:)?([0-9]{1,9})", value)
+        if not gpu or int(gpu[1]) * multiplier * concurrent > 1:
+            problems.append("A probe may use at most one GPU across concurrent array jobs.")
+        if "h200" in value.lower() and "h200" not in part.lower():
+            problems.append("H200 probes require an explicitly allowed H200 partition.")
+    return problems

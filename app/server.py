@@ -7395,14 +7395,28 @@ def bound_check(name, argv, machine):
         return False
 
 
-def _batch_text(cmd):
+def _batch_text(cmd, *, limit=65536):
     script = bound.batch_script(cmd)
     raw = None
     if script and "\0" not in script:
         path = os.path.join(ROOT, script)
         if inside(path, ROOT):
-            raw = read_inside(path, ROOT, head=65536)
+            raw = read_inside(path, ROOT, head=limit)
     return (raw or b"").decode("utf-8", errors="replace")
+
+
+def _probe_assessment(rd, tree=None):
+    """Only compare one proposed request. No launch or concurrent resource reservation."""
+    argv = rd.get("argv")
+    if not _rci_submit(argv):
+        return None
+    matches = [m for m in machines_cfg() if labjobs.named(rd, [m])]
+    if len(matches) != 1 or matches[0]["kind"] != "slurm" or not matches[0].get("probe_partitions"):
+        return None
+    script = bound.snapshot_script(ROOT, tree, argv) if tree else _batch_text(argv, limit=65537)
+    if len(script.encode()) > 65536 or "\ufffd" in script:
+        return ["Cannot check probe limits on a script over 64 KiB or with invalid UTF-8."]
+    return bound.probe_problems(argv, script, partitions=matches[0]["probe_partitions"])
 
 
 def _probe_launch_caps(rd):
@@ -8743,6 +8757,9 @@ def exp_header(name, out=None):
                 shown += f'<p class="small">Not covered by file checks: {E(", ".join(uncovered))}</p>'
         if pending and caps_text:
             shown += f'<p class="muted small">Slurm caps: {E(caps_text)}</p>'
+        if pending and (issues := _probe_assessment(rd)) is not None:
+            preview = " ".join(issues) if issues else "Within the configured limits for one probe. Approval is still required."
+            shown += f'<p class="small"><b>Probe limits</b> {E(preview)}</p>'
         where = str(rd.get("where") or "local")
         remote = where.lower() not in ("local", "laptop")
         # Shell quoting in the displayed command can split a literal path at an apostrophe.
@@ -13799,6 +13816,9 @@ class H(BaseHTTPRequestHandler):
                                     stale = seal.CLICKS.pop(x.group(1), None)
                                     experiment.approval_cut(x.group(1), stale["t"] if stale else 0)
                                     return self.send(json.dumps(dict(error=RCI_CHANGED)), "application/json")
+                            else:
+                                if (issues := _probe_assessment(rd, tree)) is not None:
+                                    emit_event("probe_checked", name=x.group(1), tree=tree, problems=issues)
                         try:
                             if not lab_launch(x.group(1), (cmd, None)):
                                 if _rci_submit(argv_b) and x.group(1) not in seal.CLICKS:

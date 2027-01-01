@@ -173,6 +173,19 @@ class TestBound(unittest.TestCase):
         )
         return r.stdout.strip()
 
+    def test_snapshot_script_uses_only_regular_files_from_the_bound_tree(self):
+        path = os.path.join(self.repo, "job.batch")
+        with open(path, "w") as f:
+            f.write("  #SBATCH -p cpu\n")
+        os.symlink("job.batch", path + ".link")
+        tree = bound.git_tree(self.repo)
+        with open(path, "w") as f:
+            f.write("changed")
+        argv = ["rci", "submit"]
+        self.assertEqual(bound.snapshot_script(self.repo, tree, argv + ["job.batch"]), "  #SBATCH -p cpu\n")
+        for bad in ("job.batch.link", "../job.batch", "*.batch", "missing"):
+            self.assertEqual(bound.snapshot_script(self.repo, tree, argv + [bad]), "")
+
     def test_git_tree_ignores_commit_id_and_tracks_working_edits(self):
         head_commit = self._git("rev-parse", "HEAD")
         t1 = bound.git_tree(self.repo)
@@ -246,6 +259,34 @@ class TestBound(unittest.TestCase):
         with self.assertRaises(OSError):
             bound.bind(self.state_dir, "exp-1", argv=["echo", "hi"], machine="rci", tree="a" * 40, key=key)
         self.assertFalse(bound.verify(self.state_dir, "exp-1", argv=["echo", "hi"], machine="rci", tree="a" * 40, key=key))
+
+    def test_probe_limits_use_effective_options_and_array_concurrency(self):
+        script = "#!/bin/bash\n#SBATCH -p gpu -t04:00:00 --gres=gpu:a100:1\ntrain\n#SBATCH -G8"
+
+        def problems(*opts):
+            return bound.probe_problems(["rci", "submit", *opts, "train.batch", "--gpus=8"], script, partitions=["gpu"])
+
+        self.assertEqual(problems("-a0-99%1"), [])
+        self.assertEqual(problems("-a1-199:2%1", "-t240"), [])
+        self.assertEqual(problems("-N1", "-n2", "-a1-49,70%1", "-t240:00"), [])
+        for option in ("-t0", "-t04:00:01", "-t241", "-a1-101%1", "-a0-99%2", "-a0-1", "-a0-2%0",
+                       "-a3-1", "-a1-100:0", "-a0-999999999", "-n101", "-N2", "-G1", "--gres=gpu:h200:1",
+                       "--gres=gpu:2", "--gres=gpu:1,gpu:1", "--gpus-per-socket=1", "-pother", "--exclusive",
+                       "--unknown=3", "--ntasks-per-node=100", "-N1-2"):
+            with self.subTest(option=option):
+                self.assertTrue(problems(option))
+
+    def test_probe_rejects_unverifiable_requests(self):
+        cmd = ["rci", "submit", "-p", "cpu", "-t5", "train.batch"]
+        for script in ("", None, "#SBATCH --unknown\ntrain", "#SBATCH --time='\ntrain", "#SBATCH hetjob\ntrain",
+                       "#SBATCH -t1 -t2\ntrain", "#SBATCH --gpus-per-task=1 -n2\ntrain"):
+            with self.subTest(script=script):
+                self.assertTrue(bound.probe_problems(cmd, script, partitions=["cpu"]))
+        for argv in (" ".join(cmd), ["sbatch", "job"], cmd[:-1], cmd[:-1] + ["../job"], ["rci", "submit", "job"]):
+            self.assertTrue(bound.probe_problems(argv, "train", partitions=["cpu"]))
+        self.assertTrue(bound.probe_problems(cmd, "train", partitions=[]))
+        self.assertEqual(bound.probe_problems(cmd, "train", partitions=["cpu"]), [])
+        self.assertEqual(bound.probe_problems(["rci", "submit", "-ph200", "-t5", "-Gh200:1", "job"], "train", partitions=["h200"]), [])
 
     def test_probe_caps_end_at_script_and_first_executable_line(self):
         script = """#!/bin/bash
@@ -596,6 +637,27 @@ class TestBoundServerWiring(unittest.TestCase):
         X.settle(J.NAME)
         self.assertIn("RCI_SNAPSHOT", self.call_approve()[1]["error"])
         self.assertNotIn(J.NAME, self.seal.CLICKS)
+
+    def test_probe_limits_are_advisory_and_recorded_from_the_approved_tree(self):
+        J, X, server = self.J, self.X, self.server
+        path = os.path.join(J.PROJECT, "probe98.batch")
+        with open(path, "w") as f:
+            f.write("#!/bin/bash\n#SBATCH -p cpu -t 10\necho ok\n")
+        self.addCleanup(os.remove, path)
+        J.ready("rci", argv=["rci", "submit", "probe98.batch"])
+        J.judge("may launch")
+        X.settle(J.NAME)
+        machine = dict(name="rci", label="Cluster", kind="slurm", partitions=["cpu"], ssh=["rci"])
+        with mock.patch.object(server, "machines_cfg", return_value=[machine]), \
+                mock.patch.object(server.REQ, "browser", True, create=True), mock.patch.object(server, "emit_event") as event:
+            self.assertNotIn("Probe limits", server.exp_header(J.NAME)[0])
+            machine["probe_partitions"] = ["cpu"]
+            self.assertIn("Within the configured limits", server.exp_header(J.NAME)[0])
+            machine["probe_partitions"] = ["gpu"]
+            self.assertIn("Select one partition", server.exp_header(J.NAME)[0])
+            self.assertEqual(self.call_approve(), (200, {"ok": True}))
+            event.assert_any_call("probe_checked", name=J.NAME, tree=self.seal.CLICKS[J.NAME]["tree"],
+                                  problems=["Select one partition explicitly allowed for probes."])
 
     def test_submit_receives_only_the_approved_tree(self):
         J, X, server = self.J, self.X, self.server
