@@ -30,7 +30,7 @@ def deny(provider, evidence):
 
 
 def trial(provider):
-    with tempfile.TemporaryDirectory(prefix="lab-pv17-", dir="/tmp") as tmp:
+    with tempfile.TemporaryDirectory(prefix="lab-pv17-") as tmp:
         evidence = Path(tmp).resolve()
         scratch = evidence / "workspace"
         scratch.mkdir()

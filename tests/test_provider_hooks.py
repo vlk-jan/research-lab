@@ -346,6 +346,7 @@ from pathlib import Path
 if "--version" in sys.argv:
     print("fake 1")
     sys.exit()
+assert Path.cwd().is_relative_to(Path(os.environ["TMPDIR"]).resolve()), "the trial ignored TMPDIR"
 if "--settings" in sys.argv:
     config = json.loads(sys.argv[sys.argv.index("--settings") + 1])
     event = "BeforeTool"
@@ -368,7 +369,7 @@ for tool, args in [("write_file", {"path": "should-not-exist.txt"}),
                 with self.subTest(provider=provider, mode=mode):
                     result = subprocess.run(
                         [sys.executable, os.path.join(APP, "tools", "verify_hooks.py"), provider],
-                        env=dict(os.environ, PATH=self.tmp, MODE=mode), capture_output=True, text=True)
+                        env=dict(os.environ, PATH=self.tmp, MODE=mode, TMPDIR=self.tmp), capture_output=True, text=True)
                     self.assertEqual(result.returncode, 0 if mode == "honour" else 1, result.stderr)
                     report = json.loads(result.stdout)
                     self.assertEqual(report["version"], "fake 1")
