@@ -13,6 +13,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import unittest
@@ -56,6 +57,20 @@ class Settings(hands.Base):
             self.assertEqual((now["sandbox"]["filesystem"], now["permissions"]), (was["sandbox"]["filesystem"], was["permissions"]))
         self.assertEqual(server.sandbox_profile(None, ROOT, "lab", APP), {})
         self.assertNotIn("allowedDomains", mac["sandbox"]["network"])
+
+    def test_checkout_requires_a_working_linux_sandbox(self):
+        linux(self, socat=False)
+        with tempfile.TemporaryDirectory(dir=TMP) as root:
+            with self.assertRaisesRegex(ValueError, "require an available shell sandbox"):
+                self.checkout(root)
+        linux(self)
+        with tempfile.TemporaryDirectory(dir=TMP) as root:
+            path, sibling, settings = self.checkout(root)
+            deny = settings["sandbox"]["filesystem"]["denyWrite"]
+            self.assertIn(sibling, deny)
+            self.assertIn(os.path.join(root, "lab"), deny)
+            self.assertIn(os.path.join(path, ".git"), deny)
+            self.assertNotIn(path, deny)
 
     def test_the_port_the_lab_serves(self):
         linux(self)
@@ -262,14 +277,32 @@ class Kernel(hands.Base):
         sys.platform = "linux"   # the base class says darwin; its cleanup puts the real one back
         self.bwrap = server.sandbox_program("bwrap")
 
-    def run_in(self, root, line):
-        with mock.patch.object(server, "sandbox_missing", return_value=None):
-            deny = server.sandbox_profile("hand", root, "lab", APP)["sandbox"]["filesystem"]["denyWrite"]
+    def run_in(self, root, line, *, deny=None, cwd=None):
+        if deny is None:
+            with mock.patch.object(server, "sandbox_missing", return_value=None):
+                deny = server.sandbox_profile("hand", root, "lab", APP)["sandbox"]["filesystem"]["denyWrite"]
         empty = os.path.join(TMP, "empty"); put(empty, "")
         cmd = [self.bwrap, "--ro-bind", "/", "/", "--dev", "/dev", "--unshare-net", "--unshare-pid", "--proc", "/proc", "--bind", root, root]
         for p in sorted(deny):
-            cmd += ["--ro-bind", p if os.path.exists(p) else empty, p] if os.path.exists(os.path.dirname(p)) and not (os.path.dirname(p) in deny) else []
-        return subprocess.run([*cmd, "--chdir", root, "/bin/sh", "-c", line], capture_output=True, text=True)
+            # A read-only ancestor already covers the path and cannot accept a missing mount point.
+            if os.path.isdir(os.path.dirname(p)) and not any(p.startswith(parent + os.sep) for parent in deny):
+                cmd += ["--ro-bind", p if os.path.exists(p) else empty, p]
+        return subprocess.run([*cmd, "--chdir", cwd or root, "/bin/sh", "-c", line], capture_output=True, text=True)
+
+    def test_checkout_writes_under_the_generated_deny_list(self):
+        with tempfile.TemporaryDirectory(dir=TMP) as root:
+            os.mkdir(os.path.join(root, "src"))
+            with mock.patch.object(server, "sandbox_missing", return_value=None):
+                path, sibling, settings = self.checkout(root)
+            deny = settings["sandbox"]["filesystem"]["denyWrite"]
+            os.symlink(sibling, os.path.join(path, "peer"))
+            result = self.run_in(root, "cat ../../lab/lab.json > draft", deny=deny, cwd=path)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            for target in ("../../src/new", "../../lab/state/new", "../another/new", "peer/new", ".git", "../../.git/config", "CLAUDE.md"):
+                with self.subTest(target=target):
+                    result = self.run_in(root, "echo x > " + target, deny=deny, cwd=path)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("Read-only file system", result.stderr)
 
     def test_writes(self):
         root = os.path.join(TMP, "kernel-linux"); self.addCleanup(shutil.rmtree, root)
