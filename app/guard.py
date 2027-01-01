@@ -545,6 +545,60 @@ def _load_typed_modules(root, labrel, app):
     return labmcp, tool_schema
 
 
+def _shell_to_typed_local(script, rest, profile):
+    """Fallback mapping using LAB_TOOLS and typed() when app/labmcp.py is not loaded."""
+    if not script or profile == "open":
+        return None
+    best_name, best_len = None, -1
+    for name, (command, _) in LAB_TOOLS.items():
+        if not typed("mcp__lab__" + name, profile):
+            continue
+        parts = command.split()
+        if parts[0] != script:
+            continue
+        sub = parts[1:]
+        if sub:
+            if len(rest) >= len(sub) and rest[:len(sub)] == sub:
+                if name == "experiment_flag_close" and rest[1:2] in (["list"], ["add"], ["edit"]):
+                    continue
+                if len(sub) > best_len:
+                    best_name, best_len = name, len(sub)
+        elif best_len < 0:
+            best_name, best_len = name, 0
+    return f"mcp__lab__{best_name}" if best_name else None
+
+
+def typed_only_refusal(cmd, cwd, root, labrel, profile, session, app):
+    """When LAB_TYPED_TOOLS_ONLY=1, refuse plain shell calls to Lab tools covered by an allowed mcp__lab__* tool."""
+    if os.environ.get("LAB_TYPED_TOOLS_ONLY") != "1":
+        return None
+    if profile not in ("archmage", "steward") and not (profile.partition("-")[0] in ADVISOR and profile.partition("-")[2] in ("", "check")):
+        return None
+    w, glob = words(cmd)
+    if not w or glob or w[0] not in ("python3", "python") or len(w) < 2:
+        return None
+    tools_dir = os.path.realpath(os.path.join(root, labrel, "tools"))
+    tool_path = os.path.realpath(os.path.join(cwd, w[1]))
+    if os.path.dirname(tool_path) != tools_dir:
+        return None
+    script, rest = os.path.basename(tool_path), w[2:]
+    try:
+        labmcp_mod, _ = _load_typed_modules(root, labrel, app)
+    except Exception:  # noqa: BLE001
+        labmcp_mod = None
+    if labmcp_mod is not None:
+        mapped = labmcp_mod.shell_to_typed(script, rest, profile)
+        if mapped and session != profile and not labmcp_mod.shell_to_typed(script, rest, session):
+            mapped = None
+    else:
+        mapped = _shell_to_typed_local(script, rest, profile)
+        if mapped and session != profile and not typed(mapped, session):
+            mapped = None
+    if not mapped:
+        return None
+    return f"typed-tool mode (LAB_TYPED_TOOLS_ONLY=1) is active: use {mapped} instead of calling {labrel}/tools/{script} through the shell"
+
+
 def _typed_path_bad(value, root, labrel):
     """Check a path-typed argument against root and <root>/<labrel>/pages."""
     if not isinstance(value, str) or value != value.strip() or os.path.isabs(value) or ".." in value.split("/"):
@@ -4902,6 +4956,16 @@ def main():
     if profile == "open":   # a run that may do anything else: a reviewer started by a rule, the Archmage with "May do the work himself" on
         return 0
     what = asked(d)
+    if tool == "Bash" and os.environ.get("LAB_TYPED_TOOLS_ONLY") == "1":
+        is_hand = profile == "archmage" and isinstance(d.get("agent_id"), str) and bool(d["agent_id"])
+        is_adv_helper = profile.partition("-")[0] in ADVISOR and bool(d.get("agent_id")) and as_ in (None, "librarian")
+        if not is_hand and not is_adv_helper:
+            twhy = typed_only_refusal(command, str(d.get("cwd") or root), root, labrel, profile, session, app)
+            if twhy:
+                note(notes, blocked=tool, what=what, why=twhy[:KEPT],
+                     **(dict(agent=str(d.get("agent_type") or "helper")) if d.get("agent_id") else {}))
+                print(f"Refused by the Lab: {twhy}. Do not try another way.", file=sys.stderr)
+                return 2
     if profile.partition("-")[0] in ADVISOR and profile.partition("-")[2] in ("", "check"):
         try:
             verdict, why, kind = judge_advisor(dict(d, agent_id=None) if as_ and as_ != "librarian" else d, root, labrel, profile)   # the advisor himself, though he runs as a helper here

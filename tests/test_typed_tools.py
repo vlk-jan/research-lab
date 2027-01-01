@@ -294,5 +294,142 @@ class OfflineMT2Wiring(unittest.TestCase):
         self.assertEqual(notes(), [])
 
 
+class TypedToolsOnlyMode(unittest.TestCase):
+    def setUp(self):
+        self.tmp = self.enterContext(tempfile.TemporaryDirectory(prefix="lab-typed-only-"))
+        self.enterContext(mock.patch.object(guard, "signal"))
+        self.enterContext(mock.patch.object(guard, "TOOLS", guard.TOOLS.copy()))
+        self.enterContext(mock.patch.dict(os.environ, LAB_HAND_SCRATCH=""))
+        self._n = 0
+
+    def judged(self, tool_name, tool_input, profile="archmage", app_arg=APP, **extra):
+        self._n += 1
+        notes = os.path.join(self.tmp, f"notes_{self._n}.jsonl")
+        payload = dict(hook_event_name="PreToolUse", tool_name=tool_name, tool_input=tool_input, cwd=project.ROOT, **extra)
+        argv = ["guard.py", project.ROOT, project.LABREL, notes, profile]
+        if app_arg is not None:
+            argv.append(app_arg)
+        with mock.patch.object(sys, "argv", argv), \
+                mock.patch.object(sys, "stdin", io.StringIO(json.dumps(payload))), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+            code = guard.main()
+        entries = [json.loads(ln) for ln in open(notes, encoding="utf-8") if ln.strip()] if os.path.exists(notes) else []
+        return code != 0, err.getvalue(), entries
+
+    def test_unset_typed_tools_only_preserves_shell_calls(self):
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("LAB_TYPED_TOOLS_ONLY", None)
+            cases = (
+                ("archmage", f"python3 {project.LABREL}/tools/work.py list"),
+                ("archmage", f"python3 {project.LABREL}/tools/line.py list"),
+                ("steward", f"python3 {project.LABREL}/tools/work.py list"),
+                ("steward", f"python3 {project.LABREL}/tools/line.py list"),
+                ("librarian", f"python3 {project.LABREL}/tools/work.py list"),
+                ("librarian", f"python3 {project.LABREL}/tools/discuss.py list"),
+                ("arithmancer", f"python3 {project.LABREL}/tools/discuss.py list"),
+                ("duelist", f"python3 {project.LABREL}/tools/discuss.py list"),
+            )
+            for profile, cmd in cases:
+                bad, err, _ = self.judged("Bash", dict(command=cmd), profile)
+                self.assertFalse(bad, (profile, cmd, err))
+
+    def test_typed_tools_only_refuses_covered_shell_calls_with_exact_mcp_name(self):
+        refused_cases = (
+            ("archmage", f"python3 {project.LABREL}/tools/work.py list", "mcp__lab__work"),
+            ("archmage", f"python3 {project.LABREL}/tools/line.py list", "mcp__lab__line_list"),
+            ("archmage", f"python3 {project.LABREL}/tools/send.py list", "mcp__lab__send_list"),
+            ("archmage", f"python3 {project.LABREL}/tools/experiment.py status exp1", "mcp__lab__experiment_status"),
+            ("archmage", f"python3 {project.LABREL}/tools/ask.py librarian 'check this'", "mcp__lab__ask"),
+            ("archmage", f"python3 {project.LABREL}/tools/write.py 'summarize'", "mcp__lab__write"),
+            ("steward", f"python3 {project.LABREL}/tools/work.py list", "mcp__lab__work"),
+            ("steward", f"python3 {project.LABREL}/tools/chatelaine.py list", "mcp__lab__chatelaine_list"),
+            ("steward", f"python3 {project.LABREL}/tools/chatelaine.py check", "mcp__lab__chatelaine_check"),
+            ("steward", f"python3 {project.LABREL}/tools/line.py list", "mcp__lab__line_list"),
+            ("steward", f"python3 {project.LABREL}/tools/experiment.py status exp1", "mcp__lab__experiment_status"),
+            ("steward", f"python3 {project.LABREL}/tools/experiment.py approved exp1", "mcp__lab__experiment_approved"),
+            ("steward", f"python3 {project.LABREL}/tools/experiment.py flag list", "mcp__lab__experiment_flag_list"),
+            ("librarian", f"python3 {project.LABREL}/tools/discuss.py list", "mcp__lab__discuss_list"),
+            ("librarian", f"python3 {project.LABREL}/tools/library.py check", "mcp__lab__library_check"),
+            ("librarian-check", f"python3 {project.LABREL}/tools/discuss.py list", "mcp__lab__discuss_list"),
+            ("arithmancer", f"python3 {project.LABREL}/tools/notation.py list", "mcp__lab__notation_list"),
+            ("arithmancer-check", f"python3 {project.LABREL}/tools/edit.py equation c1", "mcp__lab__edit_equation"),
+            ("duelist", f"python3 {project.LABREL}/tools/propose.py list", "mcp__lab__propose_list"),
+            ("duelist-check", f"python3 {project.LABREL}/tools/discuss.py list", "mcp__lab__discuss_list"),
+        )
+        with mock.patch.dict(os.environ, {"LAB_TYPED_TOOLS_ONLY": "1"}):
+            for profile, cmd, expected_tool in refused_cases:
+                bad, err, notes = self.judged("Bash", dict(command=cmd), profile)
+                self.assertTrue(bad, (profile, cmd))
+                self.assertIn(expected_tool, err, (profile, cmd, err))
+                self.assertIn("LAB_TYPED_TOOLS_ONLY=1", err, (profile, cmd, err))
+                self.assertEqual([n["blocked"] for n in notes], ["Bash"])
+            # Typed MCP calls themselves still pass when LAB_TYPED_TOOLS_ONLY=1
+            for profile, tool, args in (
+                ("archmage", "mcp__lab__line_list", {}),
+                ("steward", "mcp__lab__chatelaine_list", {}),
+                ("librarian", "mcp__lab__discuss_list", {}),
+                ("arithmancer", "mcp__lab__work", dict(status="start", name="x")),
+            ):
+                bad, err, _ = self.judged(tool, args, profile, mcp_server=dict(name="lab", source="dynamic"))
+                self.assertFalse(bad, (profile, tool, err))
+            # Standalone fallback without app arg still enforces LAB_TYPED_TOOLS_ONLY=1
+            bad, err, _ = self.judged("Bash", dict(command=f"python3 {project.LABREL}/tools/line.py list"), "archmage", app_arg=None)
+            self.assertTrue(bad)
+            self.assertIn("mcp__lab__line_list", err)
+
+    def test_typed_tools_only_allows_uncovered_verbs_git_and_open_hands(self):
+        allowed_cases = (
+            ("archmage", "git status", {}),
+            ("archmage", "ls", {}),
+            ("archmage", f"python3 {project.LABREL}/tools/experiment.py score exp1 --partial 'interrupted'", {}),
+            ("steward", "git status", {}),
+            ("steward", f"python3 {project.LABREL}/tools/commit.py status", {}),
+            ("librarian", "git status", {}),
+            ("open", f"python3 {project.LABREL}/tools/work.py list", {}),
+            ("open", f"python3 {project.LABREL}/tools/experiment.py ready", {}),
+            ("archmage", f"python3 {project.LABREL}/tools/work.py list", dict(agent_id="h1", agent_type="hand")),
+            ("archmage", f"python3 {project.LABREL}/tools/experiment.py ready", dict(agent_id="h1", agent_type="hand")),
+        )
+        with mock.patch.dict(os.environ, {"LAB_TYPED_TOOLS_ONLY": "1"}):
+            for profile, cmd, extra in allowed_cases:
+                bad, err, _ = self.judged("Bash", dict(command=cmd), profile, **extra)
+                self.assertFalse(bad, (profile, cmd, extra, err))
+            # Disallowed uncovered verb still hits existing guard rules, not typed-tool mode
+            bad, err, _ = self.judged("Bash", dict(command=f"python3 {project.LABREL}/tools/experiment.py ready"), "archmage")
+            self.assertTrue(bad)
+            self.assertNotIn("LAB_TYPED_TOOLS_ONLY=1", err)
+
+    def test_shell_to_typed_helper_and_coverage_parity(self):
+        # 100% parity across tool_schema.TOOLS, labmcp.TOOLS, and guard.LAB_TOOLS
+        self.assertEqual(set(tool_schema.TOOLS), set(labmcp.TOOLS))
+        self.assertEqual(set(tool_schema.TOOLS), set(guard.LAB_TOOLS))
+        self.assertEqual(labmcp.coverage_problems(guard), [])
+        assigned = set().union(*labmcp.PROFILES.values())
+        self.assertEqual(assigned, set(tool_schema.TOOLS))
+        # shell_to_typed mappings
+        self.assertEqual(labmcp.shell_to_typed("work.py", "start", "archmage"), "mcp__lab__work")
+        self.assertEqual(labmcp.shell_to_typed(f"{project.LABREL}/tools/discuss.py", "list", "librarian"), "mcp__lab__discuss_list")
+        self.assertIsNone(labmcp.shell_to_typed("discuss.py", "list", "archmage"))
+        self.assertEqual(labmcp.shell_to_typed("line.py", "close-proposal", "archmage"), "mcp__lab__line_close_proposal")
+        self.assertEqual(labmcp.shell_to_typed("experiment.py", "flag list", "steward"), "mcp__lab__experiment_flag_list")
+        self.assertEqual(labmcp.shell_to_typed("experiment.py", ["flag", "list"], "steward"), "mcp__lab__experiment_flag_list")
+        self.assertIsNone(labmcp.shell_to_typed("experiment.py", ["flag", "add"], "steward"))
+        self.assertEqual(labmcp.shell_to_typed("experiment.py", ["flag", "f1", "fixed", "done"], "open"), "mcp__lab__experiment_flag_close")
+        self.assertIsNone(labmcp.shell_to_typed("experiment.py", "ready", "archmage"))
+        self.assertIsNone(labmcp.shell_to_typed("commit.py", "status", "steward"))
+        self.assertEqual(labmcp.shell_to_typed("algebra.py", "equal", "arithmancer"), "mcp__lab__algebra_check")
+        self.assertIsNone(labmcp.shell_to_typed("algebra.py", "equal", "open"))
+        self.assertEqual(labmcp.shell_to_typed("machine.py", ["box1", "--log", "exp1", "out.log"], "open"), "mcp__lab__machine_log")
+        self.assertEqual(labmcp.shell_to_typed("machine.py", ["box1", "--fetch", "exp1", "out.log"], "open"), "mcp__lab__machine_fetch")
+        self.assertEqual(labmcp.shell_to_typed("machine.py", ["box1"], "open"), "mcp__lab__machine_status")
+        # server.check() notes LAB_TYPED_TOOLS_ONLY=1 without LAB_ENABLE_TYPED_TOOLS=1
+        with mock.patch.dict(os.environ, {"LAB_TYPED_TOOLS_ONLY": "1"}, clear=False):
+            os.environ.pop("LAB_ENABLE_TYPED_TOOLS", None)
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                server.check()
+            self.assertIn("LAB_TYPED_TOOLS_ONLY=1 is set without LAB_ENABLE_TYPED_TOOLS=1", buf.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()

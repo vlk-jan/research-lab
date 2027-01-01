@@ -14015,6 +14015,12 @@ def check():
             front = ""
         if re.search(r"^tools:", front, re.M) and "mcp__lab__*" not in front:
             print(f"NOTE {c['agent']}: its tools: line lacks mcp__lab__*, so this reviewer gets none of the Lab's typed tools; add it, or run `lab update` if you did not edit the file")
+    import guard as guard_mod
+    import labmcp
+    for p in labmcp.coverage_problems(guard_mod):
+        print(f"TYPED TOOLS: {p}"); bad += 1
+    if os.environ.get("LAB_TYPED_TOOLS_ONLY") == "1" and os.environ.get("LAB_ENABLE_TYPED_TOOLS") != "1":
+        print("NOTE LAB_TYPED_TOOLS_ONLY=1 is set without LAB_ENABLE_TYPED_TOOLS=1; guarded runs will refuse covered shell tool calls without exposing mcp__lab__* tools")
     if w := sandbox_unavailable():   # noticed, not counted: the machine, not the project
         print("NOTE " + w)
     for line in hard_links():   # noticed, not counted

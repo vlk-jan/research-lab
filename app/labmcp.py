@@ -52,6 +52,8 @@ STRIP_KEYS = frozenset({
     "LAB_TOOLS_DIR",
 })
 
+TOOLS = tool_schema.TOOLS
+
 COMMON = frozenset({"work", "ask", "discuss_add", "discuss_list", "discuss_done"})
 ARITHMANCER_ONLY = frozenset({"algebra_check"})
 ADVISORS = {
@@ -82,6 +84,78 @@ def allowed_tools(profile=None, tools=None):
         return base & known
     picked = frozenset(name for name in tools if isinstance(name, str) and name in known)
     return base & picked
+
+
+def shell_to_typed(tool_script, verb, profile):
+    """Map a (script, verb) shell invocation to its allowed mcp__lab__<name> tool for profile, or None."""
+    script = os.path.basename(str(tool_script or ""))
+    if not script:
+        return None
+    allowed = allowed_tools(profile=profile)
+    if not allowed:
+        return None
+    if isinstance(verb, (list, tuple)):
+        tokens = [str(v) for v in verb if v is not None]
+    elif verb is None:
+        tokens = []
+    else:
+        tokens = str(verb).split()
+    if script == "machine.py":
+        if "--log" in tokens:
+            name = "machine_log"
+        elif "--fetch" in tokens:
+            name = "machine_fetch"
+        else:
+            name = "machine_status"
+        return f"mcp__lab__{name}" if name in allowed else None
+    best_name, best_len = None, -1
+    for name, spec in tool_schema.TOOLS.items():
+        if name not in allowed:
+            continue
+        parts = spec[0].split()
+        if parts[0] != script:
+            continue
+        sub = parts[1:]
+        if sub:
+            if len(tokens) >= len(sub) and tokens[:len(sub)] == sub:
+                if name == "experiment_flag_close" and tokens[1:2] in (["list"], ["add"], ["edit"]):
+                    continue
+                if len(sub) > best_len:
+                    best_name, best_len = name, len(sub)
+        elif best_len < 0:
+            best_name, best_len = name, 0
+    return f"mcp__lab__{best_name}" if best_name else None
+
+
+def coverage_problems(guard_mod=None):
+    """Audit parity between tool_schema.TOOLS, labmcp.PROFILES, and guard.LAB_TOOLS / guard.typed."""
+    problems = []
+    schema_names = set(tool_schema.TOOLS)
+    if set(TOOLS) != schema_names:
+        problems.append("labmcp.TOOLS does not match tool_schema.TOOLS")
+    assigned = set()
+    for profile, names in sorted(PROFILES.items()):
+        extra = sorted(set(names) - schema_names)
+        if extra:
+            problems.append(f"profile {profile} lists unknown tools: {', '.join(extra)}")
+        assigned |= set(names)
+    unassigned = sorted(schema_names - assigned)
+    if unassigned:
+        problems.append(f"tools with no labmcp profile assignment: {', '.join(unassigned)}")
+    if guard_mod is not None:
+        guard_names = set(guard_mod.LAB_TOOLS)
+        missing_in_guard = sorted(schema_names - guard_names)
+        extra_in_guard = sorted(guard_names - schema_names)
+        if missing_in_guard:
+            problems.append(f"guard.LAB_TOOLS missing tools: {', '.join(missing_in_guard)}")
+        if extra_in_guard:
+            problems.append(f"guard.LAB_TOOLS has unknown tools: {', '.join(extra_in_guard)}")
+        for profile in sorted(PROFILES):
+            expected = allowed_tools(profile=profile)
+            actual = {n for n in schema_names if guard_mod.typed("mcp__lab__" + n, profile)}
+            if actual != expected:
+                problems.append(f"guard.typed disagrees with labmcp.PROFILES for {profile}")
+    return problems
 
 
 def _guard_home():
