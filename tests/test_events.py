@@ -295,8 +295,8 @@ class ServerEventsIntegrationTests(unittest.TestCase):
         rules.change(lambda items: items.clear())
         rules.put("referee", "auto rule", "a.md", "check")
         server._BUDGET_LOGGED = False
-        reached = {"limit": 5.0, "spent": 6.0, "ratio": 1.2, "warn": True, "reached": True}
-        with mock.patch.object(budget, "status", return_value=reached):
+        with mock.patch.object(server.project, "config", return_value=dict(server.project.config(), daily_budget=5.0)), \
+                mock.patch.object(budget, "today_cost", return_value=6.0):
             server.rules_tick()
         bp = events.tail(server.STATE, kind="budget_paused")
         self.assertEqual(len(bp), 1)
