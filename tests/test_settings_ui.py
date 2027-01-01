@@ -16,7 +16,7 @@ JS = (Path(__file__).parents[1] / "app" / "assets" / "app.js").read_text()
 CODE = JS[JS.index("function prefsMachine("):JS.index("// /settings, Appearance:")]
 ESC = JS[JS.index("esc = s => String(s)"):JS.index("// Stored prose")]
 DATA = dict(marks=dict(lab="a", cast="b"), lab=dict(project="Demo", papers_dir="papers", report_dir=None, port=8000, commit_large_file_mb=1,
-            builder_evening="18:00", chatelaine_morning="7:00", chatelaine_evening="19:00", private=False, run_limit=4, run_limits={}, archmage_bypass=True, colors="current", screen_width=1500,
+            builder_evening="18:00", chatelaine_morning="7:00", chatelaine_evening="19:00", private=False, daily_budget=None, run_limit=4, run_limits={}, archmage_bypass=True, colors="current", screen_width=1500,
             machines=[dict(name="box", label="Box", kind="box", ssh=["box"], partitions=[], ignore_gpus=[2], gpu_cap=None, pools={"a": "A"})]),
             cast=dict(main=dict(name="Archmage", family="claude", effort="", families=["claude", "chatgpt"], efforts=["", "low", "high"])))
 
@@ -157,6 +157,8 @@ const result = prefsPatch(rows, data.marks, r => r.key === "family" ? "chatgpt" 
 assert.deepEqual(JSON.parse(JSON.stringify(result.body)), {marks:data.marks, lab:{private:true}, cast:{main:{family:"chatgpt"}}});
 assert.deepEqual(prefsPatch(rows, data.marks, r => r.value).changed, []);
 const patch = edits => prefsPatch(rows, data.marks, r => Object.hasOwn(edits, r.key) ? edits[r.key] : r.value).body.lab;
+assert.deepEqual(patch({daily_budget:2.5}), {daily_budget:2.5});
+assert.equal(prefsValue(rows.find(r => r.key === "daily_budget"), {value:""}), null);
 assert.deepEqual(patch({run_limits:true, hands:3, reviewers:5, advisors:6, run_limit:13}), {run_limits:{hands:3, reviewers:5, advisors:6}});
 assert.deepEqual(patch({run_limits:true}), {run_limits:{hands:4, reviewers:4, advisors:4}});
 assert.deepEqual(patch({run_limit:8, hands:7, archmage_bypass:false}), {run_limit:8, archmage_bypass:false});

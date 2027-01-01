@@ -13,7 +13,7 @@ import engines
 import project
 import repair
 
-FIELDS = {"project", "port", "machines", "private", "run_limit", "commit_large_file_mb", "report_dir", "papers_dir",
+FIELDS = {"daily_budget", "project", "port", "machines", "private", "run_limit", "commit_large_file_mb", "report_dir", "papers_dir",
           "run_limits", "archmage_bypass", "builder_evening", "chatelaine_morning", "chatelaine_evening", "colors", "screen_width"}
 MACHINE = {"name", "label", "kind", "ssh", "partitions", "gpu_cap", "ignore_gpus", "pools"}
 CHANGED = "lab.json or cast.json changed since you opened Settings. Reload before saving."
@@ -37,6 +37,8 @@ def checked(lab):
     # Old projects can carry extension keys. Preserve them verbatim but never accept them from a request.
     known = {k: v for k, v in lab.items() if k in project.KEYS or re.search("private|image", k, re.I)}
     cfg, problems = project.check_config(known)
+    if any(p.startswith("daily_budget ") for p in problems):
+        raise Refusal("Enter a positive daily budget in USD or leave it blank.")
     if any(p.startswith(("run_limit", "archmage_bypass")) for p in problems):
         raise Refusal("Use a whole number from 1 to 16 for each limit, and either true or false for the Archmage switch.")
     require(not problems, "Check lab.json for invalid settings with lab check. Nothing was saved.")

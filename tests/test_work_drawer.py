@@ -30,7 +30,7 @@ JOB = {"kind": "job", "id": "j1", "who": "worker", "name": "Plot it", "state": "
 RULE = {"kind": "rule", "id": "r1", "who": "worker", "state": "running"}
 
 
-def drawn(running, agents=(), rules=()):
+def drawn(running, agents=(), rules=(), **status):
     """The drawer's HTML, with a stand-in for the portraits only."""
     if not NODE:
         raise unittest.SkipTest("node is not installed: what app.js builds was not run")
@@ -38,7 +38,8 @@ def drawn(running, agents=(), rules=()):
     code = (f"const window = {{NB_CAST: {json.dumps(cast)}}}, LAB = {{}}, machines = () => [], pic = (s, w) => `<img ${{s}} ${{w}}>`, S = {{hosts: {{}}, rules: {json.dumps(list(rules))}, agents: {json.dumps(list(agents))}, running: {json.dumps(running)}}};\n"
             + "const " + JS[JS.index("esc = s =>"):JS.index("const bar =")] + JS[JS.index("const mins ="):].split("\n")[0] + "\nconst store = () => [], location = {search: ''};\n"
             + JS[JS.index("function workItems"):JS.index("let SAYING")] + JS[JS.index("const onSite"):JS.index("function say(w")] + JS[JS.index("const sentMark"):JS.index("// One way of judging")]
-            + "\nconsole.log(workDetail());")
+            + JS[JS.index("const FAMILY ="):].split("\n")[0]
+            + f"\nObject.assign(S, {json.dumps(status)}); console.log(workDetail());")
     return subprocess.run([NODE, "-e", code], capture_output=True, text=True, check=True).stdout
 
 
@@ -47,6 +48,14 @@ CHAT = {"kind": "chat", "id": "t1", "who": "main", "name": "answering in the cha
 
 
 class WorkDrawer(unittest.TestCase):
+    def test_budget_and_provider_pauses(self):
+        budget = dict(spent=8, limit=10, warn=True)
+        page = drawn([], budget=budget, usage_pauses=dict(chatgpt=dict(reset_at=1800000000)))
+        self.assertIn("$8.00 of $10.00 · Near daily budget", page)
+        self.assertIn("ChatGPT · Usage limit reached. Retry after ", page)
+        self.assertIn("New automatic runs paused", drawn([], budget=dict(budget, reached=True, spent=10)))
+        self.assertNotIn("Logged today", drawn([], budget=dict(limit=None)))
+
     def test_inspection_requires_a_live_run_with_a_valid_page(self):
         for run in (JOB, RULE, CHAT, dict(CHAT, kind="advisor", who="librarian", state="stopping")):
             out = drawn([dict(run, since=1000)])

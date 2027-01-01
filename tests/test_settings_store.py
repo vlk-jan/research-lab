@@ -111,6 +111,12 @@ class Settings(unittest.TestCase):
         self.assertEqual(self.lab.stat().st_mode & 0o777, 0o640)
         self.assertEqual(self.cast.stat().st_mode & 0o777, 0o600)
 
+    def test_set_and_clear_budget(self):
+        for limit in (2.5, None):
+            result = self.save(dict(marks=self.form()["marks"], lab=dict(daily_budget=limit), cast={}))
+            self.assertEqual(result["lab"]["daily_budget"], limit)
+            self.assertEqual(project.config()["daily_budget"], limit)
+
     def test_legacy_limits_and_archmage_default_survive_unrelated_saves(self):
         for limit in (None, 9):
             original = dict(self.data)
@@ -145,7 +151,8 @@ class Settings(unittest.TestCase):
         old = self.pair()
         limits = dict(hands=3, reviewers=2, advisors=4)
         q = self.change()
-        for key, invalid in (("run_limit", [True, 1.5, 0, 17, None]),
+        for key, invalid in (("daily_budget", [0, -1, True, "2"]),
+                             ("run_limit", [True, 1.5, 0, 17, None]),
                              ("run_limits", [False, [], None, {"hands": 3}, dict(limits, other=2),
                                              *[dict(limits, advisors=v) for v in (0, 17, 1.5, "2", True, None)]]),
                              ("archmage_bypass", [0, 1, None, "true", {}])):

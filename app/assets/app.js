@@ -355,7 +355,12 @@ function item(w) {
 }
 function workDetail() {
   const {live, done, idle} = workItems(), under = live.flatMap(w => (w.children || []).map(c => c.run)).filter(Boolean), top = live.filter(w => w.job || w.rule_run || !under.includes(w.run)), nflag = done.filter(w => (w.flags || []).length).length;
-  return `<h3>Working now</h3>${top.length ? `<ul class="work">${top.map(item).join("")}</ul>` : '<p class="muted">Nothing is working in the background.</p>'}
+  const b = S.budget;
+  const usd = n => n > 0 && n < 0.01 ? String(n) : n.toFixed(2);
+  const budget = b?.limit ? `<p class="${b.warn ? "pill warn" : "muted small"}">Logged today · $${usd(b.spent)} of $${usd(b.limit)}${b.reached ? " · New automatic runs paused" : b.warn ? " · Near daily budget" : ""}</p>` : "";
+  const pauses = Object.entries(S.usage_pauses || {}).map(([id, p]) =>
+    `<p class="muted small">${esc(Object.hasOwn(FAMILY, id) ? FAMILY[id] : id)} · Usage limit reached. Retry after ${euWhen(new Date(p.reset_at * 1000))}</p>`).join("");
+  return `${budget}${pauses}<h3>Working now</h3>${top.length ? `<ul class="work">${top.map(item).join("")}</ul>` : '<p class="muted">Nothing is working in the background.</p>'}
     <h3>Finished today</h3>${nflag ? `<p class="muted small">${nflag} job${nflag > 1 ? "s" : ""} asked for much more than ${nflag > 1 ? "they" : "it"} used.</p>` : ""}
     ${done.length ? `<ul class="work">${done.map(item).join("")}</ul>` : '<p class="muted">Nothing has finished today.</p>'}
     ${idle.length ? `<details><summary>${idle.length} of my processes are idle</summary><ul class="work">${idle.map(item).join("")}</ul></details>` : ""}`;
@@ -1976,6 +1981,7 @@ function prefsFields(d) {
   add("Schedule", "chatelaine_evening", "Daily log", "When the Chatelaine writes the daily log, in server time.", "time", "required");
   add("Privacy", "private", "Private project", "Limit this project to Claude. Private words block matching web searches and Lab commit messages. Your selected provider can still receive them in prompts. Private images block all providers.", "checkbox");
   add("Appearance", "screen_width", "Screenshot width", "Width in pixels for the Painter’s page captures.", "number", 'required min="600" max="4000"');
+  add("Advanced", "daily_budget", "Daily budget (USD)", "Leave blank for unlimited spending. At the limit, new automatic runs pause until tomorrow. Direct chats remain available.", "number", 'min="0" step="any"');
   add("Advanced", "port", "Server port", "Used the next time the server starts.", "number", 'required min="1024" max="65535"');
   add("Advanced", "commit_large_file_mb", "Large file threshold", "Mark larger files on the commit page, in MB.", "number", 'required min="0" step="any"');
   const limits = d.lab.run_limits || {}, shared = d.lab.run_limit, number = 'required min="1" max="16"';
