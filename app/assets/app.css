@@ -147,6 +147,9 @@ body.drawer-open .say-box, body.chat-page .say-box { top: calc(5.2 * var(--r)); 
 .owl-q .prose > :first-child { margin-top: 0; } .owl-q .prose > :last-child { margin-bottom: 0; }
 .owl-q > blockquote, .owl-quote span { display: block; margin: 0 0 .3rem; padding-left: .5rem; border-left: 2px solid var(--fg3); color: var(--fg2); font-size: .8rem; max-height: 5.5em; overflow: hidden; }
 .owl-a { display: grid; grid-template-columns: 30px minmax(0, 1fr); gap: .55rem; font-size: .9rem; } .owl-a img { border-radius: 50%; object-fit: cover; width: 30px; height: 30px; }
+.compact-mark { display: flex; align-items: center; gap: .6rem; margin: .15rem 0; color: var(--fg2); font-size: .76rem; }
+.compact-mark::before, .compact-mark::after { content: ""; flex: 1; height: 1px; background: var(--rule); }
+.compact-mark span { white-space: nowrap; }
 .owl-a .prose > :first-child { margin-top: 0; } .owl-a .prose > :last-child { margin-bottom: 0; } .owl-a .prose ul, .owl-a .prose ol { padding-left: 1.1rem; margin: .3rem 0; } .owl-a .prose p { margin: .35rem 0; } .owl-a.err { color: var(--bad); }
 #owl-image { flex-wrap: wrap; }
 #owl-image span { flex-basis: 55%; max-height: none; }

@@ -2958,15 +2958,130 @@ def claude_limits():
     return [row for key in CLAUDE_WINDOWS if (row := CLAUDE_LIMITS.get(key)) and row["resets"] > now]
 
 
+def _int_pos(v):
+    return v if type(v) is int and 0 < v < 10**9 else None
+
+
+def claude_compaction(ev, now=None):
+    """Extract a compaction marker from a Claude Code `compact_boundary` system event."""
+    meta = ev.get("compact_metadata") if isinstance(ev.get("compact_metadata"), dict) else {}
+    row = dict(at=now if now is not None else time.time())
+    pre = _int_pos(meta.get("pre_tokens"))
+    if pre is not None:
+        row["pre_tokens"] = pre
+    trig = meta.get("trigger")
+    if isinstance(trig, str) and trig.strip():
+        row["trigger"] = " ".join(trig.split())[:40]
+    return row
+
+
+def claude_context_window(ev, model=None):
+    """Return the model's context window from a Claude Code `result` event's `modelUsage`, or None."""
+    mu = ev.get("modelUsage")
+    if not isinstance(mu, dict):
+        return None
+    ordered = ([mu[model]] if model in mu else []) + [v for k, v in mu.items() if k != model]
+    for info in ordered:
+        if isinstance(info, dict):
+            cw = _int_pos(info.get("contextWindow"))
+            if cw is not None:
+                return cw
+    return None
+
+
+def _usage_input_tokens(u):
+    if not isinstance(u, dict):
+        return 0
+    total = 0
+    for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"):
+        v = u.get(k)
+        if type(v) is int and 0 <= v < 10**9:
+            total += v
+    return total
+
+
+def clean_compactions(raw):
+    """Sanitize a list of compaction markers (from a stream or an agent-writable chat file)."""
+    if not isinstance(raw, list):
+        return []
+    out = []
+    for c in raw[:20]:
+        if not isinstance(c, dict):
+            continue
+        row = {}
+        at = rules.num(c.get("at"))
+        if 0 < at < 1e11:
+            row["at"] = at
+        pre = _int_pos(c.get("pre_tokens"))
+        if pre is not None:
+            row["pre_tokens"] = pre
+        cw = _int_pos(c.get("context_window"))
+        if cw is not None:
+            row["context_window"] = cw
+        peak = _int_pos(c.get("peak_tokens"))
+        if peak is not None:
+            row["peak_tokens"] = peak
+        full = c.get("fullness")
+        if type(full) is int and 0 <= full <= 100:
+            row["fullness"] = full
+        elif pre is not None and cw:
+            row["fullness"] = min(100, max(0, round(100 * pre / cw)))
+        trig = c.get("trigger")
+        if isinstance(trig, str) and trig.strip():
+            row["trigger"] = " ".join(trig.split())[:40]
+        if row:
+            out.append(row)
+    return out
+
+
+def _fmt_compact_tokens(n):
+    if n >= 1_000_000:
+        s = f"{n / 1_000_000:.1f}".rstrip("0").rstrip(".")
+        return f"{s}M tokens"
+    if n >= 1_000:
+        return f"{round(n / 1000)}k tokens"
+    return f"{n} tokens"
+
+
+def compaction_label(c):
+    """Short plain-text label for one compaction marker."""
+    details = []
+    if c.get("pre_tokens"):
+        details.append(_fmt_compact_tokens(c["pre_tokens"]))
+    if c.get("fullness") is not None:
+        details.append(f"{c['fullness']}% full")
+    if c.get("trigger") == "manual":
+        details.append("manual")
+    return f"Context compacted ({', '.join(details)})" if details else "Context compacted"
+
+
+def compaction_views(raw):
+    return [dict(c, label=compaction_label(c)) for c in clean_compactions(raw)]
+
+
+def chat_compactions(m):
+    rows = compaction_views(m.get("compactions"))
+    return dict(compactions=rows) if rows else {}
+
+
+def compact_mark_html(raw):
+    out = []
+    for c in compaction_views(raw):
+        when = f" · {eu_when(c['at'])}" if c.get("at") else ""
+        out.append(f'<div class="compact-mark" role="note"><span>{E(c["label"])}{E(when)}</span></div>')
+    return "".join(out)
+
+
 def claude_follow(cmd, env, run, trace, notes, unarmed):
     """Run Claude Code for one turn of a chat and follow its events to the end. `run` is the dict the browser is shown
     from while the turn goes (activity, partial, trace, refused, proc). `notes` is the notes file of the guard, or None
     when the turn runs without it; `unarmed` is what to say when Claude Code did not load the guard, in which case the
-    turn is stopped before its first step. Returns dict(answer, err, model, tin, tout, cost)."""
+    turn is stopped before its first step. Returns dict(answer, err, model, tin, tout, cost, compactions)."""
     answer, err, checked = "", None, False
     dump = None
     model, tin, tout, cost, tasks = None, None, None, None, {}
-    if project.config()["private_images"]: return dict(answer="", err=project.image_refusal(), model=None, tin=None, tout=None, cost=None)   # a turn of the Archmage or an advisor: nothing starts
+    compactions, context_window, peak_tokens = [], None, 0
+    if project.config()["private_images"]: return dict(answer="", err=project.image_refusal(), model=None, tin=None, tout=None, cost=None, compactions=[])   # a turn of the Archmage or an advisor: nothing starts
     try:
         if not shutil.which("claude"):
             raise FileNotFoundError("claude")
@@ -3016,6 +3131,10 @@ def claude_follow(cmd, env, run, trace, notes, unarmed):
                         pass
                     break
             if ev.get("type") == "assistant" and not ev.get("parent_tool_use_id"):
+                if isinstance(ev.get("message"), dict):
+                    ctx = _usage_input_tokens(ev["message"].get("usage"))
+                    if ctx > peak_tokens:
+                        peak_tokens = ctx
                 for b in joblib.blocks(ev):
                     if b.get("type") == "text" and str(b.get("text") or "").strip():
                         run.update(partial=str(b["text"]))
@@ -3028,6 +3147,12 @@ def claude_follow(cmd, env, run, trace, notes, unarmed):
             elif ev.get("type") == "system" and ev.get("subtype") == "init":
                 model = ev.get("model") or model
                 run["model"] = model   # the chat and the list of running work name it while the turn goes
+            elif ev.get("type") == "system" and ev.get("subtype") == "compact_boundary":
+                try:
+                    compactions.append(claude_compaction(ev))
+                    run["compactions"] = list(compactions)
+                except Exception:  # noqa: BLE001
+                    pass
             elif ev.get("type") == "system" and ev.get("subtype") == "task_started":
                 tasks[str(ev.get("task_id"))] = (ev.get("subagent_type"), time.time())
             elif ev.get("type") == "system" and ev.get("subtype") == "task_notification" and str(ev.get("task_id")) in tasks:
@@ -3045,6 +3170,12 @@ def claude_follow(cmd, env, run, trace, notes, unarmed):
                 try:
                     tin, tout = claude_usage(ev)
                 except Exception:  # noqa: BLE001  counts of another form: the answer stands without them
+                    pass
+                try:
+                    cw = claude_context_window(ev, model)
+                    if cw is not None:
+                        context_window = cw
+                except Exception:  # noqa: BLE001
                     pass
         proc.wait()
         if proc.returncode and not err:
@@ -3064,9 +3195,18 @@ def claude_follow(cmd, env, run, trace, notes, unarmed):
             threading.Thread(target=stop_group, args=(run["proc"].pid,), daemon=True).start()
     if dump:
         dump.close()
+    if compactions:
+        for c in compactions:
+            if context_window:
+                c["context_window"] = context_window
+                if c.get("pre_tokens"):
+                    c["fullness"] = min(100, max(0, round(100 * c["pre_tokens"] / context_window)))
+            if peak_tokens > 0:
+                c["peak_tokens"] = peak_tokens
     run["turn"] = None
     run["model"] = None   # a dict that serves the next turn too must not show this one's model
-    return dict(answer=answer, err=err, model=model, tin=tin, tout=tout, cost=cost)
+    run["compactions"] = None
+    return dict(answer=answer, err=err, model=model, tin=tin, tout=tout, cost=cost, compactions=compactions)
 
 
 def guard_words(cmd):
@@ -3633,7 +3773,8 @@ def arch_run(text, summon=None, rule=None, shown=None, headline=None, pick=None,
         trace.close(refusals)
     except Exception:  # noqa: BLE001
         pass
-    kept = dict(trace=trace.rows(), refused=trace.refused(), turn=turn, seconds=round(time.time() - t0, 1), **(dict(model=model) if model else {}))   # stored with the reply
+    compactions = clean_compactions(got.get("compactions"))
+    kept = dict(trace=trace.rows(), refused=trace.refused(), turn=turn, seconds=round(time.time() - t0, 1), **(dict(model=model) if model else {}), **(dict(compactions=compactions) if compactions else {}))   # stored with the reply
     # Claude Code counts tokens and cost over the whole session; for a resumed one this turn's share is the growth since the last turn
     use = dict(tin=tin, tout=tout, cost=cost)
     with ARCH_LOCK:
@@ -3712,8 +3853,8 @@ def arch_view(tid="main"):
         except ValueError as e:   # the page still gets a chat: the reason stands in it
             tid, threads = "main", {}
             d = dict(chat=[dict(role="archmage", text=str(e), error=True, t=time.time())])
-    chat = [dict(m, html=md_chat(lessons_web.lesson_links(m["text"]) if m["role"] == "archmage" and not m.get("error") and not m.get("stopped") else m["text"])
-                 if m["role"] != "you" or not (m.get("rule") or m.get("via")) else None) for m in d["chat"][-60:]]
+    chat = [dict({k: v for k, v in m.items() if k != "compactions"}, html=md_chat(lessons_web.lesson_links(m["text"]) if m["role"] == "archmage" and not m.get("error") and not m.get("stopped") else m["text"])
+                 if m["role"] != "you" or not (m.get("rule") or m.get("via")) else None, **chat_compactions(m)) for m in d["chat"][-60:]]
     active = run.get("thread", "main") if run["busy"] else None
     busy = active == tid
     trace = run.get("trace") or [] if busy else []
@@ -3740,7 +3881,7 @@ def arch_view(tid="main"):
                 review_jobs=manual if tid == "main" else [], turn=(run.get("turn") or run.get("log")) if busy else None,
                 activity=activity if busy else "", activity_t=act_t if busy else 0, since=run["since"] if busy else 0, trace=trace,
                 partial=md_chat(run["partial"]) if busy and run["partial"] else "", waiting=[dict(w, verified=w in pending.get(tid, []), html=md_chat(w["text"]) if not w.get("via") else None) for w in d.get("waiting") or []], jobs=jobs_view(tid, saved), now=time.time(),
-                run_model=run.get("model") if busy else None, model=model_now(castlib.registry().get("main") or {}), pick=chat_pick.now("main", arch_key(tid)))
+                run_model=run.get("model") if busy else None, run_compactions=compaction_views(run.get("compactions")) if busy else [], model=model_now(castlib.registry().get("main") or {}), pick=chat_pick.now("main", arch_key(tid)))
 
 
 def arch_refused():
@@ -3818,6 +3959,12 @@ def adv_state(cid, *, check_tid=None):
         for m in t["chat"]:
             if "trace" in m:
                 m["trace"] = [r for r in m["trace"] if isinstance(r, dict) and (r.get("k") != "read" or isinstance(r.get("what", []), list))] if isinstance(m["trace"], list) else []   # the page filters its rows, and those of a read
+            if "compactions" in m:
+                cleaned = clean_compactions(m["compactions"])
+                if cleaned:
+                    m["compactions"] = cleaned
+                else:
+                    m.pop("compactions", None)
             # what became of each rewording of the Writer: its times are shown as a clock (as in f_when), and a placed one is undone from its texts
             if isinstance(m.get("rewrites"), dict):
                 m["rewrites"] = {k: dict(v, warn=[w for w in v["warn"] if isinstance(w, str)] if isinstance(v.get("warn"), list) else [], **{x: rules.num(v.get(x)) if abs(rules.num(v.get(x))) < 1e11 else 0 for x in ("t", "undone")})
@@ -4299,7 +4446,8 @@ def adv_run(cid, tid, text, by, depth=None):
         trace.close(refusals)
     except Exception:  # noqa: BLE001
         pass
-    kept = dict(trace=trace.rows(), refused=trace.refused(), turn=turn, seconds=round(time.time() - t0, 1), role="advisor", t=time.time(), **(dict(model=got["model"]) if got["model"] else {}))
+    compactions = clean_compactions(got.get("compactions"))
+    kept = dict(trace=trace.rows(), refused=trace.refused(), turn=turn, seconds=round(time.time() - t0, 1), role="advisor", t=time.time(), **(dict(model=got["model"]) if got["model"] else {}), **(dict(compactions=compactions) if compactions else {}))
     if hand:
         kept["hand"] = True
     handoff = handoff if got["model"] else None   # nothing ran: nothing was given
@@ -4446,7 +4594,7 @@ def adv_thread_view(cid, tid, *, clicks=False):
         return dict(error="There is no such thread.", missing=True)
     c = castlib.registry()[cid]
     busy = bool(run.get("busy"))
-    chat = [dict({k: v for k, v in m.items() if k != "rewrites"}, html=md_chat(m["text"]) if cid in FINDING_CHATS or m["role"] == "you" or m.get("opened") or m.get("family") == "gemini" else writer_html(m["text"], i, m.get("rewrites"), tid if clicks else None) if cid == WRITER else adv_html(m["text"], i))
+    chat = [dict({k: v for k, v in m.items() if k not in ("rewrites", "compactions")}, html=md_chat(m["text"]) if cid in FINDING_CHATS or m["role"] == "you" or m.get("opened") or m.get("family") == "gemini" else writer_html(m["text"], i, m.get("rewrites"), tid if clicks else None) if cid == WRITER else adv_html(m["text"], i), **chat_compactions(m))
             for i, m in enumerate(t["chat"][-80:], max(0, len(t["chat"]) - 80))]
     key = finding_send_key(cid, t, check_files=False) if cid in FINDING_CHATS and clicks and not busy else None
     tokens = dict(send_token=token_add(key, reuse=True)) if key else {}
@@ -4459,7 +4607,7 @@ def adv_thread_view(cid, tid, *, clicks=False):
                 discuss=next((i["id"] for i in discuss.open_items(cid) if isinstance(i.get("id"), str) and (i.get("thread") == tid or i["id"] == t.get("discuss"))), None),
                 pending=adv_selection(t) or None,
                 busy=busy, turn=run.get("turn") or run.get("log"), activity=run.get("activity") or "" if busy else "", since=run.get("since") or 0, trace=run.get("trace") or [] if busy else [],
-                partial=md_chat(run["partial"]) if busy and run.get("partial") else "", run_model=run.get("model") if busy else None, model=model_now(c, chat=True), pick=chat_pick.now(cid, f"{cid}/{tid}"))
+                partial=md_chat(run["partial"]) if busy and run.get("partial") else "", run_model=run.get("model") if busy else None, run_compactions=compaction_views(run.get("compactions")) if busy else [], model=model_now(c, chat=True), pick=chat_pick.now(cid, f"{cid}/{tid}"))
 
 
 def advisors_now():
@@ -8895,7 +9043,7 @@ def paper_msgs(t, busy):
         if m["role"] == "you":
             o.append(f'<div class="pd-m you"><div class="pd-h"><b>You</b>{" · looked up again" if m.get("depth") == "search" else ""}<span>{E(when)}</span></div><div class="pd-b prose">{md_chat(m["text"])}</div></div>')
         else:
-            o.append(f'<div class="pd-m adv{" err" if m.get("error") else ""}">{pic(c.get("portrait", "librarian"), 30, FACE18)}<div><div class="pd-h"><b>{E(c.get("name", "The Librarian"))}</b><span>{E(when)}{" · " + E(str(m["model"])) if m.get("model") else ""}</span></div>'
+            o.append(f'{compact_mark_html(m.get("compactions"))}<div class="pd-m adv{" err" if m.get("error") else ""}">{pic(c.get("portrait", "librarian"), 30, FACE18)}<div><div class="pd-h"><b>{E(c.get("name", "The Librarian"))}</b><span>{E(when)}{" · " + E(str(m["model"])) if m.get("model") else ""}</span></div>'
                      f'<div class="pd-b prose">{adv_html(m["text"], i)}</div></div></div>')
     if busy:
         o.append(f'<div class="pd-m adv busy">{pic(c.get("portrait", "librarian"), 30, FACE18)}<div class="pd-h"><i class="ring on"></i><b>{E(c.get("name", "The Librarian"))} is reading…</b></div></div>')

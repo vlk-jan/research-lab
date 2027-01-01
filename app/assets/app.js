@@ -1022,6 +1022,12 @@ function sinceTick(root) { (root || document).querySelectorAll("[data-since]").f
 const finishQ = m => `<div class="owl-q by-button"><div class="why"><span class="corner btn" title="Written by the app from the item you clicked">✓</span> Sent by your click on <b>Have it finished</b></div>${esc(m.headline || "")}<details class="rule-text"><summary>The message</summary>${esc(m.text)}</details></div>`;
 // Under an answer, outside what the agent wrote: the model that wrote it (or is writing it) and how long it took.
 const modelLine = (m, s, more) => m ? `<div class="small muted">${esc(m)}${s != null ? " · " + secs(s) : ""}${more ? " · " + esc(more) : ""}</div>` : "";
+const compactHtml = list => (Array.isArray(list) ? list : []).map(c => {
+  if (!c || typeof c !== "object") return "";
+  const label = typeof c.label === "string" && c.label ? c.label : "Context compacted";
+  const when = typeof c.at === "number" && c.at > 0 && c.at < 1e11 ? ` · ${dayOf(c.at)}` : "";
+  return `<div class="compact-mark" role="note"><span>${esc(label)}${esc(when)}</span></div>`;
+}).join("");
 // A press may span a poll. A new turn gets a different button, and the old one never targets its successor.
 function turnStop(turn, id, tid) {
   const prev = $(id ? "adv-stop" : "arch-stop");
@@ -1084,7 +1090,7 @@ function archLog(sent) {
   const l = $("arch-log"); if (!l || !ARCH) return;
   archChoices($("arch-list"), ARCH.threads);
   const jb = $("arch-jobs"); if (jb) { const js = JSON.stringify((ARCH.jobs || []).map(j => [j, JOB_SURE.has(j.id)])); if (jb.dataset.n !== js) { jb.dataset.n = js; jb.innerHTML = jobsHtml(); jb.hidden = !(ARCH.jobs || []).length; } }
-  const follow = sent || logEnd(l), n = l.dataset.n, sig = JSON.stringify([ARCH.fresh, ARCH.review_jobs]) + "|" + ARCH.chat.length + "|" + JSON.stringify(ARCH.chat[ARCH.chat.length - 1] || 0) + "|" + ARCH.busy + "|" + ARCH.activity + "|" + ARCH.activity_t + "|" + (ARCH.partial || "").length + "|" + JSON.stringify(ARCH.trace || []) + "|" + JSON.stringify(ARCH.waiting || []) + "|" + ARCH.run_model + "|" + JSON.stringify(ARCH.model) + "|" + JSON.stringify(ARCH.pick) + "|" + ARCH.turn;
+  const follow = sent || logEnd(l), n = l.dataset.n, sig = JSON.stringify([ARCH.fresh, ARCH.review_jobs]) + "|" + ARCH.chat.length + "|" + JSON.stringify(ARCH.chat[ARCH.chat.length - 1] || 0) + "|" + ARCH.busy + "|" + ARCH.activity + "|" + ARCH.activity_t + "|" + (ARCH.partial || "").length + "|" + JSON.stringify(ARCH.trace || []) + "|" + JSON.stringify(ARCH.waiting || []) + "|" + ARCH.run_model + "|" + JSON.stringify(ARCH.run_compactions || []) + "|" + JSON.stringify(ARCH.model) + "|" + JSON.stringify(ARCH.pick) + "|" + ARCH.turn;
   sinceTick(jb);
   if (n === sig) { sinceTick(l); return; }
   l.dataset.n = sig;
@@ -1092,10 +1098,10 @@ function archLog(sent) {
   const last = ARCH.chat.length - 1, tk = (m, i) => m.turn || "m" + i;
   if (TRACE_ASK && !ARCH.busy && last >= 0 && !l.dataset.asked) { l.dataset.asked = 1; TRACE_OPEN.add(tk(ARCH.chat[last], last)); }
   l.innerHTML = (ARCH.chat.length ? "" : `<p class="muted small">The Archmage is the main agent. He can read and change the project, run commands, use the machines and start the reviewers. Nobody approves his steps here; he works in the permission mode set on <a href="/cast/main#settings">his page</a>. New thread keeps this chat in the list. He does not know what was said in the terminal.</p>`)
-    + ARCH.chat.map((m, i) => m.role === "you" ? (m.rule ? `<div class="owl-q by-rule"><div class="why"><span class="corner rule">§</span> Started by a rule, not written by you: <b>${esc(m.rule)}</b></div>${m.headline ? `${esc(m.headline)}<details class="rule-text"><summary>What the Lab told him</summary>${esc(m.text)}</details>` : esc(m.text)}</div>` : m.via === "finish" ? finishQ(m) : `<div class="owl-q">${ownerText(m.text, m.html)}</div>`) : `<div class="owl-a${m.error ? " err" : ""}">${pic(CAST.main ? CAST.main.img : "archmage", 30)}<div><div class="prose">${m.html || esc(m.text)}</div>${modelLine(m.model, m.seconds)}${traceHtml(m.trace, tk(m, i), TRACE_OPEN.has(tk(m, i)), null, m.turn)}</div></div>`).join("")
+    + ARCH.chat.map((m, i) => m.role === "you" ? (m.rule ? `<div class="owl-q by-rule"><div class="why"><span class="corner rule">§</span> Started by a rule, not written by you: <b>${esc(m.rule)}</b></div>${m.headline ? `${esc(m.headline)}<details class="rule-text"><summary>What the Lab told him</summary>${esc(m.text)}</details>` : esc(m.text)}</div>` : m.via === "finish" ? finishQ(m) : `<div class="owl-q">${ownerText(m.text, m.html)}</div>`) : `${compactHtml(m.compactions)}<div class="owl-a${m.error ? " err" : ""}">${pic(CAST.main ? CAST.main.img : "archmage", 30)}<div><div class="prose">${m.html || esc(m.text)}</div>${modelLine(m.model, m.seconds)}${traceHtml(m.trace, tk(m, i), TRACE_OPEN.has(tk(m, i)), null, m.turn)}</div></div>`).join("")
     + (ARCH.fresh ? '<p class="muted small">History is preserved here. The next turn starts a fresh provider session. Include any earlier context you need.</p>' : "")
     + (ARCH.review_jobs || []).map(id => '<p class="small">Delivery could not be verified. <a href="' + runPage(id) + '">Review job ' + esc(id) + '</a> and send any needed details to the right conversation.</p>').join("")
-    + (ARCH.busy ? `<div class="owl-a">${pic(CAST.main ? CAST.main.img : "archmage", 30)}<div>${ARCH.partial ? `<div class="prose muted">${ARCH.partial}</div>` : ""}${modelLine(ARCH.run_model)}${traceLive()}</div></div>` : "")
+    + (ARCH.busy ? `${compactHtml(ARCH.run_compactions)}<div class="owl-a">${pic(CAST.main ? CAST.main.img : "archmage", 30)}<div>${ARCH.partial ? `<div class="prose muted">${ARCH.partial}</div>` : ""}${modelLine(ARCH.run_model)}${traceLive()}</div></div>` : "")
     + (ARCH.waiting || []).map(w => `<div class="owl-q waiting"><div class="why"><span class="pill warn">${w.verified === false ? "Unverified · resend to deliver" : "waiting"}</span> <button type="button" class="quiet" data-unwait="${esc(w.id || "")}" title="Take this message back; it has not been delivered">Remove</button></div>${w.via === "finish" ? `${esc(w.headline || "")}<details class="rule-text"><summary>The message</summary>${esc(w.text)}</details>` : ownerText(w.text, w.html)}</div>`).join("");
   logAfter(l, follow, ARCH.chat.concat(ARCH.busy ? [null] : [], ARCH.waiting || []), chatUrl("archmage"));
   turnStop(ARCH.busy && ARCH.turn || "");   // the input is never locked: a message written during a turn waits and is delivered after it
@@ -1277,7 +1283,7 @@ function advLog(id, sent) {
     const scope = g.files?.length ? "Shares your message, thread context and " + g.files.join(" and ") + ". Read-only, with no consultations or searches." : "";
     $("adv-scope").textContent = [scope, g.why, g.failure].filter(Boolean).join(" ");
   }
-  const sig = T.chat.length + "|" + JSON.stringify(T.chat[T.chat.length - 1] || 0) + "|" + T.busy + "|" + T.activity + "|" + (T.partial || "").length + "|" + JSON.stringify(T.trace || []) + "|" + l.querySelectorAll(".prop .pill.good").length + "|" + T.title + "|" + T.hand + "|" + T.chat.map(m => (m.hand ? "h" : "") + (m.html || "").length).join(",") + "|" + T.run_model + "|" + JSON.stringify(T.model) + "|" + T.discuss + "|" + JSON.stringify(T.pick) + "|" + T.turn;
+  const sig = T.chat.length + "|" + JSON.stringify(T.chat[T.chat.length - 1] || 0) + "|" + T.busy + "|" + T.activity + "|" + (T.partial || "").length + "|" + JSON.stringify(T.trace || []) + "|" + l.querySelectorAll(".prop .pill.good").length + "|" + T.title + "|" + T.hand + "|" + T.chat.map(m => (m.hand ? "h" : "") + (m.html || "").length).join(",") + "|" + T.run_model + "|" + JSON.stringify(T.run_compactions || []) + "|" + JSON.stringify(T.model) + "|" + T.discuss + "|" + JSON.stringify(T.pick) + "|" + T.turn;
   // Earlier Writer cards can change wording or renew a one-time button without changing length.
   const writerHtml = id === "writer" && T.chat.map(m => m.html);
   if (l.dataset.n === sig && (!writerHtml || writerHtml.every((html, i) => html === l._writerHtml?.[i]))) { const w = $("arch-since"); if (w && T.busy) w.textContent = mins(T.since); return; }
@@ -1293,8 +1299,8 @@ function advLog(id, sent) {
       : "The Librarian answers what is known, checks what a cited work says, and tests whether an idea is new. He marks every claim as read or from memory, says how deep he looked, and keeps a note in the <a href=\"/library/index.md\">Library</a> for each work he reads. His web searches are read by the Lab before they leave."} This thread is kept and continues.</p>`)
     + (T.kind === "consult" ? `<p class="why">A consultation: asked by ${esc(T.by || "someone")} with ask.py.</p>` : "")
     + T.chat.map((m, i) => m.role === "you" ? `<div class="owl-q">${m.quote ? `<blockquote>${esc(m.quote)}</blockquote>` : ""}${m.page ? `<span class="why">on ${esc(m.page)}</span>` : ""}${ownerText(m.text, m.html)}</div>`
-      : `<div class="owl-a${m.error ? " err" : ""}">${m.hand ? handFace() : face}<div>${m.hand ? '<b class="small">A Hand · Fix draft</b>' : ""}<div class="prose">${m.html || esc(m.text)}</div>${modelLine([FAMILY[m.family], m.model !== m.family && m.model].filter(Boolean).join(" · "), m.seconds, m.handoff)}${traceHtml(m.trace, tk(m, i), TRACE_ASK || TRACE_OPEN.has(tk(m, i)), id, m.turn)}</div></div>`).join("")
-    + (T.busy ? `<div class="owl-a">${T.hand ? handFace() : face}<div>${T.hand ? '<b class="small">A Hand · Drafting a fix</b>' : ""}${T.partial ? `<div class="prose muted">${T.partial}</div>` : ""}${modelLine(FAMILY[T.run_model] || T.run_model)}${live()}</div></div>` : "");
+      : `${compactHtml(m.compactions)}<div class="owl-a${m.error ? " err" : ""}">${m.hand ? handFace() : face}<div>${m.hand ? '<b class="small">A Hand · Fix draft</b>' : ""}<div class="prose">${m.html || esc(m.text)}</div>${modelLine([FAMILY[m.family], m.model !== m.family && m.model].filter(Boolean).join(" · "), m.seconds, m.handoff)}${traceHtml(m.trace, tk(m, i), TRACE_ASK || TRACE_OPEN.has(tk(m, i)), id, m.turn)}</div></div>`).join("")
+    + (T.busy ? `${compactHtml(T.run_compactions)}<div class="owl-a">${T.hand ? handFace() : face}<div>${T.hand ? '<b class="small">A Hand · Drafting a fix</b>' : ""}${T.partial ? `<div class="prose muted">${T.partial}</div>` : ""}${modelLine(FAMILY[T.run_model] || T.run_model)}${live()}</div></div>` : "");
   logAfter(l, follow, T.chat, "/chat/" + id + "/" + T.id);
   const q = $("adv-quote"); if (q) { q.hidden = !T.pending; q.innerHTML = T.pending ? `<span>${T.pending.quote ? esc(T.pending.quote.slice(0, 220)) + (T.pending.quote.length > 220 ? "…" : "") : ""}${T.pending.page ? `<i class="why">on ${esc(T.pending.page)}</i>` : ""}</span>` : ""; }
   turnStop(T.busy && T.turn || "", id, T.id);
