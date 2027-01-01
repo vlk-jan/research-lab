@@ -73,9 +73,13 @@ class SendAs(unittest.TestCase):
     def test_steward_keeps_her_profile(self):
         code, got, _ = self.send("--as", "steward")
         self.assertEqual(code, 0)
-        cmd = server.rule_cmd(got[0], cast.registry()["steward"])
-        hook = json.load(open(cmd[cmd.index("--settings") + 1]))["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
-        self.assertTrue(hook.endswith(f" steward {server.APP} || exit 2"), hook)
+        # with a shell sandbox she gets the reader's venv; where none can start, nothing is added
+        for platform, missing, extra in (("darwin", None, " reader-venv"), ("linux", "bwrap is not installed here", "")):
+            with self.subTest(platform=platform), mock.patch.object(sys, "platform", platform), mock.patch.object(server, "sandbox_missing", return_value=missing), \
+                    mock.patch.dict(server.SANDBOX_WORKED, ok=False):
+                cmd = server.rule_cmd(got[0], cast.registry()["steward"])
+                hook = json.load(open(cmd[cmd.index("--settings") + 1]))["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+                self.assertTrue(hook.endswith(f" steward {server.APP}{extra} || exit 2"), hook)
 
     def test_continue_keeps_who(self):
         old = dict(kind="job", name="a job", request=BRIEF, status="done", started=1, session="0b1c2d3e-0000-4000-8000-000000000001")   # an old job has no "who"
