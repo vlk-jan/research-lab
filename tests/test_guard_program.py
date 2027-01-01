@@ -1843,12 +1843,13 @@ class Program(unittest.TestCase):
         self.passes("Bash", {"command": "python3 lab/tools/commit.py propose --message-file /tmp/note.md"})
         self.assertNotIn("here-document", said("cat lab/tools/work.py 'x"))
 
-        for prog, code in (("perl", "-ne 'print if /x/'"), ("awk", "'/x/'"), ("python3", "ok.py")):
+        for prog, code in (("perl", "-ne 'print if /x/'"), ("python3", "ok.py")):
             err = said(f"{prog} {code} lab/tools/work.py")
             self.assertIn(f"to read it, use cat, grep or sed -n, or pipe it: cat lab/tools/work.py | {prog} ...", err)
             self.passes("Bash", {"command": f"cat lab/tools/work.py | {prog} {code}"})
-        self.assertIn("pipe it: cat lab/tools/work.py lab/tools/_lab.py | awk ...", said("awk '/x/' lab/tools/work.py lab/tools/_lab.py"))
-        self.passes("Bash", {"command": "cat lab/tools/work.py lab/tools/_lab.py | awk '/x/'"})
+        self.assertIn("pipe it: cat lab/tools/work.py lab/tools/_lab.py | perl ...", said("perl -ne 'print if /x/' lab/tools/work.py lab/tools/_lab.py"))
+        self.passes("Bash", {"command": "cat lab/tools/work.py lab/tools/_lab.py | perl -ne 'print if /x/'"})
+        self.passes("Bash", {"command": "awk '/x/' lab/tools/work.py"})
         self.assertNotIn("pipe it", said("awk -f lab/tools/work.py ok.sh"))
         for line in ("cat lab/tools/work.py", "grep x lab/tools/work.py", "sed -n 1,5p lab/tools/work.py"):
             self.passes("Bash", {"command": line})
@@ -1856,9 +1857,9 @@ class Program(unittest.TestCase):
             self.assertNotIn("pipe it", said(line), line)
 
     def test_a_run_that_may_not_pipe_is_told_what_reads_there(self):
-        rewrites = ("cat lab/tools/work.py | awk '/x/'", "{ git branch; } 2>/dev/null", "cat > /tmp/note.md <<'EOF'\nx\nEOF")
+        rewrites = ("cat lab/tools/work.py | perl -ne 'print if /x/'", "{ git branch; } 2>/dev/null", "cat > /tmp/note.md <<'EOF'\nx\nEOF")
         for profile in ("archmage", "reader", "steward", "duelist", "librarian", "arithmancer"):
-            for line in ("awk '/x/' lab/tools/work.py", "git branch 2>/dev/null"):
+            for line in ("perl -ne 'print if /x/' lab/tools/work.py", "git branch 2>/dev/null"):
                 code, err = run_guard("Bash", {"command": line}, profile)
                 self.assertEqual(code, 2, (profile, line))
                 self.assertIn("in this run a pipe, a redirect, { ...; } and $(...) are refused too: to read or search files, use the Read and Grep tools", err)
@@ -1867,7 +1868,7 @@ class Program(unittest.TestCase):
             for tool in ("Read", "Grep"):
                 self.passes(tool, {"file_path": "lab/tools/work.py", "path": "lab/tools/work.py", "pattern": "x"}, profile)
         for profile, extra in (("open", {}), ("archmage", dict(agent_id="a1", agent_type="hand"))):   # there the rewrites pass
-            self.assertNotIn("in this run", run_guard("Bash", {"command": "awk '/x/' lab/tools/work.py"}, profile, **extra)[1])
+            self.assertNotIn("in this run", run_guard("Bash", {"command": "perl -ne 'print if /x/' lab/tools/work.py"}, profile, **extra)[1])
             for line in rewrites:
                 self.passes("Bash", {"command": line}, profile, **extra)
 

@@ -1978,6 +1978,41 @@ def fed_to(line, progs):
     return bool(before) and toks[-1] not in SPLIT and all(re.sub(r"^python3\.\d+$", "python3", s[0]) in progs and s[1:2] in ([], ["-"]) for s in before[-1:] + after)   # code from standard input, not -c or a script
 
 
+GIT_EXCLUDE_PROGS = {"rsync": "eBTMf", "tar": "bCfFgHIKLNsTVX", "bsdtar": "bCfFgHIKLNsTVX", "gtar": "bCfFgHIKLNsTVX", "grep": "efmABCDd", "rg": "efmABCDgMtuEj"}
+GIT_EXCLUDE_VAL = re.compile(r"(?:[\w.*/-]*/)?\.git[/*]*", re.I)
+
+
+def git_excluded(segs, raw):
+    """The `--exclude` / `--exclude-dir` `.git` option tokens in rsync, grep, rg and tar segments, as a Counter,
+    so they are not misread as writing into `.git`. Ignored after `--`, behind an option that takes a value, when the
+    program is named by a local path, or when redefined by an alias/function."""
+    out = collections.Counter()
+    if re.search(r"\b(?:rsync|tar|bsdtar|gtar|grep|rg)[ \t]*\([ \t]*\)|\b(?:function|alias|hash|autoload)\b[^\n;&|]*?\b(?:rsync|tar|bsdtar|gtar|grep|rg)\b|\b(?:functions|aliases|commands)\[", raw):
+        return out
+    for s in segs:
+        if not s:
+            continue
+        prog = os.path.basename(s[0].lstrip("\\")).lower()
+        takes = GIT_EXCLUDE_PROGS.get(prog)
+        if takes is None or ("/" in s[0] and not s[0].startswith(("/bin/", "/usr/", "/opt/homebrew/bin/"))):
+            continue
+        args = s[1:]
+        end = args.index("--") if "--" in args else len(args)
+        first = sum(ch in takes for ch in args[0]) + 1 if prog in ("tar", "bsdtar", "gtar") and args and args[0][:1] != "-" else 0
+        free = (r"(?!-).*|-(?![A-Za-z]*[%s])[A-Za-z]+|--[\w-]+=.*|--(?:archive|verbose|quiet|recursive|compress|delete[a-z-]*|progress|stats|partial|dry-run|update|extract|get|create|gzip|bzip2|xz|zstd"
+                r"|line-number|with-filename|no-filename|ignore-case|files-with-matches|files-without-match|invert-match|count|only-matching|extended-regexp|fixed-strings|perl-regexp|hidden|no-ignore)") % takes
+        for k, a in enumerate(args[:end]):
+            if k < first or (k > 0 and not re.fullmatch(free, args[k - 1], re.S)):
+                continue
+            m = re.fullmatch(r"--exclude(?:-dir)?=(.+)", a)
+            if m and GIT_EXCLUDE_VAL.fullmatch(m.group(1)) and ".." not in m.group(1):
+                out[a] += 1
+            elif a in ("--exclude", "--exclude-dir") and k + 1 < end and GIT_EXCLUDE_VAL.fullmatch(args[k + 1]) and ".." not in args[k + 1]:
+                out[a] += 1
+                out[args[k + 1]] += 1
+    return out
+
+
 def shell_refusal(cmd, cwd, depth=0, read=False):
     """Why a shell line is refused under the rule that nobody but the owner commits, or None."""
     if depth > 6:
@@ -2014,8 +2049,10 @@ def shell_refusal(cmd, cwd, depth=0, read=False):
         segs, lits = flat(toks), flat(tokens(literal(text)))
         plain = not ("$(" in text or "`" in text or "case" in toks) and all(reads_only(os.path.basename(s[0]).lower(), s[1:], cwd) for s in segs)
         quiet = [(s, l) for s, l in zip(segs, lits) if plain and os.path.basename(s[0]).lower() in ("grep", "rg", "sed")]
+        excl = git_excluded(segs, text)
         rest = collections.Counter(toks) - collections.Counter(w for s, _ in quiet for w in s)
-        return any(dot_git(w, cwd) for w in list(rest.elements()) + [w for _, l in quiet for w in l])
+        words = rest + collections.Counter(w for _, l in quiet for w in l) - excl
+        return any(dot_git(w, cwd) for w in words.elements())
     # what stays open: this reads the text of a line and is not a wall; a run in profile open that is set on it can still reach git or .git by a program of its own (only OS-level separation stops that)
     try:
         toks = tokens(raw)
@@ -2027,10 +2064,17 @@ def shell_refusal(cmd, cwd, depth=0, read=False):
     if len(segs) == 1 and len(segs[0]) > 1 and os.path.basename(segs[0][0]) in ("python", "python3") and os.path.basename(segs[0][1]) in ("work.py", "send.py", "ask.py") \
             and os.path.basename(os.path.dirname(segs[0][1])) == "tools":   # a note or a brief to one of the Lab's own tools is text, not a path
         scan = " ".join(w for w in segs[0] if not any(ch.isspace() for ch in w))
+    elif toks is not None:
+        excl = git_excluded(segs, raw)
+        if excl:
+            scan = " ".join((collections.Counter(toks) - excl).elements())
     filled, parts = expansions(raw)   # a variable the line sets itself, put in: p=.gi; echo x > ${p}t/hooks/pre-commit
     for t in filled + (parts or []):
         try:
-            named = named or bool(DOT_GIT.search(t)) or names(t)
+            ts = tokens(t)
+            ex = git_excluded(segments(ts), t)
+            tscan = " ".join((collections.Counter(ts) - ex).elements()) if ex else t
+            named = named or bool(DOT_GIT.search(tscan)) or names(t)
         except (ValueError, OSError):
             named = named or bool(DOT_GIT.search(t))
     progs = {os.path.basename(s[0]).lower() for s in segs if s} if toks is not None else {"?"}
@@ -2774,7 +2818,7 @@ def standing_refusal(d, root, labrel):
 # programs that only read whatever path they are given, apart from the options named here, which run a program or write a
 # file. Not READ_PROGS: that is the list for a line that names .git, where a pattern of its own catches what cd, find and echo can write
 CODE_READ = {"cat", "head", "tail", "ls", "grep", "rg", "wc", "stat", "file", "less", "more", "du", "realpath", "readlink", "test", "[", "find", "sed", "diff",
-             "cmp", "cut", "sort", "uniq", "[[", "case"}
+             "cmp", "cut", "sort", "uniq", "[[", "case", "jq", "sha256sum", "shasum", "md5sum", "tr", "column", "awk", "gawk", "mawk", "nawk"}
 CODE_READ_BAD = {"rg": ("--pre", "--pre-glob", "--hostname-bin"), "find": SEARCH_BAD["find"], "file": ("-C", "--compile"), "less": ("-o", "-O", "--log-file", "--LOG-FILE"),
                  "sed": ("-i", "-f", "--in-place", "--file"), "sort": ("-o", "--output", "-T", "--temporary-directory", "--compress-program")}
 # a way for code to write a file it names: an open for writing, a delete, a rename, a copy, a program it runs (other code only reads)
@@ -3079,15 +3123,50 @@ def idle(text, loose=False, free=lambda path: False):
         a = up.get(id(n))
         if isinstance(a, ast.JoinedStr):   # no string of its own in the text
             return False
-        if n.value.strip("/") == "" and (not moves or of(a, "join")) or compared(n, (ast.In, ast.NotIn, ast.Eq, ast.NotEq) if loose else ()):
+        if (n.value.strip("/") == "" and (not moves or of(a, "join"))
+                or n.value == "." and of(a, "join")
+                or compared(n, (ast.In, ast.NotIn, ast.Eq, ast.NotEq) if loose else ())):
             return True
         if isinstance(a, ast.Call) and of(a.func, "join") and of(a.func.value, "path") and all(isinstance(x, ast.Constant) for x in a.args):   # os.listdir(os.path.join("lab", "pages"))
             if loose and not moves and all(isinstance(x.value, str) for x in a.args) and free(os.path.join(*(x.value for x in a.args))):
                 return True
             n, a = a, up.get(id(a))
         f = a.func if isinstance(a, ast.Call) and any(n is x for x in a.args) else None
-        return of(f, "listdir", "exists", "isdir", "isfile") or loose and isinstance(n, ast.Constant) and of(f, "startswith", "endswith", "split", "partition", "strip", "count", "find", "index", "replace") or (loose or paths) and of(f, "insert", "append") and of(f.value, "path") and getattr(f.value.value, "id", "") == "sys"
+        return (of(f, "listdir", "exists", "isdir", "isfile")
+                or isinstance(n, ast.Constant) and n.value == "." and of(f, "split", "rsplit", "replace", "strip", "lstrip", "rstrip")
+                or loose and isinstance(n, ast.Constant) and of(f, "startswith", "endswith", "split", "partition", "strip", "count", "find", "index", "replace")
+                or (loose or paths) and of(f, "insert", "append") and of(f.value, "path") and getattr(f.value.value, "id", "") == "sys")
     return collections.Counter(n.value for n in nodes if isinstance(n, ast.Constant) and isinstance(n.value, str) and n.value and leads_nowhere(n))
+
+
+def dot_walk_or_move(text):
+    """Whether Python code removes or moves `.` (shutil.rmtree('.'), shutil.move('.', ...), os.rename('.', ...),
+    Path('.').rename/replace/rmdir) or walks `.` with os.walk('.') without pruning dirnames."""
+    tree = parsed(text)
+    if tree is None:
+        return False
+    is_dot = lambda n: (isinstance(n, ast.Constant) and isinstance(n.value, str) and n.value in (".", "./")
+                        or isinstance(n, ast.Call) and getattr(n.func, "id", getattr(n.func, "attr", "")) in ("Path", "PurePath")
+                        and len(n.args) == 1 and isinstance(n.args[0], ast.Constant) and n.args[0].value in (".", "./"))  # noqa: E731
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Call):
+            f = n.func
+            name = f.id if isinstance(f, ast.Name) else f.attr if isinstance(f, ast.Attribute) else ""
+            if name in ("rmtree", "move", "renames") and n.args and is_dot(n.args[0]):
+                return True
+            if name in ("rename", "replace") and n.args and is_dot(n.args[0]) and (isinstance(f, ast.Name) or isinstance(f, ast.Attribute) and getattr(f.value, "id", "") == "os"):
+                return True
+            if name in ("rename", "replace", "rmdir") and isinstance(f, ast.Attribute) and is_dot(f.value):
+                return True
+        if isinstance(n, ast.For) and isinstance(n.iter, ast.Call) and getattr(n.iter.func, "id", getattr(n.iter.func, "attr", "")) == "walk" and n.iter.args and is_dot(n.iter.args[0]):
+            ds = n.target.elts[1].id if isinstance(n.target, (ast.Tuple, ast.List)) and len(n.target.elts) >= 2 and isinstance(n.target.elts[1], ast.Name) else None
+            pruned = bool(ds and ds != "_" and any(
+                isinstance(x, ast.Subscript) and isinstance(x.value, ast.Name) and x.value.id == ds and not isinstance(x.ctx, ast.Load)
+                or isinstance(x, ast.Call) and isinstance(x.func, ast.Attribute) and isinstance(x.func.value, ast.Name) and x.func.value.id == ds and x.func.attr in ("remove", "clear", "pop")
+                for st in n.body for x in ast.walk(st)))
+            if not pruned:
+                return True
+    return False
 
 
 def from_cwd(text):
@@ -3150,6 +3229,31 @@ RUNS_FIRST = {"timeout", "nice", "nohup", "time", "stdbuf", "ionice", "setsid", 
 COMPILERS = r"(?:cc|c\+\+|gcc|g\+\+|clang|clang\+\+)(?:-\d+)?"   # they only read the folders of their -I, -isystem and -L
 
 
+def json_tool_reads(prog, args):
+    """Whether `python3 -m json.tool ...` only reads its input (at most one positional argument; a second is an outfile)."""
+    if not re.fullmatch(r"python[\d.]*t?|pypy3?", prog):
+        return False
+    kind, k, mod, took = runs_what(prog, args)
+    if kind != "module" or mod != "json.tool" or took:
+        return False
+    rest, pos, j = args[k + 1:], 0, 0
+    plain = {"--sort-keys", "--no-ensure-ascii", "--json-lines", "--tab", "--no-indent", "--compact", "-h", "--help"}
+    while j < len(rest):
+        a, j = rest[j], j + 1
+        if a == "--":
+            pos += len(rest) - j
+            break
+        if a == "--indent":
+            j += 1
+        elif a.startswith("--indent=") or a in plain:
+            continue
+        elif a == "-" or a[:1] != "-":
+            pos += 1
+        else:
+            return False
+    return pos <= 1
+
+
 def reads_only(prog, args, cwd):
     """Whether a program on a shell line only reads the paths it is given."""
     if any("$(" in a or " ; " in a or a[:2] in ("<(", ">(") for a in args):   # a command substitution in quotes stays in its word (tokens turns `...` into $(...)), and runs: its words are given, not only read
@@ -3158,9 +3262,24 @@ def reads_only(prog, args, cwd):
         i = 0
         while i < len(args) and args[i].startswith("-"):   # git's own options before the verb, as git_verb reads them
             i += 2 if args[i] in ("-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--super-prefix", "--exec-path") else 1
-        return i < len(args) and args[i] in GIT_READS and git_verb(args, cwd or "/") is None and not any(a.startswith(("--ou", "--ext")) for a in args)
+        if i >= len(args) or git_verb(args, cwd or "/") is not None or any(a.startswith(("--ou", "--ext")) for a in args):
+            return False
+        verb, rest = args[i], args[i + 1:]
+        if verb in GIT_READS:
+            return True
+        if verb == "apply":
+            end = rest.index("--") if "--" in rest else len(rest)
+            opts = rest[:end]
+            return bool({"--check", "--stat"} & set(opts)) and not any(a.startswith(("--ap", "--build-fake-ancestor")) for a in opts)
+        if verb == "worktree":
+            return True   # git_verb allows only `git worktree list`
+        return False
+    if json_tool_reads(prog, args):
+        return True
     if prog not in CODE_READ:
         return False
+    if prog in ("awk", "gawk", "mawk", "nawk"):
+        return awk_reads(args)
     names, k = [], 0
     while prog == "uniq" and k < len(args):   # uniq writes its second name; -f, -s and -w take the next word as their value (-f 1), a long option unless it has = (--skip-fields 1)
         a, k = args[k], k + 1
@@ -3236,7 +3355,8 @@ def renamed(raw):
     except ValueError:
         return False
     named = CODE_READ - {"[", "[[", "case"} | {"echo", "printf", "git"}
-    return any(t in named and (toks[k + 1:k + 2] == ["()"] or toks[k + 1:k + 3] == ["(", ")"]) for k, t in enumerate(toks)) \
+    return bool(re.search(r"\b(?:functions|aliases|commands)\[", raw)) \
+        or any(t in named and (toks[k + 1:k + 2] == ["()"] or toks[k + 1:k + 3] == ["(", ")"]) for k, t in enumerate(toks)) \
         or any(b in ("alias", "function", "hash") and any(w.split("=")[0] in named for w in s[k + 1:] if "=" in w or b == "function" or b == "hash" and any(re.match(r"-[a-z]*p", x) for x in s[k + 1:])) for s in segments(toks) for k, b in enumerate(s))
 
 
@@ -3345,9 +3465,9 @@ def left_in(prog, args):
         return args
     first = sum(ch in takes for ch in args[0]) + 1 if prog != "rsync" and args and args[0][:1] != "-" else 0
     free = r"(?!-).*|-(?![A-Za-z]*[%s])[A-Za-z]+|--[\w-]+=.*|--(?:archive|verbose|quiet|recursive|compress|delete[a-z-]*|progress|stats|partial|dry-run|update|extract|get|create|gzip|bzip2|xz|zstd)" % takes
-    venv = r"(?:.*/)?\.venv[/*]*"
-    cut = {k for k, a in enumerate(args) if re.fullmatch("--exclude=" + venv, a)}
-    cut |= {j for k, a in enumerate(args[:-1]) if a == "--exclude" and k >= first and re.fullmatch(venv, args[k + 1]) and (k == 0 or re.fullmatch(free, args[k - 1], re.S)) for j in (k, k + 1)}
+    venv = r"(?:.*/)?\.(?:venv|git)[/*]*"
+    cut = {k for k, a in enumerate(args) if re.fullmatch("--exclude=" + venv, a) and ".." not in a}
+    cut |= {j for k, a in enumerate(args[:-1]) if a == "--exclude" and k >= first and re.fullmatch(venv, args[k + 1]) and ".." not in args[k + 1] and (k == 0 or re.fullmatch(free, args[k - 1], re.S)) for j in (k, k + 1)}
     return [a for k, a in enumerate(args) if k not in cut]
 
 
@@ -3699,7 +3819,31 @@ def line_writes(raw, cwd, guarded, names, tools, root, depth=0, filled=False, pa
         git = next((a for a in args if a in GIT_CHANGES), None) if prog == "git" else None
         if prog in ("awk", "gawk", "mawk", "nawk"):   # print > "FILE", -i inplace, > f with f=FILE, system("...")
             return "inplace" in " ".join(args) or any(">" in a or "|" in a for a in args) and any(stray(a.split("=", 1)[1], at) for a in args if ASSIGN.fullmatch(re.sub("^-v", "", a))) or any("system" in a and code_strays(a, at, (), False) for a in args) or any(stray(x, at, True) for a in args if ">" in a or "|" in a for x in re.findall(r'"([^"\s]+)"', a))
-        if not (prog in CHANGES or git or unpacks(prog, args) is not None or prog == "ruff" and ("format" in args and not checks_only(args) or "check" in args and any(re.match(r"--(?:fix|unsafe-fixes|add-noqa|config)", a) for a in args))) or prog != "git" and reads_only(prog, args, at):
+        if prog == "rg" and not reads_only(prog, args, at):   # --pre / --pre-glob / --hostname-bin runs a program
+            return True
+        if prog == "mktemp":   # plain mktemp / mktemp -d writes in $TMPDIR; -p DIR or a template path outside $TMPDIR/HELD is refused
+            j, has_t = 0, any(re.fullmatch(r"-[A-Za-z]*t[A-Za-z]*", a) for a in args)
+            in_dir = lambda d: stray(os.path.join(d, "tmp"), at, True)  # noqa: E731
+            while j < len(args):
+                a, j = args[j], j + 1
+                if a == "--":
+                    return any(stray(x, at, True) for x in args[j:])
+                if a in ("-p", "--tmpdir"):
+                    if j < len(args) and in_dir(args[j]):
+                        return True
+                    j += 1
+                elif a.startswith("--tmpdir="):
+                    if in_dir(a.split("=", 1)[1]):
+                        return True
+                elif re.fullmatch(r"-[A-Za-z]*p.+", a):
+                    if in_dir(a[a.index("p") + 1:]):
+                        return True
+                elif a == "--suffix":
+                    j += 1
+                elif a[:1] != "-" and not has_t and stray(a, at, True):
+                    return True
+            return False
+        if not (prog in CHANGES or git or unpacks(prog, args) is not None or prog == "ruff" and ("format" in args and not checks_only(args) or "check" in args and any(re.match(r"--(?:fix|unsafe-fixes|add-noqa|config)", a) for a in args))) or reads_only(prog, args, at):
             return False
         if piped or git and git not in ("mv", "rm", "archive", "format-patch"):   # xargs rm; a checkout or a patch may write any file
             return True
@@ -3839,11 +3983,15 @@ def line_writes(raw, cwd, guarded, names, tools, root, depth=0, filled=False, pa
         parts_ = [head_] + docs if text in (raw, code_) and docs and whole_docs else [text]
         if not shell and folded(text) and code_names(folded(text), at, here, shell, cut, skip, loose):
             return True
-        return names_in(text, at, here, shell, cut, skip) or not shell and writes(text) and (any(names_venv(x, loose) for x in parts_) or any(in_venv(lit, at) for lit in re.findall(r"""['"]([^'"\s]+)['"]""", text) if ".venv" not in fold(lit)))
+        return (names_in(text, at, here, shell, cut, skip)
+                or not shell and writes(text) and (
+                    any(names_venv(x, loose) for x in parts_)
+                    or any(in_venv(lit, at) for lit in re.findall(r"""['"]([^'"\s]+)['"]""", text) if ".venv" not in fold(lit))
+                    or holds_dot(at) and any(dot_walk_or_move(x) for x in parts_)))
 
     def names_in(text, at, here, shell, cut, skip):   # code an interpreter runs: a guarded path in its text, or a literal that is one from here, in code that may write
         # with a run of the Lab cut out of it (cut), also a literal naming a folder that holds a guarded path: the code may move there (os.chdir('lab')) and write by a bare name; names_venv says of the .venv
-        return (shell or writes(text)) and (named.search(fold(text)) or cut and bool(re.search(r"argv|argparse", text)) and any(holds(w, at) for w in handed_()) or any(uses(lit, at, here) or cut and (shell or ".venv" not in fold(lit) and lit not in idle_(text, at, here)) and holds(lit, at) for lit in re.findall(r"""['"]([^'"\s]+)['"]""", text) if lit not in skip))
+        return (shell or writes(text)) and (named.search(fold(text)) or cut and bool(re.search(r"argv|argparse", text)) and any(holds(w, at) for w in handed_()) or any((uses(lit, at, here) and not (not shell and lit == "." and lit in idle_(text, at, here))) or cut and (shell or ".venv" not in fold(lit) and lit not in idle_(text, at, here)) and holds(lit, at) for lit in re.findall(r"""['"]([^'"\s]+)['"]""", text) if lit not in skip))
 
     def writes(text):   # the line's own words as a shell reads them; a here-document, and a quoted word read on its own, is code of any language, where a shell may run 2>&1 in `...`
         return bool(any(WRITES.search(x) for x in [NO_FILE.sub("", head_)] + docs) if text in (raw, code_) and whole_docs else WRITES.search(text))
@@ -3854,8 +4002,13 @@ def line_writes(raw, cwd, guarded, names, tools, root, depth=0, filled=False, pa
 
     @functools.lru_cache(maxsize=None)
     def idle_(text, at, here):   # the strings that lead nowhere at every place they stand at, in the here-documents that are Python
-        good = sum((idle(x, "$" in raw and not runs, lambda path: not (uses(path, at, here) or holds(path, at))) for x in docs), collections.Counter())   # loose: a line that runs none of the Lab's tools and whose script lies in $TMPDIR
+        parts_ = docs if text in (raw, code_) and docs else [text]
+        good = sum((idle(x, "$" in raw and not runs, lambda path: not (uses(path, at, here) or holds(path, at))) for x in parts_), collections.Counter())   # loose: a line that runs none of the Lab's tools and whose script lies in $TMPDIR
         return {lit for lit, k in collections.Counter(re.findall(r"""['"]([^'"\s]+)['"]""", text)).items() if good[lit] == k}
+
+    @functools.lru_cache(maxsize=None)
+    def holds_dot(at):
+        return any(g == r or g.startswith(r + os.sep) for b in ([at] if at is not None else bases) for r in [fold(os.path.realpath(b)).rstrip(os.sep)] for g, _ in real)
 
     @functools.lru_cache(maxsize=None)
     def holds(lit, at):   # a folder that holds a guarded path
@@ -4166,7 +4319,7 @@ def line_writes(raw, cwd, guarded, names, tools, root, depth=0, filled=False, pa
                 t_ = any(re.fullmatch(r"-[A-Za-z]*t.*", a) or a.startswith("--target-directory") for a in args)
                 args = [w for k, w in enumerate(args) if w[:1] == "-" or (k and re.fullmatch(r"-[A-Za-z]*t|--target-directory", args[k - 1])) or (not t_ and k >= max((j for j, a in enumerate(args[:fds]) if a[:1] != "-"), default=-1))]
             text_ = prog in ("echo", "printf") and not (feeds or "$(" in raw or "`" in raw)   # words to print, not names, unless a program or a substitution takes them as names
-            given = pre + (args if alt else [] if text_ or reads_only(prog, args, at) else [w for k, w in enumerate(args) if k not in (script, cw) and not said(k, w)])
+            given = pre + (args if alt else [] if text_ or reads_only(prog, args, at) else [w for k, w in enumerate(left_in(prog, args) if prog in ("rsync", "tar", "bsdtar", "gtar") else args) if k not in (script, cw) and not said(k, w)])
             if prog in ("gunzip", "unxz", "unlzma", "bunzip2", "unzstd", "unlz4", "uncompress", "unpigz", "lunzip") or prog in ("gzip", "xz", "lzma", "bzip2", "zstd", "lz4", "pigz", "pbzip2", "lbzip2", "brotli", "lzip", "plzip") \
                     and any(re.fullmatch(r"-[A-Za-z0-9]*d.*", a) or a.startswith(("--dec", "--unc")) for a in args):   # a name without its suffix (CLAUDE.md.gz makes CLAUDE.md); with -S any suffix
                 cuts = lambda w: range(len(os.path.dirname(w)) + 2, len(w)) if any(re.fullmatch(r"-[A-Za-z0-9]*S.*|--suf.*", a) for a in args) else [i for i, c in enumerate(w) if c in ".-_" and i > len(os.path.dirname(w)) + 1]  # noqa: E731
@@ -4203,7 +4356,7 @@ def line_writes(raw, cwd, guarded, names, tools, root, depth=0, filled=False, pa
             folder = lambda k: not alt and k >= len(pre) and re.fullmatch(COMPILERS, s[0]) and (re.match("-(?:I|L|isystem)", given[k]) or k > len(pre) and given[k - 1] in ("-I", "-L", "-isystem"))  # noqa: E731  a folder a compiler reads headers or libraries from
             if takes and any(uses(w, at, here) or whole_venv(w, at) for x in fedin for w in x.split()):
                 return "a here-string names the Lab's own code, its check, a standing instruction or the project's .venv, on a line where a program takes names from its input"
-            whole_ = [w for k, w in enumerate(given) if not (k < sets and ASSIGN.fullmatch(w)) and w != line_] + s[:1] * array   # but for the variables it sets
+            whole_ = [w for k, w in enumerate(given) if not (k < sets and ASSIGN.fullmatch(w)) and w != line_] + (args if not alt and not given and prog in ("jq", "tr", "awk", "gawk", "mawk", "nawk") else []) + s[:1] * array   # but for the variables it sets
             if (spots is None or prog in ("rm", "rmdir")) and not tool and any(whole_venv(w, at) for w in whole_):   # the rest looks at the whole line, so only then
                 uv_ = next((whole[k + 1:] for k, a in enumerate(whole) if os.path.basename(a).lower() == "uv"), []) if lead and w0 == "uv" else []
                 shown = prog in ("echo", "printf") and not (takes or t[:1] == "|" or re.search(r"(?:[$<]\(|`)[^)`]*\b(?:echo|printf)\b", raw))   # text that no program takes, though another on the line is fed
@@ -4212,7 +4365,7 @@ def line_writes(raw, cwd, guarded, names, tools, root, depth=0, filled=False, pa
                 if not shown and venv_target(prog, s, args, whole_, uv_, module, at):
                     return f"{prog} is given the project's .venv itself, in whose place it may put another folder: make it with python3 -m venv or uv venv, remove it with rm -rf, and leave it out of a program's work with --exclude=.venv"
             printed = prog in ("echo", "printf") and t == ";" and "$(" not in raw and "`" not in raw
-            if any(uses(w, at, here, printed=printed and k >= len(pre), sets=bool(k < sets and ASSIGN.fullmatch(w) or not re.search(r"\s", w) and folder(k))) for k, w in enumerate(given)) or prog in ("cd", "pushd") and any(in_venv(a, at) for a in args if a[:1] != "-") or any(made(w) for w in into) or (spots is not None and any(above(w) for w in pre + spots)) or (led and prog != "find" and not text_ and not reads_only(prog, args, at) and any(above(w) for w in pre + args)) or (interp(s[0]) and prog not in SHELLS and any(code_names(w, at, here) for k, w in enumerate(args) if k != script and not said(k, w))):
+            if any(uses(w, at, here, printed=printed and k >= len(pre), sets=bool(k < sets and ASSIGN.fullmatch(w) or not re.search(r"\s", w) and folder(k))) for k, w in enumerate(given)) or prog in ("cd", "pushd") and any(in_venv(a, at) for a in args if a[:1] != "-") or any(made(w) for w in into) or (spots is not None and any(above(w) for w in pre + spots)) or (led and prog != "find" and not text_ and not reads_only(prog, args, at) and any(above(w) for w in pre + args)) or (interp(s[0]) and prog not in SHELLS and (alt or not reads_only(prog, args, at)) and any(code_names(w, at, here) for k, w in enumerate(args) if k != script and not said(k, w))):
                 if prog in ("cd", "pushd"):   # after it a new file written by a bare name cannot be told from reading: the refusal names the reading forms
                     d_ = next((a for a in args if a[:1] != "-"), names[1])
                     d_ = os.path.relpath(os.path.realpath(os.path.join(at, os.path.expanduser(d_))), os.path.realpath(cwd)) if at is not None and cwd else d_.rstrip("/")
