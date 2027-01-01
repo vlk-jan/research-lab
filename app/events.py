@@ -50,7 +50,7 @@ def _open_regular_ro(path):
     fd = os.open(path, flags)
     try:
         st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode):
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
             raise OSError(f"{path} is not a regular file")
         return fd
     except BaseException:
@@ -90,7 +90,7 @@ def _trim_locked(state_dir, path):
 def append(state_dir, kind, **data):
     """Append one JSON event line to <state_dir>/events.jsonl under LOCK, refusing symlinks."""
     ts = data.pop("t", None)
-    if isinstance(ts, (int, float)) and not isinstance(ts, bool) and math.isfinite(ts):
+    if type(ts) in (int, float) and 0 <= ts < math.inf:
         ts = int(ts)
     else:
         ts = int(time.time())
@@ -99,17 +99,23 @@ def append(state_dir, kind, **data):
         if v is not None:
             rec[_clean(str(k))] = _clean(v)
     line = (json.dumps(rec, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
+    if len(line) > MAX_BYTES:
+        raise OSError("Event exceeds the log size limit")
 
     os.makedirs(state_dir, exist_ok=True)
     path = os.path.join(state_dir, FILE)
-    flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
+    flags = os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK
     with LOCK:
         fd = os.open(path, flags, 0o644)
         try:
             st = os.fstat(fd)
-            if not stat.S_ISREG(st.st_mode):
+            if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
                 raise OSError(f"{path} is not a regular file")
-            os.write(fd, line)
+            # A partial final line from an interrupted write must not swallow the next event.
+            if st.st_size and os.pread(fd, 1, st.st_size - 1) != b"\n":
+                line = b"\n" + line
+            if os.write(fd, line) != len(line):
+                raise OSError("Incomplete event write")
             size = os.fstat(fd).st_size
         finally:
             os.close(fd)
@@ -145,12 +151,11 @@ def tail(state_dir, *, since=None, kind=None, limit=100):
                 ev = json.loads(raw)
             except (ValueError, RecursionError):
                 continue
-            if not isinstance(ev, dict):
+            if not isinstance(ev, dict) or not isinstance(ev.get("kind"), str):
                 continue
-            if since is not None:
-                t = ev.get("t")
-                if isinstance(t, bool) or not isinstance(t, (int, float)) or t < since:
-                    continue
+            t = ev.get("t")
+            if type(t) not in (int, float) or not 0 <= t < math.inf or (since is not None and t < since):
+                continue
             if kinds is not None and ev.get("kind") not in kinds:
                 continue
             matched.append(ev)
@@ -184,7 +189,7 @@ def due_wakes(state_dir, now=None, *, cooldown_s=300):
         if (not isinstance(jid, str) or not jid
                 or item.get("wake") != "pending"
                 or item.get("status") in ("waiting", "running")
-                or isinstance(ended, bool) or not isinstance(ended, (int, float)) or not math.isfinite(ended)):
+                or type(ended) not in (int, float) or not 0 <= ended < math.inf):
             continue
         pending.append(item)
     if not pending:

@@ -103,6 +103,20 @@ class EventsLogTests(unittest.TestCase):
         self.assertEqual(len(got), 2)
         self.assertEqual([e["t"] for e in got], [100, 200])
 
+    def test_partial_write_and_invalid_fields_do_not_hide_the_next_event(self):
+        path = os.path.join(self.state, events.FILE)
+        with open(path, "w") as f:
+            f.write('{"t":1,"kind":[]}\n{"kind":"wake_retry","t":NaN}\n{"t":')
+        row = events.append(self.state, "wake_retry", t=1000, id="j1")
+        self.assertEqual(events.tail(self.state), [row])
+        self.assertEqual(events.tail(self.state, kind=events.WAKE_KINDS), [row])
+
+    def test_oversized_event_preserves_history(self):
+        row = events.append(self.state, "tick")
+        with mock.patch.object(events, "MAX_BYTES", 100), self.assertRaises(OSError):
+            events.append(self.state, "big", payload="x" * 100)
+        self.assertEqual(events.tail(self.state), [row])
+
     def test_symlink_refusal_append_tail_and_due_wakes(self):
         target = os.path.join(self.state, "victim.txt")
         with open(target, "w", encoding="utf-8") as f:
@@ -119,6 +133,11 @@ class EventsLogTests(unittest.TestCase):
 
         # Also test symlink refusal on rules.json in due_wakes
         os.unlink(link)
+        os.link(target, link)
+        with self.assertRaises(OSError):
+            events.append(self.state, "job_closed", id="j1")
+        with self.assertRaises(OSError):
+            events.tail(self.state)
         rules_target = os.path.join(self.state, "rules_victim.json")
         with open(rules_target, "w", encoding="utf-8") as f:
             json.dump([{"id": "j1", "kind": "job", "status": "done", "wake": "pending", "ended": 1000}], f)
