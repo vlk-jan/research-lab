@@ -4510,12 +4510,17 @@ def adv_run(cid, tid, text, by, depth=None):
             # A draft gets neither the reviewer's conversation nor its cumulative usage.
             import uuid
             return dict(t, session=str(uuid.uuid4()), started=False, usage=None, seen=None), prompt
-        return dict(t, seen=seen, codex_sessions=codex_sessions, codex_seen=codex_seen), prompt
+        return dict(t, seen=seen, codex_sessions=codex_sessions, codex_seen=codex_seen, writer_brief=mine.get("writer_brief")), prompt
     t, prompt = adv_change(cid, begin)
     if cid == WRITER:   # the tools that only read, as for the owl, and the guard keeps them inside the project
         chat_brief = next((cast_path(c, x["path"]) for x in c.get("also") or [] if str(x.get("path", "")).endswith("/writer_chat.md")), WRITER_BRIEF)   # editable on his page
-        system = (WRITER_FRAME.format(date=eu_date(time.localtime()), lab=LABREL) + read_text(chat_brief).strip() + "\n\n" + with_lessons(cid, brief(cid))
-                  + "\n\n" + read_text(os.path.join(PAGES, "guide", "writing.md")).strip())
+        import hashlib
+        instructions = (read_text(chat_brief).strip() + "\n\n" + with_lessons(cid, brief(cid))
+                        + "\n\n" + read_text(os.path.join(PAGES, "guide", "writing.md")).strip())
+        system = WRITER_FRAME.format(date=eu_date(time.localtime()), lab=LABREL) + instructions
+        # Codex resume sends only new messages. Rebuild stale sessions from history after an edit.
+        writer_brief = hashlib.sha256(instructions.encode()).hexdigest()
+        brief_changed = writer_brief != t.get("writer_brief")
         pick = run["pick"] if "pick" in run else chat_pick.now(cid, key)   # judged again here: the settings may forbid it since
         if pick is None:
             family, s = castlib.family_now(c)
@@ -4526,7 +4531,7 @@ def adv_run(cid, tid, text, by, depth=None):
             why = chat_pick.pick_problem(cid, pick)
             family, s = (family, {}) if why else (pick["family"], chat_pick.settings(c, pick))
         if not why:
-            if family in castlib.CODEX_FAMILIES and not project.config()["private"]:
+            if family in castlib.CODEX_FAMILIES and not brief_changed and not project.config()["private"]:
                 cand = (t.get("codex_sessions") or {}).get(family)
                 if cand and (t.get("codex_seen") or {}).get(family):
                     codex_resume = cand
@@ -4636,6 +4641,8 @@ def adv_run(cid, tid, text, by, depth=None):
             if cid == WRITER:
                 cs = dict(t.get("codex_sessions") or {})
                 cseen = dict(t.get("codex_seen") or {})
+                if brief_changed:
+                    cs, cseen = {}, {}
                 if project.config()["private"]:
                     cs, cseen = {}, {}
                 elif family in castlib.CODEX_FAMILIES:
@@ -4658,14 +4665,14 @@ def adv_run(cid, tid, text, by, depth=None):
                     th["codex_seen"] = cseen
                 else:
                     th.pop("codex_seen", None)
-                if cs != (t.get("codex_sessions") or {}) or cseen != (t.get("codex_seen") or {}):
+                if cs != (t.get("codex_sessions") or {}) or cseen != (t.get("codex_seen") or {}) or (cs and brief_changed):
                     codex_update = (cs or None, cseen or None)
         return len(th["chat"]) if th is not None else None
     n = adv_change(cid, end)
     if (cid == WRITER or type(t.get("seen")) is int) and family == "claude" and n and not (err or stopped):   # only an answer shows that the session holds what it was given; else it is given again
         chat_pick.put(key, seen=n if cid == WRITER else None)
     if cid == WRITER and codex_update is not None:
-        chat_pick.put(key, codex_sessions=codex_update[0], codex_seen=codex_update[1])
+        chat_pick.put(key, codex_sessions=codex_update[0], codex_seen=codex_update[1], writer_brief=writer_brief if codex_update[0] else None)
     if about and not (stopped or err):
         origin.update(zip(("ruling", "reason"), consult_ruling(answer)))
     castlib.log_put(castlib.record(run=turn, who=cid, name=name, asked=text[:2000], started=t0, ended=time.time(), status="stopped" if stopped else "failed" if err else "done",

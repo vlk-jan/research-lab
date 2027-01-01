@@ -18,7 +18,7 @@ class WriterRefresh(unittest.TestCase):
         const thread = {id:"t1", chat:[{}, {html:"same last reply"}]}, advSt = () => ({thread, tid:thread.id});
         let paints = 0, click, recovery = false;
         const alerts = [], alert = text => alerts.push(text);
-        const pic = () => "", modelLine = pic, traceHtml = pic, TRACE_ASK = true, turnStop = pic;
+        const pic = () => "", modelLine = pic, traceHtml = pic, compactHtml = pic, TRACE_ASK = true, turnStop = pic;
         const logEnd = () => false, logAfter = () => paints++, mine = () => true;
         const document = {addEventListener(_, fn) { click = fn; }};
         const advPost = async (_, act, body) => {

@@ -248,6 +248,27 @@ class WriterCodexResumeTests(unittest.TestCase):
         self.assertNotIn("handoff", m2)
         self.assertEqual(self._thread().get("codex_seen"), {"chatgpt": 4})
 
+    def test_changed_lessons_refresh_the_writer_before_resuming_again(self):
+        self._pick("chatgpt")
+        self._send("Earlier question", codex_answer="Earlier answer", session_id="before")
+        lessons = os.path.join(project.ROOT, cast.registry()["writer"]["lessons"])
+        self._kept[lessons] = None
+        if os.path.exists(lessons):
+            with open(lessons, encoding="utf-8") as f:
+                self._kept[lessons] = f.read()
+        cast.write_atomic(lessons, "- Use the marker KOLIBRI.\n")
+        _, fresh = self._send("What changed?", codex_answer="Fresh answer", session_id="after")
+        self.assertFalse(fresh[0]["is_resume"])
+        self.assertIn("Earlier answer", fresh[0]["prompt"])
+        self.assertEqual(fresh[0]["prompt"].count("Use the marker KOLIBRI."), 1)
+        _, resumed = self._send("One more", codex_answer="OK")
+        self.assertEqual(resumed[0]["resume_id"], "after")
+        self.assertEqual(resumed[0]["prompt"], "One more")
+        cast.write_atomic(lessons, "")
+        _, cleared = self._send("Last question", codex_answer="Done", session_id="cleared")
+        self.assertFalse(cleared[0]["is_resume"])
+        self.assertNotIn("Use the marker KOLIBRI.", cleared[0]["prompt"])
+
     def test_switch_to_claude_and_back_to_codex_resumes_with_only_unseen_turns(self):
         self._pick("chatgpt", model="gpt-x")
         self._send("Q1 on ChatGPT", codex_answer="A1 from ChatGPT", session_id="codex-gpt-1")
