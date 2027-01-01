@@ -438,5 +438,42 @@ class SystemdUnitTests(unittest.TestCase):
             lab.cmd_systemd(argparse.Namespace(lab=server.project.LAB, out=link, name="myunit", port=None))
 
 
+class DoctorServiceTests(unittest.TestCase):
+    def rows(self, clis=(), path="/nowhere"):
+        got = {}
+        with contextlib.redirect_stdout(io.StringIO()), mock.patch.object(lab.subprocess, "run", return_value=mock.Mock(returncode=0, stderr="")), \
+                mock.patch.object(server, "child_env", return_value={"PATH": path}):
+            lab.doctor_service(lambda ok, what, note: got.__setitem__(what, (ok, note)), clis)
+        return got
+
+    def test_looks_on_the_path_of_the_unit(self):
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        for name in ("uv", "claude"):
+            with open(os.path.join(tmp, name), "w", encoding="utf-8") as f:
+                f.write("#!/bin/sh\n")
+            os.chmod(os.path.join(tmp, name), 0o755)
+        got = self.rows(("claude", "codex"), tmp)
+        self.assertEqual({k: v[0] for k, v in got.items()},
+                         {"uv": True, "git": False, "ssh": False, "claude": True, "codex": False, "launcher": True, "guard folder": True})
+
+    def test_guard_folder_that_cannot_be_locked(self):
+        with mock.patch.object(pair.fcntl, "flock", side_effect=OSError("no locks available")):
+            self.assertEqual(self.rows()["guard folder"], (False, "no locks available"))
+
+    def test_rci_is_found_in_the_local_bin(self):
+        home = self.enterContext(tempfile.TemporaryDirectory())
+        os.makedirs(os.path.join(home, ".local", "bin"))
+        path = os.path.join(home, ".local", "bin", "rci")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("#!/bin/sh\n# RCI_EXPECT_TREE\n")
+        os.chmod(path, 0o755)
+        cfg = dict(server.project.config(), machines=[dict(name="c", kind="slurm", ssh=[])])
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, HOME=home, PATH="/usr/bin:/bin"), mock.patch.object(server.project, "config", return_value=cfg), \
+                mock.patch.object(lab, "doctor_service"), contextlib.redirect_stdout(out):
+            lab.cmd_doctor(argparse.Namespace(lab=server.project.LAB))
+        self.assertIn(path + " — RCI_EXPECT_TREE detected in launcher source; not on PATH", out.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()

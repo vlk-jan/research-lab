@@ -32,6 +32,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 
 APP = os.path.dirname(os.path.abspath(__file__))
 TEMPLATE = os.path.join(APP, "template")
@@ -429,6 +430,30 @@ def rci_note(path):
     return path + " — RCI_EXPECT_TREE detected in launcher source"
 
 
+def doctor_service(row, clis):
+    """What `lab serve` needs as a systemd --user service, looked up with the PATH `lab systemd` writes from this terminal."""
+    import pair
+    import server
+    path = server.child_env()["PATH"]
+    print("As a service (`lab systemd`, run from this terminal):")
+    for tool in ("uv", "git", "ssh", *clis):
+        found = shutil.which(tool, path=path)
+        row(bool(found), tool, found or "not on the PATH the unit gets")
+    if shutil.which("uv", path=path):
+        try:   # the unit's own command and environment: uv must find or make the Python with the Markdown reader
+            r = subprocess.run(["/bin/bash", os.path.join(APP, "lab"), "--help"], capture_output=True, text=True, errors="replace", timeout=120, stdin=subprocess.DEVNULL, env=dict(HOME=os.path.expanduser("~"), PATH=path))
+            why = "" if r.returncode == 0 else (r.stderr.strip().splitlines() or ["it says no reason"])[-1][:200]
+        except (OSError, subprocess.TimeoutExpired) as e:
+            why = str(e)[:200]
+        row(not why, "launcher", why or "starts with this PATH alone, with the Markdown reader")
+    try:   # a lock too: on some network file systems it fails, and pairing then refuses every code
+        home = server.guard_home()
+        with pair._locked(home), tempfile.TemporaryFile(dir=home):
+            row(True, "guard folder", home + " can be written and locked")
+    except (OSError, SystemExit) as e:
+        row(False, "guard folder", str(e)[:200])
+
+
 def cmd_doctor(a):
     row = lambda ok, what, note: print(f"  {'ok     ' if ok else 'missing' if ok is False else 'note   '}  {what:22s}{note}")  # noqa: E731
     print("Needed:")
@@ -495,6 +520,8 @@ def cmd_doctor(a):
     if sys.platform.startswith("linux"):
         w = server.sandbox_missing("bwrap", "socat")
         row(not w, "sandbox", (w + "; without it: the shell commands of the agents are held by the Lab's guard only, and `lab figure` needs bwrap") if w else "bwrap and socat work; the shell commands of the agents run in Claude Code's sandbox")
+        clis = ["claude"] + ["codex"] * bool(on and not cfg["private"]) + ["agy"] * bool(uses and not cast.forbidden("gemini")) + ["rci"] * any(m.get("kind") == "slurm" for m in cfg["machines"])
+        doctor_service(row, clis)
     print(f"Project: {cfg['project'] or '(no name in lab.json)'}")
     row(None, "Lab folder", f"{project.LAB}   (top of the project: {project.ROOT}; port {cfg['port']})")
     for p in cfg["problems"]:
@@ -511,7 +538,9 @@ def cmd_doctor(a):
     row(not missing, "cast", f"{len(reg)} characters" + ("; missing files:" + "".join("\n" + " " * 35 + m for m in missing) if missing else ", every file they name is there"))
     print("Machines:" + ("" if cfg["machines"] else " none in lab.json (the Lab then shows no machines)"))
     if any(m.get("kind") == "slurm" for m in cfg["machines"]):
-        row(None, "rci", rci_note(shutil.which("rci")))
+        local = os.path.expanduser("~/.local/bin/rci")   # where rci-config puts it; a shell without that folder on PATH does not find it
+        rci = shutil.which("rci") or (local if os.access(local, os.X_OK) else None)
+        row(None, "rci", rci_note(rci) + ("; not on PATH: add ~/.local/bin, or the Lab does not find it" if rci == local and not shutil.which("rci") else ""))
     for m in cfg["machines"]:
         err = "no ssh on this computer"
         for alias in m["ssh"] if shutil.which("ssh") else []:

@@ -458,6 +458,7 @@ class TestRciGuardAndDoctor(unittest.TestCase):
                 "server": mock.Mock(sandbox_missing=lambda *a: None, portraits=lambda: ({}, {})),
             }),
             mock.patch.object(lab_cli.shutil, "which", side_effect=lambda name: "/usr/local/bin/rci" if name == "rci" else None),
+            mock.patch.object(lab_cli, "doctor_service"),
             contextlib.redirect_stdout(out),
         ):
             lab_cli.cmd_doctor(args)
