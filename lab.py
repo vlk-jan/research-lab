@@ -10,7 +10,7 @@
     lab open <Lab folder>                the running server prints a fresh owner address in its own terminal
     lab pair <Lab folder> [--ttl N]      mint a one-time pairing code for POST /api/pair/redeem: the way to sign in to a Lab without a terminal (a service)
     lab systemd <Lab folder> [--out FILE] [--name UNIT] [--port N]
-                                         render a hardened systemd --user .service unit for `lab serve`
+                                         render a systemd --user .service unit for `lab serve`
     lab check <Lab folder>               render every page, report broken links and missing pictures
     lab repair <Lab folder>              edit a copy of lab.json in $EDITOR and check it before replacing the original
     lab doctor [<Lab folder>]            which optional tools are present, and whether each machine answers
@@ -365,8 +365,9 @@ def cmd_systemd(a):
     use_lab(a.lab)
     import deploy
     import project
+    import server
     try:
-        unit = deploy.systemd_unit(project.ROOT, labrel=project.LABREL, port=a.port, name=a.name)
+        unit = deploy.systemd_unit(project.ROOT, labrel=project.LABREL, env=server.child_env(), port=a.port, name=a.name)
     except ValueError as e:
         sys.exit(f"Cannot render systemd unit: {e}")
     if a.out:
@@ -377,6 +378,7 @@ def cmd_systemd(a):
         unit_file = os.path.basename(target)
         print(f"Wrote systemd --user unit to {target}")
         print(f"Enable with:  systemctl --user daemon-reload && systemctl --user enable --now {unit_file}")
+        print("Keep it running after you log out:  loginctl enable-linger")
     else:
         print(unit, end="")
 

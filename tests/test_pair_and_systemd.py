@@ -1,5 +1,5 @@
 """Tests for Phase 4 foundations: one-time pairing (app/pair.py, POST /api/pair/redeem, lab pair)
-and hardened systemd --user unit generation (app/deploy.py, lab systemd).
+and systemd --user unit generation (app/deploy.py, lab systemd).
 """
 import argparse
 import atexit
@@ -11,6 +11,7 @@ import io
 import json
 import os
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -292,11 +293,13 @@ class PairHttpTests(unittest.TestCase):
 
 
 class SystemdUnitTests(unittest.TestCase):
-    def test_systemd_unit_hardened_and_escaped(self):
+    ENV = {"PATH": "/home/me/.local/bin:/usr/bin:/bin"}
+
+    def test_systemd_unit_runs_the_launcher_and_is_escaped(self):
         unit = deploy.systemd_unit(
             "/srv/my project/demo",
             labrel="lab",
-            python_exe="/usr/bin/python3",
+            env=self.ENV,
             port=8123,
             name="demo-lab",
         )
@@ -304,28 +307,33 @@ class SystemdUnitTests(unittest.TestCase):
         self.assertIn("Description=Research Lab (demo-lab) on 127.0.0.1", unit)
         self.assertIn("[Service]", unit)
         self.assertIn("WorkingDirectory=/srv/my project/demo", unit.splitlines())
-        self.assertIn("ExecStart=/usr/bin/python3 ", unit)
+        self.assertIn("ExecStart=/bin/bash ", unit)
+        self.assertNotIn(sys.executable, unit)
+        self.assertIn("Environment=PATH=/home/me/.local/bin:/usr/bin:/bin", unit.splitlines())
+        self.assertNotIn("XDG_STATE_HOME", unit)
         self.assertIn('serve "/srv/my project/demo/lab" --port 8123', unit)
         self.assertIn("Restart=on-failure", unit)
         self.assertIn("RestartSec=5", unit)
         self.assertIn("NoNewPrivileges=yes", unit)
-        self.assertIn("PrivateTmp=yes", unit)
-        self.assertIn("ProtectSystem=strict", unit)
-        self.assertIn("StateDirectory=research-lab", unit.splitlines())
-        self.assertIn("StateDirectoryMode=0700", unit.splitlines())
-        self.assertIn('ReadWritePaths="/srv/my project/demo"', unit.splitlines())
+        self.assertIn("KillMode=process", unit.splitlines())
+        for name in ("PrivateTmp", "ProtectSystem", "ReadWritePaths", "StateDirectory"):   # a user manager may refuse them, or the provider CLIs cannot write their homes
+            self.assertNotRegex(unit, rf"(?m)^{name}=")
+        head = unit.partition("[Service]")[0].splitlines()   # [Unit] is where systemd reads them
+        self.assertIn("StartLimitIntervalSec=300", head)
+        self.assertIn("StartLimitBurst=5", head)
         self.assertIn("[Install]", unit)
         self.assertIn("WantedBy=default.target", unit)
 
     def test_systemd_unit_escapes_percent_specifiers(self):
-        unit = deploy.systemd_unit("/srv/100%proj", python_exe="/usr/bin/python3", name="lab%1")
+        unit = deploy.systemd_unit("/srv/100%proj", env={"PATH": "/opt/50% off:/bin", "XDG_STATE_HOME": "/srv/state"}, name="lab%1")
         self.assertIn("Description=Research Lab (lab%%1) on 127.0.0.1", unit)
         self.assertIn("WorkingDirectory=/srv/100%%proj", unit)
+        self.assertIn('Environment="PATH=/opt/50%% off:/bin"', unit.splitlines())
+        self.assertIn("Environment=XDG_STATE_HOME=/srv/state", unit.splitlines())
 
     def test_project_paths_are_literal_in_each_directive(self):
-        lines = deploy.systemd_unit("/srv/${USER} project", python_exe="/usr/bin/python3").splitlines()
+        lines = deploy.systemd_unit("/srv/${USER} project").splitlines()
         self.assertIn("WorkingDirectory=/srv/${USER} project", lines)
-        self.assertIn('ReadWritePaths="/srv/${USER} project"', lines)
         self.assertIn('serve "/srv/$${USER} project/lab"', next(s for s in lines if s.startswith("ExecStart=")))
         for suffix in (" ", "\\"):
             self.assertIn(f"WorkingDirectory=/srv/a{suffix}/", deploy.systemd_unit("/srv/a" + suffix).splitlines())
@@ -340,12 +348,25 @@ class SystemdUnitTests(unittest.TestCase):
         for bad_labrel in ("../outside", "/abs", "lab\nExecStart=/bin/sh", ""):
             with self.assertRaises(ValueError, msg=repr(bad_labrel)):
                 deploy.systemd_unit("/srv/proj", labrel=bad_labrel)
-        for bad_py in ("/usr/bin/python3\nRestart=no", ""):
-            with self.assertRaises(ValueError, msg=repr(bad_py)):
-                deploy.systemd_unit("/srv/proj", python_exe=bad_py)
+        for bad_env in ({"PATH": "/bin\nRestart=no"}, {"PATH": ""}, {}, {"PATH": "/bin", "XDG_STATE_HOME": "/x\nRestart=no"}):
+            with self.assertRaises(ValueError, msg=repr(bad_env)):
+                deploy.systemd_unit("/srv/proj", env=bad_env)
         for bad_port in (80, 0, 70000, True, "8000"):
             with self.assertRaises(ValueError, msg=repr(bad_port)):
                 deploy.systemd_unit("/srv/proj", port=bad_port)
+
+    @unittest.skipUnless(shutil.which("uv"), "the launcher needs uv")
+    def test_exec_start_can_import_the_server(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            lab.cmd_systemd(argparse.Namespace(lab=server.project.LAB, out=None, name=None, port=None))
+        lines = out.getvalue().splitlines()
+        args = shlex.split(next(ln for ln in lines if ln.startswith("ExecStart=")).partition("=")[2])
+        env = dict(shlex.split(ln.partition("=")[2])[0].split("=", 1) for ln in lines if ln.startswith("Environment="))
+        self.assertEqual(args[2], "serve")
+        args[2] = "check"   # imports the server and its packages, and starts nothing
+        r = subprocess.run(args, env=dict(env, HOME=os.path.expanduser("~")), cwd="/", capture_output=True, text=True, timeout=300)
+        self.assertIn("pages checked", r.stdout, r.stderr)
 
     def test_lab_systemd_cli_stdout_and_out_file(self):
         out = io.StringIO()
@@ -363,7 +384,7 @@ class SystemdUnitTests(unittest.TestCase):
         with contextlib.redirect_stdout(out2):
             lab.cmd_systemd(argparse.Namespace(lab=server.project.LAB, out=dest, name="myunit", port=None))
         self.assertTrue(os.path.isfile(dest))
-        self.assertIn("ProtectSystem=strict", open(dest, encoding="utf-8").read())
+        self.assertIn("KillMode=process", open(dest, encoding="utf-8").read())
         self.assertIn("systemctl --user daemon-reload", out2.getvalue())
 
         # Refuses overwriting a symlink
