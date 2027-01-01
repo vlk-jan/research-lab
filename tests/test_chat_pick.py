@@ -560,7 +560,7 @@ class Pick(Served):
         self.assertEqual((got["off"], got["at"]), (["MetaCentrum through Codex (no key)", "Gemini (not installed)"], ["claude", "", ""]))
         self.assertEqual((got["models"], got["picked"]), (["", "gpt-x"], "ChatGPT · gpt-x · effort high"))
         self.assertEqual(got["kept"], dict(family="chatgpt", model="gpt-x", effort="high"))
-        self.assertEqual(got["custom"], ["Claude · claude-opus-5-6[1m]", False, True])
+        self.assertEqual(got["custom"], ["Claude · claude-opus-5-6[1m] · effort low", False, True])
         self.assertEqual((got["log"], got["markup"]), (["ChatGPT · <i>gpt-x"] * 2, False))
         self.assertNotIn("pick", got["posts"][0])
         self.assertEqual(got["posts"][1]["pick"], got["kept"])
@@ -933,7 +933,7 @@ class WriterChat(Served):
         self.assertEqual((got["early"], got["picked"], got["open"]), (0, "ChatGPT · gpt-x", True))
         self.assertEqual(got["posts"], [["pick", dict(thread="t1", pick=dict(family="chatgpt", model="", effort=""))], ["pick", dict(thread="t1", pick=dict(family="chatgpt", model="gpt-x", effort=""))],
                                         ["send", dict(thread="t1", text="hello", pick=dict(family="chatgpt", model="gpt-x", effort=""), family="claude")]])
-        self.assertEqual(got["stale"], [[], "The choice was changed", "mine", "Claude · opus"])   # another tab picked: nothing is sent, and the menu then names what holds
+        self.assertEqual(got["stale"], [[], "The choice was changed", "mine", "Claude · opus · effort low"])   # another tab picked: nothing is sent, and the menu then names what holds
         self.assertEqual(got["refused"], [0, "ChatGPT · gpt-x", "No such <i>choice", "again"])
         self.assertEqual(got["unreached"], [0, "later", "ChatGPT · gpt-x"])   # the Lab was away: nothing is sent until the menu names what the server holds
 

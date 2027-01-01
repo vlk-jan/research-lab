@@ -77,7 +77,7 @@ DRIVE = """<script>(async () => {
 LATE = """<script>(async () => {
   const sleep = ms => new Promise(r => setTimeout(r, ms)), got = {err: []}, box = () => $("adv-in"), type = v => { box().value = v; box().dispatchEvent(new Event("input")); };
   addEventListener("error", e => got.err.push(e.message)); addEventListener("unhandledrejection", e => got.err.push(String(e.reason)));
-  let fail = null; window.fetch = (u, o) => /\\/send$/.test(u) ? new Promise(r => { fail = () => r({ok: true, json: async () => ({error: "no"})}); }) : Promise.resolve({json: async () => /\\/thread\\//.test(u) ? {id: "%s", title: "t", chat: [], busy: false} : {threads: [], discuss: []}});   // the page is a file: no real answers
+  let fail = null; window.fetch = (u, o) => /\\/send$/.test(u) ? new Promise(r => { fail = () => r({ok: true, json: async () => ({error: "no"})}); }) : Promise.resolve({ok: true, json: async () => /\\/thread\\//.test(u) ? {id: "%s", title: "t", chat: [], busy: false} : {threads: [], discuss: []}});   // the page is a file: no real answers
   await sleep(300); advOpen("writer", "%s"); await sleep(500);
   type("first"); advSend("writer"); await sleep(50); setSize("adv:writer", "full"); await sleep(200); type("next message"); fail(); await sleep(100);
   got.newer = [box().value]; setSize("adv:writer", "half"); await sleep(200); got.newer.push(box().value);

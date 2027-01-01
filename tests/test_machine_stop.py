@@ -383,6 +383,7 @@ class MachineStop(unittest.TestCase):
         got = json.loads(htmllib.unescape(m.group(1)))
         self.assertEqual(got["ids"], ["123_4", "124_[0-3]", "125", "202_1", "202"])
         self.assertEqual(got["asked"], ["Stop job 123_4 (<img src=x>) on Cluster? Slurm cancels it."])
+        got["posts"] = [p for p in got["posts"] if p[0] != "/api/refresh"]   # the page asking for fresh machine data, not the Stop click
         self.assertEqual([b for _, b in got["posts"]], [{"id": "123_4"}, {"id": "123_4", "token": "t1"}])
         self.assertEqual({u for u, _ in got["posts"]}, {"/api/machine/clus@far/stop"})
         with mock.patch.object(server, "machines_cfg", lambda: MACHINES + [dict(MACHINES[1], name="clus@far")]):   # the server's route takes the address the page made

@@ -1,6 +1,7 @@
 """Advisor runs in Work and model menus inside their chat forms."""
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import unittest
@@ -25,7 +26,7 @@ class ChatDrawer(unittest.TestCase):
             for chat in ("arch", "adv"):
                 start = JS.index(f'<form id="{chat}-form">')
                 form = f'<form id="{chat}-form">' + JS[JS.index('<div class="owl-f">', start):JS.index("</form>", start)] + "</form>"
-                form = form.replace(" hidden>", ">").replace('<span class="form-msg"></span>', '<span class="form-msg">This choice cannot be used for this conversation.</span>')
+                form = re.sub(r'(<span class="form-msg"[^>]*>)</span>', r'\1This choice cannot be used for this conversation.</span>', form.replace(" hidden>", ">"))
                 form = form.replace('class="pick"></details>', 'class="pick" open><summary>Claude</summary><div>Model</div></details>')
                 page.write_text(f'<!doctype html><style>{css}</style><div style="padding: 200px 24px">{form}</div>' + """
 <script>

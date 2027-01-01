@@ -44,7 +44,7 @@ DRIVE = """<script>(async () => {
   const own = [{role: "you", text: "l1\\nl2"}, {role: "you", text: "first"}, {role: "you", text: XSS}];
   const fx = {arch: {chat: [{role: "you", text: "by rule", rule: "r"}, own[0], {role: "you", text: "by button", via: "b"}, own[1], {role: "arch", text: "hi"}, own[2]], busy: false, jobs: [], waiting: []},
     thread: {id: TID, title: "t", busy: false, chat: [own[0], {role: "you", text: "by agent", by: "skeptic"}, own[1], {role: "writer", text: "hi"}, own[2]]}};
-  window.fetch = (u, o) => o && o.method === "POST" ? (posts.push(o.body), Promise.resolve({ok: true, json: async () => ({ok: true, chat: [], text: "ok"})}))
+  window.fetch = (u, o) => o && o.method === "POST" ? (/chat-markdown/.test(u) || posts.push(o.body), Promise.resolve({ok: true, json: async () => ({ok: true, chat: [], text: "ok"})}))
     : Promise.resolve({ok: true, json: async () => u === "/api/archmage" ? fx.arch : /\\/thread\\//.test(u) ? fx.thread : {threads: [], discuss: []}});
   await sleep(300);
   OWL = [own[0], {role: "you", text: "Explain this passage.", quote: "a quote"}, {role: "owl", text: "hi"}, own[1], own[2]];
