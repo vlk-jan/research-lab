@@ -54,6 +54,8 @@ import notation_web  # noqa: E402  the change sets of the notation page: their p
 import findings_web  # noqa: E402  the findings: a page per finding, their list, the owner's confirmation of a level (app/findings_web.py)
 from scrub import path_url  # noqa: E402
 import labjobs  # noqa: E402  the jobs the Lab launched, the only ones that are news (app/labjobs.py)
+import budget  # noqa: E402  daily USD budget tracking and hard-stop status (app/budget.py)
+import schedules  # noqa: E402  recurring schedules from lab/schedules.json (app/schedules.py)
 
 ASSETS = os.path.join(HERE, "assets")
 WORK_TOOL = os.path.join(APP, "tools", "work.py")
@@ -6563,17 +6565,30 @@ def revoke_interrupted_reviews():
             logbook.drop(rid)
 
 
+_BUDGET_LOGGED = False
+
+
 def rules_tick():
     """Start what may start, and take up again what a server before this one left running."""
+    global _BUDGET_LOGGED
     open(rules.ALIVE, "w").close()
     now, items = time.time(), rules.load()
     running = [i for i in items if i.get("status") == "running"]
     due = [i for i in items if i.get("status") == "waiting" and rules.num(i.get("not_before")) <= now]
     lost = [i for i in running if not (isinstance(i.get("id"), str) and i["id"] in RULE_LIVE)]   # a bad id counts as lost, so that pick refuses it
+    cfg = project.config()
+    bstat = budget.status(cfg, STATE)
+    budget_reached = bstat["reached"]
+    if budget_reached:
+        if due and not _BUDGET_LOGGED:
+            print(f"budget: daily_budget reached (${bstat['spent']:.2f} / ${bstat['limit']:.2f}); pausing automatic runs", flush=True)
+            _BUDGET_LOGGED = True
+    else:
+        _BUDGET_LOGGED = False
     if not lost:
-        if not due:
+        if not due or budget_reached:
             return
-        places = RunPlaces(project.config(), running)
+        places = RunPlaces(cfg, running)
         if not any(places.free(places.kind(i)) > 0 for i in due):
             return
     start, adopt = [], []
@@ -6610,17 +6625,18 @@ def rules_tick():
                 else:   # its launch may be scored later (the last of further attempts named): queued again then (exp_tick)
                     i.update(status="failed", ended=now, note="not started: the run it was to score was stopped, did not complete, waits for further attempts or was scored")
                     rec["launch"].pop("scoring_queued", None)
-        places = RunPlaces(project.config(), items)   # recount under both locks, after requeuing interrupted jobs
-        for i in sorted(items, key=lambda i: rules.num(i.get("queued"))):
-            if i.get("status") != "waiting" or rules.num(i.get("not_before")) > now:
-                continue
-            kind = places.kind(i)
-            if places.free(kind) > 0:
-                i.update(status="running", started=now)
-                places.used[kind] += 1
-                if not places.limits or kind == "hands":
-                    RUN_ORDER["queue_first"] = False
-                start.append(dict(i))
+        if not budget_reached:
+            places = RunPlaces(project.config(), items)   # recount under both locks, after requeuing interrupted jobs
+            for i in sorted(items, key=lambda i: rules.num(i.get("queued"))):
+                if i.get("status") != "waiting" or rules.num(i.get("not_before")) > now:
+                    continue
+                kind = places.kind(i)
+                if places.free(kind) > 0:
+                    i.update(status="running", started=now)
+                    places.used[kind] += 1
+                    if not places.limits or kind == "hands":
+                        RUN_ORDER["queue_first"] = False
+                    start.append(dict(i))
     with ADV_LOCK:   # an advisor cannot start between the count and the pick; adv_start takes no lock of rules.json
         # the experiments' lock first, then the queue's, as queue_scoring takes them: no launch or end is recorded while a scoring is picked
         experiment.change(lambda d: rules.change(lambda items: pick(items, d)))
@@ -6814,6 +6830,26 @@ def queue_steps(k):
     return (exp_tick, arch_wake) + ((rules_tick,) + order if RUN_ORDER["queue_first"] else order + (rules_tick,))
 
 
+def schedules_tick():
+    """Run any recurring schedules from lab/schedules.json that are due (respecting daily_budget)."""
+    def run_briefing(_entry):
+        if not CHAT_BUSY["briefing"]:
+            CHAT_BUSY["briefing"] = True
+            threading.Thread(target=chat_briefing, daemon=True).start()
+
+    schedules.tick(
+        ROOT,
+        STATE,
+        cfg=project.config(),
+        schedules_path=os.path.join(project.LAB, "schedules.json"),
+        handlers=dict(
+            briefing=run_briefing,
+            check=lambda _e: check(),
+            rule=lambda e: rules.put(e["who"], e.get("because") or f"schedule:{e['id']}", e.get("page"), e["request"]),
+        ),
+    )
+
+
 def rules_loop():
     k = 0
     while True:
@@ -6823,7 +6859,7 @@ def rules_loop():
             print(f"rules: queue_steps: {e!r}", flush=True)
             steps = (rules_tick, exp_tick, arch_wake)
         for step in steps + ((watch_tick,) if k % 5 == 0 else ()) + ((builder_daily,) if k % 30 == 0 else ()) + ((chat_tick,) if k % 15 == 0 else ()) \
-                + ((checks_tick,) if k % 2 == 0 else ()) + ((moments_tick,) if k % 5 == 2 else ()):
+                + ((schedules_tick,) if k % 15 == 0 else ()) + ((checks_tick,) if k % 2 == 0 else ()) + ((moments_tick,) if k % 5 == 2 else ()):
             try:
                 step()
             except Exception as e:  # noqa: BLE001
@@ -13214,8 +13250,9 @@ class H(BaseHTTPRequestHandler):
                 return self.send(old_items_page())
             if path == "/api/status":
                 import runlist
+                bstat = budget.status(project.config(), STATE)
                 with LOCK:
-                    return self.send(json.dumps(dict(STATUS, hosts=hosts_for_page(), machines=machines_client(), agents=[dict(w, link=on_site(w.get("link"))) for w in work_file()], news=news_today(), digest=herald_view(nv := needs_view()), needs=nv, handed=needs_handed(), arch=dict(busy=ARCH_RUN["busy"], activity=ARCH_RUN["activity"], since=ARCH_RUN["since"], refused=arch_refused()), experiments=exp_running(), rules=rules_view(), cast_now=cast_now(), notices=private_notices(), advisors=advisors_now(), running=runlist.running(), now=time.time())), "application/json")
+                    return self.send(json.dumps(dict(STATUS, hosts=hosts_for_page(), machines=machines_client(), agents=[dict(w, link=on_site(w.get("link"))) for w in work_file()], news=news_today(), digest=herald_view(nv := needs_view()), needs=nv, handed=needs_handed(), arch=dict(busy=ARCH_RUN["busy"], activity=ARCH_RUN["activity"], since=ARCH_RUN["since"], refused=arch_refused()), experiments=exp_running(), rules=rules_view(), cast_now=cast_now(), notices=private_notices(), advisors=advisors_now(), running=runlist.running(), budget=dict(bstat, paused=bstat["reached"]), now=time.time())), "application/json")
             if path == "/api/archmage":
                 return self.send(json.dumps(arch_view(qs.get("thread", ["main"])[0])), "application/json")
             if path.startswith("/api/choices/"):   # the menu of a chat's box, asked for when it is opened: Codex is asked for its models
@@ -13496,6 +13533,13 @@ def check():
     cfg = project.config()
     for p in cfg["problems"]:
         print(f"CONFIG {LABREL}/lab.json: {p}"); bad += 1
+    if cfg["daily_budget"] is not None:
+        print(f"NOTE {LABREL}/lab.json: daily_budget is ${cfg['daily_budget']:.2f} USD")
+    sched_entries, sched_problems = schedules.validate(os.path.join(project.LAB, "schedules.json"))
+    for p in sched_problems:
+        print(f"CONFIG {LABREL}/schedules.json: {p}"); bad += 1
+    if sched_entries:
+        print(f"NOTE {LABREL}/schedules.json: {len(sched_entries)} schedule{'s' if len(sched_entries) != 1 else ''} configured")
     if cfg["mcp_servers"]:
         disabled = " (disabled: private_images is true)" if cfg["private_images"] else " (disabled: private is true)" if cfg["private"] else ""
         for name, spec in sorted(cfg["mcp_servers"].items()):

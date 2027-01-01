@@ -30,6 +30,7 @@ project is read from that folder; the app's own folder holds no project data.
 """
 import errno
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -46,7 +47,7 @@ POLL_S = 90
 CLAUDE_MODEL = "claude-opus-5-6"   # the Claude model of the Herald and of the second model when none is named
 SCHEMES = {"current": "Current neutral", "slate": "Night slate", "oak": "Lamp and oak", "desk": "Lit desk"}   # app/assets/app.css holds their colors
 KEYS = ("project", "port", "machines", "private_words", "watch", "commit_large_file_mb", "builder_evening", "report_dir", "papers_dir", "colors", "chatelaine_morning", "chatelaine_evening",
-        "screen_width", "second_model", "run_limit", "run_limits", "archmage_bypass", "private", "private_images", "lab_is_project", "papers", "skills", "outside_folders", "mcp_servers")   # every key of lab.json the Lab knows: check_config reads them, and the guard reads lab_is_project (app/guard.py)
+        "screen_width", "second_model", "run_limit", "run_limits", "archmage_bypass", "daily_budget", "private", "private_images", "lab_is_project", "papers", "skills", "outside_folders", "mcp_servers")   # every key of lab.json the Lab knows: check_config reads them, and the guard reads lab_is_project (app/guard.py)
 MCP_PROFILES = ("archmage", "open", "steward", "reader", "librarian", "librarian-check",
                 "arithmancer", "arithmancer-check", "duelist", "duelist-check")
 MCP_NAME = re.compile(r"[a-z0-9_-]+")
@@ -224,7 +225,7 @@ def check_config(raw):
         return []
     if not isinstance(raw, dict):
         return dict(project="", port=8000, machines=[], private_words=[], watch=[], commit_large_file_mb=1, builder_evening="18:00", report_dir=None, papers_dir="papers", colors="current",
-                    chatelaine_morning="07:00", chatelaine_evening="19:00", screen_width=1500, second_model=dict(family="chatgpt", model=""), run_limit=4, run_limits={}, archmage_bypass=True, private=True, private_images=True, papers=None, skills=[], outside_folders=dict(read=[], write=[]), mcp_servers={}), ["lab.json must hold one object"]
+                    chatelaine_morning="07:00", chatelaine_evening="19:00", screen_width=1500, second_model=dict(family="chatgpt", model=""), run_limit=4, run_limits={}, archmage_bypass=True, daily_budget=None, private=True, private_images=True, papers=None, skills=[], outside_folders=dict(read=[], write=[]), mcp_servers={}), ["lab.json must hold one object"]
     port = raw.get("port", 8000)
     if not isinstance(port, int) or not 1024 <= port <= 65535:
         problems.append(f"port {port!r} is not a number from 1024 to 65535; 8000 is used"); port = 8000
@@ -311,6 +312,13 @@ def check_config(raw):
     if not isinstance(bypass, bool):
         problems.append("archmage_bypass must be true or false; true is used")
         bypass = True
+    daily_budget = raw.get("daily_budget")
+    if daily_budget is not None:
+        if isinstance(daily_budget, bool) or not isinstance(daily_budget, (int, float)) or not math.isfinite(daily_budget) or daily_budget <= 0:
+            problems.append(f"daily_budget {daily_budget!r} must be a positive number (USD) or null; unlimited is used")
+            daily_budget = None
+        else:
+            daily_budget = float(daily_budget)
     private = raw.get("private", False)
     if not isinstance(private, bool):   # a doubtful value keeps the project on Claude rather than sending it out
         problems.append(f"private {private!r} is not true or false; the project is taken as private"); private = True
@@ -328,7 +336,7 @@ def check_config(raw):
                 private = images = True
     return dict(project=str(raw.get("project") or "")[:80], port=port, machines=machines, private_words=[w.strip() for w in words if w.strip()], watch=watch,
                 commit_large_file_mb=big, builder_evening=eve, report_dir=rep, papers_dir=papers_dir, colors=colors, screen_width=width, second_model=second, run_limit=limit, run_limits=dict(limits), archmage_bypass=bypass,
-                private=private, private_images=images, papers=reg, skills=skills(raw), outside_folders=outside_lists(raw.get("outside_folders", {}), problems),
+                daily_budget=daily_budget, private=private, private_images=images, papers=reg, skills=skills(raw), outside_folders=outside_lists(raw.get("outside_folders", {}), problems),
                 mcp_servers=mcp_servers_cfg(raw.get("mcp_servers", {}), problems), **hours), problems
 
 

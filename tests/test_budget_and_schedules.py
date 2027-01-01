@@ -1,0 +1,321 @@
+"""Tests for Phase 2 foundations: daily_budget hard stop and recurring schedules.
+
+    PYTHONPATH=tests python3 -m unittest tests/test_budget_and_schedules.py
+"""
+import atexit
+import io
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+import warnings
+from contextlib import redirect_stdout
+from unittest import mock
+
+warnings.simplefilter("ignore", ResourceWarning)
+APP = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(APP, "tools"))
+sys.path.insert(0, os.path.join(APP, "app"))
+if "project" not in sys.modules:
+    TMP = tempfile.mkdtemp(prefix="lab-test-budget-sched-")
+    atexit.register(shutil.rmtree, TMP, True)
+    os.makedirs(os.path.join(TMP, "proj"))
+    subprocess.run(["git", "init", "-q", os.path.join(TMP, "proj")], check=True)
+    subprocess.run([sys.executable, os.path.join(APP, "lab.py"), "init", os.path.join(TMP, "proj"), "--name", "Test"], check=True, capture_output=True)
+    os.environ["LAB_DIR"] = os.path.join(TMP, "proj", "lab")
+    os.environ["XDG_STATE_HOME"] = os.path.join(TMP, "state")
+
+import budget  # noqa: E402
+import project  # noqa: E402
+import rules  # noqa: E402
+import schedules  # noqa: E402
+import server  # noqa: E402
+
+server.castlib.USER_SETTINGS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "no-user-settings.json")
+
+
+def _write_log(state_dir, who, records):
+    log_dir = os.path.join(state_dir, "log")
+    os.makedirs(log_dir, exist_ok=True)
+    with open(os.path.join(log_dir, f"{who}.jsonl"), "w", encoding="utf-8") as f:
+        for r in records:
+            f.write(json.dumps(r) + "\n")
+
+
+class DailyBudgetConfigTests(unittest.TestCase):
+    def test_valid_and_omitted_daily_budget(self):
+        cfg, problems = project.check_config({})
+        self.assertIsNone(cfg["daily_budget"])
+        self.assertFalse(any("daily_budget" in p for p in problems))
+
+        cfg, problems = project.check_config({"daily_budget": None})
+        self.assertIsNone(cfg["daily_budget"])
+        self.assertFalse(any("daily_budget" in p for p in problems))
+
+        for val, expected in ((10, 10.0), (12.5, 12.5), (0.05, 0.05)):
+            cfg, problems = project.check_config({"daily_budget": val})
+            self.assertEqual(cfg["daily_budget"], expected)
+            self.assertIsInstance(cfg["daily_budget"], float)
+            self.assertFalse(any("daily_budget" in p for p in problems))
+
+    def test_invalid_daily_budget_reports_problem_and_falls_back_to_none(self):
+        for bad in (0, -1, -0.01, "10", "", True, False, [], {}, float("nan"), float("inf")):
+            with self.subTest(bad=bad):
+                cfg, problems = project.check_config({"daily_budget": bad})
+                self.assertIsNone(cfg["daily_budget"])
+                self.assertTrue(any("daily_budget" in p for p in problems), problems)
+
+
+class BudgetCalculationTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="lab-budget-state-")
+        self.addCleanup(self.tmp.cleanup)
+        self.state = self.tmp.name
+
+    def test_today_cost_sums_only_today_across_characters(self):
+        now = time.time()
+        yesterday = now - 86400
+        today = time.strftime("%Y-%m-%d", time.localtime(now))
+        _write_log(self.state, "main", [
+            {"run": "r1", "ended": now, "cost_usd": 1.25},
+            {"run": "r2", "ended": yesterday, "cost_usd": 99.0},
+            {"run": "r3", "started": now, "cost": 0.75},  # fallback to `cost` and `started`
+            {"run": "r4", "ended": now, "cost_usd": None},
+        ])
+        _write_log(self.state, "referee", [
+            {"run": "r5", "ended": now, "cost_usd": 2.5},
+            {"run": "r6", "ended": now, "cost_usd": -3.0},  # ignored
+        ])
+        # Malformed line should be ignored gracefully
+        with open(os.path.join(self.state, "log", "broken.jsonl"), "w", encoding="utf-8") as f:
+            f.write("{not json\n")
+            f.write(json.dumps({"ended": now, "cost_usd": 0.5}) + "\n")
+
+        self.assertAlmostEqual(budget.today_cost(self.state, today=today), 5.0, places=6)
+
+    def test_status_unlimited_warn_and_reached(self):
+        now = time.time()
+        today = time.strftime("%Y-%m-%d", time.localtime(now))
+        _write_log(self.state, "main", [{"ended": now, "cost_usd": 8.0}])
+
+        st_none = budget.status({"daily_budget": None}, self.state, today=today)
+        self.assertEqual(st_none, {"limit": None, "spent": 8.0, "ratio": None, "warn": False, "reached": False})
+
+        st_ok = budget.status({"daily_budget": 20.0}, self.state, today=today)
+        self.assertFalse(st_ok["warn"])
+        self.assertFalse(st_ok["reached"])
+        self.assertAlmostEqual(st_ok["ratio"], 0.4)
+
+        st_warn = budget.status({"daily_budget": 10.0}, self.state, today=today)
+        self.assertTrue(st_warn["warn"])
+        self.assertFalse(st_warn["reached"])
+        self.assertAlmostEqual(st_warn["ratio"], 0.8)
+
+        st_reached = budget.status({"daily_budget": 8.0}, self.state, today=today)
+        self.assertTrue(st_reached["warn"])
+        self.assertTrue(st_reached["reached"])
+        self.assertAlmostEqual(st_reached["ratio"], 1.0)
+
+
+class BudgetServerIntegrationTests(unittest.TestCase):
+    def setUp(self):
+        for p in (
+            mock.patch.dict(os.environ, {"PATH": "/usr/bin:/bin"}),
+            mock.patch.object(server, "rule_follow", lambda *a: None),
+            mock.patch.dict(server.RUN_ORDER, queue_first=False, next_turn="reports"),
+            mock.patch.object(project, "config", return_value=dict(project.config(), run_limit=2, daily_budget=5.0)),
+            mock.patch.dict(server.ADV_RUNS, clear=True),
+            mock.patch.dict(server.RULE_LIVE, clear=True),
+        ):
+            p.start()
+            self.addCleanup(p.stop)
+        self.kept = rules.load()
+        self.addCleanup(lambda: rules.change(lambda items: (items.clear(), items.extend(self.kept))))
+        rules.change(lambda items: items.clear())
+        rules.put("referee", "auto rule", "a.md", "check")
+        rules.put("worker", "auto job", "a.md", "do work")
+        rules.change(lambda items: [i.update(kind="job") for i in items if i["who"] == "worker"])
+
+    def test_rules_tick_pauses_automatic_runs_when_budget_reached_but_owner_chats_unblocked(self):
+        reached = {"limit": 5.0, "spent": 5.5, "ratio": 1.1, "warn": True, "reached": True}
+        with mock.patch.object(budget, "status", return_value=reached):
+            server.rules_tick()
+            statuses = [i["status"] for i in rules.load()]
+            self.assertEqual(statuses, ["waiting", "waiting"])
+
+            # Owner's direct Archmage chat MUST NOT be blocked
+            with mock.patch.dict(server.ARCH_RUN, busy=False), \
+                    mock.patch.object(server, "arch_state", return_value={"chat": []}), \
+                    mock.patch.object(server.threading.Thread, "start"):
+                self.assertIsNone(server.arch_start("owner direct message"))
+                self.assertTrue(server.ARCH_RUN["busy"])
+
+            # Owner's direct advisor chat MUST NOT be blocked
+            cid = next(iter(server.talkers()))
+            with mock.patch.object(server, "adv_thread", return_value=dict(kind="owner")), \
+                    mock.patch.object(server.threading.Thread, "start"):
+                self.assertIsNone(server.adv_start(cid, "owner-tid", "owner question", owner_chat=True))
+                self.assertTrue(server.ADV_RUNS["owner-tid"]["busy"])
+
+        # Once budget is under limit, rules_tick starts queued runs normally
+        under = {"limit": 5.0, "spent": 1.0, "ratio": 0.2, "warn": False, "reached": False}
+        with mock.patch.object(budget, "status", return_value=under):
+            server.rules_tick()
+            statuses = [i["status"] for i in rules.load()]
+            self.assertEqual(statuses, ["running", "running"])
+
+    def test_api_status_exposes_budget_and_lab_check_notes_daily_budget(self):
+        reached = {"limit": 5.0, "spent": 6.0, "ratio": 1.2, "warn": True, "reached": True}
+        h = mock.Mock()
+        h.local.return_value = True
+        h.path = "/api/status"
+        h.headers = {}
+        with mock.patch.object(budget, "status", return_value=reached):
+            server.H.do_GET(h)
+        payload = json.loads(h.send.call_args[0][0])
+        self.assertIn("budget", payload)
+        self.assertTrue(payload["budget"]["reached"])
+        self.assertTrue(payload["budget"]["paused"])
+        self.assertEqual(payload["budget"]["limit"], 5.0)
+
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            server.check()
+        self.assertIn("daily_budget is $5.00 USD", buf.getvalue())
+
+
+class SchedulesTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="lab-schedules-")
+        self.addCleanup(self.tmp.cleanup)
+        self.root = self.tmp.name
+        self.lab = os.path.join(self.root, "lab")
+        self.state = os.path.join(self.lab, "state")
+        os.makedirs(self.state, exist_ok=True)
+        self.path = os.path.join(self.lab, "schedules.json")
+
+    def _write_sched(self, data):
+        with open(self.path, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+
+    def test_validate_missing_file_is_ok(self):
+        entries, problems = schedules.validate(self.path)
+        self.assertEqual(entries, [])
+        self.assertEqual(problems, [])
+
+    def test_validate_valid_entries_and_malformed_entries(self):
+        self._write_sched([
+            {"id": "morning-brief", "kind": "briefing", "at": "08:30", "enabled": True},
+            {"id": "hourly-check", "kind": "check", "every_hours": 6, "enabled": True},
+            {"id": "nightly-audit", "kind": "rule", "at": "23:00", "who": "audit", "request": "Audit recent runs", "enabled": False},
+            # Malformed entries:
+            {"id": "bad-kind", "kind": "unknown", "every_hours": 1, "enabled": True},
+            {"id": "both-timings", "kind": "check", "every_hours": 1, "at": "09:00", "enabled": True},
+            {"id": "no-timing", "kind": "check", "enabled": True},
+            {"id": "bad-at", "kind": "briefing", "at": "25:99", "enabled": True},
+            {"id": "bad-hours", "kind": "check", "every_hours": -2, "enabled": True},
+            {"id": "rule-missing-who", "kind": "rule", "every_hours": 2, "request": "Do something", "enabled": True},
+            {"id": "morning-brief", "kind": "briefing", "at": "09:00", "enabled": True},  # duplicate id
+            "not-an-object",
+        ])
+        entries, problems = schedules.validate(self.path)
+        self.assertEqual([e["id"] for e in entries], ["morning-brief", "hourly-check", "nightly-audit"])
+        self.assertEqual(len(problems), 8, problems)
+
+    def test_validate_non_list_or_broken_json(self):
+        with open(self.path, "w", encoding="utf-8") as f:
+            f.write("{broken json")
+        entries, problems = schedules.validate(self.path)
+        self.assertEqual(entries, [])
+        self.assertEqual(len(problems), 1)
+
+        self._write_sched({"id": "not-a-list"})
+        entries, problems = schedules.validate(self.path)
+        self.assertEqual(entries, [])
+        self.assertEqual(len(problems), 1)
+
+    def test_due_every_hours_and_disabled(self):
+        entries = [
+            {"id": "s1", "kind": "check", "every_hours": 2.0, "enabled": True},
+            {"id": "s2", "kind": "check", "every_hours": 1.0, "enabled": False},
+        ]
+        t0 = 1700000000.0
+        self.assertEqual([e["id"] for e in schedules.due(entries, {}, t0)], ["s1"])
+        # 1 hour later: not due yet
+        state = {"s1": {"last_run": t0}}
+        self.assertEqual(schedules.due(entries, state, t0 + 3600), [])
+        # 2 hours later: due again
+        self.assertEqual([e["id"] for e in schedules.due(entries, state, t0 + 7200)], ["s1"])
+
+    def test_due_at_hh_mm_and_no_double_fire_across_restart(self):
+        # Construct deterministic local timestamps for 2026-06-15
+        t_0759 = time.mktime((2026, 6, 15, 7, 59, 0, 0, 0, -1))
+        t_0800 = time.mktime((2026, 6, 15, 8, 0, 0, 0, 0, -1))
+        t_0805 = time.mktime((2026, 6, 15, 8, 5, 0, 0, 0, -1))
+        t_next_day_0801 = time.mktime((2026, 6, 16, 8, 1, 0, 0, 0, -1))
+
+        self._write_sched([{"id": "daily-brief", "kind": "briefing", "at": "08:00", "enabled": True}])
+        called = []
+        handlers = {"briefing": lambda e: called.append(e["id"])}
+
+        # Before 08:00: nothing fires
+        r0 = schedules.tick(self.root, self.state, cfg={"daily_budget": None}, now=t_0759, handlers=handlers)
+        self.assertEqual(r0["triggered"], [])
+        self.assertEqual(called, [])
+
+        # At 08:00: fires once and persists state atomically
+        r1 = schedules.tick(self.root, self.state, cfg={"daily_budget": None}, now=t_0800, handlers=handlers)
+        self.assertEqual(r1["triggered"], ["daily-brief"])
+        self.assertEqual(called, ["daily-brief"])
+        self.assertTrue(os.path.isfile(os.path.join(self.state, "schedules_state.json")))
+
+        # Simulated restart at 08:05 (reloading state from disk): must NOT double-fire
+        r2 = schedules.tick(self.root, self.state, cfg={"daily_budget": None}, now=t_0805, handlers=handlers)
+        self.assertEqual(r2["triggered"], [])
+        self.assertEqual(called, ["daily-brief"])
+
+        # Next day at 08:01: fires again
+        r3 = schedules.tick(self.root, self.state, cfg={"daily_budget": None}, now=t_next_day_0801, handlers=handlers)
+        self.assertEqual(r3["triggered"], ["daily-brief"])
+        self.assertEqual(called, ["daily-brief", "daily-brief"])
+
+    def test_tick_respects_daily_budget_hard_stop(self):
+        t0 = time.mktime((2026, 6, 15, 10, 0, 0, 0, 0, -1))
+        _write_log(self.state, "main", [{"ended": t0, "cost_usd": 12.0}])
+        self._write_sched([{"id": "hourly-check", "kind": "check", "every_hours": 1, "enabled": True}])
+
+        called = []
+        handlers = {"check": lambda e: called.append(e["id"])}
+
+        # Budget reached -> paused, handler not called, state not advanced
+        res = schedules.tick(self.root, self.state, cfg={"daily_budget": 10.0}, now=t0, handlers=handlers)
+        self.assertTrue(res["paused_by_budget"])
+        self.assertEqual(res["triggered"], [])
+        self.assertEqual(called, [])
+        self.assertEqual(schedules.load_state(self.state), {})
+
+        # Budget raised -> now fires
+        res2 = schedules.tick(self.root, self.state, cfg={"daily_budget": 20.0}, now=t0, handlers=handlers)
+        self.assertFalse(res2["paused_by_budget"])
+        self.assertEqual(res2["triggered"], ["hourly-check"])
+        self.assertEqual(called, ["hourly-check"])
+
+    def test_lab_check_reports_malformed_schedules(self):
+        sched_path = os.path.join(project.LAB, "schedules.json")
+        self.addCleanup(lambda: os.path.exists(sched_path) and os.unlink(sched_path))
+        with open(sched_path, "w", encoding="utf-8") as f:
+            json.dump([{"id": "bad", "kind": "nope", "every_hours": 1, "enabled": True}], f)
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            bad = server.check()
+        self.assertGreaterEqual(bad, 1)
+        self.assertIn("schedules.json", buf.getvalue())
+        self.assertIn("bad", buf.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()
