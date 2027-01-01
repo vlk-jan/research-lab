@@ -2593,7 +2593,7 @@ def arch_reserve(automatic, tid="main"):
     cfg = project.config() if automatic else {}
     if automatic and budget_paused(cfg):
         return False
-    run = dict(busy=True, thread=tid, delivering=[], limited=not cfg.get("archmage_bypass", True), turn=None, log=None, activity="", partial="", since=time.time(), stopped=False, trace=[], refused=0, activity_t=time.time())
+    run = dict(busy=True, thread=tid, delivering=[], automatic=bool(automatic), limited=not cfg.get("archmage_bypass", True), turn=None, log=None, activity="", partial="", since=time.time(), stopped=False, trace=[], refused=0, activity_t=time.time())
     if not run["limited"]:
         ARCH_RUN.update(run)
         return True
@@ -7865,6 +7865,8 @@ def exp_reading(name, rd):
                 cur["reading"] = note
         experiment.change(put)
         return False
+    if budget_paused(project.config()):   # it stays pending
+        return False
     key = (name, t)
     with EXP_SCANS_LOCK:
         if key in EXP_SCANS:
@@ -11566,6 +11568,8 @@ def text_writer(cid):
     for p in c["passages"]:
         if p.get("rewrite") or p.get("error"):
             continue
+        if budget_paused(project.config()):   # the check keeps its state "writer": checks_tick goes on with the passages left
+            return
         found = passage_now(c, p, part)
         try:
             task0, src = writer_sources(found) if found else (None, [])
@@ -11921,6 +11925,9 @@ def writer_post(q, key=None):
         me = logbook.caller(key)
         if not me and any(writelib.listed(s) for s in src):
             return dict(error="Not written: outside Writer sources require a verified Lab caller.")
+        run = logbook.chat(me) if me else None   # a chat turn that the owner began may write at the cap, as his chat itself goes on
+        if not (run and (run.get("owner_chat") or run.get("automatic") is False)) and budget_paused(project.config()):
+            return dict(error="Not written: the daily budget has been reached. Automatic work is paused; the owner can still ask in a chat.")
         origin = logbook.origin(me, "writer")
         if me and me["kind"] == "job":
             origin["job"] = me["id"]
@@ -12617,6 +12624,9 @@ def checks_tick():
         elif st == "pictures":
             step = lambda c: look_round_start(c["id"], 1 if not c["rounds"] else c["rounds"][-1]["n"] + 1)  # noqa: E731
         else:
+            continue
+        # the last steps only place or record what a run found; every other one calls a model or leads to a run
+        if step not in (text_round2, look_round2) and budget_paused(project.config()):
             continue
 
         def go(c=c, step=step):

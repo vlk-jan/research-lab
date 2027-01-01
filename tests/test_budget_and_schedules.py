@@ -228,6 +228,100 @@ class BudgetServerIntegrationTests(unittest.TestCase):
             budget.today_cost.return_value = 0
             self.assertTrue(server.arch_reserve("reports"))
 
+    def test_an_automatic_reading_check_waits_at_the_cap(self):
+        rd = dict(t=1, reading="pending", script="run.py")
+        with mock.patch.object(budget, "today_cost", return_value=5) as cost, mock.patch.object(server, "exp_reading_script", return_value="run.py"), \
+                mock.patch.object(server.threading.Thread, "start") as start, mock.patch.object(server, "EXP_SCANS", set()):
+            self.assertFalse(server.exp_reading("paid-check", rd))
+            start.assert_not_called()
+            self.assertEqual(rd["reading"], "pending")   # asked again at the next look
+            cost.return_value = 0
+            self.assertTrue(server.exp_reading("paid-check", rd))
+            start.assert_called_once()
+
+    def test_a_reviewer_retry_waits_when_its_failed_run_reached_the_cap(self):
+        with tempfile.TemporaryDirectory(dir=project.ROOT) as folder, mock.patch.object(server, "STATE", folder), \
+                mock.patch.object(server.castlib, "LOG_DIR", os.path.join(folder, "log")), mock.patch.object(server.subprocess, "run"):
+            item = next(i for i in rules.load() if i["who"] == "referee")
+            rules.change(lambda items: items.__setitem__(slice(None), [dict(i, status="running", started=time.time()) for i in items if i["id"] == item["id"]]))
+            out = os.path.join(folder, "run.jsonl")
+            with open(out, "w") as f:
+                f.write(json.dumps(dict(type="result", total_cost_usd=5.5)) + "\n")
+            server.rule_close(rules.load()[0], server.castlib.registry()["referee"], out, False, None)
+            self.assertEqual([i["status"] for i in rules.load()], ["failed", "waiting"])
+            rules.change(lambda items: items[1].update(not_before=0))
+            server.rules_tick()
+            self.assertEqual(rules.load()[1]["status"], "waiting")
+
+    def test_check_steps_that_spend_wait_at_the_cap(self):
+        def check(**kw):
+            return dict(dict(id="c1", who="editor", kind="text", round=None, rounds=[]), **kw)
+        ended = dict(rounds=[dict(n=1, rule_run="r1")], round=1)
+        paid = [check(state="writer"), check(state="second", kind="proof"), check(state="pictures", kind="look"), check(state="hand", kind="look", hand_run="h1"),
+                check(state="open", **ended), check(state="open", kind="proof", **ended), check(state="open", kind="look", **ended)]
+        free = check(state="again", round=2, rounds=[dict(n=2, rule_run="r2")])
+        with mock.patch.object(budget, "today_cost", return_value=5) as cost, mock.patch.object(server, "run_ended", return_value=(True, None)), \
+                mock.patch.object(server.threading.Thread, "start") as start, mock.patch.object(server, "CHECK_BUSY", set()) as busy, \
+                mock.patch.object(server.checklib, "all_checks") as checks:
+            for c in paid:
+                with self.subTest(state=c["state"], kind=c["kind"]):
+                    checks.return_value, cost.return_value = [c], 5
+                    server.checks_tick()
+                    start.assert_not_called()
+                    self.assertFalse(busy)
+                    cost.return_value = 0
+                    server.checks_tick()
+                    start.assert_called_once()
+                    start.reset_mock(); busy.clear()
+            checks.return_value, cost.return_value = [free], 5
+            server.checks_tick()   # placing a finished rewrite calls no provider
+            start.assert_called_once()
+
+    def test_the_writer_stops_between_passages_at_the_cap_and_goes_on_later(self):
+        target = os.path.join(project.ROOT, "writer-cap.md")
+        with open(target, "w") as f:
+            f.write("First passage.\n\nSecond passage.\n")
+        self.addCleanup(os.unlink, target)
+        c = server.checklib.new("text", who="editor", target="writer-cap.md", page=None, scope="file", because="test", apply=False, tex=False, applied=[], proposed=[], state="writer",
+                                passages=[dict(k=k, finding=k, where=w, rule="r", aim="a") for k, w in ((1, "First passage."), (2, "Second passage."))])
+        self.addCleanup(lambda: (os.unlink(server.checklib.path(c["id"])), shutil.rmtree(os.path.join(server.checklib.DIR, c["id"]), True)))
+        failed = subprocess.CompletedProcess([], 1, "", "no draft")
+        with mock.patch.object(budget, "today_cost", side_effect=[0, 5]), mock.patch.object(server, "writer_run", return_value=failed) as run, mock.patch.object(server, "text_close") as close:
+            server.text_writer(c["id"])
+            run.assert_called_once()
+            close.assert_not_called()
+            self.assertEqual(server.checklib.load(c["id"])["state"], "writer")
+        with mock.patch.object(budget, "today_cost", return_value=0), mock.patch.object(server, "writer_run", return_value=failed) as run, mock.patch.object(server, "text_close") as close:
+            server.text_writer(c["id"])
+            run.assert_called_once()
+            close.assert_called_once()
+
+    def test_the_writer_of_an_automatic_run_waits_at_the_cap_but_an_owner_chat_writes(self):
+        import logbook
+        q = dict(state=project.STATE, task="Write.")
+        done = subprocess.CompletedProcess([], 0, "Draft", "")
+        kinds = dict(job=dict(kind="job", who="worker", id="j1"), turn=dict(kind="turn", who="main", id="t1", turn="t1"), thread=dict(kind="thread", who="librarian", id="a1", turn="a1", thread="x"))
+        with mock.patch.object(budget, "today_cost", return_value=5), mock.patch.object(server, "writer_run", return_value=done) as run, \
+                mock.patch.object(logbook, "caller", side_effect=kinds.get), mock.patch.dict(server.ARCH_RUN, turn="t1", automatic=True), \
+                mock.patch.dict(server.ADV_RUNS, x=dict(turn="a1", owner_chat=False)):
+            for who in (None, "job", "turn", "thread"):
+                with self.subTest(automatic=who):
+                    self.assertIn("budget", server.writer_post(q, who).get("error", ""))
+            run.assert_not_called()
+            self.assertEqual(server.WRITERS["n"], 0)
+            server.ARCH_RUN["automatic"] = False
+            server.ADV_RUNS["x"]["owner_chat"] = True
+            for who in ("turn", "thread"):
+                with self.subTest(owner=who):
+                    self.assertEqual(server.writer_post(q, who).get("out"), "Draft")
+
+    def test_archmage_turns_record_whether_the_lab_started_them(self):
+        with mock.patch.object(budget, "today_cost", return_value=0):
+            for source, automatic in (("reports", True), (None, False)):
+                with mock.patch.dict(server.ARCH_RUN, busy=False):
+                    self.assertTrue(server.arch_reserve(source))
+                    self.assertIs(server.ARCH_RUN["automatic"], automatic)
+
     def test_herald_passes_news_through_at_the_budget_limit(self):
         news = dict(name="Finished", who="herald", ended=time.time(), say="Results ready")
         with mock.patch.object(budget, "today_cost", return_value=5), mock.patch.object(server, "news_today", return_value=[news]), \
