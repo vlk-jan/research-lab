@@ -53,6 +53,7 @@ class TestJobsSubmitAndReconcile(unittest.TestCase):
     def test_submit_parses_job_id_and_passes_expect_tree(self):
         self._install_fake_rci(
             "open(os.environ['RCI_LOG'], 'w').write(json.dumps(sys.argv[1:]))\n"
+            "assert os.environ['RCI_EXPECT_TREE'] == sys.argv[3]\n"
             "print('Submitted batch job 1234567')\n"
         )
         tree = "a" * 40
@@ -189,6 +190,15 @@ class TestBound(unittest.TestCase):
             f.write("print('v2')\n")
         t2 = bound.git_tree(self.repo)
         self.assertNotEqual(t2, t1)
+        self.assertEqual(self._git("diff", "--cached", "--name-only"), "")
+
+    def test_approval_counts_untracked_inputs_even_when_status_hides_them(self):
+        self._git("config", "status.showUntrackedFiles", "no")
+        before = bound.git_tree(self.repo)
+        with open(os.path.join(self.repo, "parameters.json"), "w") as f:
+            f.write("{}")
+        self.assertEqual(self._git("status", "--porcelain"), "")
+        self.assertNotEqual(bound.git_tree(self.repo), before)
         self.assertEqual(self._git("diff", "--cached", "--name-only"), "")
 
     def test_bind_and_verify_detects_tampering_and_mismatches(self):
@@ -520,6 +530,32 @@ class TestBoundServerWiring(unittest.TestCase):
             record.assert_not_called()
         self.assertNotIn(J.NAME, self.seal.CLICKS)
         self.assertIsNone(X.status(J.NAME)["seen"])
+
+    def test_rci_export_must_keep_snapshot_metadata(self):
+        for args in (["--export=ALL"], ["--export", "ALL,MODE=test"], ["--", "--export=data"]):
+            self.assertIsNone(bound.export_problem(args))
+        for args in (["--export=NONE"], ["--export", "MODE=ALL"], ["--export"]):
+            self.assertTrue(bound.export_problem(args))
+        J, X = self.J, self.X
+        J.ready("rci", argv=["rci", "submit", "--export=NONE", "train.sh"])
+        J.judge("may launch")
+        X.settle(J.NAME)
+        self.assertIn("RCI_SNAPSHOT", self.call_approve()[1]["error"])
+        self.assertNotIn(J.NAME, self.seal.CLICKS)
+
+    def test_submit_receives_only_the_approved_tree(self):
+        J, X, server = self.J, self.X, self.server
+        argv = ["rci", "submit", "train.sh"]
+        J.ready("rci", argv=argv)
+        J.judge("may launch")
+        X.settle(J.NAME)
+        self.assertEqual(self.call_approve(), (200, {"ok": True}))
+        expected = self.seal.CLICKS[J.NAME]["tree"]
+        with mock.patch.dict(os.environ, RCI_EXPECT_TREE="stale"), mock.patch.object(server, "subprocess", wraps=subprocess) as proc:
+            proc.Popen.side_effect = OSError("offline")
+            self.assertFalse(server.lab_launch(J.NAME))
+        self.assertEqual(proc.Popen.call_args.args[0], argv)
+        self.assertEqual(proc.Popen.call_args.kwargs["env"]["RCI_EXPECT_TREE"], expected)
 
     def test_rci_launch_requires_the_original_tree_before_recording(self):
         J, X, server = self.J, self.X, self.server

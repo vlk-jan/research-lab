@@ -7516,6 +7516,8 @@ def lab_launch(name, click=None, hand=None):
             c.update(go=False, left=c["left"] - 1, finished=None)
         env = {k: v for k, v in child_env(True).items() if k not in ("LAB_SENT_BY", "LAB_BECAUSE", "LAB_TURN", "LAB_SUMMON", "LAB_RULE_RUN")}
         env["LAB_EXPERIMENT"] = name   # a program the Lab started: it cannot approve (see approve_refusal)
+        if not released and _rci_submit(argv):
+            env["RCI_EXPECT_TREE"] = c["tree"]
         try:
             proc = subprocess.Popen(argv if len(argv) > 1 else ["/bin/bash", "-c", argv[0]], cwd=ROOT, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
         except OSError as e:
@@ -13783,10 +13785,12 @@ class H(BaseHTTPRequestHandler):
                     # shown mark (Setup, ruling, ready record) under the file's lock, in the step that signs
                     import remote_launch
                     marks = dict(bars_hash=q.get("bars_hash") or None, cost_hash=q.get("cost_hash") or None, cmd=cmd, shown=shown)
+                    argv_b = rd.get("argv") if isinstance(rd, dict) and isinstance(rd.get("argv"), list) else []
+                    if _rci_submit(argv_b) and (problem := bound.export_problem(argv_b[2:])):
+                        return self.send(json.dumps(dict(error=problem)), "application/json")
                     err = remote_launch.approve(x.group(1), marks, rd, q.get("remote_folder", ""), remote_mark)
                     if not err:   # the command stored by `experiment.py ready`, never anything of this request, starts if nothing else is missing
                         import seal
-                        argv_b = rd.get("argv") if isinstance(rd, dict) and isinstance(rd.get("argv"), list) else []
                         if seal.KEY and isinstance(rd, dict):
                             try:
                                 tree = bound.git_tree(ROOT)

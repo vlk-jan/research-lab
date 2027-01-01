@@ -50,28 +50,12 @@ def _run_git(root, args, env=None):
 def git_tree(root):
     """Compute the current git tree hash for `root` (never a commit id).
 
-    Uses `rev-parse HEAD^{tree}` when the working tree is clean; otherwise stages the working tree into a private
-    temporary index and runs `write-tree` so uncommitted edits change the tree hash without touching the real index.
+    Match rci's private index even if Git status hides untracked files.
     """
     env = _git_env()
-    status = _run_git(root, ["status", "--porcelain"], env=env)
-    if not status:
-        try:
-            tree = _run_git(root, ["rev-parse", "HEAD^{tree}"], env=env)
-            if TREE_RE.fullmatch(tree):
-                return tree
-        except RuntimeError:
-            pass   # unborn HEAD: fall through to write-tree
-        tree = _run_git(root, ["write-tree"], env=env)
-        if not TREE_RE.fullmatch(tree):
-            raise RuntimeError(f"unexpected git tree hash: {tree!r}")
-        return tree
-
-    # Dirty working tree: compute tree hash in a temporary index file so the repo's real index is untouched.
-    git_dir = _run_git(root, ["rev-parse", "--git-dir"], env=env)
-    if not os.path.isabs(git_dir):
-        git_dir = os.path.join(str(root), git_dir)
-    real_index = os.path.join(git_dir, "index")
+    real_index = _run_git(root, ["rev-parse", "--git-path", "index"], env=env)
+    if not os.path.isabs(real_index):
+        real_index = os.path.join(str(root), real_index)
     fd, tmp_index = tempfile.mkstemp(prefix="lab-tree-index-")
     os.close(fd)
     try:
@@ -282,6 +266,19 @@ def _apply_tokens(tokens, caps):
         elif tok.startswith("--mem="):
             caps["mem"] = tok.split("=", 1)[1]
         i += 1
+
+
+def export_problem(argv):
+    """RCI sets snapshot and commit metadata in the environment passed to sbatch."""
+    for i, arg in enumerate(argv):
+        if arg == "--":
+            break
+        if not isinstance(arg, str):
+            return "RCI submission arguments must be strings."
+        if arg == "--export" or arg.startswith("--export="):
+            value = arg.partition("=")[2] if "=" in arg else (argv[i + 1] if i + 1 < len(argv) else "")
+            if not isinstance(value, str) or "ALL" not in value.split(","):
+                return "RCI needs --export=ALL to keep RCI_SNAPSHOT and RCI_COMMIT. Include ALL or remove --export."
 
 
 def probe_caps(argv, script_text=""):

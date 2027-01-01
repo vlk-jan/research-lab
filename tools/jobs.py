@@ -62,6 +62,8 @@ def submit(argv, *, root, expect_tree=None, env=None, timeout=120):
     """Submit a Slurm job via `rci submit`, returning {"ok", "job_id", "out", "err", "code"}."""
     cmd = _submit_cmd(argv, expect_tree)
     run_env = _clean_env(env)
+    if expect_tree:
+        run_env["RCI_EXPECT_TREE"] = str(expect_tree)
     try:
         r = subprocess.run(
             cmd,
