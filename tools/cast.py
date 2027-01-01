@@ -329,6 +329,27 @@ def codex_usage(stdout):
     return tin, tout
 
 
+CODEX_SESSION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
+
+
+def codex_session_id(stdout):
+    """The thread/session id reported by `codex exec --json`, or None when absent or invalid."""
+    sid = None
+    for ln in (stdout or "").splitlines():
+        try:
+            ev = json.loads(ln)
+        except (ValueError, RecursionError):
+            continue
+        if not isinstance(ev, dict):
+            continue
+        cand = ev.get("thread_id") or ev.get("session_id")
+        if isinstance(cand, str) and CODEX_SESSION_ID.fullmatch(cand):
+            sid = cand
+            if ev.get("type") == "thread.started":
+                break
+    return sid
+
+
 def codex_error(stdout, stderr=""):
     """The last error that `codex exec --json` reported, as one line."""
     msg = ""

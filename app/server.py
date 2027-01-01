@@ -4278,12 +4278,19 @@ def adv_turn(cid, tid, *a):
             run.update(busy=False, activity="", partial="", proc=None, trace=[])
 
 
-def writer_prompt(t, text, family):
+def writer_prompt(t, text, family, *, resume=False):
     """What the Writer's provider is told for the newest message of the thread t: (the prompt, what the answer's line says
     of the earlier messages, or None). Claude knows what its session holds and is told only what was said since; Codex
-    keeps nothing and is told the whole conversation each time."""
+    resumes its own session per provider family when one is recorded and is told only what was said since, else the whole
+    conversation."""
     before = len(t["chat"]) - 1
-    since = min(t["seen"], before) if family == "claude" and t.get("started") else 0
+    if family == "claude":
+        since = min(t["seen"], before) if t.get("started") else 0
+    elif resume and family in castlib.CODEX_FAMILIES:
+        cseen = (t.get("codex_seen") or {}).get(family)
+        since = min(cseen, before) if type(cseen) is int and cseen > 0 else 0
+    else:
+        since = 0
     if not since:
         t = handoff_selection(t, before)
     prompt = adv_prompt(WRITER, dict(t, started=since > 0), text)
@@ -4301,32 +4308,50 @@ def advisor_history(cid, t, prompt, since):
     return (told + "\n\n" if told else "") + prompt, f"caught up on {n} message{s}" if since else f"given {n} earlier message{s} as text"
 
 
-def writer_codex(system, prompt, family, s, run, turn):
-    """One turn of the Writer's chat through Codex: read-only, nothing kept on the other side, no steps shown. Returns what
-    claude_follow returns; the model is None when nothing ran. Codex does not say which model it chose: with none named it is called by its family."""
+def writer_codex(system, prompt, family, s, run, turn, *, resume_id=None):
+    """One turn of the Writer's chat through Codex: read-only, no steps shown. With resume_id, resumes that Codex
+    session and sends only prompt; otherwise starts a persisted session with system + prompt. Returns what
+    claude_follow returns plus session_id and blocked; the model is None when nothing ran. Codex does not say which
+    model it chose: with none named it is called by its family."""
     import tempfile
-    got, model = dict(answer="", err=castlib.forbidden(family), model=None, tin=None, tout=None, cost=None), castlib.codex_model(WRITER, s) or family
+    got = dict(answer="", err=castlib.forbidden(family), model=None, tin=None, tout=None, cost=None, session_id=None, blocked=False)
+    model = castlib.codex_model(WRITER, s) or family
     if got["err"]:   # set while Codex was asked for its models
+        got["blocked"] = True
+        return got
+    if resume_id is not None and not castlib.CODEX_SESSION_ID.fullmatch(str(resume_id)):
+        got["err"] = "not a Codex session id"
         return got
     fd, out = tempfile.mkstemp(prefix="lab-writer-", suffix=".md"); os.close(fd)
+    if resume_id:
+        cmd = ["codex", "exec", "-s", "read-only", "--color", "never", "-C", ROOT,
+               "resume", "--json", "-c", "mcp_servers={}", "-c", "project_doc_max_bytes=0",
+               *castlib.codex_args(WRITER, s=s, family=family), "-o", out, str(resume_id), "-"]
+        stdin_text, notice_text = prompt, prompt
+    else:
+        cmd = ["codex", "exec", "-s", "read-only", "--color", "never", "--json",
+               "-c", "mcp_servers={}", "-c", "project_doc_max_bytes=0", "-C", ROOT,
+               *castlib.codex_args(WRITER, s=s, family=family), "-o", out, "-"]
+        stdin_text = system + "\n\nIn this chat you read and search the files with shell commands that only read; Read, Grep and Glob are not offered.\n\n" + prompt
+        notice_text = [system, prompt]
     try:
-        proc = castlib.provider_start(family, ["codex", "exec", "-s", "read-only", "--ephemeral", "--color", "never", "--json", "-c", "mcp_servers={}", "-c", "project_doc_max_bytes=0", "-C", ROOT,
-                                 *castlib.codex_args(WRITER, s=s, family=family), "-o", out, "-"], cwd=ROOT, env=castlib.codex_env(family), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                encoding="utf-8", errors="replace", start_new_session=True)
+        proc = castlib.provider_start(family, cmd, cwd=ROOT, env=castlib.codex_env(family), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                      encoding="utf-8", errors="replace", start_new_session=True)
         run.update(proc=proc, turn=turn, model=model)
-        castlib.private_notice(WRITER, family, [system, prompt])
+        castlib.private_notice(WRITER, family, notice_text)
         if run.get("stopped"):   # Stop came before there was a process to signal
             threading.Thread(target=stop_group, args=(proc.pid,), daemon=True).start()
-        said, side = proc.communicate(system + "\n\nIn this chat you read and search the files with shell commands that only read; Read, Grep and Glob are not offered.\n\n" + prompt)
+        said, side = proc.communicate(stdin_text)
         with open(out, encoding="utf-8", errors="replace") as f:
             # A failed command can leave a partial draft in the output file.
             answer = f.read().strip() if proc.returncode == 0 else ""
         tin, tout = castlib.codex_usage(said)
-        got.update(answer=answer, err=None if answer else castlib.codex_error(said, side), model=model, tin=tin, tout=tout)
+        sid = (castlib.codex_session_id(said) or resume_id) if (proc.returncode == 0 and answer) else None
+        got.update(answer=answer, err=None if answer else castlib.codex_error(said, side), model=model, tin=tin, tout=tout, session_id=sid)
     except castlib.ProviderBlocked as e:
-        got["err"] = str(e)
+        got.update(err=str(e), blocked=True)
     except OSError as e:
-        got["err"] = castlib.codex_problem(fresh=True) or f"Codex could not be started ({type(e).__name__})."
+        got.update(err=castlib.codex_problem(fresh=True) or f"Codex could not be started ({type(e).__name__}).", blocked=True)
     finally:
         os.remove(out)
         run.update(turn=None, model=None)
@@ -4343,10 +4368,16 @@ def adv_run(cid, tid, text, by, depth=None):
     key = f"{cid}/{tid}"
     run["turn"] = run["log"] = turn   # the row in the log that this run writes; "turn" is cleared when the command line has ended
     family, why, handoff, notes = "claude", None, None, None
+    codex_resume, resume_failed = None, False
 
     def begin(d):
         t = adv_thread(d, tid)
-        seen = chat_pick.mine(key).get("seen")
+        mine = chat_pick.mine(key)
+        seen = mine.get("seen")
+        codex_sessions = {k: v for k, v in (mine.get("codex_sessions") or {}).items()
+                          if k in castlib.CODEX_FAMILIES and isinstance(v, str) and castlib.CODEX_SESSION_ID.fullmatch(v)} if cid == WRITER and isinstance(mine.get("codex_sessions"), dict) else {}
+        codex_seen = {k: v for k, v in (mine.get("codex_seen") or {}).items()
+                      if k in castlib.CODEX_FAMILIES and type(v) is int and v > 0} if cid == WRITER and isinstance(mine.get("codex_seen"), dict) else {}
         if cid == WRITER and type(seen) is not int:   # a thread of before there was a choice: its session holds all of it so far
             seen = len(t["chat"]) if t.get("started") else 0
             chat_pick.put(key, seen=seen)
@@ -4365,7 +4396,7 @@ def adv_run(cid, tid, text, by, depth=None):
             # A draft gets neither the reviewer's conversation nor its cumulative usage.
             import uuid
             return dict(t, session=str(uuid.uuid4()), started=False, usage=None, seen=None), prompt
-        return dict(t, seen=seen), prompt
+        return dict(t, seen=seen, codex_sessions=codex_sessions, codex_seen=codex_seen), prompt
     t, prompt = adv_change(cid, begin)
     if cid == WRITER:   # the tools that only read, as for the owl, and the guard keeps them inside the project
         chat_brief = next((cast_path(c, x["path"]) for x in c.get("also") or [] if str(x.get("path", "")).endswith("/writer_chat.md")), WRITER_BRIEF)   # editable on his page
@@ -4381,7 +4412,11 @@ def adv_run(cid, tid, text, by, depth=None):
             why = chat_pick.pick_problem(cid, pick)
             family, s = (family, {}) if why else (pick["family"], chat_pick.settings(c, pick))
         if not why:
-            prompt, handoff = writer_prompt(t, text, family)
+            if family in castlib.CODEX_FAMILIES and not project.config()["private"]:
+                cand = (t.get("codex_sessions") or {}).get(family)
+                if cand and (t.get("codex_seen") or {}).get(family):
+                    codex_resume = cand
+            prompt, handoff = writer_prompt(t, text, family, resume=bool(codex_resume))
         if not why and family == "claude":
             cmd = ["claude", "-p", prompt_arg(prompt), "--output-format", "stream-json", "--verbose", "--tools", "Read,Grep,Glob", "--allowed-tools", "Read,Grep,Glob",
                    "--permission-mode", "dontAsk", "--append-system-prompt", system]
@@ -4428,7 +4463,12 @@ def adv_run(cid, tid, text, by, depth=None):
         if why:   # nothing is called
             got = dict(answer="", err=why, model=None, tin=None, tout=None, cost=None)
         elif family != "claude":
-            got = writer_codex(system, prompt, family, s, run, turn)
+            got = writer_codex(system, prompt, family, s, run, turn, resume_id=codex_resume)
+            if codex_resume and got["err"] and not got.get("blocked") and not run.get("stopped"):
+                resume_failed = True
+                fresh_prompt, fresh_handoff = writer_prompt(t, text, family, resume=False)
+                got = writer_codex(system, fresh_prompt, family, s, run, turn, resume_id=None)
+                handoff = fresh_handoff
         else:
             got = claude_follow(cmd, env, run, trace, notes,
                             f"The Lab's check of my steps could not be switched on (Claude Code did not load it), so I stopped before doing anything. This can happen after an update of Claude Code.")
@@ -4465,8 +4505,9 @@ def adv_run(cid, tid, text, by, depth=None):
     was = t.get("usage") or {} if family == "claude" else {}   # a run of Codex counts itself alone
     share = {k: (v - was[k] if was.get(k) is not None and v >= was[k] else v) if v is not None else None for k, v in use.items()}
 
+    codex_update = None
     def end(d):
-        nonlocal err
+        nonlocal err, codex_update
         th = adv_thread(d, tid)
         if hand and (not th or run["finding"] != finding_send_key(cid, th)):
             err = "The finding changed. The draft was discarded."
@@ -4476,10 +4517,39 @@ def adv_run(cid, tid, text, by, depth=None):
             if family == "claude" and not hand:
                 th["usage"] = {k: v if v is not None else was.get(k) for k, v in use.items()}
                 th["started"] = th.get("started") or not (err and not got["model"])   # a run that never began leaves no session to resume
+            if cid == WRITER:
+                cs = dict(t.get("codex_sessions") or {})
+                cseen = dict(t.get("codex_seen") or {})
+                if project.config()["private"]:
+                    cs, cseen = {}, {}
+                elif family in castlib.CODEX_FAMILIES:
+                    if not (err or stopped):
+                        sid = got.get("session_id")
+                        if sid:
+                            cs[family] = sid
+                            cseen[family] = len(th["chat"])
+                        else:
+                            cs.pop(family, None)
+                            cseen.pop(family, None)
+                    elif resume_failed:
+                        cs.pop(family, None)
+                        cseen.pop(family, None)
+                if cs:
+                    th["codex_sessions"] = cs
+                else:
+                    th.pop("codex_sessions", None)
+                if cseen:
+                    th["codex_seen"] = cseen
+                else:
+                    th.pop("codex_seen", None)
+                if cs != (t.get("codex_sessions") or {}) or cseen != (t.get("codex_seen") or {}):
+                    codex_update = (cs or None, cseen or None)
         return len(th["chat"]) if th is not None else None
     n = adv_change(cid, end)
     if (cid == WRITER or type(t.get("seen")) is int) and family == "claude" and n and not (err or stopped):   # only an answer shows that the session holds what it was given; else it is given again
         chat_pick.put(key, seen=n if cid == WRITER else None)
+    if cid == WRITER and codex_update is not None:
+        chat_pick.put(key, codex_sessions=codex_update[0], codex_seen=codex_update[1])
     if about and not (stopped or err):
         origin.update(zip(("ruling", "reason"), consult_ruling(answer)))
     castlib.log_put(castlib.record(run=turn, who=cid, name=name, asked=text[:2000], started=t0, ended=time.time(), status="stopped" if stopped else "failed" if err else "done",

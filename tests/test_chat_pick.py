@@ -629,8 +629,9 @@ class WriterChat(Served):
         m, c = self.say("And Q2?", "A2.")
         self.assertEqual((m["text"], m["family"], m["model"], m["handoff"]), ("A2.", "chatgpt", "gpt-x", "given 2 of 2 earlier messages as text"))
         self.assertEqual((c["name"], self.flag(c, "-s"), self.flag(c, "-m"), c["args"][-1]), ("codex", "read-only", "gpt-x", "-"))
-        for w in ("--ephemeral", "mcp_servers={}", "project_doc_max_bytes=0", 'model_reasoning_effort="high"'):
+        for w in ("mcp_servers={}", "project_doc_max_bytes=0", 'model_reasoning_effort="high"'):
             self.assertIn(w, c["args"])
+        self.assertNotIn("--ephemeral", c["args"])
         at = [c["prompt"].find(w) for w in ("You are run by the Research Lab", "The whole conversation", "MARKED WORDS", "What is Q1?", "A1.", "Their message:\nAnd Q2?")]
         self.assertNotIn(-1, at, c["prompt"][-3000:])
         self.assertEqual(at, sorted(at))
