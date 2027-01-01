@@ -70,9 +70,7 @@ def closed(item, report):
 
 def receipts():
     """Only the running server can acknowledge a protected report. Publish alongside the session update."""
-    import chat_pick
-    saved = chat_pick.read(writing=True)
-    return {"report/" + jid: dict(closed=None, delivered=saved["report/" + jid]["closed"]["ended"]) for jid in HELD}
+    return {"report/" + jid: dict(closed=None, delivered=ended) for jid, ended in HELD.items()}
 
 
 def manual(threads, saved):

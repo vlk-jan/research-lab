@@ -621,6 +621,51 @@ class WakeReport(unittest.TestCase):
         self.assertEqual(self.turns(), 0)
         self.assertEqual(self.wake("j0000c06"), "told")
 
+    def test_restart_after_failed_receipt_write_retries_the_whole_batch_once(self):
+        import chat_pick
+        ids = ("j0000c11", "j0000c12")
+        for jid in ids:
+            self.job(jid)
+        server.arch_inbox()
+        publish = chat_pick.put_many
+
+        def interrupted(changes):
+            if "report/" + ids[0] in changes:
+                self.broken = 99
+                raise OSError("no space for receipts")
+            publish(changes)
+
+        with mock.patch.object(chat_pick, "put_many", interrupted):
+            self.assertEqual(self.turns(), 1)
+        self.broken = 0
+        self.assertEqual([self.wake(jid) for jid in ids], ["telling", "telling"])
+        jobwake.OWED.clear(); jobwake.HELD.clear(); jobwake.HOLD.clear(); jobwake.FIRST[0] = True
+        server.arch_inbox()
+        self.assertEqual(self.turns(), 1)
+        for jid in ids:
+            self.assertIn(jid, self.texts[-1])
+            self.assertEqual(chat_pick.mine("report/" + jid), {"delivered": send.find(jid)["ended"]})
+            self.assertEqual(self.wake(jid), "told")
+        jobwake.FIRST[0] = True
+        server.arch_inbox()
+        self.assertEqual(self.turns(), 0)
+
+    def test_a_turn_cannot_receipt_a_replacement_closure(self):
+        import chat_pick
+        jid = "j0000c13"
+        self.job(jid)
+        server.arch_inbox()
+        rules.change(lambda items: [i.update(ended=42, wake="pending") for i in items if i["id"] == jid])
+        self.report(jid, "replacement")
+        self.assertEqual(self.turns(), 1)
+        self.assertNotIn("replacement", self.texts[0])
+        self.assertIn("closed", chat_pick.mine("report/" + jid))
+        jobwake.HOLD.clear(); jobwake.FIRST[0] = True
+        server.arch_inbox()
+        self.assertEqual(self.turns(), 1)
+        self.assertIn("replacement", self.texts[-1])
+        self.assertEqual(chat_pick.mine("report/" + jid), {"delivered": 42})
+
     def test_a_settled_turn_releases_its_reports(self):
         self.job("j0000c07")
         server.arch_inbox()

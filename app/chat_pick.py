@@ -93,6 +93,9 @@ def put_many(changes):
     with LOCK:
         d = read(writing=True)
         for key, more in changes.items():
+            # A new report may have replaced the one carried by the turn. Compare under the publication lock.
+            if key.startswith("report/") and "delivered" in more and d.get(key, {}).get("closed", {}).get("ended") != more["delivered"]:
+                raise ValueError(f"The report for {key[7:]} changed during delivery.")
             d[key] = {k: v for k, v in dict(d.get(key) or {}, **more).items() if v is not None}
             if not d[key]:
                 del d[key]
