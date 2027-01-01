@@ -10959,6 +10959,8 @@ CHAT_BUSY = dict(briefing=False, log=False)
 def chat_tick():
     """The Chatelaine's day: her look in the morning (a rule run), then the briefing and the batch of old items; the
     daily log in the evening. Each once a day; a Lab started after the hour does it at the start."""
+    if budget_paused(project.config()):
+        return
     (mh, mm), (eh, em) = chat.times()
     now, day, d = time.localtime(), chat.today(), chat.load()
     if (now.tm_hour, now.tm_min) >= (mh, mm) and (d.get("morning") or {}).get("day") != day:
