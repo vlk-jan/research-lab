@@ -304,6 +304,31 @@ class ServerUsageResumeIntegrationTests(unittest.TestCase):
             server.job_close(job, out, False, None)
             self.assertEqual(list(usage_resume.reported(server.STATE)), ["claude"])
 
+    def test_a_held_rule_run_logs_the_usage_of_each_attempt(self):
+        with tempfile.TemporaryDirectory(dir=project.STATE) as folder, mock.patch.object(server.castlib, "LOG_DIR", os.path.join(folder, "log")), \
+                mock.patch.object(server.subprocess, "run"):
+            out = os.path.join(folder, "run.jsonl")
+            item = rules.put("referee", "check", "a.md", "review it")
+            event = dict(type="result", is_error=True, result="You've hit your usage limit. Resets in 2 hours.", total_cost_usd=1.5, usage=dict(input_tokens=70, output_tokens=7))
+            for attempt in (1, 2):
+                with open(out, "w", encoding="utf-8") as f:
+                    f.write(json.dumps(event) + "\n")
+                rules.change(lambda items: items[0].update(status="running", started=time.time()))
+                item, = rules.load()
+                for _ in range(2):   # a close repeated after a crash replaces its own row
+                    server.rule_close(item, server.castlib.registry()["referee"], out, False, None)
+                self.assertEqual(rules.load()[0]["status"], "waiting")
+                rows = server.castlib.log_read("referee")
+                self.assertEqual([(r["tokens_in"], r["tokens_out"], r["cost_usd"]) for r in rows], [(70, 7, 1.5)] * attempt)
+                self.assertEqual(server.budget.today_cost(folder), 1.5 * attempt)
+            # the next attempt dies before the reviewer opens its entry: no held row is taken for its review
+            with open(out, "w", encoding="utf-8") as f:
+                f.write(json.dumps(dict(type="result", result="", total_cost_usd=0.5)) + "\n")
+            item, = rules.load()
+            server.rule_close(item, server.castlib.registry()["referee"], out, False, None)
+            self.assertEqual(rules.load()[0]["status"], "failed")
+            self.assertEqual(server.budget.today_cost(folder), 3.5)
+
     def test_restart_resumes_a_clock_hold_once(self):
         item = rules.put("referee", "check", "a.md", "review it")
         now = datetime(2026, 6, 15, 13).timestamp()
