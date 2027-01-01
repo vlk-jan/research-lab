@@ -55,7 +55,8 @@ class Venv(unittest.TestCase):
             with open(settings, "w", encoding="utf-8") as f:
                 json.dump(dict(sandbox=dict(enabled=True, excludedCommands=list(excluded))), f)
             with mock.patch.object(server.castlib, "USER_SETTINGS", settings), mock.patch.object(sys, "platform", platform), \
-                    mock.patch.object(server, "stable_python", return_value=sys.executable):
+                    mock.patch.object(server, "stable_python", return_value=sys.executable), \
+                    mock.patch.dict(server.SANDBOX_WORKED, ok=False), mock.patch.object(server, "sandbox_missing", return_value="no sandbox"):   # "linux" here has none, whatever this machine or an earlier test found
                 cmd, notes = server.arch_guard("a1b2", profile, role)
             self.addCleanup(server.drop_notes, notes)
             with open(cmd[cmd.index("--settings") + 1], encoding="utf-8") as f:
