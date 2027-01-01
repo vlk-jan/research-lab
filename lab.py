@@ -8,7 +8,7 @@
                                    of the template that changed since the project took them
     lab serve <Lab folder> [--port N] [--dev]    the web app, on this computer only (--dev: the app's files are read at each request)
     lab open <Lab folder>                the running server prints a fresh owner address in its own terminal
-    lab pair <Lab folder> [--ttl N]      mint a one-time pairing code for POST /api/pair/redeem
+    lab pair <Lab folder> [--ttl N]      mint a one-time pairing code for POST /api/pair/redeem: the way to sign in to a Lab without a terminal (a service)
     lab systemd <Lab folder> [--out FILE] [--name UNIT] [--port N]
                                          render a hardened systemd --user .service unit for `lab serve`
     lab check <Lab folder>               render every page, report broken links and missing pictures
@@ -300,6 +300,8 @@ def cmd_serve(a):
 
 
 def cmd_open(a):
+    if os.environ.get("LAB_SENT_BY"):
+        sys.exit("Only the owner can ask for a new address.")
     lab = use_lab(a.lab)
     import server
     try:
@@ -308,11 +310,11 @@ def cmd_open(a):
         st = {}
     st = st if isinstance(st, dict) else {}
     pid, started = st.get("pid"), st.get("started")
-    gone = "No Lab server is running for this folder (or this system cannot signal it). Run `lab serve` and read the address it prints."
+    gone = "No Lab server is running for this folder (or this system cannot signal it). Run `lab serve` in a terminal and read the address it prints."
     if not hasattr(signal, "SIGUSR1") or isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
         sys.exit(gone)
     if st.get("open_signal") != "SIGUSR1":
-        sys.exit("This server did not advertise support for lab open. Restart it with the current lab serve.")
+        sys.exit("This server cannot print a new address: it does not write to a terminal, or it is an older version. Sign in with `lab pair`, or restart it with the current `lab serve` in a terminal.")
     if not os.path.isdir("/proc") and (isinstance(started, bool) or not isinstance(started, (int, float))):
         sys.exit(gone)   # without /proc only the start time tells our server from a stranger holding the id
     if not server.pid_alive(pid, since=started):
@@ -356,7 +358,7 @@ def cmd_pair(a):
     mins = a.ttl // 60
     dur = f"{mins} minute{'s' if mins != 1 else ''}" if a.ttl % 60 == 0 and mins > 0 else f"{a.ttl} seconds"
     print(f"One-time pairing code (valid once, for {dur}): {code}")
-    print('Redeem with POST /api/pair/redeem {"code": "..."} on the running Lab server.')
+    print('Redeem with POST /api/pair/redeem {"code": "..."} on the running Lab server, then open http://127.0.0.1:<port>/#owner=<the "owner" value of the reply> in your browser.')
 
 
 def cmd_systemd(a):

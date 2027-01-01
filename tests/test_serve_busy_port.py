@@ -1,5 +1,5 @@
 """lab.py serve: a start that cannot have its port leaves the project as it found it."""
-import hashlib, os, socket, subprocess, sys, tempfile, time, unittest
+import hashlib, json, os, signal, socket, subprocess, sys, tempfile, time, unittest
 
 APP = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -51,6 +51,30 @@ class BusyPort(unittest.TestCase):
         self.assertIn("Is another one running?", err)
         after = files(self.root)
         self.assertEqual(sorted(p for p in set(before) | set(after) if before.get(p, 0) != after.get(p, 0)), [])
+
+    def test_a_log_gets_no_address_of_the_owner(self):
+        self.sock.close()
+        log = os.path.join(self.tmp.name, "serve.log")
+        with open(log, "w") as f:
+            p = subprocess.Popen([sys.executable, os.path.join(APP, "lab.py"), "serve", self.lab, "--port", str(self.port)], stdout=f, stderr=f, env=self.env)
+        self.addCleanup(p.wait); self.addCleanup(p.kill)
+
+        def wait(n):
+            for _ in range(600):
+                with open(log) as f:
+                    text = f.read()
+                if text.count("lab pair") >= n or p.poll() is not None:
+                    break
+                time.sleep(0.1)
+            return text
+        self.assertEqual(wait(1).count("lab pair"), 1)
+        with open(os.path.join(self.lab, "state", "server.json")) as f:
+            self.assertIsNone(json.load(f)["open_signal"])   # lab open then names lab pair and signals nothing
+        os.kill(p.pid, signal.SIGUSR1)   # an agent can send the signal itself
+        text = wait(2)
+        self.assertEqual(text.count("lab pair"), 2)
+        self.assertIsNone(p.poll())
+        self.assertNotIn("/owner/", text)
 
     def test_free_port_writes_lab_home(self):
         self.sock.close()   # the port is free again

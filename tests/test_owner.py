@@ -600,6 +600,11 @@ class OwnerSession(unittest.TestCase):
         self.assertEqual(open(server.ARCH_FILE).read(), raw)
 
 
+class Terminal(io.StringIO):
+    def isatty(self):
+        return True
+
+
 def printed(out, n=1):
     for _ in range(100):   # the address is printed by a thread of its own
         if len(re.findall(r"http://127\.0\.0\.1:0/owner/\S+", out.getvalue())) >= n:
@@ -617,7 +622,7 @@ class OpenSignal(unittest.TestCase):
         owner.install(0)
 
     def test_signal_while_the_lock_is_held_waits_for_it(self):
-        out = io.StringIO()
+        out = Terminal()
         with contextlib.redirect_stdout(out):
             with self.owner.LOCK:   # the main thread inside login_url, as at start-up
                 os.kill(os.getpid(), signal.SIGUSR1)
@@ -626,7 +631,7 @@ class OpenSignal(unittest.TestCase):
             self.assertTrue(printed(out))
 
     def test_many_signals_keep_few_codes_and_the_printer(self):
-        out = io.StringIO()
+        out = Terminal()
         with contextlib.redirect_stdout(out):
             for _ in range(10):
                 os.kill(os.getpid(), signal.SIGUSR1)
@@ -637,6 +642,19 @@ class OpenSignal(unittest.TestCase):
             n = len(re.findall(r"/owner/", out.getvalue()))
             os.kill(os.getpid(), signal.SIGUSR1)
             self.assertTrue(printed(out, n + 1))
+
+    def test_a_signal_makes_no_address_where_the_output_is_a_log(self):
+        self.owner.CODES.clear()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            os.kill(os.getpid(), signal.SIGUSR1)
+            for _ in range(100):
+                if out.getvalue().endswith("\n"):
+                    break
+                time.sleep(0.05)
+        self.assertIn("lab pair", out.getvalue())
+        self.assertNotIn("/owner/", out.getvalue())
+        self.assertEqual(self.owner.CODES, {})
 
 
 sys.path.insert(0, APP)
@@ -681,6 +699,13 @@ class OpenCommand(unittest.TestCase):
         self.assertFalse(self.run_open({"pid": os.getpid()}, proc=False))   # no start time without /proc
         self.assertEqual(self.signalled(), [])
         self.assertFalse(any(c.args[0] <= 0 for c in self.kill.call_args_list))
+
+    def test_an_agent_signals_nothing(self):
+        st = {"pid": 4242, "started": time.time(), "open_signal": "SIGUSR1"}
+        ours = {"/proc/4242/cmdline": b"python\0/app/lab.py\0serve\0" + os.fsencode(server.project.LAB) + b"\0", "/proc/4242/environ": b""}
+        with mock.patch.object(server, "pid_alive", return_value=True), mock.patch.dict(os.environ, LAB_SENT_BY="archmage"):
+            self.assertFalse(self.run_open(st, proc=True, fake=ours))
+        self.assertEqual(self.signalled(), [])
 
     def test_pid_alive_refuses_whole_groups(self):
         for pid in (-1, 0, True, "-1"):

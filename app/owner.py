@@ -1,6 +1,7 @@
 """The owner's session: only a browser that opened the address `lab serve` printed may press the owner's buttons.
 
     login_url(port)   a new one-time address, good for 10 minutes
+    on_terminal()     whether what the server prints reaches a terminal only; if not, no address is made or printed (NO_TERMINAL instead)
     install(port)     `lab open` sends SIGUSR1: the server prints a fresh address to its own terminal
     login(h, code)    a valid code: a 302 to /#owner=<secret>, which the page keeps (server.shell) and app.js sends with every POST; else 403
     refusal(h, path)  None when this POST may go on, else the reason in words
@@ -159,6 +160,14 @@ def logout(h):
     return dict(ok=True)
 
 
+NO_TERMINAL = "This output is not a terminal, so no address for the owner is printed. Run `lab pair` to sign in; `lab open` works only for a Lab started in a terminal."
+
+
+def on_terminal():
+    """A log file or a journal can be read by agents, and whoever reads an address first is the owner."""
+    return bool(sys.stdout and sys.stdout.isatty())
+
+
 def login_url(port):
     now = time.monotonic()
     code = secrets.token_urlsafe(18)
@@ -179,7 +188,7 @@ def install(port):
         def say():
             while os.read(r, 64):   # signals close together give one address
                 try:
-                    print(f"A new address for the owner (works once, within 10 minutes): {login_url(port)}", flush=True)
+                    print(f"A new address for the owner (works once, within 10 minutes): {login_url(port)}" if on_terminal() else NO_TERMINAL, flush=True)
                 except Exception:   # the terminal is gone: the server must go on
                     pass
 
@@ -212,7 +221,7 @@ def login(h, code):
         hit = next((k for k in CODES if hmac.compare_digest(k.encode(), code.encode("utf-8", "replace"))), None)
         t = CODES.pop(hit, None) if hit else None
     if t is None or time.monotonic() - t > 600:
-        return h.send(json.dumps(dict(error="This address was used already or is too old. Run `lab/lab open` in the project folder for a new one, or start `lab serve` again.")), "application/json", code=403)
+        return h.send(json.dumps(dict(error="This address was used already or is too old. Run `lab/lab open` in the project folder for a new one (`lab/lab pair` for a Lab without a terminal), or start `lab serve` again.")), "application/json", code=403)
     try:
         s = new_session()
     except OSError:

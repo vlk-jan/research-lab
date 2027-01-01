@@ -14596,16 +14596,17 @@ def serve(port=None):
             if warning := owner.restore():
                 print(warning)
             owner.install(port)   # before server.json: `lab open` may signal as soon as it exists
-            castlib.write_atomic(os.path.join(STATE, "server.json"), json.dumps(dict(port=port, pid=os.getpid(), started=time.time(), open_signal="SIGUSR1" if hasattr(signal, "SIGUSR1") else None)) + "\n")   # tools/ask.py finds the running Lab by it
+            castlib.write_atomic(os.path.join(STATE, "server.json"), json.dumps(dict(port=port, pid=os.getpid(), started=time.time(), open_signal="SIGUSR1" if hasattr(signal, "SIGUSR1") and owner.on_terminal() else None)) + "\n")   # tools/ask.py finds the running Lab by it
             threading.Thread(target=poller, daemon=True).start()
             threading.Thread(target=herald_loop, daemon=True).start()
             threading.Thread(target=rules_loop, daemon=True).start()
             threading.Thread(target=lambda: [print(line, flush=True) for line in hard_links()], daemon=True).start()   # beside the start, which does not wait for it
             if app_tour_due():   # the app changed since the Painter last looked at the Lab's screens: she looks at a fixed tour, once the server answers
                 threading.Thread(target=lambda: (time.sleep(20), look_start("tour", RULE_APP, specs=tour_specs())), daemon=True).start()
-            print(f"Research Lab for {project.config()['project'] or ROOT} at {owner.login_url(port)}  (Ctrl-C to stop; the address works once, within 10 minutes)", flush=True)
-            if not sys.stdout.isatty():   # a log file or a journal: whoever reads it may use the address first
-                print("This output is not a terminal: whoever can read it can act as the owner for the next 10 minutes.", flush=True)
+            if owner.on_terminal():
+                print(f"Research Lab for {project.config()['project'] or ROOT} at {owner.login_url(port)}  (Ctrl-C to stop; the address works once, within 10 minutes)", flush=True)
+            else:   # a log file or a journal: whoever reads it could use the address first
+                print(f"Research Lab for {project.config()['project'] or ROOT} at http://127.0.0.1:{port}/", owner.NO_TERMINAL, sep="\n", flush=True)
             httpd.serve_forever()
     finally:
         httpd.server_close()
