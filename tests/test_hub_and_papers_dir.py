@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -365,6 +366,46 @@ class HubTests(unittest.TestCase):
             for paths in ([first, second], [second, first]):
                 ports = {row["root"]: row["port"] for row in hub.summarize_projects(paths)}
                 self.assertEqual(ports, {first: 8000, second: 8001})
+
+    def test_hub_tracks_two_live_servers_and_independent_shutdown(self):
+        with socket.socket() as probe:
+            try:
+                probe.bind(("127.0.0.1", 0))
+            except PermissionError:
+                self.skipTest("local loopback listening is disabled")
+        tmp = self.enterContext(tempfile.TemporaryDirectory(prefix="lab-live-hub-"))
+        env = dict(PATH="/usr/bin:/bin", HOME=tmp, XDG_STATE_HOME=os.path.join(tmp, "xdg"))
+        cli = [sys.executable, os.path.join(APP, "lab.py")]
+        roots = [Path(tmp, name) for name in ("One", "Two")]
+        servers = []
+        for root in roots:
+            root.mkdir()
+            subprocess.run(cli + ["init", root, "--name", root.name], env=env, check=True, capture_output=True)
+            proc = self.enterContext(subprocess.Popen(
+                cli + ["serve", root / "lab", "--port", "0"], env=env,
+                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+            ))
+            self.addCleanup(proc.kill)
+            servers.append(proc)
+            deadline = time.monotonic() + 10
+            while not (root / "lab/state/server.json").exists():
+                if proc.poll() is not None:
+                    self.fail(proc.stderr.read())
+                self.assertLess(time.monotonic(), deadline, "Lab did not publish its port")
+                time.sleep(0.05)
+
+        rows = json.loads(subprocess.check_output(cli + ["hub", *roots, "--json"], env=env))
+        self.assertEqual([r["pid"] for r in rows], [p.pid for p in servers])
+        self.assertNotEqual(rows[0]["port"], rows[1]["port"])
+        for row in rows:
+            with socket.create_connection(("127.0.0.1", row["port"]), timeout=2):
+                pass
+        servers[0].terminate()
+        servers[0].wait(timeout=5)
+        first, second = hub.summarize_projects(roots)
+        self.assertFalse(first["alive"])
+        self.assertEqual(second["pid"], servers[1].pid)
+        self.assertEqual(second["url"], rows[1]["url"])
 
     def test_discover_registry_and_cli_json_and_html(self):
         with tempfile.TemporaryDirectory(prefix="lab-hub-cli-") as tmp:
