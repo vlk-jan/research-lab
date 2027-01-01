@@ -13,7 +13,6 @@ owner chooses an item, and a new thread opens with this text as the advisor's fi
 The items are kept in <Lab folder>/state/discuss.json.
 """
 import argparse
-import fcntl
 import json
 import os
 import sys
@@ -44,8 +43,7 @@ def load():
 def change(fn):
     """Apply fn(items) under a lock and write the list back; the return value of fn is passed on."""
     os.makedirs(STATE, exist_ok=True)
-    with open(FILE + ".lock", "w") as lk:
-        fcntl.flock(lk, fcntl.LOCK_EX)
+    with cast.state_lock(FILE + ".lock"):
         items = load()
         out = fn(items)
         cast.write_atomic(FILE, json.dumps(items, indent=1, ensure_ascii=False) + "\n")

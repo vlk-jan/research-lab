@@ -34,7 +34,6 @@ them back. A second proposal of the same author replaces a waiting one (that one
 """
 import argparse
 import difflib
-import fcntl
 import glob
 import hashlib
 import json
@@ -433,15 +432,9 @@ def all_sets():
     return sorted(out, key=lambda r: -(r.get("t") or 0))
 
 
-class locked:
-    def __enter__(self):
-        os.makedirs(DIR, exist_ok=True)
-        self.f = open(os.path.join(DIR, "lock"), "w")
-        fcntl.flock(self.f, fcntl.LOCK_EX)
-        return self
-
-    def __exit__(self, *a):
-        self.f.close()
+def locked():
+    os.makedirs(DIR, exist_ok=True)
+    return cast.state_lock(os.path.join(DIR, "lock"))
 
 
 def save(rec):

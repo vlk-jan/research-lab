@@ -98,12 +98,10 @@ SOURCES = os.path.join(LAB, "state", "writer_sources.json")   # for each draft w
 def keep_sources(out, task, src):
     """Keep the task and the --from files beside the draft, so that a passage taken from it can be sent back to the
     Writer later with the material it was written from (the Scribe's one round). The newest 300 drafts are kept."""
-    import fcntl
     import json
     try:
         os.makedirs(os.path.dirname(SOURCES), exist_ok=True)
-        with open(SOURCES + ".lock", "w") as lk:
-            fcntl.flock(lk, fcntl.LOCK_EX)
+        with cast.state_lock(SOURCES + ".lock"):
             try:
                 d = json.load(open(SOURCES, encoding="utf-8"))
             except (OSError, ValueError):

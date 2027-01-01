@@ -390,10 +390,8 @@ def save(d):
 
 def change(fn):
     """Apply fn(d) to commit.json under a lock, so that a proposal, a commit and the daily look never overwrite each other."""
-    import fcntl
     os.makedirs(STATE, exist_ok=True)
-    with open(FILE + ".lock", "w") as lk:
-        fcntl.flock(lk, fcntl.LOCK_EX)
+    with cast.state_lock(FILE + ".lock"):
         d = load()
         r = fn(d)
         save(d)
@@ -573,10 +571,8 @@ def builder_load():
 
 
 def builder_change(fn):
-    import fcntl
     os.makedirs(STATE, exist_ok=True)
-    with open(BUILDER + ".lock", "w") as lk:
-        fcntl.flock(lk, fcntl.LOCK_EX)
+    with cast.state_lock(BUILDER + ".lock"):
         d = builder_load()
         r = fn(d)
         keep = sorted(d.items(), key=lambda kv: rules.num(kv[1].get("t")))[-40:]

@@ -12,7 +12,6 @@ page with Bars and Setup, the Judge, and the owner's approval.
 script the run would use, from the top of the project (it may not exist yet: say so in --question).
 """
 import argparse
-import fcntl
 import json
 import os
 import subprocess
@@ -38,8 +37,7 @@ def load():
 
 def change(fn):
     os.makedirs(STATE, exist_ok=True)
-    with open(FILE + ".lock", "w") as lk:
-        fcntl.flock(lk, fcntl.LOCK_EX)
+    with cast.state_lock(FILE + ".lock"):
         items = load()
         out = fn(items)
         cast.write_atomic(FILE, json.dumps(items, indent=1, ensure_ascii=False) + "\n")

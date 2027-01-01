@@ -64,6 +64,24 @@ def recv_rpc(proc):
 
 
 class LabMcpInProcess(unittest.TestCase):
+    def test_queue_lock_rejects_links_and_pipes_without_changing_the_target(self):
+        with tempfile.TemporaryDirectory(dir=project.ROOT) as folder:
+            queue = os.path.join(folder, "rules.json")
+            target = os.path.join(folder, "original")
+            with open(target, "w") as f:
+                f.write("keep")
+            with mock.patch.object(labmcp.rules, "FILE", queue):
+                for create in (os.symlink, os.link, lambda _, path: os.mkfifo(path)):
+                    create(target, queue + ".lock")
+                    with self.assertRaises(OSError):
+                        labmcp.rules.change(lambda items: items.append({}))
+                    os.unlink(queue + ".lock")
+                    self.assertFalse(os.path.exists(queue))
+                with open(target) as f:
+                    self.assertEqual(f.read(), "keep")
+                labmcp.rules.change(lambda items: items.append({"id": "ok"}))
+                self.assertEqual(labmcp.rules.load(), [{"id": "ok"}])
+
     def setUp(self):
         self.env_patch, self.record_path = make_caller(rid="r-inproc", kind="rule", who="speed")
         self.addCleanup(lambda: os.path.lexists(self.record_path) and os.remove(self.record_path))
@@ -117,6 +135,24 @@ class LabMcpInProcess(unittest.TestCase):
         self.assertEqual(replies[3]["error"]["code"], -32601)
         self.assertEqual(replies[4]["error"]["code"], -32602)
         self.assertEqual([t["name"] for t in replies[5]["result"]["tools"]], ["line_list"])
+
+    def test_invalid_envelopes_never_dispatch_a_tool(self):
+        requests = [
+            '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"work","name":"line_list"}}',
+            '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"arguments":{"job":"a","job":"b"}}}',
+            '{"jsonrpc":"2.0","id":NaN,"method":"tools/call"}',
+            '{"jsonrpc":"1.0","id":3,"method":"tools/call"}',
+            '{"jsonrpc":"2.0","id":true,"method":"tools/call"}',
+            '{"jsonrpc":"2.0","id":4,"method":"ping"}',
+        ]
+        out = io.BytesIO()
+        with mock.patch.object(labmcp, "call") as call:
+            labmcp.serve(io.BytesIO("\n".join(requests).encode()), out, {"line_list"})
+            call.assert_not_called()
+        replies = [json.loads(line) for line in out.getvalue().splitlines()]
+        self.assertEqual(sorted(r["error"]["code"] for r in replies if "error" in r),
+                         [-32700] * 3 + [-32600] * 2)
+        self.assertIn(dict(jsonrpc="2.0", id=4, result={}), replies)
 
     def test_tool_env_strips_sensitive_variables(self):
         dirty = dict(

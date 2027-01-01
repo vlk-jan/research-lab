@@ -195,10 +195,8 @@ def load():
 
 
 def change(fn):
-    import fcntl
     os.makedirs(STATE, exist_ok=True)
-    with open(FILE + ".lock", "w") as lk:
-        fcntl.flock(lk, fcntl.LOCK_EX)
+    with cast.state_lock(FILE + ".lock"):
         d = load()
         out = fn(d)
         cast.write_atomic(FILE, json.dumps(d, indent=1, ensure_ascii=False) + "\n")

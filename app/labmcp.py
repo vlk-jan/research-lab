@@ -42,6 +42,8 @@ for _path in (COMMANDS, APP_DIR):
 import project  # noqa: E402
 import rules  # noqa: E402
 import tool_schema  # noqa: E402
+from agy_stream import unique_keys  # noqa: E402
+from cast import no_constant  # noqa: E402
 
 VERSIONS = ("2025-11-25", "2025-06-18", "2024-11-05")
 TIMEOUT = 1200   # ask.py and write.py may wait minutes for an advisor or the Writer
@@ -315,6 +317,8 @@ def handle(msg, allowed, get_caller=caller, port=None):
     rid, method, params = msg.get("id"), msg.get("method"), msg.get("params")
     if rid is None or method is None:   # notification or stray response
         return None
+    if msg.get("jsonrpc") != "2.0" or type(rid) not in (str, int):
+        return dict(jsonrpc="2.0", id=None, error=dict(code=-32600, message="Invalid Request"))
     if not isinstance(method, str):
         return dict(jsonrpc="2.0", id=rid, error=dict(code=-32600, message="Invalid Request"))
     if params is not None and not isinstance(params, dict):
@@ -363,7 +367,7 @@ def serve(stdin, stdout, allowed, get_caller=caller, port=None):
         if not raw.strip():
             continue
         try:
-            msg = json.loads(raw)
+            msg = json.loads(raw, object_pairs_hook=unique_keys, parse_constant=no_constant)
         except (ValueError, RecursionError):
             send(dict(jsonrpc="2.0", id=None, error=dict(code=-32700, message="Parse error")))
             continue

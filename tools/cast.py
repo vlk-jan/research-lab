@@ -36,6 +36,7 @@ import sys
 import tempfile
 import time
 import uuid
+from contextlib import contextmanager
 
 import project
 from project import CLAUDE_MODEL, LAB, ROOT, STATE
@@ -125,6 +126,22 @@ def registry():
     return {c["id"]: c for c in items if re.fullmatch(r"[a-z]+", str(c.get("id", "")))}
 
 
+@contextmanager
+def state_lock(path):
+    """Lock a private, regular file without truncating it or following a link."""
+    if not project.writable(path):
+        raise PermissionError(f"Unsafe lock path: {path}")
+    fd = os.open(path, os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+            raise OSError(f"Invalid lock file: {path}")
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
 def write_atomic(path, text):
     if not project.writable(path):
         raise PermissionError(f"{path} lies outside the project, through a link or a .. in a name; nothing was written")
@@ -142,8 +159,7 @@ def set_settings(cid, changes, was, family=None):
     written as one step under a lock, so two saves at once both hold. was: its family as the caller read it and judged the
     changes by; False, and nothing is saved, when that is no longer its family."""
     os.makedirs(STATE, exist_ok=True)
-    with open(os.path.join(STATE, "cast.json.lock"), "a") as lk:
-        fcntl.flock(lk, fcntl.LOCK_EX)
+    with state_lock(os.path.join(STATE, "cast.json.lock")):
         data = json.load(open(REGISTRY, encoding="utf-8"))
         c = next((c for c in data["cast"] if c["id"] == cid), None)
         if c is None or c.get("family") != was:
@@ -230,8 +246,7 @@ def log_change(cid, run, fn, add=False):
     """Apply fn to the record of a run and write the log back. Returns the new record, or None if there is no such run."""
     path = log_path(cid)
     os.makedirs(LOG_DIR, exist_ok=True)
-    with open(path + ".lock", "w") as lk:
-        fcntl.flock(lk, fcntl.LOCK_EX)
+    with state_lock(path + ".lock"):
         recs, new = log_read(cid), None
         for i, r in enumerate(recs):
             if r.get("run") == run:

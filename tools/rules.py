@@ -19,7 +19,6 @@ and optionally model and profile (of the guard), note (why it failed, in words),
 without a ruling is started once more; the two entries name each other), launch (the time of the launch whose run a
 scoring is for).
 """
-import fcntl
 import json
 import os
 import re
@@ -66,8 +65,7 @@ def load(*, writing=False):
 def change(fn):
     """Apply fn(items) under a lock; fn changes the list in place and its return value is passed on."""
     os.makedirs(STATE, exist_ok=True)
-    with open(FILE + ".lock", "w") as lk:
-        fcntl.flock(lk, fcntl.LOCK_EX)
+    with cast.state_lock(FILE + ".lock"):
         items = load(writing=True)
         out = fn(items)
         live = [i for i in items if i.get("status") in ("waiting", "running") or i.get("wake") not in (None, "told")]   # a report not yet told is never dropped

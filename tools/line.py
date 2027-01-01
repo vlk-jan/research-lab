@@ -35,7 +35,6 @@ then shows that page, with the Lab's record of the investigation folded under it
 The same file is the library the app (app/server.py) uses.
 """
 import argparse
-import fcntl
 import json
 import os
 import re
@@ -76,8 +75,7 @@ def save(d):
 def change(fn):
     """Apply fn(d) under a lock and write the file back; fn's return value is passed on. The lock file is in state/."""
     os.makedirs(STATE, exist_ok=True)
-    with open(os.path.join(STATE, "lines.json.lock"), "w") as lk:
-        fcntl.flock(lk, fcntl.LOCK_EX)
+    with cast.state_lock(os.path.join(STATE, "lines.json.lock")):
         d = load()
         out = fn(d)
         save(d)
