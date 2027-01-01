@@ -554,7 +554,7 @@ APPROVAL = {"bars_hash": str, "setup_hash": str, "cost_hash": str, "t": NUMBER, 
             "files": {"*": str}, "judge_run": str, "seal": str, "cancelled_for": str, "cancelled_t": NUMBER}
 RECORD = {"t": NUMBER, "command": str, "cwd": str, "machine": str, "host": str, "by": str, "commit": str, "branch": str, "changed": [str], "diff_sha": str,
           "diff_cut": bool, "diff_file": str, "script": str, "python": str, "packages": {"*": str}, "python_path": str, "packages_note": str,
-          "approved_tree": str, "rci_snapshot": {"job": str, "prefix": str, "commit": str, "tree": str},
+          "approved_tree": str, "tree_unbound": str, "rci_snapshot": {"job": str, "prefix": str, "commit": str, "tree": str},
           "setup": str, "setup_from": str, "error": str}
 LAUNCH = {"bars_hash": str, "setup_hash": str, "cost_hash": str, "bars": str, "setup": str, "t": TIME, "where": str, "job": str, "minutes": NUMBER, "forced": str, "followed": bool,
           "missing": [str], "judge": bool, "seen": {"t": NUMBER, "of": str, "own": bool, "lowered": [str], "_need": ("t", "of")}, "note": str, "by": str, "pid": int, "pid_t": NUMBER, "command": str,
@@ -1335,6 +1335,7 @@ def scoring_ask(name, code=None, ended=None):
             + f" Announce yourself with `python3 {LABREL}/tools/work.py start \"Scoring {name}\" --who worker --task experiment --page experiments/{name} --note \"...\"` and close the same entry with "
             f"`work.py done` (or `fail`) with the same name and page. Output of the start command, when the Lab ran it: {os.path.relpath(run_log(name), ROOT)}. "
             f"`python3 {LABREL}/tools/experiment.py status {name}` and `approved {name}` print the state and the bars as approved."
+            + (f" The code of this run was not bound to an approved Git tree: {loose}. Say so on the page." if (loose := ((((load().get(name) or {}).get("launch") or {}).get("record") or {}).get("tree_unbound"))) else "")
             + (f" The page had {attempt_n(load().get(name) or {})} runs (attempts) under the same bars: score the last one, and keep each earlier one and its outcome visible on the page (`status` lists them)."
                if attempt_n(load().get(name) or {}) > 1 else ""))
 
@@ -1450,6 +1451,14 @@ def followed(ln):
 def on_machine(where):
     import project
     return str(where or "").lower() in {str(m[k]).lower() for m in project.config()["machines"] for k in ("name", "label")}
+
+
+def slurm_target(where, command):
+    """Whether a launch is aimed at Slurm: its machine is a cluster of lab.json, or its command line submits a job itself."""
+    # ponytail: a wrapper script that submits a job from a machine lab.json does not call a cluster is not seen; reading the scripts would tell
+    import project
+    return (str(where or "").lower() in {str(m[k]).lower() for m in project.config()["machines"] if m.get("kind") == "slurm" for k in ("name", "label")}
+            or bool(re.search(r"(?<![\w.-])(?:sbatch|rci\s+submit)(?![\w./-])", str(command or ""))))
 
 
 def job_ids(ln):
@@ -1760,7 +1769,8 @@ def record_words(r):
     if not r:
         return None
     n = len(r.get("changed") or [])
-    return (f"run from commit {(r.get('commit') or '')[:7]}" if r.get("commit") else "run from no commit") + (f", with uncommitted changes in {n} file{'s' if n != 1 else ''}" if n else ", with no uncommitted changes")
+    return (f"run from commit {(r.get('commit') or '')[:7]}" if r.get("commit") else "run from no commit") + (f", with uncommitted changes in {n} file{'s' if n != 1 else ''}" if n else ", with no uncommitted changes") + (
+        f"; not bound to an approved Git tree ({r['tree_unbound']})" if r.get("tree_unbound") else "")
 
 
 def remote_marker(name):
@@ -1778,6 +1788,8 @@ def launch_record(name, st, where=None, job=None, minutes=None, force=None, miss
         prov = dict(t=now, error=repr(e)[:300])
     if approved_tree:
         prov["approved_tree"] = approved_tree
+    elif slurm_target(where or rd.get("where"), st["command"] if by == "lab" else command):
+        prov["tree_unbound"] = "the launch was forced" if force else "the launch was made by hand" if by != "lab" else "the start command is not a direct rci submit"
     note = "relaunch of the same page, with the same bars and setup" if rd.get("relaunch") and not rd.get("done") else \
         f"repeat of {s['of']}, same bars and setup as approved on {day(s['t'])}" if s and not s["own"] else None
     minutes = minutes if minutes is not None else rd.get("minutes")

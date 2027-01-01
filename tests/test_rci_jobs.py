@@ -772,6 +772,55 @@ echo 4711
         self.assertIn("Matches the approved tree", self.server.launch_page(self.J.NAME)[0])
         self.assertNotIn("not bound", self.X.scoring_ask(self.J.NAME))
 
+    def test_a_slurm_launch_without_a_bound_tree_is_shown_and_recorded(self):
+        J, X, server = self.J, self.X, self.server
+        seen = self.cluster()
+        wrapper = os.path.join(J.PROJECT, "wrap.sh")
+        with open(wrapper, "w") as f:
+            f.write("rci submit train.sh\n")
+        self.addCleanup(os.remove, wrapper)
+        for argv in (["rci submit train.sh"], ["bash", "wrap.sh"]):
+            with self.subTest(argv=argv):
+                self.setUp()
+                page, ln = self.approve_and_launch(argv)
+                self.assertIn("not bound to a Git tree", page)
+                with open(seen) as f:
+                    self.assertEqual(f.read().splitlines(), ["", "submit", "train.sh"])
+                self.assertEqual(ln["job"], "4711")   # warned of, never refused
+                self.assertNotIn("approved_tree", ln["record"])
+                self.assertIn("not a direct rci submit", ln["record"]["tree_unbound"])
+                self.assertIn("not bound to an approved Git tree", server.exp_header(J.NAME)[1])
+                self.assertIn("not bound", server.launch_page(J.NAME)[0])
+                self.assertIn("not bound to an approved Git tree", X.scoring_ask(J.NAME))
+
+    def test_a_slurm_launch_by_hand_or_forced_records_that_no_tree_was_bound(self):
+        J, X, server = self.J, self.X, self.server
+        self.cluster()
+        X.make_ready(J.NAME, None, where="Cluster", minutes=10)
+        J.judge("may launch")
+        X.settle(J.NAME)
+        self.assertIn("not bound to a Git tree", server.exp_header(J.NAME)[0])
+        self.assertIsNone(X.approve(J.NAME, seal=self.seal.sign))
+        self.assertTrue(server.lab_launch(J.NAME, hand=dict(job="812")))
+        ln = X.load()[J.NAME]["launch"]
+        self.assertEqual((ln["by"], ln["job"], ln["record"]["tree_unbound"]), ("hand", "812", "the launch was made by hand"))
+
+        self.setUp()
+        J.ready("rci", argv=["rci", "submit", "train.sh"])
+        X.change(lambda d: d[J.NAME]["ready"].update(force=dict(reason="deadline", t=time.time())))
+        self.assertIn("not bound to a Git tree", server.exp_header(J.NAME)[0])
+        rd = X.load()[J.NAME]["ready"]
+        with mock.patch.object(server, "subprocess", wraps=subprocess) as proc:
+            proc.Popen.side_effect = OSError("offline")
+            server.lab_launch(J.NAME, (X.cost_mark(rd["argv"]), X.force_mark(rd)))
+        self.assertEqual(X.load()[J.NAME]["launch"]["record"]["tree_unbound"], "the launch was forced")
+
+    def test_only_launches_aimed_at_slurm_are_marked(self):
+        self.cluster()
+        for where, command, want in (("rci", "python x.py", True), ("CLUSTER", "", True), ("dasenka", "python x.py", False), ("local", "sbatch -p gpu a.sh", True),
+                                     ("local", "cd x && /opt/bin/rci  submit a.sh", True), ("local", "python make_sbatch.py run.sbatch", False), (None, None, False)):
+            self.assertEqual(self.X.slurm_target(where, command), want, (where, command))
+
     def test_submit_receives_only_the_approved_tree(self):
         J, X, server = self.J, self.X, self.server
         argv = ["rci", "submit", "train.sh"]

@@ -8693,6 +8693,9 @@ def exp_header(name, out=None):
                    f'<button type="button" id="exp-partial" data-name="{E(name)}" data-token="{E(token)}">Start a scoring Hand (uses model quota)</button>'
                    '<span class="form-msg"></span></div>')
     # ---- what a person acts on, in full, between the badge and the block
+    unbound = ('<p class="exp-note warn">Warning! This launch on Slurm is not bound to a Git tree. The Lab cannot check that the job runs the code as it is now. '
+               'Only a start command given as separate words, <code>rci submit …</code>, that the Lab starts after your approval is bound.</p>'
+               if pending and any(experiment.slurm_target(w, st["command"]) for w in (rd.get("where"), (rd.get("force") or {}).get("where"))) else "")
     caps_text = _caps_summary(_probe_launch_caps(rd)) if pending and (st["command"] or rd.get("script")) else ""
     if pending:
         # the Judge's "not yet" and the approval are shown in their own boxes, with the badge: not repeated here
@@ -8811,6 +8814,7 @@ def exp_header(name, out=None):
         # Shell quoting in the displayed command can split a literal path at an apostrophe.
         args = rd["argv"] if st["command"] else ()
         snapshot_run = _rci_submit(args)
+        shown += "" if snapshot_run else unbound
         g = commitlib.launch_check("\n".join(str(x or "") for x in (st["setup_text"], *args, rd.get("script"))), remote and not snapshot_run)
         no_up = remote and not snapshot_run and not g["error"] and not g["upstream"]
         if no_up:
@@ -8859,7 +8863,7 @@ def exp_header(name, out=None):
         cmd = experiment.force_mark(rd)   # this exact command with this request's reason, machine, minutes, job and time
         tok = approve_token(f"force:{name}:{cmd}")   # none of them may change between the page and the click
         ask += (f'<div class="exp-judge block"><h3>A launch without your approval waits for you</h3><p>Reason given: {E(str(fo.get("reason") or ""))}</p>'
-                + "".join(f"<p>Missing: {E(m)}</p>" for m in experiment.missing(st)[0]) + f'<pre class="exp-cmd">{E(st["command"])}</pre>'
+                + "".join(f"<p>Missing: {E(m)}</p>" for m in experiment.missing(st)[0]) + f'<pre class="exp-cmd">{E(st["command"])}</pre>' + unbound +
                 f'<div class="cform-f"><button type="button" id="exp-force" data-name="{E(name)}" data-cmd="{E(cmd)}" data-token="{E(tok)}">Start it without approval</button>'
                 '<span class="form-msg muted small"></span></div></div>')
     if click := withdrawal_click(name, ap, cut):
@@ -10947,6 +10951,8 @@ def launch_page(name):
             if snap.get("tree"):
                 rows.append(("Reported tree", f'<code>{E(snap["tree"])}</code>'))
             rows.append(("RCI snapshot", E(status)))
+        elif r.get("tree_unbound"):
+            rows.append(("Approved tree", pill_raw("warn", "not bound") + " " + E(f"{r['tree_unbound'][:1].upper()}{r['tree_unbound'][1:]}. The Lab did not check that the job ran the approved code.")))
         setup = r.get("setup") or ""
         import mdsafe   # the Setup is written by agents: its raw HTML is shown as text
         out.append(f'<section><h2>Run {k}, launched {exp_time(ln.get("t"))}</h2><table class="cm-rec">' + "".join(f"<tr><th>{a}</th><td>{b}</td></tr>" for a, b in rows) + "</table>"
