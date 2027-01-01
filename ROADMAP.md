@@ -84,6 +84,14 @@ Owner-postponed work includes phone notifications and the external T3 bridge. In
 - **Scheduled rules.** A failed enqueue leaves the rule due. A retained queue entry prevents replay after a crash between enqueue and the schedule history write. This protection expires when the entry leaves the queue.
 - **Gemini picture checks.** Recheck staged inputs before dispatch and discard findings when the source image changes. Offline tests only. P0-8 still gates live use.
 
+### Trial tip103
+
+- **Run history.** Show pending or delivered reports using protected receipts matched to the job and end time. This works even when detailed steps have expired or settlement was interrupted.
+- **Sustained work.** Respect absolute HTTP dates in Retry-After headers. Omit Claude compaction percentages when the main model’s context window is ambiguous.
+- **Gemini reviewers.** Check staged files against project inputs before dispatch and recheck inputs and privacy before saving the review.
+- **Provider trials.** Added an owner-run scratch check for file and shell denials. Stand-ins covered ignored denials and missing hooks. Live trust, web, MCP, helper and failure checks remain open. Writing gates stay closed.
+- **Verification.** 201 focused tests passed from a clean archive using a local HTTP relay. Three Chromium checks skipped. Real sockets and live provider behavior remain unverified.
+
 ### Next implementation batch
 
 1. **RCI rollout.** Verify launcher support on each submitting host. Implement the home-quota preflight against the host’s actual quota interface. Resource summaries are advisory. Enforce probe limits and promotion before enabling autonomous probes. Exercise interrupted submission and accounting on an approved small cluster trial. Decide how to handle changing Lab pages without excluding runnable inputs from snapshot verification.
