@@ -2094,10 +2094,12 @@ def herald_today():
     return sorted((d for d in herald_load().values() if time.strftime("%Y-%m-%d", time.localtime(d.get("t", 0))) == today), key=lambda d: -d.get("t", 0))
 
 
+def budget_paused(cfg):
+    return bool(cfg.get("daily_budget") and budget.status(cfg, STATE)["reached"])
+
+
 def herald_once():
     """Hand every message not yet judged to the Herald in one call, and keep what she wrote."""
-    her = castlib.registry().get("herald") or {}
-    family, s = castlib.family_now(her)
     digests = herald_load()
     raw = news_today() + [a for a in work_file() if a.get("ended") and a.get("who") != "main" and (a.get("say") or a.get("link"))]
     pend = [w for w in raw if item_key(w) not in digests]
@@ -2108,7 +2110,11 @@ def herald_once():
     items = [dict(key=item_key(w), source=names.get(w.get("who"), w.get("name", "")), what=w.get("name", ""), status=w.get("status", ""), where=w.get("where", ""),
                   message=w.get("say") or w.get("note") or "", report_file=(LABREL + "/pages" + w["link"]) if str(w.get("link", "")).startswith("/") and str(w.get("link")).endswith(".md") else "") for w in pend]
     matters = read_text(os.path.join(PAGES, "guide", "what-matters.md")) or "(no page)"
-    if castlib.family_problem(family, gemini_ok=True):   # she cannot judge without her command line: every message is passed on as it is, at once
+    paused = budget_paused(project.config())
+    if not paused:
+        her = castlib.registry().get("herald") or {}
+        family, s = castlib.family_now(her)
+    if paused or castlib.family_problem(family, gemini_ok=True):   # pass on unjudged messages without a provider call
         new = {item_key(w): dict(key=item_key(w), importance="now" if w.get("urgent") and may_interrupt(w.get("who")) else "later", headline=w.get("name", ""), text=w.get("say") or w.get("note") or "",
                                  needs_you=bool(w.get("urgent")) or (w.get("who") == castlib.ADVISORS["arithmancer"] and w.get("ruling") == "return") or scribe_return_on_file(w), unjudged=True,
                                  source=w.get("who"), link=w.get("link"), page=w.get("page"), t=w.get("ended") or time.time(), raw=w.get("say") or "", run=None) for w in pend}
@@ -2570,6 +2576,8 @@ RUN_ORDER = dict(queue_first=False, next_turn="reports")
 def arch_reserve(automatic, tid="main"):
     """Called under ARCH_LOCK. Owner messages never need a place, even when delivered from the inbox."""
     cfg = project.config() if automatic else {}
+    if automatic and budget_paused(cfg):
+        return False
     run = dict(busy=True, thread=tid, delivering=[], limited=not cfg.get("archmage_bypass", True), turn=None, log=None, activity="", partial="", since=time.time(), stopped=False, trace=[], refused=0, activity_t=time.time())
     if not run["limited"]:
         ARCH_RUN.update(run)
@@ -2598,7 +2606,7 @@ def arch_start(text, summon=None, rule=None, mark=None, pick=None, tid="main"):
             return str(e)
         source = "returns" if rule == RULE_RETURN else "requests"
         if not arch_reserve(automatic=source if rule else None, tid=tid):
-            return "The run limit is full. This automatic Archmage turn must wait."
+            return "The run limit or daily budget has been reached. This automatic Archmage turn must wait."
     try:
         threading.Thread(target=arch_turn, args=(text, summon, rule, [dict(mark, text=text)] if mark else None, None, pick, tid), daemon=True).start()
     except Exception as e:
@@ -4314,6 +4322,8 @@ def adv_start(cid, tid, text, by="you", depth=None, consult=False, shown=None, o
                 return why
         cfg = project.config()
         limits, limit = cfg.get("run_limits"), cfg["run_limit"]
+        if not owner_chat and budget_paused(cfg):
+            return "The daily budget has been reached. Automatic consultations are paused."
         if not owner_chat and limits:
             if adv_places() >= limits["advisors"]:
                 return f'The advisor limit ({limits["advisors"]}, run_limits in lab.json) is full. Try again when one has ended.'

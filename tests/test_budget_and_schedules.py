@@ -176,6 +176,35 @@ class BudgetServerIntegrationTests(unittest.TestCase):
             statuses = [i["status"] for i in rules.load()]
             self.assertEqual(statuses, ["running", "running"])
 
+    def test_budget_stops_automatic_turns_even_when_the_run_limit_is_bypassed(self):
+        with mock.patch.object(budget, "today_cost", return_value=5), mock.patch.dict(server.ARCH_RUN, busy=False), \
+                mock.patch.object(server, "arch_state", return_value={"chat": []}), \
+                mock.patch.object(server.threading.Thread, "start") as start, \
+                mock.patch.object(server, "adv_thread", return_value=dict(kind="owner")), \
+                mock.patch.object(server.chat, "times") as times:
+            for bypass in (True, False):
+                project.config.return_value["archmage_bypass"] = bypass
+                self.assertFalse(server.arch_reserve("reports"))
+                self.assertIn("budget", server.arch_start("automatic", rule=server.RULE_RETURN))
+                self.assertIn("budget", server.adv_start(next(iter(server.talkers())), "thread", "ask", consult=True))
+                server.chat_tick()
+            times.assert_not_called()
+            start.assert_not_called()
+            self.assertFalse(server.ARCH_RUN["busy"])
+            budget.today_cost.return_value = 0
+            self.assertTrue(server.arch_reserve("reports"))
+
+    def test_herald_passes_news_through_at_the_budget_limit(self):
+        news = dict(name="Finished", who="herald", ended=time.time(), say="Results ready")
+        with mock.patch.object(budget, "today_cost", return_value=5), mock.patch.object(server, "news_today", return_value=[news]), \
+                mock.patch.object(server, "work_file", return_value=[]), mock.patch.object(server, "herald_load", return_value={}), \
+                mock.patch.object(server.castlib, "write_atomic") as save, mock.patch.object(server.castlib, "family_problem") as check:
+            server.herald_once()
+            check.assert_not_called()
+            row, = json.loads(save.call_args.args[1]).values()
+            self.assertTrue(row["unjudged"])
+            self.assertEqual(row["text"], "Results ready")
+
     def test_api_status_exposes_budget_and_lab_check_notes_daily_budget(self):
         reached = {"limit": 5.0, "spent": 6.0, "ratio": 1.2, "warn": True, "reached": True}
         h = mock.Mock()
