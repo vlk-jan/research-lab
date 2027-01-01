@@ -46,7 +46,7 @@ PAGE = f"experiments/{NAME}/index.md"
 BARS = """- B1: the error is below 0.1; it holds when the mean over 10 cases is below 0.1.
 - B2: the run takes under 10 minutes."""
 SETUP = """- script: run.py
-- machine request: dasenka, 4 cores pinned with taskset
+- machine request: ws-alpha, 4 cores pinned with taskset
 - cases: 10
 - seeds: 1 to 10
 - training length: none
@@ -85,7 +85,7 @@ def judge(ruling, blocking=(), to_fix=(), check=True):
 
 
 def ready(*extra, argv=("echo", "run")):
-    return X.make_ready(NAME, list(argv), where=extra[0] if extra else "dasenka", minutes=extra[1] if len(extra) > 1 else 10)
+    return X.make_ready(NAME, list(argv), where=extra[0] if extra else "ws-alpha", minutes=extra[1] if len(extra) > 1 else 10)
 
 
 def open_items():
@@ -196,9 +196,9 @@ class ApprovalBinding(Base):
     def test_minutes_given_to_ready_are_cost(self):
         self.ruled_may_launch()
         X.approve(NAME)
-        ready("dasenka", 10)
+        ready("ws-alpha", 10)
         self.assertTrue(X.status(NAME)["seen"], "the same machine and minutes keep it")
-        ready("dasenka", 30)
+        ready("ws-alpha", 30)
         st = X.status(NAME)
         self.assertIsNone(st["seen"])
         self.assertIn("expected minutes: 10 → 30", st["differs"])
@@ -215,13 +215,13 @@ class ApprovalBinding(Base):
         self.assertTrue(X.status(NAME)["seen"])
         write_page(setup=SETUP.replace("4 cores pinned with taskset", "4 cores pinned with taskset (cores 16 to 19). Checked with uptime at 14:00"))
         self.assertTrue(X.status(NAME)["seen"], "a remark added to the machine line is not a change of the request")
-        write_page(setup=SETUP.replace("dasenka", "karel"))
+        write_page(setup=SETUP.replace("ws-alpha", "ws-beta"))
         st = X.status(NAME)
         self.assertIsNone(st["seen"])
-        self.assertIn("machine named in the machine request: dasenka → karel", st["differs"])
+        self.assertIn("machine named in the machine request: ws-alpha → ws-beta", st["differs"])
 
 
-CHEAP_SETUP = SETUP.replace("- machine request: dasenka, 4 cores pinned with taskset",
+CHEAP_SETUP = SETUP.replace("- machine request: ws-alpha, 4 cores pinned with taskset",
                             "- machine request: rci, partition cpufast, 1 node, 32 cores\n- memory: 64 GB\n- time limit: 2 hours")
 
 
@@ -274,7 +274,7 @@ class CheaperKeepsApproval(Base):
 
     def test_machine_change_cancels(self):
         self.approved()
-        ready("dasenka", 70)
+        ready("ws-alpha", 70)
         self.assertIsNone(X.status(NAME)["seen"])
         self.approved()
         write_page(setup=CHEAP_SETUP.replace("cpufast", "cpu").replace("32 cores", "16 cores"))
@@ -468,7 +468,7 @@ class NotesOnly(Base):
         X.settle(NAME)
         self.assertEqual(len(X.load()[NAME]["judge_notes"]), 2, "kept with the experiment")
         X.approve(NAME)
-        X.launch_record(NAME, X.status(NAME), where="dasenka", minutes=10)
+        X.launch_record(NAME, X.status(NAME), where="ws-alpha", minutes=10)
         self.assertEqual(len(X.load()[NAME]["launch"]["judge_notes"]), 2)
         self.assertIn("16:38", X.ask("audit", NAME), "the Tracker is told to check each note")
 
@@ -580,7 +580,7 @@ class StateLine(Base):
         self.assertEqual(sl(), "waiting for your approval")
         X.approve(NAME)
         self.assertEqual(sl(), "starting")
-        X.launch_record(NAME, X.status(NAME), where="dasenka", minutes=10)
+        X.launch_record(NAME, X.status(NAME), where="ws-alpha", minutes=10)
         self.assertRegex(sl(), r"^running until (\d\d?\.\d\d?\.\d{4} )?\d\d:\d\d$")   # the date too when the end falls on the next day
         X.end_record(NAME)
         self.assertEqual(sl(), "ended, being scored")
@@ -648,7 +648,7 @@ class Withdraw(Base):
         st = X.status(NAME)
         self.assertFalse(st["pending"], "the server starts only a pending ready record")
         self.assertIsNone(st["seen"])
-        r = self.run_tool("launch", NAME, "--where", "dasenka")
+        r = self.run_tool("launch", NAME, "--where", "ws-alpha")
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("withdrawn", r.stderr)
         self.assertFalse(X.load()[NAME].get("launch"))
@@ -695,7 +695,7 @@ class Withdraw(Base):
     def test_refuses_a_running_or_scored_page(self):
         self.ruled_may_launch()
         X.approve(NAME)
-        X.launch_record(NAME, X.status(NAME), where="dasenka", minutes=10)
+        X.launch_record(NAME, X.status(NAME), where="ws-alpha", minutes=10)
         words, ok = X.withdraw(NAME, "x")
         self.assertFalse(ok)
         self.assertIn("running", words)
