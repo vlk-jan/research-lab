@@ -91,6 +91,29 @@ class CompactionMarkers(unittest.TestCase):
     def _emit(self, events):
         os.environ["FAKE_EVENTS"] = "\n".join(json.dumps(ev) for ev in events)
 
+    def test_fill_without_compaction_ignores_helper_usage_and_partial_answers(self):
+        events = [
+            dict(type="assistant", message=dict(content=[dict(type="text", text="Main reply")],
+                                                usage=dict(input_tokens=20, cache_read_input_tokens=15, cache_creation_input_tokens=5))),
+            dict(type="assistant", message=dict(content=[])),
+        ]
+        for helper in (dict(agent_id="a"), dict(parent_tool_use_id="t")):
+            events.extend([
+                dict(type="system", subtype="init", model="helper-model", **helper),
+                dict(type="assistant", message=dict(content=[dict(type="text", text="Helper")], usage=dict(input_tokens=900)), **helper),
+                dict(type="system", subtype="compact_boundary", compact_metadata=dict(pre_tokens=900), **helper),
+                dict(type="result", result="Helper result", **helper),
+            ])
+        self._emit(events)
+        server.arch_save(dict(session=None, started=False, chat=[]))
+        server.ARCH_RUN.update(busy=True, since=time.time(), partial="", activity="", trace=[], refused=0, stopped=False)
+        server.arch_run("Keep going.")
+        reply = server.arch_state()["chat"][-1]
+        self.assertEqual(reply["text"], "Main reply")
+        self.assertNotIn("model", reply)
+        self.assertEqual(reply["fill"], 40)
+        self.assertNotIn("compactions", reply)
+
     def test_archmage_records_compaction_and_fullness(self):
         self._emit([
             dict(type="system", subtype="init", model="claude-fake-1"),
@@ -106,6 +129,7 @@ class CompactionMarkers(unittest.TestCase):
                 subtype="compact_boundary",
                 compact_metadata=dict(trigger="auto", pre_tokens=142000),
             ),
+            dict(type="assistant", message=dict(content=[], usage=dict(input_tokens=4000))),
             dict(
                 type="result",
                 is_error=False,
@@ -122,6 +146,7 @@ class CompactionMarkers(unittest.TestCase):
         reply = saved["chat"][-1]
         self.assertEqual(reply["role"], "archmage")
         self.assertEqual(reply["text"], "All done after compaction.")
+        self.assertEqual(reply["fill"], 4000)
         self.assertEqual(len(reply.get("compactions") or []), 1)
         c = reply["compactions"][0]
         self.assertEqual(c["pre_tokens"], 142000)
@@ -141,6 +166,7 @@ class CompactionMarkers(unittest.TestCase):
     def test_advisor_records_compaction_and_exposes_in_view(self):
         self._emit([
             dict(type="system", subtype="init", model="claude-fake-1"),
+            dict(type="assistant", message=dict(content=[], usage=dict(input_tokens=1300))),
             dict(
                 type="system",
                 subtype="compact_boundary",
@@ -159,6 +185,7 @@ class CompactionMarkers(unittest.TestCase):
         reloaded = server.adv_thread(server.adv_state(server.LIBRARIAN), t["id"])
         reply = reloaded["chat"][-1]
         self.assertEqual(reply["text"], "Summarized the papers.")
+        self.assertEqual(reply["fill"], 1300)
         self.assertEqual(len(reply.get("compactions") or []), 1)
         self.assertEqual(reply["compactions"][0]["pre_tokens"], 142000)
         self.assertEqual(reply["compactions"][0]["trigger"], "auto")
@@ -193,6 +220,7 @@ class CompactionMarkers(unittest.TestCase):
         )
         self.assertEqual(got["answer"], "Still answered cleanly.")
         self.assertIsNone(got["err"])
+        self.assertNotIn("fill", got)
         self.assertIsNone(run.get("compactions"))
         self.assertEqual(len(got["compactions"]), 5)
         for c in got["compactions"]:

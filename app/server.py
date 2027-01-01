@@ -3017,13 +3017,10 @@ def claude_context_window(ev, model=None):
 
 def _usage_input_tokens(u):
     if not isinstance(u, dict):
-        return 0
-    total = 0
-    for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"):
-        v = u.get(k)
-        if type(v) is int and 0 <= v < 10**9:
-            total += v
-    return total
+        return None
+    counts = [u[k] for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens") if k in u]
+    if counts and all(type(v) is int and 0 <= v < 10**9 for v in counts):
+        return sum(counts)
 
 
 def clean_compactions(raw):
@@ -3102,11 +3099,12 @@ def claude_follow(cmd, env, run, trace, notes, unarmed):
     """Run Claude Code for one turn of a chat and follow its events to the end. `run` is the dict the browser is shown
     from while the turn goes (activity, partial, trace, refused, proc). `notes` is the notes file of the guard, or None
     when the turn runs without it; `unarmed` is what to say when Claude Code did not load the guard, in which case the
-    turn is stopped before its first step. Returns dict(answer, err, model, tin, tout, cost, compactions)."""
+    turn is stopped before its first step. Returns dict(answer, err, model, tin, tout, cost, compactions)
+    with fill when the main assistant reported context usage."""
     answer, err, checked = "", None, False
     dump = None
     model, tin, tout, cost, tasks = None, None, None, None, {}
-    compactions, context_window, peak_tokens = [], None, 0
+    compactions, context_window, peak_tokens, fill = [], None, 0, None
     if project.config()["private_images"]: return dict(answer="", err=project.image_refusal(), model=None, tin=None, tout=None, cost=None, compactions=[])   # a turn of the Archmage or an advisor: nothing starts
     try:
         if not shutil.which("claude"):
@@ -3133,8 +3131,9 @@ def claude_follow(cmd, env, run, trace, notes, unarmed):
                 continue
             if ev.get("type") == "rate_limit_event":
                 claude_limit(ev.get("rate_limit_info"))
+            main = not ev.get("parent_tool_use_id") and not ev.get("agent_id")
             try:   # the trace of the turn; a mistake in it must not stop the turn
-                if ev.get("type") in ("assistant", "user") and not ev.get("parent_tool_use_id") and not ev.get("agent_id"):
+                if main and ev.get("type") in ("assistant", "user"):
                     for b in ev.get("message", {}).get("content", []) if isinstance(ev.get("message", {}).get("content"), list) else []:
                         if b.get("type") == "tool_use" and ev["type"] == "assistant":
                             trace.tool(b)
@@ -3156,11 +3155,12 @@ def claude_follow(cmd, env, run, trace, notes, unarmed):
                     except OSError:
                         pass
                     break
-            if ev.get("type") == "assistant" and not ev.get("parent_tool_use_id"):
+            if main and ev.get("type") == "assistant":
                 if isinstance(ev.get("message"), dict):
                     ctx = _usage_input_tokens(ev["message"].get("usage"))
-                    if ctx > peak_tokens:
-                        peak_tokens = ctx
+                    if ctx is not None:
+                        fill = ctx
+                        peak_tokens = max(ctx, peak_tokens)
                 for b in joblib.blocks(ev):
                     if b.get("type") == "text" and str(b.get("text") or "").strip():
                         run.update(partial=str(b["text"]))
@@ -3168,12 +3168,12 @@ def claude_follow(cmd, env, run, trace, notes, unarmed):
                         i = b["input"] if isinstance(b.get("input"), dict) else {}
                         what = i.get("description") or i.get("file_path") or i.get("pattern") or i.get("query") or i.get("url") or i.get("command") or i.get("subagent_type") or i.get("summary") or ""
                         run.update(activity=(str(b.get("name") or "") + ": " + str(what))[:140], activity_t=time.time())
-            elif ev.get("type") == "user" and not ev.get("parent_tool_use_id") and not ev.get("agent_id") and any(b.get("type") == "tool_result" for b in joblib.blocks(ev)):
+            elif main and ev.get("type") == "user" and any(b.get("type") == "tool_result" for b in joblib.blocks(ev)):
                 run.update(activity="thinking", activity_t=time.time())   # his step came back: he is no longer on it
-            elif ev.get("type") == "system" and ev.get("subtype") == "init":
+            elif main and ev.get("type") == "system" and ev.get("subtype") == "init":
                 model = ev.get("model") or model
                 run["model"] = model   # the chat and the list of running work name it while the turn goes
-            elif ev.get("type") == "system" and ev.get("subtype") == "compact_boundary":
+            elif main and ev.get("type") == "system" and ev.get("subtype") == "compact_boundary":
                 try:
                     compactions.append(claude_compaction(ev))
                     run["compactions"] = list(compactions)
@@ -3187,7 +3187,7 @@ def claude_follow(cmd, env, run, trace, notes, unarmed):
                         subagent_tokens(*tasks[str(ev["task_id"])], (ev.get("usage") or {}).get("total_tokens"))
                 except Exception:  # noqa: BLE001
                     pass
-            elif ev.get("type") == "result":
+            elif main and ev.get("type") == "result":
                 answer = str(ev.get("result") or "")
                 if ev.get("is_error"):
                     err = answer or str(ev.get("subtype") or "ended with an error")
@@ -3232,7 +3232,10 @@ def claude_follow(cmd, env, run, trace, notes, unarmed):
     run["turn"] = None
     run["model"] = None   # a dict that serves the next turn too must not show this one's model
     run["compactions"] = None
-    return dict(answer=answer, err=err, model=model, tin=tin, tout=tout, cost=cost, compactions=compactions)
+    result = dict(answer=answer, err=err, model=model, tin=tin, tout=tout, cost=cost, compactions=compactions)
+    if fill is not None:
+        result["fill"] = fill
+    return result
 
 
 def guard_words(cmd):
@@ -3856,6 +3859,8 @@ def arch_run(text, summon=None, rule=None, shown=None, headline=None, pick=None,
         pass
     compactions = clean_compactions(got.get("compactions"))
     kept = dict(trace=trace.rows(), refused=trace.refused(), turn=turn, seconds=round(time.time() - t0, 1), **(dict(model=model) if model else {}), **(dict(compactions=compactions) if compactions else {}))   # stored with the reply
+    if "fill" in got:
+        kept["fill"] = got["fill"]
     # Claude Code counts tokens and cost over the whole session; for a resumed one this turn's share is the growth since the last turn
     use = dict(tin=tin, tout=tout, cost=cost)
     with ARCH_LOCK:
@@ -4567,6 +4572,8 @@ def adv_run(cid, tid, text, by, depth=None):
         pass
     compactions = clean_compactions(got.get("compactions"))
     kept = dict(trace=trace.rows(), refused=trace.refused(), turn=turn, seconds=round(time.time() - t0, 1), role="advisor", t=time.time(), **(dict(model=got["model"]) if got["model"] else {}), **(dict(compactions=compactions) if compactions else {}))
+    if "fill" in got:
+        kept["fill"] = got["fill"]
     if hand:
         kept["hand"] = True
     handoff = handoff if got["model"] else None   # nothing ran: nothing was given
