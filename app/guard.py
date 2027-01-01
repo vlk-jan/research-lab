@@ -879,7 +879,7 @@ GIT_WORDS = "|".join(re.escape(w) for w in sorted(set(GIT_NEVER) - {"apply"}, ke
 # reads in one way only (a pattern that may cut a run of dashes anywhere tries every way); then the verb, also glued to the last of them
 GIT_VALUED = r"(?:-C|-c|--git-dir|--work-tree|--namespace|--exec-path|--super-prefix|--config-env)(?:=*[\"',\s])+"
 GIT_OPTION = r"-[\w-]+(?![\w-])(?:=[^\s\"',]*)?(?![^\s\"',])"
-GIT_IN_TEXT = re.compile(r"(?<![\w.-])(?i:git)(?![\w-])[\"',\s\]\[]*(?:(?:" + GIT_VALUED + r"(?!" + GIT_OPTION + r")[^\s\"',]+(?![^\s\"',])|" + GIT_OPTION + r")[\"',\s]*)*"
+GIT_IN_TEXT = re.compile(r"(?<![\w.-])(?i:git)(?![\w-])(?!,)[\"',\s\]\[]*(?:(?:" + GIT_VALUED + r"(?!" + GIT_OPTION + r")[^\s\"',]+(?![^\s\"',])|" + GIT_OPTION + r")[\"',\s]*)*"
                          r"(?:" + GIT_VALUED + r"[^\s\"',]+|-[\w-]+(?:=[^\s\"',]*)?)?\b(" + GIT_WORDS + r"|stash[\"',\s]+(?:drop|clear)|branch[\"',\s]+-D|tag[\"',\s]+(?:-d|--delete)|checkout[\"',\s]+--|restore"
                          r"|config(?![\"',\s]+(?:--get|--list|-l\b|get\b|list\b))|remote[\"',\s]+(?!-v\b|--verbose\b|show\b|get-url\b)[\w-]+)(?![\w-])")
 GIT_LIB = re.compile(r"(?:import\s+git\b|from\s+git\b|pygit2|dulwich|nodegit|simple-git|isomorphic-git)")
@@ -887,7 +887,7 @@ GIT_LIB_CALL = re.compile(r"\.(?:commit|push|create_commit|index\.add|add_all)\s
 DOT_GIT = re.compile(r"(?:^|[\s/'\"=:<>])\.git(?:/|$|[\s'\";&|()<>`])", re.I)   # .git as any component of a path, also the last
 READ_PROGS = {"cat", "head", "tail", "ls", "grep", "rg", "wc", "stat", "file", "less", "more", "git", "du", "realpath", "readlink", "test", "[", "cd", "pushd", "popd", "echo", "printf", "find", "tree"}
 SPLIT = {";", "&", "&&", "|", "||", "|&", "(", ")", "\n", ";;", "{", "}"}
-REDIR = re.compile(r"^\d*(?:>>?|<<?<?|&>>?|>&|<&|>\|)\d*-?$")
+REDIR = re.compile(r"^\d*(?:>>|>&|>\||<<<|<<|<>|<&|&>>?|[<>])\d*-?$")
 GH_WRITE = {("pr", "create"), ("pr", "merge"), ("repo", "sync"), ("repo", "delete"), ("repo", "create"), ("repo", "fork"), ("release", "create"), ("release", "delete"),
             ("release", "upload"), ("release", "edit")}
 
@@ -931,7 +931,7 @@ OPERATOR_QUOTED = re.compile(r"""\\[;&|<>(){}]|(['"])[\d-]*[;&|<>(){}][\d;&|<>()
 
 
 # as shlex splits with posix, whitespace_split and these punctuation_chars (it reads letter by letter, minutes for a long script): a run of operators, a word, or a quote that nothing closes
-WORD = re.compile(r"""[;&|()<>]+|(?:[^ \t\n;&|()<>'"\\]+|\\.|'[^']*'|"(?:\\.|[^"\\])*")+|(['"\\])""", re.S)
+WORD = re.compile(r"""\d+(?:>>(?!\()|>&|>\||<<<|<<(?!\()|<>|<&|[<>](?!\())|[;&|()<>]+|(?:[^ \t\n;&|()<>'"\\]+|\\.|'[^']*'|"(?:\\.|[^"\\])*")+|(['"\\])""", re.S)
 BARE = re.compile(r"""\\(.)|'([^']*)'|"((?:\\.|[^"\\])*)\"""", re.S)
 
 
@@ -1487,10 +1487,13 @@ def code_refusal(text, handed=None):
                                                                  or re.search(r"(?<!\w)[\"']?(?:GIT_\w*|HOME|XDG_CONFIG_HOME|PAGER|EDITOR|VISUAL)[\"']?\s*(?:[\]}]\s*)?(?:=(?!=)|:(?!:))|(?:putenv|setdefault|__setitem__)\s*\(\s*[\"'](?:GIT_|HOME|XDG_CONFIG_HOME|PAGER|EDITOR|VISUAL)", text or "")):
         return "the code sets git configuration through the environment"
     for m in re.finditer(r"(?<![\w.-])(?i:git)(?![\w-])(?=([^\n;|&)]*))", text or ""):   # each git call of the text under the rules of a git line (an unknown verb may be prose)
+        if re.match(r"[,.:;!?]", m.group(1)):
+            continue
         why = git_verb(re.findall(r"[^\s\"',\[\]`]+", m.group(1)), ".")
         computed = re.search(r"(?<!\w)(?i:system|popen|run|(?:check_|get|getstatus)output|check_call|(?<=subprocess\.)call|(?<=\bsp\.)call|exec\w*|shell)\s*\(\s*(?:[fF][rR]?|[rR][fF])[\"']+$", text[max(0, m.start() - 40):m.start()]) and re.match(r"git does not know the verb '\{", why or "")   # os.system(f"git {v}")
         called = re.search(r"(?<!\w)(?i:system|popen|run|(?:check_|get|getstatus)output|check_call|(?<=subprocess\.)call|exec(?:Sync)?)\s*\(\s*[rR]?[\"']+$", text[max(0, m.start() - 40):m.start()])   # os.system("git x")
-        listed = computed or called or re.search(r"(?:[(\[{<`]|(?:\bqw|%[wW])\s*\W)$", text[max(0, m.start() - 8):m.start()]) or re.match(r"[\"']\s*,", m.group(1))   # qw(git x), ['git', 'x'], `git x`: a call, not prose
+        listed = computed or called or re.search(r"(?:[(\[{<`]|(?:\bqw|%[wW])\s*\W)$", text[max(0, m.start() - 8):m.start()]) \
+            or bool(re.search(r"[\"'](?:/[^\s\"',]*)?$", text[max(0, m.start() - 40):m.start()]) and re.match(r"[\"']\s*,", m.group(1)))   # qw(git x), ['git', 'x'], `git x`: a call, not prose
         if why and (listed or not why.startswith("git does not know")):
             word = re.match(r"git does not know the verb '([*$][^']*)'" if not computed else r"git does not know the verb '(\{[^']*)'", why)   # subprocess.run(["git", *a])
             if word:
@@ -2058,6 +2061,27 @@ def git_excluded(segs, raw):
     return out
 
 
+def literal_for_lines(raw):
+    """If raw is a simple `for VAR in literal1 literal2 ...; do BODY; done` loop over plain literal words
+    (no quotes, spaces, wildcards, substitutions or leading dashes), return BODY expanded for each item, else None."""
+    m = re.fullmatch(
+        r"\s*for[ \t]+([A-Za-z_]\w*)[ \t]+in[ \t]+([^;\n]+?)(?:[ \t]*;[ \t]*|[ \t]*\n[ \t]*)do(?:[ \t]+|[ \t]*\n[ \t]*)(.+?)(?:[ \t]*;[ \t]*|[ \t]*\n[ \t]*)done\s*",
+        raw, re.S,
+    )
+    if not m:
+        return None
+    var, raw_items, body = m.group(1), m.group(2), m.group(3)
+    items = raw_items.split()
+    if not (1 <= len(items) <= 20) or not all(re.fullmatch(r"[A-Za-z0-9_@][A-Za-z0-9._:@/-]*", item) for item in items):
+        return None
+    if re.search(r"\b(?:for|while|until|select|done)\b", body) or "<<" in body or "$'" in body:
+        return None
+    if run_sets(body) or re.search(rf"(?<![\w$]){var}\+?=", body) or re.search(rf"\$\{{{var}[^}}]", body):
+        return None
+    pat = re.compile(rf"\$(?:{var}(?![A-Za-z0-9_])|\{{{var}\}})")
+    return [pat.sub(lambda _, v=item: v, body) for item in items]
+
+
 def shell_refusal(cmd, cwd, depth=0, read=False):
     """Why a shell line is refused under the rule that nobody but the owner commits, or None."""
     if depth > 6:
@@ -2068,6 +2092,9 @@ def shell_refusal(cmd, cwd, depth=0, read=False):
     ways = [raw] if read else hashes(raw)
     if ways != [raw]:
         return HASHES if ways is None else next((why for t in ways for why in [shell_refusal(t, cwd, depth, True)] if why), None)
+    expanded = literal_for_lines(raw)
+    if expanded is not None:
+        return next((why for line in expanded for why in [shell_refusal(line, cwd, depth + 1)] if why), None)
     # a here-document on a line of programs that run nothing is text, not code: its body is left out, but for what the shell runs in it ($(...), `...`).
     # A sed counts only without an e (its e command and s///e run a program), a word the shell expands (into an e) and -f (a script the line may have written)
     bare = heredocs(raw, False)[0]
@@ -2661,7 +2688,7 @@ def words_refusal(words, cwd, raw, depth):
             if why or not (shell and "-" in rest[:k]):   # a shell's lone - before its script: read as code from standard input too
                 return why
         toks = tokens(heredocs(raw, runs=lambda ln: not fed_to(ln, INTERP))[0])   # as shell_refusal read it: an interpreter's code may hold a quote that stays open
-        for f in [b for t, b in zip(toks, toks[1:]) if t in ("<", "<>")]:   # a file given through < or <> is the code too
+        for f in [b for t, b in zip(toks, toks[1:]) if t in ("<", "<>", "0<", "0<>")]:   # a file given through < or <> is the code too
             text = read_script(f, cwd)
             why = text is not None and (shell_refusal(text, cwd, depth + 1) if shell else code_refusal(text))
             if why:
@@ -2687,7 +2714,7 @@ def words_refusal(words, cwd, raw, depth):
             toks = tokens(left)
         except ValueError:
             return "sftp is on a line the check cannot read"
-        if any(t in ("|", "|&", "coproc") or "<" in t and t not in ("<<", "<<-", "<<<") and toks[k + 1:k + 2] != ["/dev/null"] or t == "0" and toks[k + 1:k + 2] and toks[k + 1][:1] == ">"
+        if any(t in ("|", "|&", "coproc") or "<" in t and t not in ("<<", "<<-", "<<<") and toks[k + 1:k + 2] != ["/dev/null"] or re.match(r"^0>", t) or t == "0" and toks[k + 1:k + 2] and toks[k + 1][:1] == ">"
                for k, t in enumerate(toks)):   # 0>&FD reads standard input from FD as 0<&FD does
             return "sftp reads its commands from a pipe or a file, where a line starting with ! runs a program here"
         fed = raw if len(re.findall(r"(?<!<)<<(?!<)", left)) != len(docs) else "\n".join(docs + [b for t, b in zip(toks, toks[1:]) if t == "<<<"])   # its input; a here-document left uncut: the whole line
@@ -2731,7 +2758,7 @@ def words_refusal(words, cwd, raw, depth):
     if prog in (".", "source") and rest:   # the file's commands run in this shell, the variables they set among them
         fed = rest[0] in STDIN | {"\0"}
         toks = tokens(heredocs(raw, False)[0]) if fed else []
-        why = next((why for t in (handed(words, rest[0], raw, cwd) if fed else []) + [read_script(b, cwd) for a, b in zip(toks, toks[1:]) if a == "<"] for why in [t and shell_refusal(t, cwd, depth + 1)] if why), None)
+        why = next((why for t in (handed(words, rest[0], raw, cwd) if fed else []) + [read_script(b, cwd) for a, b in zip(toks, toks[1:]) if a in ("<", "0<")] for why in [t and shell_refusal(t, cwd, depth + 1)] if why), None)
         if why:
             return why
         text = read_script(rest[0], cwd)
@@ -2890,6 +2917,7 @@ STILL_API = dict({m: names for m, names in FIG_API.items() if m != "nbfig"}, pat
                  string={"ascii_letters", "ascii_lowercase", "ascii_uppercase", "digits", "hexdigits", "octdigits", "punctuation", "whitespace", "printable", "capwords"},
                  io={"StringIO", "BytesIO"}, difflib={"unified_diff", "ndiff", "context_diff", "SequenceMatcher", "get_close_matches"}, unicodedata=None, __future__={"annotations"},
                  typing={"Any", "Callable", "Dict", "Iterable", "Iterator", "List", "Optional", "Sequence", "Set", "Tuple", "Union"},
+                 subprocess={"PIPE", "STDOUT", "DEVNULL", "CalledProcessError", "TimeoutExpired", "SubprocessError", "CompletedProcess"},
                  os=FIG_API["os"] | {"environ", "getenv", "replace", "rename", "remove"})
 FIG_BAD = {"getattr", "setattr", "delattr", "vars", "globals", "locals", "dir", "eval", "exec", "compile", "__import__", "__builtins__", "breakpoint", "help", "format", "format_map"}
 
@@ -4207,9 +4235,9 @@ def line_writes(raw, cwd, guarded, names, tools, root, depth=0, filled=False, pa
                     return "the line writes the Lab's own code, its check, a standing instruction, or the files that name which copy of it runs"
                 if HELD and ">" in t and i + 1 < len(toks) and not (t[-1] == "&" and re.fullmatch(r"\d+-?|-", toks[i + 1])) and stray(sub(toks[i + 1]), at, True):
                     return "the line writes outside the folders it is held to"
-                if t in ("<", "<>") and i + 1 < len(toks):   # a file the command reads as its input: a shell's or an interpreter's code
+                if t in ("<", "<>", "0<", "0<>") and i + 1 < len(toks):   # a file the command reads as its input: a shell's or an interpreter's code
                     red = sub(toks[i + 1])
-                if t == "<<<" and i + 1 < len(toks):   # a here-string: sftp's commands
+                if t in ("<<<", "0<<<") and i + 1 < len(toks):   # a here-string: sftp's commands
                     hs.append(sub(toks[i + 1]))
                 ends_ += bool(cur and re.fullmatch(r"\d+|\{\w+\}", cur[-1]) and re.search(r"(?<![^\s;&|()])" + re.escape(cur[-1]) + r"(?:\\\n)*[<>]", raw))
                 skip = True
@@ -4418,7 +4446,7 @@ def line_writes(raw, cwd, guarded, names, tools, root, depth=0, filled=False, pa
                             f"Reading needs no {prog}: name the file from where you are (cat {d_}/x.py), or import from there "
                             f"(python3 -B -c \"import sys; sys.path.insert(0, '{d_}'); import x\")")
                 if spots is not None and prog not in ("rm", "rmdir", "ln", "patch") and any(above(w) for w in spots):
-                    return f"{prog} could overwrite the Lab's own code or a protected file in that folder; unpack or copy into a new subfolder instead"
+                    return f"{prog} could overwrite the Lab's own code or a protected file in that folder; unpack into a subfolder or copy into a new subfolder instead"
                 way = ""
                 if prog in ("awk", "gawk", "mawk", "nawk") or interp(s[0]) and prog not in SHELLS and (script, cw) != (None, None):   # not where the code itself comes through the pipe
                     p_ = "" if "-f" in args else " ".join(w for k, w in enumerate(args) if k not in (script, cw) and re.fullmatch(r"[\w./~*?][\w./~*?-]*", w) and uses(w, at, here))   # awk -f FILE is its program, not what it reads

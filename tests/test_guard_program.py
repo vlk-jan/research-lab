@@ -1859,7 +1859,7 @@ class Program(unittest.TestCase):
     def test_a_run_that_may_not_pipe_is_told_what_reads_there(self):
         rewrites = ("cat lab/tools/work.py | perl -ne 'print if /x/'", "{ git branch; } 2>/dev/null", "cat > /tmp/note.md <<'EOF'\nx\nEOF")
         for profile in ("archmage", "reader", "steward", "duelist", "librarian", "arithmancer"):
-            for line in ("perl -ne 'print if /x/' lab/tools/work.py", "git branch 2>/dev/null"):
+            for line in ("perl -ne 'print if /x/' lab/tools/work.py", "git branch -D old"):
                 code, err = run_guard("Bash", {"command": line}, profile)
                 self.assertEqual(code, 2, (profile, line))
                 self.assertIn("in this run a pipe, a redirect, { ...; } and $(...) are refused too: to read or search files, use the Read and Grep tools", err)

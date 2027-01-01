@@ -425,7 +425,8 @@ class GuardPaths(unittest.TestCase):
         for f in ("recall", "output", "rerun"):   # a name that only ends so starts nothing
             self.assertEqual(run_guard("Bash", {"command": py(f"v = 'commit'\nprint({f}(f'git {{v}} x'))")})[0], 0, f)
         self.assertIn("write each git call out in full (['git', 'log', ...])", self.refused("Bash", {"command": py("import subprocess\nfor v in ('log', 'status'): subprocess.check_output(f'git {v}', shell=True)")}))
-        self.assertIn("a Python script that only edits text passes where", self.refused("Bash", {"command": py("import subprocess\n" + edit)}))
+        self.assertEqual(run_guard("Bash", {"command": py("import subprocess\n" + edit)})[0], 0)
+        self.assertIn("a Python script that only edits text passes where", self.refused("Bash", {"command": py("import subprocess\nsubprocess.run(['true'])\n" + edit)}))
         self.assertEqual(run_guard("Bash", {"command": py("import subprocess\nn = 1\nprint(f'git {n} is done')")})[0], 0)
 
     def test_a_page_beside_programs_that_only_read_it_stays_text(self):
@@ -498,13 +499,10 @@ class GuardPaths(unittest.TestCase):
         self.assertIn("does not know the verb 'zap'", self.refused("Bash", {"command": "python3 sub/other.py"}))
 
         for line in ("git branch", "git tag", "git checkout main", "git branch --show-current"):
-            verb = line.split()[1]
-            err = self.refused("Bash", {"command": f"{line} 2>/dev/null"})
-            self.assertIn(f"a 2>/dev/null is read here as the name 2: leave it out, or write {{ git {verb} ...; }} 2>/dev/null", err)
-            for rewrite in (line, f"{{ {line}; }} 2>/dev/null"):
-                self.assertEqual(run_guard("Bash", {"command": rewrite})[0], 0, rewrite)
-        for line in ("git branch new 2>/dev/null", "git branch -D old 2>/dev/null", "git tag v1 2>/dev/null", "git checkout main sub/y 2>/dev/null", "git branch new"):   # refused without it too
-            self.assertNotIn("is read here as", self.refused("Bash", {"command": line}), line)
+            for ok in (line, f"{line} 2>/dev/null", f"{{ {line}; }} 2>/dev/null"):
+                self.assertEqual(run_guard("Bash", {"command": ok})[0], 0, ok)
+        for line in ("git branch new 2>/dev/null", "git branch -D old 2>/dev/null", "git tag v1 2>/dev/null", "git checkout main sub/y 2>/dev/null", "git branch new", "git branch 2", "git branch 2 >/dev/null"):   # refused without it too
+            self.refused("Bash", {"command": line})
             self.refused("Bash", {"command": f"{{ {line.replace(' 2>/dev/null', '')}; }} 2>/dev/null"})
 
     def test_a_git_step_reached_another_way_is_read(self):   # beside each group of refused forms the nearest ones that take no such step

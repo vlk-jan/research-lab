@@ -211,6 +211,128 @@ class GuardHarmless(unittest.TestCase):
         # Read-only os.walk('.') still passes.
         self.passes("python3 - <<'EOF'\nimport os\nfor r, ds, fs in os.walk('.'):\n    print(r, fs)\nEOF")
 
+    def test_unpack_or_copy_into_root_refusal_message(self):
+        for cmd in (
+            "tar xf x.tar",
+            "tar xf x.tar -C .",
+            "unzip x.zip",
+            "unzip x.zip -d .",
+            "cp -r src .",
+            "rsync -a src/ .",
+        ):
+            with self.subTest(refused=cmd):
+                err = self.refused(cmd)
+                self.assertIn("unpack into a subfolder", err)
+
+        for cmd in (
+            "tar xf x.tar -C out",
+            "unzip x.zip -d out",
+            "cp -r src out",
+            "rsync -a src/ out/",
+        ):
+            with self.subTest(passing=cmd):
+                self.passes(cmd)
+
+    def test_python_heredoc_git_prose_and_subprocess_import(self):
+        for body in (
+            'msg = "tools: git,"\nprint(msg)',
+            'pair = ("see git", "other")\nprint(pair)',
+            'items = ["use git", "next"]\nprint(items)',
+            'msg = "use git, commit later"\nprint(msg)',
+            'msg = "git, branch, push"\nprint(msg)',
+            'print("mentions git", "ok")',
+            'import subprocess\nmsg = "commit"\nprint("$x", msg)',
+            'import subprocess\nfrom subprocess import PIPE, CalledProcessError\nmsg = "branch and merge"\nprint("$x", msg)',
+            'import subprocess\nlabel = ("see git", "other")\nprint(label)',
+            'import subprocess\nmsg = "git, branch, push"\nprint(msg)',
+            'import subprocess\nsubprocess.run(["git", "status"])',
+        ):
+            cmd = f"python3 - <<'EOF'\n{body}\nEOF"
+            with self.subTest(passing=cmd):
+                self.passes(cmd)
+
+        for body in (
+            'import subprocess\nsubprocess.run(["git", "push"])',
+            'import subprocess\nsubprocess.run("git commit -m x", shell=True)',
+            'import subprocess\nsubprocess.check_call(["git", "reset", "--hard"])',
+            'import subprocess\ng = "git"\nsubprocess.run([g, "push"])',
+            'import subprocess\nsubprocess.run("$G commit", shell=True)',
+            'import subprocess as sp\nsp.run(["git", "push"])',
+            'from subprocess import run\nrun(["git", "push"])',
+            'import subprocess\nsubprocess.run(["git", "zap"])',
+        ):
+            cmd = f"python3 - <<'EOF'\n{body}\nEOF"
+            with self.subTest(refused=cmd):
+                self.refused(cmd)
+
+    def test_git_branch_tag_stderr_redirect_and_lfs_install(self):
+        for cmd in (
+            "git branch 2>/dev/null",
+            "git branch -a 2>/dev/null",
+            "git branch --show-current 2>/dev/null",
+            "git branch 2>&1",
+            "git branch 1>/dev/null 2>/dev/null",
+            "git tag 2>/dev/null",
+            "git tag -l 2>/dev/null",
+            "git tag 2>&1",
+            "git lfs ls-files",
+            "git lfs status",
+            "git lfs version",
+        ):
+            with self.subTest(passing=cmd):
+                self.passes(cmd)
+
+        for cmd in (
+            "git branch -D main 2>/dev/null",
+            "git branch newbranch 2>/dev/null",
+            "git branch 2",
+            "git branch 2 >/dev/null",
+            "git branch '2'>/dev/null",
+            "git branch 2 2>/dev/null",
+            "git tag v1 2>/dev/null",
+            "git tag -d v1 2>/dev/null",
+            "git tag 2",
+            "git lfs install",
+            "git lfs install --local",
+            "git lfs install 2>/dev/null",
+        ):
+            with self.subTest(refused=cmd):
+                self.refused(cmd)
+        # git lfs install stays refused in every profile.
+        for profile in ("open", "archmage", "librarian", "arithmancer", "duelist", "steward"):
+            with self.subTest(profile=profile):
+                self.refused("git lfs install", profile)
+
+    def test_inline_literal_for_loop_over_hosts(self):
+        for cmd in (
+            "for h in host1 host2; do ssh $h nvidia-smi; done",
+            'for h in host1 host2; do ssh "$h" nvidia-smi; done',
+            "for h in host1 host2; do ssh ${h} nvidia-smi; done",
+            "for h in gpu-1.lab user@gpu-2; do ssh $h date; done",
+            'for h in host1 host2; do echo "=== $h ==="; ssh $h nvidia-smi; done',
+            "for h in host1 host2; do ssh -o ConnectTimeout=5 $h nvidia-smi; done",
+            "for h in host1 host2; do ssh $h git status; done",
+            "for h in host1 host2; do\n  ssh $h nvidia-smi\ndone",
+        ):
+            with self.subTest(passing=cmd):
+                self.passes(cmd)
+
+        for cmd in (
+            'H="host git push"; ssh $H',
+            'for h in host1 "host2; git push"; do ssh $h date; done',
+            "for h in $(cat hosts); do ssh $h date; done",
+            "for h in host1 host2; do ssh $h git push; done",
+            "for h in host1 -oProxyCommand=id; do ssh $h date; done",
+            'for h in host1 host2; do ssh -o ProxyCommand="git push" $h date; done',
+            "for h in host1 host2; do h=evil; ssh $h date; done",
+            "for h in host1 host2; do read h; ssh $h date; done",
+            "for h in git host2; do $h push; done",
+            "for h in host1 host2; do echo $h > .git/hooks/pre-commit; done",
+            "for h in host1 host2; do echo hi; done; ssh $h git push",
+        ):
+            with self.subTest(refused=cmd):
+                self.refused(cmd)
+
 
 def tearDownModule():
     TMP.cleanup()
