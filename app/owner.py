@@ -31,6 +31,7 @@ SESSIONS = []   # the secrets of the browsers that logged in, oldest first
 SESSION_FILE = None
 SAVED = {}   # digest: expiration, oldest first
 LIFETIME = 30 * 86400
+COOKIE = "lab_owner"
 LOCK = threading.Lock()   # requests run in threads of their own
 # What the agents' tools call: open to anything that may reach the Lab's address. A question to an advisor (tools/ask.py), and a launch by hand
 # (tools/experiment.py), which the Lab checks against its own memory. The owl's question comes from the page, which sends the session.
@@ -96,6 +97,56 @@ def save(sessions):
     SAVED.clear(); SAVED.update(sessions)
 
 
+def secret_digest(secret):
+    """SHA-256 hex digest of an active owner session secret, or None when invalid/expired."""
+    if not isinstance(secret, str) or not secret:
+        return None
+    got = secret.encode("utf-8", "replace")
+    digest = hashlib.sha256(got).hexdigest()
+    with LOCK:
+        valid = SAVED.get(digest, 0) > time.time() or any(hmac.compare_digest(s.encode(), got) for s in SESSIONS)
+    return digest if valid else None
+
+
+def cookie_secrets(h):
+    """Values of the HttpOnly owner session cookie carried by a request."""
+    raw = h.headers.get("Cookie") or ""
+    for part in raw.split(";"):
+        k, sep, v = part.strip().partition("=")
+        if sep and k.strip() == COOKIE:
+            val = v.strip()
+            if val:
+                yield val
+
+
+def session_digest(h, *, allow_cookie=True):
+    """SHA-256 hex digest of the active owner session carried by this request, or None."""
+    digest = secret_digest(h.headers.get("X-Lab-Owner") or "")
+    if digest or not allow_cookie:
+        return digest
+    for secret in cookie_secrets(h):
+        digest = secret_digest(secret)
+        if digest:
+            return digest
+    return None
+
+
+def has_session(h, *, allow_cookie=True):
+    return session_digest(h, allow_cookie=allow_cookie) is not None
+
+
+def cookie_header(secret):
+    """Set-Cookie value for the owner's HttpOnly SameSite=Strict session cookie."""
+    attrs = f"{COOKIE}={secret}; Path=/; HttpOnly; SameSite=Strict"
+    if SESSION_FILE:
+        attrs += f"; Max-Age={LIFETIME}"
+    return attrs
+
+
+def clear_cookie_header():
+    return f"{COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict"
+
+
 def logout(h):
     secret = h.headers["X-Lab-Owner"]
     key = hashlib.sha256(secret.encode()).hexdigest()
@@ -107,6 +158,8 @@ def logout(h):
                 return dict(error="Could not remove the saved sign-in. Please try signing out again.")
         if secret in SESSIONS:
             SESSIONS.remove(secret)
+    import server
+    server.token_clear_owner(key)
     return dict(ok=True)
 
 
@@ -162,16 +215,13 @@ def login(h, code):
         else:
             SESSIONS.append(s)
             del SESSIONS[:-10]
-    h.send_response(302); h.send_header("Location", "/#owner=" + s); h.send_header("Content-Length", "0"); h.send_header("Cache-Control", "no-store"); h.end_headers()
+    h.send_response(302); h.send_header("Location", "/#owner=" + s); h.send_header("Set-Cookie", cookie_header(s)); h.send_header("Content-Length", "0"); h.send_header("Cache-Control", "no-store"); h.end_headers()
 
 
 def refusal(h, path):
     if OPEN.fullmatch(path):
         return None
-    got = (h.headers.get("X-Lab-Owner") or "").encode("utf-8", "replace")
-    with LOCK:
-        valid = SAVED.get(hashlib.sha256(got).hexdigest(), 0) > time.time() or any(hmac.compare_digest(s.encode(), got) for s in SESSIONS)
-    if not got or not valid:
+    if not session_digest(h, allow_cookie=False):
         return "Refused: only the owner does this. Open the address `lab serve` printed in this browser, then press the button again."
     import server
     return server.owner_refusal(h)

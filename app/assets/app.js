@@ -20,6 +20,17 @@ const pressed = (() => {
 })();
 // The Lab's own controls, never an element of agent-written content that repeats their id or class.
 const mine = x => !x.closest("[data-agent]"), all = sel => [...document.querySelectorAll(sel)].filter(mine), own = sel => all(sel)[0] || null;
+// Upgrade path for browsers with a persisted localStorage session that predates the HttpOnly lab_owner cookie:
+// if a page has an owner button with an empty one-time token, ask the server once to set the cookie and reload.
+(() => {
+  let k = typeof window.LAB_OWNER === "string" ? window.LAB_OWNER : null;
+  if (!k) try { k = localStorage.getItem("lab-owner"); } catch (e) {}
+  if (!k || !own('[data-token=""], [data-once=""], [data-point-token=""]')) return;
+  const mark = location.pathname + location.search + ":" + k.slice(0, 8);
+  try { if (sessionStorage.getItem("nb-owner-cookie-sync") === mark) return; sessionStorage.setItem("nb-owner-cookie-sync", mark); } catch (e) {}
+  fetch("/api/owner/cookie", {method: "POST", agent: false, headers: {"Content-Type": "application/json"}, body: "{}"})
+    .then(r => r.ok && location.reload()).catch(() => {});
+})();
 const $ = id => { const x = document.getElementById(id); return x && !mine(x) ? own("#" + CSS.escape(id)) : x; }, esc = s => String(s).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
 // Stored prose in a short line (a note, a reason): escaped, with `code`, **bold** and *italics* shown as the chat shows them; ISO dates as 28.11.2026 outside code and paths.
 const euText = s => s.replace(/(^|[^\w/.\\-])(\d{4})-(\d\d)-(\d\d)(?![\w/\\-]|\.\w)/g, (m, a, y, mo, d) => `${a}${+d}.${+mo}.${y}`);

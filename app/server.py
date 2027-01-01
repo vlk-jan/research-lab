@@ -12,8 +12,9 @@ tools/project.py. This folder holds only what is the same for every project.
 """
 import calendar
 import collections
-import html
 import functools
+import hmac
+import html
 import json
 import math
 import mimetypes
@@ -12966,7 +12967,8 @@ def proposals_for(names):
 # (1) to (3): the terminal session of Claude Code is not bound by these rules yet. The override with a stated reason
 # (`experiment.py launch --force "<reason>"`) is the only other route, and it shows on the page in amber.
 REQ = threading.local()
-APPROVE_TOKENS = {}   # token: (experiment folder, time given); only through token_add and token_take
+APPROVE_TOKENS = {}   # token: (key, time given); only through token_add and token_take
+TOKEN_OWNERS = {}     # token: sha256 digest of the owner session that received it (absent when unbound)
 TOKENS_LOCK = threading.Lock()   # requests run in threads of their own
 TOKENS_PER_KEY = 3   # two tabs of one page both still work
 shown_mark = experiment.shown_mark   # the Setup, the ruling and the ready record the approve button's page showed
@@ -12983,33 +12985,63 @@ def approval_key(name, cmd, shown, remote_mark):
 
 
 def approve_token(name):
-    """A token for the approve button of this page, or "" when the page is not being served to a browser."""
+    """A token for the approve button of this page, or "" when the page is not being served to an authenticated browser."""
     if not getattr(REQ, "browser", False):
+        return ""
+    if getattr(REQ, "in_request", False) and not getattr(REQ, "owner", None):
         return ""
     return token_add(name)
 
 
-def token_add(key, *, reuse=False):
+def token_add(key, *, reuse=False, owner=None):
     """A new one-time token for the owner's button keyed `key`. A new token pushes out only older tokens of the same
-    key, so that many loads of one page never take the token of another page away."""
+    key and owner session, so that many loads of one page never take the token of another page or session away."""
+    in_req = getattr(REQ, "in_request", False)
+    bound = owner if owner is not None else (getattr(REQ, "owner", None) if in_req else None)
+    if in_req and not bound:
+        return ""
     now = time.time()
     with TOKENS_LOCK:
-        mine = [t for t, (k, _) in APPROVE_TOKENS.items() if k == key]
+        for t in list(TOKEN_OWNERS):
+            if t not in APPROVE_TOKENS:
+                TOKEN_OWNERS.pop(t, None)
+        mine = [t for t, (k, _) in APPROVE_TOKENS.items() if k == key and TOKEN_OWNERS.get(t) == bound]
         if reuse and mine and now - APPROVE_TOKENS[mine[-1]][1] < 86400:   # polling a chat must not invalidate its visible buttons
             return mine[-1]
         for t in [t for t, (_, g) in APPROVE_TOKENS.items() if now - g > 86400] + mine[:max(0, len(mine) - TOKENS_PER_KEY + 1)]:
             APPROVE_TOKENS.pop(t, None)
+            TOKEN_OWNERS.pop(t, None)
         tok = secrets.token_urlsafe(18)
         APPROVE_TOKENS[tok] = (key, now)
+        if bound is not None:
+            TOKEN_OWNERS[tok] = bound
     return tok
 
 
-def token_take(tok):
-    """(key, time given) of a one-time token, which is used up by this; None when it is not known."""
+def token_take(tok, *, owner=None):
+    """(key, time given) of a one-time token, which is used up by this; None when it is not known or bound to another session."""
     if not isinstance(tok, str) or not tok:
         return None
+    caller = owner if owner is not None else getattr(REQ, "owner", None)
     with TOKENS_LOCK:
+        if tok not in APPROVE_TOKENS:
+            TOKEN_OWNERS.pop(tok, None)
+            return None
+        bound = TOKEN_OWNERS.get(tok)
+        if bound is not None and (not caller or not hmac.compare_digest(bound, caller)):
+            return None
+        TOKEN_OWNERS.pop(tok, None)
         return APPROVE_TOKENS.pop(tok, None)
+
+
+def token_clear_owner(owner_digest):
+    """Revoke all outstanding one-time tokens bound to a logged-out owner session."""
+    if not owner_digest:
+        return
+    with TOKENS_LOCK:
+        for t in [t for t, b in TOKEN_OWNERS.items() if b == owner_digest]:
+            TOKEN_OWNERS.pop(t, None)
+            APPROVE_TOKENS.pop(t, None)
 
 
 NET_TCP = ("/proc/net/tcp", "/proc/net/tcp6")   # every account may read them, so another account's process is seen too
@@ -13107,7 +13139,9 @@ def approve_refusal(handler, name, token):
         return ("Refused: this request comes from an agent of the Lab (" + who + "). Only the owner's own click on the page approves. "
                 "An agent reports that the page waits for approval and stops; the only other route is the override with a stated reason, "
                 "experiment.py launch --force \"<reason>\", which shows on the page in amber.")
-    got = token_take(token)
+    import owner
+    caller = getattr(REQ, "owner", None) or owner.session_digest(handler, allow_cookie=False)
+    got = token_take(token, owner=caller)
     if not got or got[0] != name or time.time() - got[1] > 86400:
         return "Refused: the request does not carry the token of the page as it was shown in a browser. Load the page again and press the button."
     if (handler.headers.get("Sec-Fetch-Site") or "") != "same-origin":
@@ -13130,11 +13164,14 @@ class H(BaseHTTPRequestHandler):
         websec.headers(self)
         super().end_headers()
 
-    def send(self, body, ctype="text/html; charset=utf-8", code=200, keep=0):
+    def send(self, body, ctype="text/html; charset=utf-8", code=200, keep=0, headers=None):
         """keep: for how many seconds the browser may use its copy; 0 for everything that can change at any moment."""
         b = body if isinstance(body, bytes) else body.encode("utf-8")
         self.send_response(code); self.send_header("Content-Type", ctype); self.send_header("Content-Length", str(len(b)))
-        self.send_header("Cache-Control", f"max-age={keep}" if keep else "no-store"); self.end_headers(); self.wfile.write(b)
+        self.send_header("Cache-Control", f"max-age={keep}" if keep else "no-store")
+        for k, v in (headers or ()):
+            self.send_header(k, v)
+        self.end_headers(); self.wfile.write(b)
 
     def local(self):
         """Only a browser on this computer that opened the Lab by its own address is answered: the Host header must be
@@ -13156,6 +13193,15 @@ class H(BaseHTTPRequestHandler):
         err = owner.refusal(self, path)   # the owner's acts need the session of the address `lab serve` printed
         if err:
             return self.send(json.dumps(dict(error=err)), "application/json", code=403)
+        REQ.owner = owner.session_digest(self, allow_cookie=False)
+        REQ.in_request = True
+        try:
+            self._do_POST(path, owner)
+        finally:
+            REQ.in_request = False
+            REQ.owner = None
+
+    def _do_POST(self, path, owner):
         m = re.fullmatch(r"/api/cast/([a-z]+)/([a-z]+)", path)
         x = re.fullmatch(r"/api/experiment/([A-Za-z0-9][A-Za-z0-9_-]*)/approve", path)
         v = re.fullmatch(r"/api/advisor/([a-z]+)/([a-z]+)", path)
@@ -13217,7 +13263,12 @@ class H(BaseHTTPRequestHandler):
             poll_once()
             return self.send(json.dumps(dict(ok=True)), "application/json")
         if path == "/api/logout":
-            return self.send(json.dumps(owner.logout(self)), "application/json")
+            res = owner.logout(self)
+            hdrs = [("Set-Cookie", owner.clear_cookie_header())] if res.get("ok") else None
+            return self.send(json.dumps(res), "application/json", headers=hdrs)
+        if path == "/api/owner/cookie":
+            secret = self.headers.get("X-Lab-Owner") or ""
+            return self.send(json.dumps(dict(ok=True)), "application/json", headers=[("Set-Cookie", owner.cookie_header(secret))])
         settle = re.fullmatch(r"/api/experiment/([A-Za-z0-9][A-Za-z0-9_-]*)/settle", path)
         if settle:
             try:
@@ -13547,8 +13598,11 @@ class H(BaseHTTPRequestHandler):
         if not self.local():
             return
         u = urllib.parse.urlparse(self.path); path = urllib.parse.unquote(u.path); qs = urllib.parse.parse_qs(u.query)
+        import owner
         REQ.browser = (self.headers.get("Sec-Fetch-Dest") == "document" and self.headers.get("Sec-Fetch-Site") in ("same-origin", "none")
                        and "Mozilla/" in (self.headers.get("User-Agent") or ""))
+        REQ.owner = owner.session_digest(self)
+        REQ.in_request = True
         REQ.reading = not REQ.browser   # no approval tokens, flag timestamps or closed work entries on a passive read
         try:
             if path.startswith("/owner/"):   # the one-time address `lab serve` printed: this browser gets the owner's session
@@ -13793,7 +13847,8 @@ class H(BaseHTTPRequestHandler):
         except Exception as e:  # noqa: BLE001
             return self.send(shell("Error", "", f"<h1>Error</h1><pre>{html.escape(repr(e))}</pre>"), code=500)
         finally:
-            REQ.browser = REQ.reading = False
+            REQ.browser = REQ.reading = REQ.in_request = False
+            REQ.owner = None
 
 
 APP_ONLY = tuple(os.path.join("assets", name) for name in ("app.js", "app.css", "theme.js", "theme.css"))   # never taken from the project

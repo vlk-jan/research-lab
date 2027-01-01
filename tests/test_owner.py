@@ -39,7 +39,7 @@ import server  # noqa: E402
 
 LAUNCH = server.lab_launch   # the real one: the tests below patch it in setUp
 
-OWNER_ONLY = ("/api/paper/a/build", "/api/chat-file", "/api/settings/read", "/api/settings/save", "/api/refresh", "/api/logout", "/api/ask", "/api/chat-markdown", "/api/experiment/e1/approve", "/api/commit", "/api/commit/all", "/api/commit/messages", "/api/commit/push", "/api/cast/citations/instruction", "/api/cast/citations/settings",
+OWNER_ONLY = ("/api/paper/a/build", "/api/chat-file", "/api/settings/read", "/api/settings/save", "/api/refresh", "/api/logout", "/api/owner/cookie", "/api/ask", "/api/chat-markdown", "/api/experiment/e1/approve", "/api/commit", "/api/commit/all", "/api/commit/messages", "/api/commit/push", "/api/cast/citations/instruction", "/api/cast/citations/settings",
               "/api/advisor/proof/adopt", "/api/advisor/writer/place", "/api/advisor/writer/undo", "/api/advisor/writer/dismiss", "/api/advisor/citations/discuss",
               "/api/advisor/citations/new", "/api/advisor/citations/send", "/api/advisor/citations/stop", "/api/advisor/citations/rename",
               "/api/advisor/citations/archive", "/api/advisor/citations/paper", "/api/archmage", "/api/archmage/new", "/api/archmage/rename", "/api/archmage/archive", "/api/archmage/stop",
@@ -116,7 +116,10 @@ class OwnerSession(unittest.TestCase):
             q = dict(once=server.token_add("paper-build:a"), name="b", args=["-shell-escape"])
             code, _, body = self.open(path, q, owner=session)
             self.assertEqual(code, 200)
-            self.assertEqual(server.token_take(json.loads(body)["once"])[0], "paper-build:a")
+            import owner
+            retry_tok = json.loads(body)["once"]
+            self.assertIsNone(server.token_take(retry_tok))
+            self.assertEqual(server.token_take(retry_tok, owner=owner.secret_digest(session))[0], "paper-build:a")
             self.assertEqual(self.open(path, q, owner=session)[0], 403)
             build.assert_called_once_with("a")
 
@@ -322,7 +325,10 @@ class OwnerSession(unittest.TestCase):
             self.assertEqual(code, 403, body)
             self.assertIn("Load the page again", body)
         self.assertFalse(self.acts["do_commit"].called)
-        h = {"Sec-Fetch-Site": "none", "Sec-Fetch-Dest": "document", "User-Agent": "Mozilla/5.0"}   # the commit page, opened in a browser
+        h = {"Sec-Fetch-Site": "none", "Sec-Fetch-Dest": "document", "User-Agent": "Mozilla/5.0"}   # unauthenticated page load gets no token
+        unauth = urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{self.port}/commit", headers=h)).read().decode()
+        self.assertIn('data-once=""', unauth)
+        h["Cookie"] = f"lab_owner={s}"   # the commit page, opened in the owner's browser
         page = urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{self.port}/commit", headers=h)).read().decode()
         got = re.search(r'id="cm-form" data-token="([^"]*)" data-once="([^"]+)"', page)
         self.assertTrue(got, "the commit page has no form with a one-time token")
@@ -361,9 +367,12 @@ class OwnerSession(unittest.TestCase):
         self.assertIn("waits for the owner", r.stdout)
         return X.status(name)["ready"]["force"]
 
-    def page_button(self, name, bid):
+    def page_button(self, name, bid, owner=None):
         """The data of a button on the experiment page as the server serves it to a browser."""
-        req = urllib.request.Request(f"http://127.0.0.1:{self.port}/experiments/{name}/index.md", headers={"Sec-Fetch-Site": "none", "Sec-Fetch-Dest": "document", "User-Agent": "Mozilla/5.0"})
+        h = {"Sec-Fetch-Site": "none", "Sec-Fetch-Dest": "document", "User-Agent": "Mozilla/5.0"}
+        if owner:
+            h["Cookie"] = f"lab_owner={owner}"
+        req = urllib.request.Request(f"http://127.0.0.1:{self.port}/experiments/{name}/index.md", headers=h)
         html = urllib.request.urlopen(req).read().decode("utf-8")
         m = re.search(rf'<button [^>]*id="{bid}"[^>]*>', html)
         self.assertTrue(m, html[-3000:])
@@ -422,7 +431,7 @@ class OwnerSession(unittest.TestCase):
         self.forced(name)
         s = self.session()
         po = self.popen()
-        b = self.page_button(name, "exp-force")
+        b = self.page_button(name, "exp-force", owner=s)
         code, _, body = self.open(f"/api/experiment/{name}/force", dict(token=b["token"], cmd=b["cmd"]))
         self.assertEqual(code, 403, body)
         self.assertIn(SAID, body)
@@ -430,7 +439,7 @@ class OwnerSession(unittest.TestCase):
             code, _, body = self.open(f"/api/experiment/{name}/force", q, owner=s)
             self.assertEqual(code, 403, body)
         self.assertFalse(po.called)
-        b = self.page_button(name, "exp-force")
+        b = self.page_button(name, "exp-force", owner=s)
         code, _, body = self.open(f"/api/experiment/{name}/force", dict(token=b["token"], cmd=b["cmd"]), owner=s)
         self.assertEqual(code, 200, body)
         self.assertEqual(json.loads(body), dict(ok=True))
@@ -443,7 +452,7 @@ class OwnerSession(unittest.TestCase):
         self.assertEqual(len(self.starts(po)), 1)
         server.experiment.make_ready(name, ["echo", "run"], where="local", minutes=1)   # asked again while the launch has not ended
         server.experiment.change(lambda d: d[name]["ready"].update(force=dict(reason="again", t=1.0)))
-        req = urllib.request.Request(f"http://127.0.0.1:{self.port}/experiments/{name}/index.md", headers={"Sec-Fetch-Site": "none", "Sec-Fetch-Dest": "document", "User-Agent": "Mozilla/5.0"})
+        req = urllib.request.Request(f"http://127.0.0.1:{self.port}/experiments/{name}/index.md", headers={"Sec-Fetch-Site": "none", "Sec-Fetch-Dest": "document", "User-Agent": "Mozilla/5.0", "Cookie": f"lab_owner={s}"})
         self.assertNotIn('id="exp-force"', urllib.request.urlopen(req).read().decode("utf-8"))
 
     def test_stale_page_launches_nothing(self):
@@ -451,16 +460,16 @@ class OwnerSession(unittest.TestCase):
         self.forced(name)
         s = self.session()
         po = self.popen()
-        b = self.page_button(name, "exp-force")
+        b = self.page_button(name, "exp-force", owner=s)
         server.experiment.change(lambda d: d[name]["ready"]["force"].update(t=d[name]["ready"]["force"]["t"] + 1))   # a new forced request after the page was shown
         code, _, body = self.open(f"/api/experiment/{name}/force", dict(token=b["token"], cmd=b["cmd"]), owner=s)
         self.assertIn("changed since the page was shown", body)
-        b = self.page_button(name, "exp-force")
+        b = self.page_button(name, "exp-force", owner=s)
         server.experiment.change(lambda d: d[name]["ready"]["force"].update(reason="another reason"))   # the reason changed after the page was shown
         code, _, body = self.open(f"/api/experiment/{name}/force", dict(token=b["token"], cmd=b["cmd"]), owner=s)
         self.assertIn("changed since the page was shown", body)
         self.assertFalse(server.lab_launch(name, (server.experiment.cost_mark(["echo", "run"]), b["cmd"])))   # changed between the check and the start
-        b = self.page_button(name, "exp-force")
+        b = self.page_button(name, "exp-force", owner=s)
         server.experiment.change(lambda d: d[name]["ready"].update(argv=["echo", "other"]))   # another command after the page was shown
         code, _, body = self.open(f"/api/experiment/{name}/force", dict(token=b["token"], cmd=b["cmd"]), owner=s)
         self.assertIn("changed since the page was shown", body)
@@ -477,8 +486,9 @@ class OwnerSession(unittest.TestCase):
                 raise OSError("no such file")
             return real(*a, **k)
         po = self.popen(side_effect=start)
-        b = self.page_button(name, "exp-force")
-        code, _, body = self.open(f"/api/experiment/{name}/force", dict(token=b["token"], cmd=b["cmd"]), owner=self.session())
+        s = self.session()
+        b = self.page_button(name, "exp-force", owner=s)
+        code, _, body = self.open(f"/api/experiment/{name}/force", dict(token=b["token"], cmd=b["cmd"]), owner=s)
         self.assertIn("could not start the command", body)
         self.assertNotIn("again", body)
         self.assertEqual(len(self.starts(po)), 1)
@@ -488,7 +498,7 @@ class OwnerSession(unittest.TestCase):
         self.assertFalse([i for i in server.rules.load() if i.get("because") == server.experiment.RULE_ENDED and i.get("page") == f"experiments/{name}/index.md"])   # nothing to score
         self.assertFalse([i for i in server.rules.load() if i.get("because") == server.experiment.RULE_RUNNING and i.get("page") == f"experiments/{name}/index.md"])   # nothing runs to inspect
         self.forced(name)   # a new forced request is taken
-        self.page_button(name, "exp-force")
+        self.page_button(name, "exp-force", owner=s)
 
     def test_command_must_be_a_list_of_words(self):
         name = "2026-12-20-str"

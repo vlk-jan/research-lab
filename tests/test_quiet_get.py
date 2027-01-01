@@ -56,6 +56,8 @@ class QuietGet(unittest.TestCase):
                     self.assertEqual(code[7:] in owner.CODES, not own)
                     server.APPROVE_TOKENS.clear()
                     self.assertEqual("Set-Cookie" in self.visit("/briefing", site, dest), own)
+                    self.assertFalse(server.APPROVE_TOKENS)   # unauthenticated page load gets no approval token
+                    self.assertEqual("Set-Cookie" in self.visit("/briefing", site, dest, session="secret"), own)
                     self.assertEqual(bool(server.APPROVE_TOKENS), own)
                     save.reset_mock()
                     self.assertEqual(self.visit("/open-items/old", site, dest)["status"], 200)
