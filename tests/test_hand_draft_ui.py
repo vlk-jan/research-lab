@@ -9,7 +9,7 @@ import unittest
 class HandDraftUI(unittest.TestCase):
     def test_scoped_click_and_polling(self):
         js = (Path(__file__).resolve().parents[1] / "app/assets/app.js").read_text()
-        code = js[js.index("function advLog("):js.index("// in the drawer of an advisor:")]
+        code = js[js.index("const compactHtml ="):js.index("// A press may span a poll")] + js[js.index("function advLog("):js.index("// in the drawer of an advisor:")]
         result = subprocess.run(["node", "-e", code + r"""
 const assert = require("node:assert/strict"), CAST = {editor:{finding:true,img:"scribe"},worker:{img:"hand"}}, window = {};
 const noop = () => "", pic = img => "[" + img + "]", logEnd = noop, logAfter = noop, turnStop = noop;
