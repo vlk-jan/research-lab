@@ -7,7 +7,9 @@ read the same registry and write the same log. The paths in cast.json are writte
     lessons_text(id)      the lessons of a character as a block to append to a prompt ("" when there are none)
     log_put(record)       add a run to <Lab folder>/state/log/<who>.jsonl, or replace the record with the same run id. The running Lab
                           writes that folder; a tool an agent runs asks it (runlog.py)
-    codex_args(id)        the model and thinking effort of a ChatGPT character as arguments for `codex exec`, and the provider for MetaCentrum
+    codex_closed_flags()  the flags that keep every read-only `codex exec` call closed (no MCP servers, no AGENTS.md, no approval prompts, no hooks)
+    codex_args(id)        the closed flags, model and thinking effort of a ChatGPT character as arguments for `codex exec`, and the provider for MetaCentrum
+    second_codex_args(s)  the closed flags, model, thinking effort and provider of the second model for `codex exec`
     codex_env(family)     the environment of a Codex call: the MetaCentrum key for that family only
     codex_usage(stdout)   tokens in and out from the output of `codex exec --json`
     codex_problem()       None when Codex can be used, else a sentence saying what is missing
@@ -258,17 +260,41 @@ def private_notice(cid, family, prompt):
             pass   # a broken list blocks web searches, never a provider
 
 
+def codex_closed_flags():
+    """Flags that keep every closed read-only `codex exec` call starting the same closed way:
+    no MCP servers, no project docs (AGENTS.md), no approval prompts, and no hooks."""
+    return [
+        "-c", "mcp_servers={}",
+        "-c", "project_doc_max_bytes=0",
+        "-c", 'approval_policy="never"',
+        "-c", "features.hooks=false",
+    ]
+
+
 def codex_args(cid, effort=None, s=None, family=None):
     if s is None:   # a caller that chose the family passes it and its settings, so both come from one reading
         family, s = family_now(registry().get(cid) or {})
     elif family is None:   # settings alone would lose the provider, and a MetaCentrum character's text would go to OpenAI
         raise ValueError("codex_args: settings were passed without their family")
-    out, model, eff = [], str(s.get("model") or ""), effort or s.get("effort")
+    out, model, eff = list(codex_closed_flags()), str(s.get("model") or ""), effort or s.get("effort")
     out += ["-c", 'model_provider="metacentrum"'] if family == "metacentrum" else []   # a provider of that name in ~/.codex/config.toml, which reads METACENTRUM_API_KEY
     if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", model):   # a name that begins with a dash would be an option
         out += ["-m", model]
     if eff in EFFORTS:
         out += ["-c", f'model_reasoning_effort="{eff}"']
+    return out + codex_web()
+
+
+def second_codex_args(second, effort=None):
+    """Arguments for the second model's closed read-only `codex exec` call."""
+    out = list(codex_closed_flags())
+    model = str((second or {}).get("model") or "")
+    if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", model):
+        out += ["-m", model]
+    if effort in EFFORTS:
+        out += ["-c", f'model_reasoning_effort="{effort}"']
+    if (second or {}).get("family") == "metacentrum":
+        out += ["-c", 'model_provider="metacentrum"']
     return out + codex_web()
 
 

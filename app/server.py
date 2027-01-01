@@ -4325,12 +4325,10 @@ def writer_codex(system, prompt, family, s, run, turn, *, resume_id=None):
     fd, out = tempfile.mkstemp(prefix="lab-writer-", suffix=".md"); os.close(fd)
     if resume_id:
         cmd = ["codex", "exec", "-s", "read-only", "--color", "never", "-C", ROOT,
-               "resume", "--json", "-c", "mcp_servers={}", "-c", "project_doc_max_bytes=0",
-               *castlib.codex_args(WRITER, s=s, family=family), "-o", out, str(resume_id), "-"]
+               "resume", "--json", *castlib.codex_args(WRITER, s=s, family=family), "-o", out, str(resume_id), "-"]
         stdin_text, notice_text = prompt, prompt
     else:
-        cmd = ["codex", "exec", "-s", "read-only", "--color", "never", "--json",
-               "-c", "mcp_servers={}", "-c", "project_doc_max_bytes=0", "-C", ROOT,
+        cmd = ["codex", "exec", "-s", "read-only", "--color", "never", "--json", "-C", ROOT,
                *castlib.codex_args(WRITER, s=s, family=family), "-o", out, "-"]
         stdin_text = system + "\n\nIn this chat you read and search the files with shell commands that only read; Read, Grep and Glob are not offered.\n\n" + prompt
         notice_text = [system, prompt]
