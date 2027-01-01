@@ -13,6 +13,7 @@
                                          render a systemd --user .service unit for `lab serve`
     lab check <Lab folder>               render every page, report broken links and missing pictures
     lab repair <Lab folder>              edit a copy of lab.json in $EDITOR and check it before replacing the original
+    lab katex                            download the pinned KaTeX into the app, for offline assets
     lab doctor [<Lab folder>]            which optional tools are present, and whether each machine answers
     lab hub [project_dir ...] [--json] [--html <file>]
                                          read-only overview of multiple Research Lab projects
@@ -405,6 +406,18 @@ def cmd_check(a):
     sys.exit(1 if server.check() else 0)
 
 
+def cmd_katex(a):
+    if os.environ.get("LAB_SENT_BY"):
+        sys.exit("Only the owner can install KaTeX.")
+    sys.path.insert(0, os.path.join(APP, "app"))
+    import websec
+    try:
+        websec.install_katex()
+    except (OSError, ValueError) as e:
+        sys.exit(f"KaTeX was not installed. {e}")
+    print(f"KaTeX installed and verified in {os.path.join(websec.ASSETS_DIR, 'vendor', 'katex')}. Reload the page of a running Lab.")
+
+
 def version(cmd):
     try:
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL, env={k: v for k, v in os.environ.items() if k != "METACENTRUM_API_KEY"})
@@ -620,6 +633,7 @@ if __name__ == "__main__":
     sub.choices["systemd"].add_argument("--out", metavar="FILE", default=None, help="write the rendered .service unit to FILE")
     sub.choices["systemd"].add_argument("--name", metavar="UNIT", default=None, help="unit label for Description=")
     sub.choices["systemd"].add_argument("--port", type=int, default=None, help="override the port in ExecStart=")
+    sub.add_parser("katex", help="download the pinned KaTeX into the app, for offline assets").set_defaults(fn=cmd_katex)
     p = sub.add_parser("hub", help="read-only overview of multiple Research Lab projects"); p.set_defaults(fn=cmd_hub)
     p.add_argument("projects", nargs="*", metavar="project_dir", help="project folders (or read from ~/.local/state/research-lab/hub.json / LAB_HUB_FILE)")
     p.add_argument("--json", action="store_true", help="print the overview as JSON")

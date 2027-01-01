@@ -3,6 +3,8 @@
     PYTHONPATH=tests python3 -W ignore::ResourceWarning -m unittest tests/test_asset_integrity.py
 """
 import atexit
+import contextlib
+import io
 import os
 import re
 import shutil
@@ -36,18 +38,25 @@ import server  # noqa: E402
 import websec  # noqa: E402
 
 
+FAKE = {   # stand-ins for the download; the pinned hashes are patched to theirs
+    "katex.min.css": b"/* local katex css */\n",
+    "katex.min.js": b"// local katex js\n",
+    "auto-render.min.js": b"// local auto-render js\n",
+    "fonts/KaTeX_Main-Regular.woff2": b"font",
+}
+FAKE_SRI = {name: websec.sri(data) for name, data in FAKE.items()}
+
+
+def _fetch(url):
+    return FAKE[url.split("/dist/", 1)[1].replace("contrib/", "")]
+
+
+fake_pins = mock.patch.dict(websec.KATEX_SRI, FAKE_SRI, clear=True)
+
+
 def _make_vendor_katex(assets_dir):
-    katex_dir = os.path.join(assets_dir, "vendor", "katex")
-    os.makedirs(katex_dir, exist_ok=True)
-    contents = {
-        "katex.min.css": "/* local katex css */\n",
-        "katex.min.js": "// local katex js\n",
-        "auto-render.min.js": "// local auto-render js\n",
-    }
-    for name, text in contents.items():
-        with open(os.path.join(katex_dir, name), "w", encoding="utf-8") as f:
-            f.write(text)
-    return katex_dir
+    websec.install_katex(assets_dir, fetch=_fetch)
+    return os.path.join(assets_dir, "vendor", "katex")
 
 
 class AssetIntegrityTests(unittest.TestCase):
@@ -108,6 +117,7 @@ class AssetIntegrityTests(unittest.TestCase):
         self.assertIn("https://fonts.googleapis.com", csp)
         self.assertIn("https://fonts.gstatic.com", csp)
 
+    @fake_pins
     def test_local_katex_detected_served_and_tightens_csp(self):
         tmp_assets = tempfile.mkdtemp(prefix="lab-local-katex-")
         self.addCleanup(shutil.rmtree, tmp_assets, True)
@@ -138,6 +148,7 @@ class AssetIntegrityTests(unittest.TestCase):
             self.assertEqual(st_js, 200)
             self.assertEqual(js_body, "// local katex js\n")
 
+    @fake_pins
     def test_local_katex_rejects_missing_or_symlinked_files(self):
         tmp_assets = tempfile.mkdtemp(prefix="lab-symlink-katex-")
         self.addCleanup(shutil.rmtree, tmp_assets, True)
@@ -161,9 +172,9 @@ class AssetIntegrityTests(unittest.TestCase):
         # Symlinked vendor/katex directory -> False
         real_dir = tempfile.mkdtemp(prefix="lab-real-katex-dir-")
         self.addCleanup(shutil.rmtree, real_dir, True)
-        for name in websec.KATEX_VENDOR_FILES:
-            with open(os.path.join(real_dir, name), "w", encoding="utf-8") as f:
-                f.write("ok\n")
+        shutil.copytree(katex_dir, real_dir, dirs_exist_ok=True, symlinks=False, ignore=shutil.ignore_patterns("katex.min.js"))
+        with open(os.path.join(real_dir, "katex.min.js"), "wb") as f:
+            f.write(FAKE["katex.min.js"])
         shutil.rmtree(katex_dir)
         os.symlink(real_dir, katex_dir)
         self.assertFalse(websec.local_katex(tmp_assets))
@@ -173,13 +184,62 @@ class AssetIntegrityTests(unittest.TestCase):
         shutil.rmtree(vendor_dir)
         real_vendor = tempfile.mkdtemp(prefix="lab-real-vendor-")
         self.addCleanup(shutil.rmtree, real_vendor, True)
-        os.makedirs(os.path.join(real_vendor, "katex"))
-        for name in websec.KATEX_VENDOR_FILES:
-            with open(os.path.join(real_vendor, "katex", name), "w", encoding="utf-8") as f:
-                f.write("ok\n")
+        websec.install_katex(os.path.join(real_vendor, "x"), fetch=_fetch)
+        real_vendor = os.path.join(real_vendor, "x", "vendor")
         os.symlink(real_vendor, vendor_dir)
         self.assertFalse(websec.local_katex(tmp_assets))
 
+    @fake_pins
+    def test_a_changed_vendor_file_is_not_served(self):
+        tmp_assets = tempfile.mkdtemp(prefix="lab-changed-katex-")
+        self.addCleanup(shutil.rmtree, tmp_assets, True)
+        katex_dir = _make_vendor_katex(tmp_assets)
+        with open(os.path.join(katex_dir, "extra.js"), "w", encoding="utf-8") as f:
+            f.write("// not pinned\n")
+        server.asset_v()   # the app's own assets are read before ASSETS points away from them
+        with mock.patch.object(server, "ASSETS", tmp_assets):
+            self.assertEqual(self.get("/assets/vendor/katex/katex.min.js")[0], 200)
+            self.assertEqual(self.get("/assets/vendor/katex/fonts/KaTeX_Main-Regular.woff2")[0], 200)
+            self.assertEqual(self.get("/assets/vendor/katex/extra.js")[0], 404)
+            with open(os.path.join(katex_dir, "katex.min.js"), "w", encoding="utf-8") as f:
+                f.write("// changed after the check\n")   # the cached hash must not be trusted
+            self.assertIn("katex.min.js does not have the pinned hash", websec.katex_problem(tmp_assets))
+            self.assertEqual(self.get("/assets/vendor/katex/katex.min.js")[0], 404)
+            self.assertEqual(self.get("/assets/vendor/KaTeX/katex.min.js")[0], 404)   # where case is ignored too
+            self.assertNotIn("/assets/vendor/katex/", self.get("/")[2])
+
+    @fake_pins
+    def test_install_keeps_nothing_when_a_download_differs(self):
+        tmp_assets = tempfile.mkdtemp(prefix="lab-bad-download-")
+        self.addCleanup(shutil.rmtree, tmp_assets, True)
+        seen = []
+
+        def bad(url):
+            seen.append(url)
+            return b"tampered" if url.endswith(".woff2") else _fetch(url)
+
+        with self.assertRaises(ValueError):
+            websec.install_katex(tmp_assets, fetch=bad)
+        self.assertEqual(os.listdir(tmp_assets), [])
+        self.assertIn(websec.KATEX + "dist/contrib/auto-render.min.js", seen)
+
+    @fake_pins
+    def test_offline_mode_without_the_files_is_said_plainly(self):
+        tmp_assets = tempfile.mkdtemp(prefix="lab-no-katex-")
+        self.addCleanup(shutil.rmtree, tmp_assets, True)
+        shutil.copytree(server.ASSETS, tmp_assets, dirs_exist_ok=True, ignore=shutil.ignore_patterns("vendor"))
+        with mock.patch.object(server, "ASSETS", tmp_assets):
+            self.assertIsNone(server.offline_katex_problem(dict(project.config(), offline_assets=False)))
+            on = dict(project.config(), offline_assets=True)
+            self.assertIn("vendor is missing", server.offline_katex_problem(on))
+            out = io.StringIO()
+            with mock.patch.object(project, "config", return_value=on), contextlib.redirect_stdout(out):
+                self.assertTrue(server.check())
+            self.assertIn("ASSETS offline assets are on", out.getvalue())
+            _make_vendor_katex(tmp_assets)
+            self.assertIsNone(server.offline_katex_problem(on))
+
+    @fake_pins
     def test_offline_assets_mode_drops_all_external_cdns(self):
         tmp_assets = tempfile.mkdtemp(prefix="lab-offline-katex-")
         self.addCleanup(shutil.rmtree, tmp_assets, True)

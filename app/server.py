@@ -14371,6 +14371,11 @@ class H(BaseHTTPRequestHandler):
             if rel.lower().startswith("assets" + os.sep):   # the app's own script, look, vendor assets and portraits; a project may put its own portraits in pages/assets/cast
                 own = os.path.join(ASSETS, rel[7:])
                 is_vendor = rel.lower().startswith(os.path.join("assets", "vendor") + os.sep)
+                kx = os.path.join("assets", "vendor", "katex", "")
+                if rel.lower().startswith(kx) and os.path.isfile(own):   # a downloaded script, style or font: only a pinned one, unchanged
+                    import websec
+                    if rel[len(kx):].replace(os.sep, "/") not in websec.KATEX_SRI or not websec.local_katex(ASSETS):
+                        return self.send("not found", code=404)
                 if os.path.isfile(own) and inside(own, ASSETS) and (rel in APP_ONLY or is_vendor or not os.path.isfile(full)):
                     full = own
             sm = re.fullmatch(r"(experiments/[^/]+)/short(?:\.md)?", rel.replace(os.sep, "/"))
@@ -14431,6 +14436,13 @@ def use_offline_assets(cfg=None):
     if cfg is None:
         cfg = project.config()
     return bool(cfg.get("offline_assets"))
+
+
+def offline_katex_problem(cfg):
+    """A line for `lab check` and the start when offline mode is on and formulas cannot be rendered; else None."""
+    import websec
+    why = websec.katex_problem(ASSETS) if use_offline_assets(cfg) else None
+    return why and f"offline assets are on, but formulas will not be rendered: {why} (under {ASSETS}). Run `lab katex` on a computer with network access."
 
 
 def asset_load():
@@ -14509,6 +14521,8 @@ def check():
     cfg = project.config()
     for p in cfg["problems"]:
         print(f"CONFIG {LABREL}/lab.json: {p}"); bad += 1
+    if w := offline_katex_problem(cfg):
+        print(f"ASSETS {w}"); bad += 1
     if cfg["daily_budget"] is not None:
         print(f"NOTE {LABREL}/lab.json: daily_budget is ${cfg['daily_budget']:.2f} USD")
     import work
@@ -14674,6 +14688,8 @@ def serve(port=None):
         print(f"Left out of PATH, because agents can write in the project: {', '.join(map(repr, dict.fromkeys(out)))}. A start command still finds a healthy .venv of the project; "
               "one that needs another environment names its Python by path, such as envs/dev/bin/python.")
     if w := sandbox_unavailable():
+        print(w)
+    if w := offline_katex_problem(project.config()):
         print(w)
     worktrees.probe_serve_lock(STATE)   # fail cleanly naming the running PID if another server already holds serve.lock, without creating files
     httpd = ThreadingHTTPServer(("127.0.0.1", port), H)   # this computer only
