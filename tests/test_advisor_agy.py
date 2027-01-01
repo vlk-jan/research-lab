@@ -208,6 +208,10 @@ print("test" if args == ["--version"] else json.dumps(dict(event="result", statu
                 view = server.adv_thread_view(cid, tid)
                 assert view["turn"] == stopped["turn"] and view["gemini"]["failure"] and not view["busy"]
                 assert Path(server.adv_file(cid)).read_bytes() == before
+            with patch.object(agy, "agy_json", return_value=dict(answer=None, error="agy failed (no result, exit 1). It wrote: RESOURCE_EXHAUSTED")):
+                send()
+            assert list(server.usage_resume.active(server.STATE)) == ["gemini"]
+            assert server.usage_unpause("gemini") is None and not server.usage_resume.reported(server.STATE)
             reply.write_text('{"answer":"no","proposal":"","ruling":"accept"}')
             assert send()["ok"] and Path(server.adv_file(cid)).read_bytes() == before
             start = cast.provider_start

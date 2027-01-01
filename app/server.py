@@ -6432,6 +6432,23 @@ def usage_pause(family, said, now=None):
     return until, reset is not None
 
 
+def usage_unpause(family):
+    """The owner takes back the pause of one provider: the runs it holds are due at once. Returns None, or why not."""
+    if not isinstance(family, str) or family not in usage_resume.reported(STATE):
+        return "There is no such pause."
+
+    def release(items):
+        for i in items:
+            if i.get("status") == "waiting" and i.get("usage_family") == family:
+                i.pop("usage_family")
+                i.update(not_before=0, note=None)
+    try:
+        rules.change(release)   # first: rules_tick starts none of them while the pause stands, and a failure leaves its button
+        usage_resume.clear(STATE, family)
+    except (OSError, ValueError) as e:
+        return f"The pause could not be removed: {e}"
+
+
 def job_close(item, out, timeout, err):
     """Write down how a job ended and mark it for the Archmage's wake-up."""
     import jobkeep
@@ -13759,6 +13776,13 @@ class H(BaseHTTPRequestHandler):
         if path == "/api/refresh":
             poll_once()
             return self.send(json.dumps(dict(ok=True)), "application/json")
+        if path == "/api/usage-pause/clear":   # a pause recorded by mistake: the owner's session was checked above
+            try:
+                q = json.loads(raw)
+            except ValueError:
+                q = None
+            err = usage_unpause(q.get("family") if isinstance(q, dict) else None)
+            return self.send(json.dumps(dict(error=err) if err else dict(ok=True)), "application/json")
         if path == "/api/logout":
             res = owner.logout(self)
             hdrs = [("Set-Cookie", owner.clear_cookie_header())] if res.get("ok") else None

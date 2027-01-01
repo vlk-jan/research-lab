@@ -12,6 +12,7 @@ permanently.
     active(state_dir, now=None)               dict of currently active provider pauses
     blocked_until(state_dir, family, now=None) reset epoch if family is paused, else None
     clear_expired(state_dir, now=None)        drop expired pauses from disk; return cleared families
+    clear(state_dir, family)                  drop the pause of one family before its end; True when there was one
 """
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
@@ -338,3 +339,14 @@ def clear_expired(state_dir, now=None):
         kept = {fam: entry for fam, entry in data.items() if entry["reset_at"] > now}
         _write(state_dir, kept)
         return expired
+
+
+def clear(state_dir, family):
+    """Remove the pause of `family` from disk, expired or not. Returns True when there was one."""
+    with _lock_open(state_dir) as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        data = reported(state_dir)
+        if data.pop(family, None) is None:
+            return False
+        _write(state_dir, data)
+        return True

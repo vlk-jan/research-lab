@@ -39,7 +39,7 @@ import server  # noqa: E402
 
 LAUNCH = server.lab_launch   # the real one: the tests below patch it in setUp
 
-OWNER_ONLY = ("/api/paper/a/build", "/api/chat-file", "/api/settings/read", "/api/settings/save", "/api/refresh", "/api/logout", "/api/owner/cookie", "/api/ask", "/api/chat-markdown", "/api/experiment/e1/approve", "/api/commit", "/api/commit/all", "/api/commit/messages", "/api/commit/push", "/api/cast/citations/instruction", "/api/cast/citations/settings",
+OWNER_ONLY = ("/api/paper/a/build", "/api/chat-file", "/api/settings/read", "/api/settings/save", "/api/refresh", "/api/usage-pause/clear", "/api/logout", "/api/owner/cookie", "/api/ask", "/api/chat-markdown", "/api/experiment/e1/approve", "/api/commit", "/api/commit/all", "/api/commit/messages", "/api/commit/push", "/api/cast/citations/instruction", "/api/cast/citations/settings",
               "/api/advisor/proof/adopt", "/api/advisor/writer/place", "/api/advisor/writer/undo", "/api/advisor/writer/dismiss", "/api/advisor/citations/discuss",
               "/api/advisor/citations/new", "/api/advisor/citations/send", "/api/advisor/citations/stop", "/api/advisor/citations/rename",
               "/api/advisor/citations/archive", "/api/advisor/citations/paper", "/api/archmage", "/api/archmage/new", "/api/archmage/rename", "/api/archmage/archive", "/api/archmage/stop",
@@ -131,6 +131,28 @@ class OwnerSession(unittest.TestCase):
             code, _, body = self.open(path, {}, owner=self.session())
             self.assertEqual((code, json.loads(body)), (200, {"ok": True}))
             stop.assert_called_once_with("012345abcdef")
+
+    def test_the_owner_clears_one_usage_pause_and_its_held_runs(self):
+        U, path = server.usage_resume, "/api/usage-pause/clear"
+        kept = server.rules.load()
+        self.addCleanup(lambda: server.rules.change(lambda items: (items.clear(), items.extend(kept))))
+        self.addCleanup(lambda: [U.clear(server.STATE, f) for f in ("claude", "chatgpt")])
+        later = server.time.time() + 86400
+        for family in ("claude", "chatgpt"):
+            U.record(server.STATE, family, later)
+        held = [dict(id=f"j000000{n}", kind="job", who="worker", status="waiting", not_before=later, usage_family=f, note="paused", usage_resumes=1) for n, f in enumerate(("claude", "chatgpt"))]
+        server.rules.change(lambda items: (items.clear(), items.extend(held)))
+        self.assertEqual(self.open(path, dict(family="claude"))[0], 403)
+        self.assertEqual(sorted(U.active(server.STATE)), ["chatgpt", "claude"])
+        session = self.session()
+        for bad in ({}, [], dict(family="gemini"), dict(family=["claude"])):
+            self.assertIn("error", json.loads(self.open(path, bad, owner=session)[2]))
+        code, _, body = self.open(path, dict(family="claude"), owner=session)
+        self.assertEqual((code, json.loads(body)), (200, {"ok": True}))
+        self.assertEqual(list(U.active(server.STATE)), ["chatgpt"])
+        free, still = server.rules.load()
+        self.assertEqual((free["not_before"], free["note"], "usage_family" in free), (0, None, False))
+        self.assertEqual((still["not_before"], still["usage_family"]), (later, "chatgpt"))
 
     def test_only_authenticated_notation_replies_bypass_the_limit(self):
         web = server.notation_web

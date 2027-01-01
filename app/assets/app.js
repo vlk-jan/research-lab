@@ -360,7 +360,7 @@ function workDetail() {
   const usd = n => n > 0 && n < 0.01 ? String(n) : n.toFixed(2);
   const budget = b?.limit ? `<p class="${b.warn ? "pill warn" : "muted small"}">Logged today · $${usd(b.spent)} of $${usd(b.limit)}${b.reached ? " · New automatic runs paused" + (b.problem ? ". " + esc(b.problem) : "") : b.warn ? " · Near daily budget" : ""}</p>` : "";
   const pauses = Object.entries(S.usage_pauses || {}).map(([id, p]) =>
-    `<p class="muted small">${esc(Object.hasOwn(FAMILY, id) ? FAMILY[id] : id)} · Usage limit reached. Retry after ${euWhen(new Date(p.reset_at * 1000))}</p>`).join("");
+    `<p class="muted small">${esc(Object.hasOwn(FAMILY, id) ? FAMILY[id] : id)} · Usage limit reached. Retry after ${euWhen(new Date(p.reset_at * 1000))} <button type="button" class="quiet" data-pause-clear="${esc(id)}">Resume now</button></p>`).join("");
   return `${budget}${pauses}<h3>Working now</h3>${top.length ? `<ul class="work">${top.map(item).join("")}</ul>` : '<p class="muted">Nothing is working in the background.</p>'}
     <h3>Finished today</h3>${nflag ? `<p class="muted small">${nflag} job${nflag > 1 ? "s" : ""} asked for much more than ${nflag > 1 ? "they" : "it"} used.</p>` : ""}
     ${done.length ? `<ul class="work">${done.map(item).join("")}</ul>` : '<p class="muted">Nothing has finished today.</p>'}
@@ -1238,6 +1238,14 @@ const ADV = {};   // per advisor: {tid: the open thread or null for the list, li
 const advOf = () => OPEN && OPEN.startsWith("adv:") ? OPEN.slice(4) : null;
 const advSt = id => ADV[id] || (ADV[id] = {tid: (() => { try { return sessionStorage.getItem("nb-adv-" + id) || null; } catch (e) { return null; } })(), list: null, thread: null, t: null, draft: Object.create(null)});
 async function advPost(id, act, body, agent) { try { const r = await fetch(`/api/advisor/${id}/${act}`, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body || {}), agent}), d = await r.json(); return answered(r, d, "ok") ? d : {...d, error: d.error || "The Lab's server could not do it."}; } catch (e) { return {error: "The Lab's server did not answer."}; } }   // every success says ok
+// A usage pause recorded by mistake: the owner takes it back and the held runs start again.
+document.addEventListener("click", async e => {
+  const b = e.target.closest("button[data-pause-clear]");
+  if (!b || !mine(b) || b.disabled) return;
+  b.disabled = true;
+  if (!await archPost("/api/usage-pause/clear", {family: b.dataset.pauseClear}, "ok")) b.disabled = false;
+  if (OPEN === "work") load();
+});
 // The work drawer and /run share this button. A redraw cancels the confirmation along with its old target.
 document.addEventListener("click", async e => {
   const b = e.target.closest("button[data-run-stop]");

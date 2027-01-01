@@ -53,6 +53,7 @@ class WorkDrawer(unittest.TestCase):
         page = drawn([], budget=budget, usage_pauses=dict(chatgpt=dict(reset_at=1800000000)))
         self.assertIn("$8.00 of $10.00 · Near daily budget", page)
         self.assertIn("ChatGPT · Usage limit reached. Retry after ", page)
+        self.assertIn('data-pause-clear="chatgpt"', page)
         self.assertIn("New automatic runs paused", drawn([], budget=dict(budget, reached=True, spent=10)))
         self.assertIn("New automatic runs paused. The cost log &lt;x&gt; cannot be read.", drawn([], budget=dict(budget, reached=True, problem="The cost log <x> cannot be read.")))
         self.assertNotIn("Logged today", drawn([], budget=dict(limit=None)))
@@ -317,6 +318,27 @@ const press = b => document.click({target:{closest: () => b}});
         result = subprocess.run([NODE, "-e", code], capture_output=True, text=True, check=True)
         self.assertEqual(json.loads(result.stdout), [["writer", "stop", dict(turn="new", thread="tw")],
                                                      ["/api/rules/012345abcdef/stop", dict(turn="review", thread="tw"), "ok"]])
+
+    @unittest.skipUnless(NODE, "needs node")
+    def test_resume_now_sends_the_family_of_its_pause_once(self):
+        code = """
+const assert = require("node:assert/strict"), posts = [], document = {addEventListener: (_, fn) => document.click = fn};
+const mine = b => !b.agent, OPEN = null;
+let works = false;
+const archPost = async (...args) => { posts.push(args); return works ? {ok:true} : null; };
+""" + JS[JS.index("// A usage pause recorded"):JS.index("// The work drawer and /run")] + """
+(async () => {
+  const button = agent => ({agent, dataset:{pauseClear:"claude"}}), press = b => document.click({target:{closest: () => b}});
+  await press(button(true));
+  assert.equal(posts.length, 0);
+  const b = button(false);
+  await press(b); assert.equal(b.disabled, false);
+  works = true;
+  await press(b); await press(b);
+  assert.deepEqual(posts, Array(2).fill(["/api/usage-pause/clear", {family:"claude"}, "ok"]));
+})().catch(err => {console.error(err); process.exitCode = 1;});
+"""
+        subprocess.run([NODE, "-e", code], check=True)
 
     def test_other_states_and_kinds_are_not_added(self):
         rows = [dict(JOB, state="waiting")] + [dict(JOB, kind=k) for k in ("chat", "experiment", "voice", "work")]
