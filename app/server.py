@@ -505,7 +505,7 @@ def news_today():
 def snapshot(h):
     if not h.get("ok"):
         return dict(ok=False)
-    return dict(ok=True, kind=h.get("kind"), lab=h.get("lab") or {})   # only the launches the Lab recorded are news (app/labjobs.py)
+    return dict(ok=True, kind=h.get("kind"), lab=h.get("lab") or {}, array_tasks=h.get("array_tasks") or {})
 
 
 def news_update(prev, hosts):
@@ -599,7 +599,7 @@ def machine_data(h):
 
 def hosts_for_page():
     """Keep the full Slurm accounting index out of the browser's regular status poll."""
-    return {m["name"]: {k: v for k, v in h.items() if k not in ("job_states", "probe_options")} for m in machines_cfg()
+    return {m["name"]: {k: v for k, v in h.items() if k not in ("job_states", "array_tasks", "probe_options")} for m in machines_cfg()
             if (h := STATUS["hosts"].get(m["name"])) and (not h.get("ok") or _same_machine(m, h))}
 
 

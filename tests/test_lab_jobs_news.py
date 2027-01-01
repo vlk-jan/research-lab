@@ -703,6 +703,36 @@ class LabJobsNews(unittest.TestCase):
         self.assertEqual(self.rec().get("stopped"), "its job did not complete"); self.assertEqual(self.scorings(), 0)
         self.assertEqual([j["id"] for j in server.STATUS["hosts"]["clusta"]["done"]], ["4727_1"])   # the list shown stays today's
 
+    def test_restart_waits_for_a_previously_seen_array_task_missing_from_both_queries(self):
+        self.follow(job="4727", exit=0, exit_t=NOW - 30)
+        failed = ("4727_0", "TIMEOUT")
+        completed = ("4727_1", "COMPLETED")
+        self.polls(CLUSTER, [slurm_text(["4727_1"], [], follow=[failed]), OSError("offline")], None)
+        self.restart()
+        self.polls(CLUSTER, [slurm_text([], [completed]), slurm_text([], [("4727", "COMPLETED")])], None)
+        self.assertIsNone(self.rec().get("ended"))
+        self.assertEqual(self.scorings(), 0)
+        self.restart()
+        self.polls(CLUSTER, [slurm_text([], [completed], follow=[failed, completed])], None)
+        self.assertEqual(self.rec()["launch"]["job_states"], {"completed": 1, "timeout": 1})
+        self.assertEqual(self.scorings(), 0)
+
+    def test_array_disappearing_from_all_accounting_still_ends_unknown(self):
+        self.follow(job="4727", exit=0, exit_t=NOW - 30)
+        self.polls(CLUSTER, [slurm_text(["4727_1"], []), slurm_text([], [])], None)
+        self.restart()
+        self.polls(CLUSTER, [slurm_text([], [])], None)
+        self.assertEqual(self.rec()["launch"]["job_states"], {server.labjobs.UNKNOWN: 1})
+        self.assertEqual(self.scorings(), 0)
+
+    def test_completed_subset_waits_for_task_seen_only_in_queue(self):
+        self.follow(job="4727", exit=0, exit_t=NOW - 30)
+        first = [("4727_3", "COMPLETED")]
+        self.polls(CLUSTER, [slurm_text(["4727_9"], first), slurm_text([], first)], None)
+        self.assertIsNone(self.rec().get("ended"))
+        self.polls(CLUSTER, [slurm_text([], first + [("4727_9", "COMPLETED")])] * 2, None)
+        self.assertEqual(self.scorings(), 1)
+
     def test_suspended_job_has_not_ended(self):
         self.follow(job="4728", exit=0, exit_t=NOW - 30)
         got = self.polls(CLUSTER, [slurm_text(["4728"], []), slurm_text([], [("4728", "SUSPENDED")]), slurm_text([], [], follow=[("4728", "REQUEUED")])], None)
@@ -713,7 +743,7 @@ class LabJobsNews(unittest.TestCase):
         for row, waits in (("4801_1|train|FAILED|10:00", True), ("4801_1|train|FAILED|INVALID|1:00:00|16G||4|00:10:00|gpu", True), ("4801_1|train|FAILED|10:00|1:00:00|16G||x|00:10:00|gpu", True),
                            ("48", True), ("|train|FAILED|10:00|1:00:00|16G||4|00:10:00|gpu", True), ("4802|train|FAILED", False)):   # an id that cannot be read may be any job's
             self.follow(job="4801", exit=0, exit_t=NOW - 30)
-            self.polls(CLUSTER, [slurm_text(["4801_0", "4801_1"], [])] + [cut_row(slurm_text([], ok), row)] * 4, None)
+            self.polls(CLUSTER, [slurm_text(["4801_0"], [])] + [cut_row(slurm_text([], ok), row)] * 4, None)
             self.assertEqual((not self.rec().get("ended"), self.scorings()), (waits, int(not waits)), row); self.item.assert_not_called()
             self.polls(CLUSTER, [slurm_text([], ok + [("4801_1", "COMPLETED")])], None)   # the next answer can be read
             self.assertTrue(self.rec().get("ended"), row); self.assertEqual(self.scorings(), 1, row)
@@ -1067,7 +1097,7 @@ class LabJobsNews(unittest.TestCase):
             ("queue row cut short", queue("4740_1|train|RUNNING"), nothing, False, 0, False),
             ("queue row without its id", queue("|train|RUNNING|10:00|1:00:00|gpu|gres/gpu:1|4|16G|node01"), nothing, False, 0, False),
             ("queue row with a bar in the name", queue("4740_1|lr=1|wd=0|RUNNING|10:00|1:00:00|gpu|gres/gpu:1|4|16G|node01"), nothing, False, 0, False),
-            ("queue row of another job cut short", queue("99|train|RUNNING"), nothing, True, 1, True),
+            ("queue row of another job cut short", queue("99|train|RUNNING", [("4740_0", "COMPLETED"), ("4740_1", "COMPLETED")]), nothing, True, 1, True),
             ("process cannot be looked at", process(PermissionError("ps")), nothing, False, 0, False),
             ("look at the process timed out", process(subprocess.TimeoutExpired("ps", 5)), nothing, False, 0, False),
             ("process gone for certain", process(None), nothing, True, 1, True),
@@ -1112,6 +1142,8 @@ class LabJobsNews(unittest.TestCase):
             self.assertEqual((why is None, self.rec().get("scored") != was, [c.args[:2] for c in self.put.call_args_list]),
                              (by_hand, by_hand, [("referee", server.experiment.RULE_AFTER), ("audit", server.experiment.RULE_AFTER)] * by_hand), (what, why))
             self.restart()
+            if os.path.exists(self.file):
+                os.remove(self.file)   # independent cases reuse the same launch timestamp and job ID
             server.rules.change(lambda items: [items.remove(i) for i in list(items) if i.get("page") == page])
 
     @staticmethod

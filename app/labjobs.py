@@ -142,6 +142,20 @@ def mark(h, m, out="", p=None, launches=None, old=None):
     running |= {base(j["id"]) for j in live}
     # nor is an accounting with a row that could not be read, which may be a task that failed: any job's when the row's id is lost
     running |= {base(j) for _, _, j in launches} if "" in unread else unread
+    # Both queries can omit an earlier task. A later subset cannot establish the array's end.
+    arrays = collections.defaultdict(set)
+    for x in rows + h["jobs"]:
+        if match := re.fullmatch(r"([0-9]+)_([0-9]{1,10})", x["id"]):
+            arrays[match[1]].add(int(match[2]))
+    accounted = {base(x["id"]) for x in rows}
+    for k, _, j in launches:
+        job = base(j)
+        tasks = arrays[job].union((p or {}).get("array_tasks", {}).get(k, []))
+        if tasks:
+            if job in accounted and any(f"{job}_{task}" not in confirmed for task in tasks):
+                running.add(job)
+            if job in running or job not in accounted or not answered:
+                h.setdefault("array_tasks", {})[k] = sorted(tasks)
     h["lab"] = {k: [n, j, m["label"]] + tag(k) for k, n, j in launches if base(j) in running}
     h["marks"] = sorted({marked(j["name"]) for j in live} - {None})
     h["lab"].update({j["lab"]: [j["lab"][5:], "", m["label"]] for j in live if str(j.get("lab")).startswith("mark:")})
@@ -280,6 +294,9 @@ def load(machines, raw):
                 if isinstance(s.get("lab"), dict):   # without it, the next answer is the machine's first
                     prev[name]["lab"] = {k: [x.group(4), "", labels[name]] if x.group(4) else [x.group(1), x.group(3), labels[name]] + v[3:]
                                          for k, v in s["lab"].items() if (x := KEY.fullmatch(k)) and isinstance(v, list) and v[3:] in ([], ["missing"], ["dropped"], ["dropped", "missing"])}
+                    if isinstance(s.get("array_tasks"), dict):
+                        prev[name]["array_tasks"] = {k: [i for i in ids if type(i) is int and 0 <= i < 10**10]
+                                                     for k, ids in s["array_tasks"].items() if k in prev[name]["lab"] and isinstance(ids, list)}
     except Exception:  # noqa: BLE001
         return {}
     return prev
