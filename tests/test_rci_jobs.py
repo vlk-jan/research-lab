@@ -570,7 +570,7 @@ class TestBoundServerWiring(unittest.TestCase):
         X.settle(J.NAME)
         self.assertIsNone(X.approve(J.NAME, seal=seal.sign))
         tree = bound.git_tree(J.PROJECT)
-        bound.bind(server.STATE, J.NAME, argv=["echo", "run"], machine="dasenka", tree=tree, key=seal.KEY)
+        bound.bind(server.STATE, J.NAME, argv=["echo", "run"], machine="ws-alpha", tree=tree, key=seal.KEY)
 
         with mock.patch.object(server.REQ, "browser", True, create=True):
             head_clean, _ = server.exp_header(J.NAME)
@@ -716,7 +716,7 @@ class TestBoundServerWiring(unittest.TestCase):
         code, body = self.call_approve()
         self.assertEqual((code, body), (200, {"ok": True}))
         self.assertTrue(os.path.isfile(os.path.join(server.STATE, bound.FILE_NAME)))
-        self.assertTrue(server.bound_check(J.NAME, ["echo", "run"], "dasenka"))
+        self.assertTrue(server.bound_check(J.NAME, ["echo", "run"], "ws-alpha"))
 
         # Non-git project (git_tree fails) must still succeed best-effort.
         os.remove(os.path.join(server.STATE, bound.FILE_NAME))
