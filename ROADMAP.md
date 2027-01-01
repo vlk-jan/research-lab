@@ -64,6 +64,12 @@ Owner-postponed work includes phone notifications and the external T3 bridge. In
 - **Hand isolation.** A missing checkout blocks tool use. Recovery and cleanup reject a Git pointer copied from another checkout.
 - **Recovery and hub.** Queue updates stop if existing data cannot be read or parsed. Pending report delivery retries after recovery. The hub withholds links when multiple projects claim a live port and restores them once the conflict clears.
 
+### Trial tip100
+
+- **Research integrity.** A reported RCI tree mismatch holds automatic and ordinary scoring, including after a restart. An explicitly requested partial score keeps the warning. Missing commit evidence remains inconclusive. The Lab never cancels a remote job based on an editable log.
+- **Typed tools and state.** Reject duplicate JSON keys, invalid protocol versions and invalid request IDs before tool dispatch. Shared tool locks no longer truncate existing files and reject links and pipes. The real provider trial and independent MT-4 review are still open.
+- **Pairing and sustained work.** Code creation and redemption now share a process lock. Reset messages distinguish milliseconds, minutes and days. Commit-page tests use the same authenticated session to load and submit an action, including a race between two owners' sessions.
+
 ### Next implementation batch
 
 1. **RCI rollout.** Verify launcher support on each submitting host. Implement the home-quota preflight against the host’s actual quota interface. Resource summaries are advisory. Enforce probe limits and promotion before enabling autonomous probes. Exercise interrupted submission and accounting on an approved small cluster trial. Decide how to handle changing Lab pages without excluding runnable inputs from snapshot verification.
