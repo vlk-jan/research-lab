@@ -52,6 +52,27 @@ class WorktreeTests(unittest.TestCase):
         os.makedirs(self.root)
         self.head = _init_repo(self.root)
 
+    def test_cleanup_keeps_foreign_worktrees_commits_and_ignored_outputs(self):
+        committed = worktrees.create(self.root, "committed")["path"]
+        _git(committed, "commit", "--allow-empty", "-m", "Keep this detached commit")
+        generated = worktrees.create(self.root, "generated")["path"]
+        with open(os.path.join(self.root, ".git", "info", "exclude"), "a") as f:
+            f.write("\nresult.bin\n")
+        with open(os.path.join(generated, "result.bin"), "w") as f:
+            f.write("output")
+        foreign = os.path.join(worktrees.base_dir(self.root), "foreign")
+        _git(self.root, "worktree", "add", "--detach", foreign, "HEAD")
+        locked = worktrees.create(self.root, "locked")["path"]
+        _git(self.root, "worktree", "lock", locked)
+        worktrees.create(self.root, "unused")
+        self.assertEqual(worktrees.cleanup_stale(self.root, [])["removed"], ["unused"])
+        for path in (foreign, committed, generated, locked):
+            self.assertTrue(os.path.isdir(path))
+        for path in (committed, generated):
+            self.assertTrue(worktrees.diff_summary(path)["dirty"])
+            with self.assertRaises(RuntimeError):
+                worktrees.remove(self.root, os.path.basename(path))
+
     def test_create_isolate_diff_list_and_remove(self):
         meta = worktrees.create(self.root, "hand-01")
         wt_path = meta["path"]
@@ -197,6 +218,34 @@ class ServeLockTests(unittest.TestCase):
         lock3 = worktrees.acquire_serve_lock(self.state)
         lock3.release()
 
+    def test_another_process_reports_the_lock_holder(self):
+        with worktrees.acquire_serve_lock(self.state):
+            child = subprocess.run([sys.executable, "-c", """
+import worktrees, sys
+try:
+    worktrees.probe_serve_lock(sys.argv[1])
+except worktrees.ServeLockError as exc:
+    print(exc.pid)
+""", self.state], cwd=os.path.join(APP, "app"), capture_output=True, text=True, timeout=5, check=True)
+            self.assertEqual(child.stdout.strip(), str(os.getpid()))
+
+    def test_refuses_pipes_and_hard_links_without_truncating_the_target(self):
+        os.makedirs(self.state, exist_ok=True)
+        path = os.path.join(self.state, "serve.lock")
+        target = os.path.join(self.state, "other")
+        with open(target, "w") as f:
+            f.write("keep")
+        os.mkfifo(path)
+        for link in (False, True):
+            if link:
+                os.unlink(path)
+                os.link(target, path)
+            for check in (worktrees.probe_serve_lock, worktrees.acquire_serve_lock):
+                with self.assertRaises(OSError):
+                    check(self.state)
+        with open(target) as f:
+            self.assertEqual(f.read(), "keep")
+
     def test_refuses_symlinked_serve_lock(self):
         os.makedirs(self.state, exist_ok=True)
         target = os.path.join(self.tmp.name, "real.lock")
@@ -240,7 +289,8 @@ class ServeLockTests(unittest.TestCase):
                 if os.path.exists(server_json) or srv1.poll() is not None:
                     break
                 time.sleep(0.05)
-            self.assertIsNone(srv1.poll(), "first server exited unexpectedly")
+            if srv1.poll() is not None:
+                self.fail("first server exited unexpectedly: " + srv1.communicate()[1])
 
             # A second lab serve on the same project (even with a different port) must fail naming srv1.pid
             srv2 = subprocess.run(

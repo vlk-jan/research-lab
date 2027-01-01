@@ -6382,7 +6382,7 @@ def job_close(item, out, timeout, err):
                 wt_diff["remove_error"] = str(e)[:200]
         wt_meta = dict(worktree_diff=wt_diff, worktree_removed=wt_removed)
         if wt_diff.get("dirty"):
-            changed = ", ".join(wt_diff.get("changed_paths") or []) or "(uncommitted changes)"
+            changed = ", ".join(wt_diff.get("changed_paths") or []) or ("HEAD changed" if wt_diff.get("start") else "could not verify the checkout")
             wt_note = f"\n\n---\nWorktree preserved at `{wt_path}` (dirty: {changed})."
             if wt_diff.get("stat"):
                 wt_note += f"\n```\n{wt_diff['stat']}\n```"

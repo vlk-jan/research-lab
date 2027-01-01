@@ -4,7 +4,7 @@
     create(root, job_id, base_ref=...)  create an isolated detached worktree for a Hand job
     list_active(root)                   list active Lab-managed worktrees with HEAD/branch and dirty state
     diff_summary(wt_path)               read-only changed files and `git diff --stat` inside a worktree
-    remove(root, job_id, force=False)   safely remove a managed worktree and run `git worktree prune`
+    remove(root, job_id, force=False)   safely remove one managed worktree
     cleanup_stale(root, active_ids)     remove clean orphaned worktrees not in active_ids (never dirty ones)
     acquire_serve_lock(state_dir)       exclusive non-blocking flock on <state_dir>/serve.lock (no symlinks)
 """
@@ -19,6 +19,7 @@ import time
 JOB_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 REF_BAD_RE = re.compile(r"[\x00-\x1f\x7f\s]")
 SERVE_LOCK_FILE = "serve.lock"
+START = "refs/worktree/lab-start"  # Git keeps this ref private to the checkout and removes it with it.
 DENIED = ("UV_RUN_RECURSION_DEPTH", "LAB_RULE_STUB", "LAB_RULE_KEEP", "LAB_DEV", "LAB_RULE_MODEL", "METACENTRUM_API_KEY")
 
 
@@ -120,8 +121,9 @@ def create(root, job_id, *, base_ref="HEAD"):
     wt_real = os.path.realpath(wt_path)
     if os.path.islink(wt_path) or os.path.dirname(wt_real) != bdir:
         raise ValueError(f"Created worktree path is outside {bdir}: {wt_path}")
-    hcode, hout, _ = _git(wt_real, "rev-parse", "--verify", "HEAD")
-    head = hout.strip() if hcode == 0 else ""
+    head = _git(wt_real, "rev-parse", "--verify", "HEAD")[1].strip()
+    if not head or _git(wt_real, "update-ref", START, head, "")[0]:
+        raise RuntimeError("Could not record the Hand worktree's starting commit.")
     return dict(job_id=job_id, path=wt_real, base_ref=base_ref, head=head, detached=True, created=time.time())
 
 
@@ -168,8 +170,11 @@ def list_active(root):
             validate_job_id(job_id)
         except ValueError:
             continue
-        scode, sout, _ = _git(wt_real, "status", "--porcelain=v1", "--untracked-files=all")
-        dirty = (scode != 0) or bool(sout.strip())
+        code, start, _ = _git(wt_real, "rev-parse", "--verify", "-q", START)
+        if code:
+            continue  # Other tools also create checkouts in .claude/worktrees.
+        scode, sout, _ = _git(wt_real, "status", "--porcelain=v1", "--untracked-files=all", "--ignored=matching")
+        dirty = scode != 0 or bool(sout.strip()) or start.strip() != st.get("head")
         branch = st.get("branch")
         active.append(dict(
             job_id=job_id,
@@ -198,7 +203,7 @@ def diff_summary(wt_path):
         raise FileNotFoundError(f"Worktree directory not found: {raw}")
     wt_real = os.path.realpath(raw)
 
-    code, raw_status, err = _git_bytes(wt_real, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames")
+    code, raw_status, err = _git_bytes(wt_real, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames", "--ignored=matching")
     if code != 0:
         msg = err.decode("utf-8", "replace").strip() or f"exit status {code}"
         raise RuntimeError(f"git status failed: {msg}")
@@ -212,13 +217,15 @@ def diff_summary(wt_path):
 
     hcode, hout, _ = _git(wt_real, "rev-parse", "-q", "--verify", "HEAD")
     head = hout.strip() if hcode == 0 else ""
-    dargs = ("diff", "--stat", "HEAD") if head else ("diff", "--stat")
+    start = _git(wt_real, "rev-parse", "-q", "--verify", START)[1].strip()
+    dargs = ("diff", "--stat", start or "HEAD") if head else ("diff", "--stat")
     dcode, dout, _ = _git(wt_real, *dargs)
     stat_text = dout.strip() if dcode == 0 else ""
     return dict(
         path=wt_real,
         head=head,
-        dirty=bool(files),
+        start=start,
+        dirty=bool(files) or not start or start != head,
         files=files,
         changed_paths=[f["path"] for f in files],
         stat=stat_text,
@@ -226,12 +233,16 @@ def diff_summary(wt_path):
 
 
 def remove(root, job_id, *, force=False):
-    """Safely remove a managed worktree under base_dir(root) and run `git worktree prune`."""
+    """Safely remove one managed worktree without pruning unrelated Git metadata."""
     top = _root_real(root)
     _, wt_path = _worktree_path(top, job_id)
     if not os.path.lexists(wt_path):
-        _git(top, "worktree", "prune")
         return False
+    summary = diff_summary(wt_path)
+    if not summary["start"]:
+        raise RuntimeError("Not a Lab-managed worktree.")
+    if not force and (summary["dirty"] or _git(wt_path, "symbolic-ref", "-q", "HEAD")[0] != 1):
+        raise RuntimeError("Worktree has changes or is no longer detached.")
     args = ["worktree", "remove"]
     if force:
         args.append("--force")
@@ -240,7 +251,6 @@ def remove(root, job_id, *, force=False):
     if code != 0:
         msg = (err or out).strip() or f"exit status {code}"
         raise RuntimeError(f"git worktree remove failed: {msg}")
-    _git(top, "worktree", "prune")
     return True
 
 
@@ -251,7 +261,7 @@ def cleanup_stale(root, active_ids):
     removed, kept_dirty, kept_active = [], [], []
     for wt in list_active(top):
         jid = wt["job_id"]
-        if jid in active:
+        if jid in active or wt["locked"] or not wt["detached"]:
             kept_active.append(jid)
             continue
         if wt["dirty"]:
@@ -259,7 +269,6 @@ def cleanup_stale(root, active_ids):
             continue
         remove(top, jid, force=False)
         removed.append(jid)
-    _git(top, "worktree", "prune")
     return dict(removed=removed, kept_dirty=kept_dirty, kept_active=kept_active)
 
 
@@ -328,12 +337,12 @@ def probe_serve_lock(state_dir):
     lock_path = os.path.join(state_dir, SERVE_LOCK_FILE)
     if not os.path.lexists(lock_path):
         return
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    flags = os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW
     fd = os.open(lock_path, flags)
     try:
         st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode):
-            raise OSError(errno.EINVAL, "serve.lock is not a regular file", lock_path)
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+            raise OSError(errno.EINVAL, "serve.lock must be a regular file with one link", lock_path)
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError as e:
@@ -353,12 +362,12 @@ def acquire_serve_lock(state_dir):
     if os.path.islink(state_dir):
         raise OSError(errno.ELOOP, "Refusing symlinked state directory", state_dir)
     lock_path = os.path.join(state_dir, SERVE_LOCK_FILE)
-    flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+    flags = os.O_RDWR | os.O_CREAT | os.O_NONBLOCK | os.O_NOFOLLOW
     fd = os.open(lock_path, flags, 0o600)
     try:
         st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode):
-            raise OSError(errno.EINVAL, "serve.lock is not a regular file", lock_path)
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+            raise OSError(errno.EINVAL, "serve.lock must be a regular file with one link", lock_path)
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError as e:

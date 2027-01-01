@@ -290,7 +290,7 @@ def cmd_serve(a):
     except server.ServeLockError as e:
         sys.exit(str(e))
     except OSError as e:
-        sys.exit(f"The Lab could not start on port {a.port or server.project.config()['port']}: {e.strerror}. Is another one running? Choose another port in lab.json or with --port.")
+        sys.exit(f"The Lab could not start on port {a.port if a.port is not None else server.project.config()['port']}: {e.strerror}. Is another one running? Choose another port in lab.json or with --port.")
     except KeyboardInterrupt:
         # the chat turns run in groups of their own, so ^C does not reach them; rule runs and jobs keep running
         for run in [server.ARCH_RUN, *server.ADV_RUNS.values()]:
