@@ -1,7 +1,9 @@
 """Daily USD budget tracking and hard-stop status from character run logs.
 
 Reads JSONL logs under <state_dir>/log/*.jsonl and sums today's logged
-`cost_usd` (or legacy `cost`) values across all characters.
+`cost_usd` (or legacy `cost`) values across all characters. A log that cannot be
+read or counted does not pass for zero spend: under a budget it stops automatic
+work as the cap does, and the status says why in `problem`.
 """
 import json
 import os
@@ -73,16 +75,21 @@ def record_job(item, result, status, now, parent=None):
                                  status=status, model=result.get("model"), cost_usd=float(cost)))
 
 
-def today_cost(state_dir, today=None):
-    """Sum today's logged cost_usd (or cost) across all character logs in <state_dir>/log/."""
+def today_cost(state_dir, today=None, problems=None):
+    """Sum today's logged cost_usd (or cost) across all character logs in <state_dir>/log/.
+    problems: a list that takes a sentence for each thing that could not be counted."""
     day = _day_str(today)
     log_dir = os.path.join(state_dir, "log")
-    if os.path.islink(log_dir) or not os.path.isdir(log_dir):
-        return 0.0
+    problems = [] if problems is None else problems
+    if not os.path.lexists(log_dir):
+        return 0.0   # no run yet
     total = Decimal(0)
     try:
+        if os.path.islink(log_dir):
+            raise OSError("it is a link")
         names = sorted(os.listdir(log_dir))
-    except OSError:
+    except OSError as e:
+        problems.append(f"The cost logs cannot be read ({e.strerror or e}).")
         return 0.0
     for name in names:
         if not name.endswith(".jsonl"):
@@ -91,29 +98,34 @@ def today_cost(state_dir, today=None):
         try:
             with open(path, "rb", opener=lambda p, flags: os.open(p, flags | os.O_NOFOLLOW | os.O_NONBLOCK)) as f:
                 if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
-                    continue
-                for line in f:
+                    raise OSError("it is not a regular file")
+                for n, line in enumerate(f, 1):
                     line = line.strip()
                     if not line:
                         continue
                     try:
                         rec = json.loads(line)
                     except (ValueError, RecursionError):
-                        continue
+                        rec = None
                     if not isinstance(rec, dict):
+                        problems.append(f"Line {n} of the cost log {name} cannot be read.")
                         continue
-                    if _record_day(rec) == day:
+                    on, val = _record_day(rec), rec.get("cost") if rec.get("cost_usd") is None else rec["cost_usd"]
+                    if on == day:
                         total += _record_cost(rec)
-        except OSError:
-            continue
+                    if on in (day, None) and val is not None and (on is None or not _finite_number(val) or val < 0):
+                        problems.append(f"Line {n} of the cost log {name} has a cost or time that cannot be counted.")
+        except OSError as e:
+            problems.append(f"The cost log {name} cannot be read ({e.strerror or e}).")
     return min(sys.float_info.max, float(total))
 
 
 def status(cfg, state_dir, today=None):
-    """Return daily budget status: {limit, spent, ratio, warn, reached}."""
+    """Return daily budget status: {limit, spent, ratio, warn, reached}, and problem when spend under a limit cannot be counted."""
     raw_limit = (cfg or {}).get("daily_budget")
     limit = float(raw_limit) if _finite_number(raw_limit) and raw_limit > 0 else None
-    spent = today_cost(state_dir, today=today)
+    problems = []
+    spent = today_cost(state_dir, today=today, problems=problems)
     if limit is None:
         return dict(limit=None, spent=spent, ratio=None, warn=False, reached=False)
     ratio = min(sys.float_info.max, spent / limit)
@@ -121,6 +133,7 @@ def status(cfg, state_dir, today=None):
         limit=limit,
         spent=spent,
         ratio=round(ratio, 6),
-        warn=ratio >= WARN_RATIO,
-        reached=ratio >= STOP_RATIO,
+        warn=ratio >= WARN_RATIO or bool(problems),
+        reached=ratio >= STOP_RATIO or bool(problems),
+        **(dict(problem=problems[0]) if problems else {}),
     )

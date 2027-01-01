@@ -54,6 +54,7 @@ class WorkDrawer(unittest.TestCase):
         self.assertIn("$8.00 of $10.00 · Near daily budget", page)
         self.assertIn("ChatGPT · Usage limit reached. Retry after ", page)
         self.assertIn("New automatic runs paused", drawn([], budget=dict(budget, reached=True, spent=10)))
+        self.assertIn("New automatic runs paused. The cost log &lt;x&gt; cannot be read.", drawn([], budget=dict(budget, reached=True, problem="The cost log <x> cannot be read.")))
         self.assertNotIn("Logged today", drawn([], budget=dict(limit=None)))
 
     def test_inspection_requires_a_live_run_with_a_valid_page(self):

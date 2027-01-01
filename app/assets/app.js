@@ -358,7 +358,7 @@ function workDetail() {
   const {live, done, idle} = workItems(), under = live.flatMap(w => (w.children || []).map(c => c.run)).filter(Boolean), top = live.filter(w => w.job || w.rule_run || !under.includes(w.run)), nflag = done.filter(w => (w.flags || []).length).length;
   const b = S.budget;
   const usd = n => n > 0 && n < 0.01 ? String(n) : n.toFixed(2);
-  const budget = b?.limit ? `<p class="${b.warn ? "pill warn" : "muted small"}">Logged today · $${usd(b.spent)} of $${usd(b.limit)}${b.reached ? " · New automatic runs paused" : b.warn ? " · Near daily budget" : ""}</p>` : "";
+  const budget = b?.limit ? `<p class="${b.warn ? "pill warn" : "muted small"}">Logged today · $${usd(b.spent)} of $${usd(b.limit)}${b.reached ? " · New automatic runs paused" + (b.problem ? ". " + esc(b.problem) : "") : b.warn ? " · Near daily budget" : ""}</p>` : "";
   const pauses = Object.entries(S.usage_pauses || {}).map(([id, p]) =>
     `<p class="muted small">${esc(Object.hasOwn(FAMILY, id) ? FAMILY[id] : id)} · Usage limit reached. Retry after ${euWhen(new Date(p.reset_at * 1000))}</p>`).join("");
   return `${budget}${pauses}<h3>Working now</h3>${top.length ? `<ul class="work">${top.map(item).join("")}</ul>` : '<p class="muted">Nothing is working in the background.</p>'}

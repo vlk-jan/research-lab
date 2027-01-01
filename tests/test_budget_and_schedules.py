@@ -105,6 +105,32 @@ class BudgetCalculationTests(unittest.TestCase):
         os.mkfifo(os.path.join(self.state, "log", "pipe.jsonl"))
         self.assertTrue(budget.status({"daily_budget": 3}, self.state)["reached"])
 
+    def test_what_cannot_be_counted_pauses_and_says_why(self):
+        now = time.time()
+        log = os.path.join(self.state, "log")
+        good = json.dumps(dict(ended=now, cost_usd=1)) + "\n"
+        self.assertNotIn("problem", budget.status({"daily_budget": 10}, self.state))   # a new Lab has no log yet
+        os.makedirs(log)
+        path = os.path.join(log, "main.jsonl")
+        for bad in ("{broken", "[]", json.dumps(dict(ended=now, cost_usd="2")), json.dumps(dict(ended=now, cost_usd=None, cost=True)), json.dumps(dict(ended=now, cost_usd=-3)), json.dumps(dict(ended=now, cost_usd=float("nan"))), json.dumps(dict(cost_usd=2))):
+            with self.subTest(bad=bad):
+                with open(path, "w") as f:
+                    f.write(bad + "\n" + good)
+                got = budget.status({"daily_budget": 10}, self.state)
+                self.assertEqual((got["spent"], got["reached"], got["warn"]), (1, True, True))
+                self.assertIn("main.jsonl", got["problem"])
+                self.assertFalse(budget.status({}, self.state)["reached"])   # no cap, nothing to pause
+        with open(path, "w") as f:   # an old bad cost is not today's
+            f.write(json.dumps(dict(ended=now - 3 * 86400, cost_usd="2")) + "\n" + good)
+        self.assertFalse(budget.status({"daily_budget": 10}, self.state)["reached"])
+        os.rename(path, os.path.join(self.state, "elsewhere"))
+        os.symlink(os.path.join(self.state, "elsewhere"), path)
+        self.assertIn("main.jsonl", budget.status({"daily_budget": 10}, self.state)["problem"])
+        shutil.rmtree(log)
+        with open(log, "w"):
+            pass
+        self.assertTrue(budget.status({"daily_budget": 10}, self.state)["reached"])
+
     def test_budget_compares_the_unrounded_total_with_the_cap(self):
         now = time.time()
         _write_log(self.state, "worker", [{"ended": now, "cost_usd": x} for x in (0.1, 0.7)])
@@ -321,6 +347,23 @@ class BudgetServerIntegrationTests(unittest.TestCase):
                 with mock.patch.dict(server.ARCH_RUN, busy=False):
                     self.assertTrue(server.arch_reserve(source))
                     self.assertIs(server.ARCH_RUN["automatic"], automatic)
+
+    def test_an_unreadable_cost_log_pauses_automatic_work_only(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(server, "STATE", folder):
+            _write_log(folder, "worker", [])
+            self.assertFalse(server.budget_paused(project.config()))
+            with open(os.path.join(folder, "log", "worker.jsonl"), "w") as f:
+                f.write("{not json\n")
+            self.assertTrue(server.budget_paused(project.config()))
+            out = io.StringIO()
+            with redirect_stdout(out), mock.patch.object(server, "_BUDGET_LOGGED", False), mock.patch.object(server, "emit_event") as event:
+                server.rules_tick()
+            self.assertEqual([i["status"] for i in rules.load()], ["waiting", "waiting"])
+            self.assertIn("worker.jsonl", out.getvalue())
+            self.assertIn("worker.jsonl", event.call_args.kwargs["problem"])
+            with mock.patch.dict(server.ARCH_RUN, busy=False):
+                self.assertTrue(server.arch_reserve(None))   # the owner's own message
+            self.assertFalse(server.budget_paused(dict(daily_budget=None)))
 
     def test_herald_passes_news_through_at_the_budget_limit(self):
         news = dict(name="Finished", who="herald", ended=time.time(), say="Results ready")

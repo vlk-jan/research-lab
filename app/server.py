@@ -2621,7 +2621,7 @@ def arch_start(text, summon=None, rule=None, mark=None, pick=None, tid="main"):
             return str(e)
         source = "returns" if rule == RULE_RETURN else "requests"
         if not arch_reserve(automatic=source if rule else None, tid=tid):
-            return "The run limit or daily budget has been reached. This automatic Archmage turn must wait."
+            return "The run limit or daily budget has been reached, or today's cost cannot be read. This automatic Archmage turn must wait."
     try:
         threading.Thread(target=arch_turn, args=(text, summon, rule, [dict(mark, text=text)] if mark else None, None, pick, tid), daemon=True).start()
     except Exception as e:
@@ -4346,7 +4346,7 @@ def adv_start(cid, tid, text, by="you", depth=None, consult=False, shown=None, o
         cfg = project.config()
         limits, limit = cfg.get("run_limits"), cfg["run_limit"]
         if not owner_chat and budget_paused(cfg):
-            return "The daily budget has been reached. Automatic consultations are paused."
+            return "The daily budget has been reached, or today's cost cannot be read. Automatic consultations are paused."
         if not owner_chat and limits:
             if adv_places() >= limits["advisors"]:
                 return f'The advisor limit ({limits["advisors"]}, run_limits in lab.json) is full. Try again when one has ended.'
@@ -7072,8 +7072,9 @@ def rules_tick():
     budget_reached = bool(bstat and bstat["reached"])
     if budget_reached:
         if due and not _BUDGET_LOGGED:
-            print(f"budget: daily_budget reached (${bstat['spent']:.2f} / ${bstat['limit']:.2f}); pausing automatic runs", flush=True)
-            emit_event("budget_paused", spent=bstat["spent"], limit=bstat["limit"])
+            why = bstat.get("problem")
+            print(f"budget: {why or 'daily_budget reached'} (${bstat['spent']:.2f} / ${bstat['limit']:.2f}); pausing automatic runs", flush=True)
+            emit_event("budget_paused", spent=bstat["spent"], limit=bstat["limit"], problem=why)
             _BUDGET_LOGGED = True
     else:
         _BUDGET_LOGGED = False
@@ -11927,7 +11928,7 @@ def writer_post(q, key=None):
             return dict(error="Not written: outside Writer sources require a verified Lab caller.")
         run = logbook.chat(me) if me else None   # a chat turn that the owner began may write at the cap, as his chat itself goes on
         if not (run and (run.get("owner_chat") or run.get("automatic") is False)) and budget_paused(project.config()):
-            return dict(error="Not written: the daily budget has been reached. Automatic work is paused; the owner can still ask in a chat.")
+            return dict(error="Not written: the daily budget has been reached, or today's cost cannot be read. Automatic work is paused; the owner can still ask in a chat.")
         origin = logbook.origin(me, "writer")
         if me and me["kind"] == "job":
             origin["job"] = me["id"]
