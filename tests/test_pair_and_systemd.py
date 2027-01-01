@@ -162,6 +162,8 @@ class PairHttpTests(unittest.TestCase):
         owner.CODES.clear()
         owner.SESSIONS.clear()
         pair.reset_rate_limit()
+        tmp = self.enterContext(tempfile.TemporaryDirectory())   # by its real path: a guard folder behind a link redeems nothing
+        self.enterContext(mock.patch.dict(os.environ, XDG_STATE_HOME=os.path.realpath(tmp)))
 
     def post(self, path, body, *, owner_secret=None, site="same-origin"):
         raw = body if isinstance(body, bytes) else json.dumps(body).encode("utf-8")
@@ -224,6 +226,26 @@ class PairHttpTests(unittest.TestCase):
         # Replay of the same code is rejected with 403
         st3, _, body3 = self.post("/api/pair/redeem", {"code": code})
         self.assertEqual(st3, 403, body3)
+
+    def test_redeem_refuses_a_guard_folder_that_is_not_private(self):
+        code = pair.create_code(server.guard_home(), ttl_s=300)
+        home, real = server.guard_home(), os.environ["XDG_STATE_HOME"]
+        loose = os.path.join(home, pair.FILE)
+        os.chmod(loose, 0o622)   # another account could have written the code
+        self.assertEqual(self.post("/api/pair/redeem", {"code": code})[0], 403)
+        os.chmod(loose, 0o600)
+        os.symlink(real, real + "-link")
+        self.addCleanup(os.remove, real + "-link")
+        within = os.path.join(server.ROOT, "state-in-project")
+        self.addCleanup(shutil.rmtree, within, True)
+        shutil.copytree(real, within)
+        for folder in (real + "-link", within):
+            with mock.patch.dict(os.environ, XDG_STATE_HOME=folder):
+                status, _, body = self.post("/api/pair/redeem", {"code": code})
+            self.assertEqual(status, 403, folder)
+            self.assertIn("private folder", body)
+        self.assertEqual(owner.SESSIONS, [])
+        self.assertEqual(self.post("/api/pair/redeem", {"code": code})[0], 200)   # a refusal spent nothing
 
     def test_paired_devices_restart_and_revoke_independently(self):
         tmp = self.enterContext(tempfile.TemporaryDirectory())

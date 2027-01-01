@@ -43,6 +43,19 @@ LOCK = threading.Lock()   # requests run in threads of their own
 OPEN = re.compile(r"/api/advisor/[a-z]+/ask|/api/experiment/[A-Za-z0-9][A-Za-z0-9_-]*/hand|/api/writer|/api/pagecheck|/api/figure|/api/log|/api/pair/redeem")
 
 
+def private_home():
+    """The project's private folder of the guard, or ValueError: whoever can write there could sign himself in."""
+    import server
+    top = server.guard_root()
+    if os.path.realpath(top) != top or server.inside(top, server.ROOT):
+        raise ValueError
+    home = server.guard_home()
+    directory = os.lstat(home)
+    if not server.inside(home, top) or os.path.realpath(home) != home or directory.st_uid != os.getuid() or directory.st_mode & 0o077:
+        raise ValueError
+    return home
+
+
 def restore():
     """Called before serving. Only macOS with the enforced sandbox may restore browser sessions."""
     global SESSION_FILE
@@ -58,17 +71,10 @@ def restore():
             sb = server.settings_file(path).get("sandbox", {})
             if not isinstance(sb, dict) or sb.get("excludedCommands") or sb.get("filesystem", {}).get("allowWrite"):
                 return "Sign-in lasts until restart because sandbox settings may let agents write the private session file (excludedCommands or filesystem.allowWrite)."
-        top = server.guard_root()
-        if os.path.realpath(top) != top or server.inside(top, server.ROOT):
-            raise ValueError
-        home = server.guard_home()
+        home, top = private_home(), server.guard_root()
         sb = server.sandbox_profile("hand", server.ROOT, server.LABREL, server.APP).get("sandbox", {})
         if not (sb.get("enabled") is True and sb.get("failIfUnavailable") is True and sb.get("allowUnsandboxedCommands") is False
-                and top in sb["filesystem"]["denyWrite"] and sb["filesystem"]["disabled"] is False
-                and server.inside(home, top) and os.path.realpath(home) == home):
-            raise ValueError
-        directory = os.lstat(home)
-        if directory.st_uid != os.getuid() or directory.st_mode & 0o077:
+                and top in sb["filesystem"]["denyWrite"] and sb["filesystem"]["disabled"] is False):
             raise ValueError
         path = os.path.join(home, "sessions.json")
         if os.path.lexists(path):

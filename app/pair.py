@@ -78,7 +78,7 @@ def _read_entries(state_dir):
     fd = os.open(path, flags)
     try:
         st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_size > MAX_FILE_BYTES:
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o077 or st.st_nlink != 1 or st.st_size > MAX_FILE_BYTES:
             raise OSError(f"{path} is not a valid regular pairing file")
         with os.fdopen(fd, "rb") as f:
             fd = None

@@ -13673,7 +13673,11 @@ class H(BaseHTTPRequestHandler):
             except ValueError:
                 q = None
             code = q.get("code") if isinstance(q, dict) else None
-            if not isinstance(code, str) or not pair.redeem(guard_home(), code):
+            try:
+                home = owner.private_home()
+            except (OSError, ValueError):
+                return self.send(json.dumps(dict(error=f"Refused: the Lab's private folder ({guard_root()}) is not the owner's own, lies in the project, or has a link on its path. Set XDG_STATE_HOME to its real path outside the project and start the Lab again.")), "application/json", code=403)
+            if not isinstance(code, str) or not pair.redeem(home, code):
                 pair.record_attempt(client_key, ok=False)
                 return self.send(json.dumps(dict(error="Invalid, expired, or already used pairing code.")), "application/json", code=403)
             pair.record_attempt(client_key, ok=True)

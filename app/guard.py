@@ -2676,6 +2676,15 @@ def trapped(args):   # the line trap keeps for later
     return next((a for a in args if a[:1] != "-"), "")
 
 
+SIGN_IN = "it runs `lab pair` or `lab open`, which sign a browser in as the owner"
+
+
+def signs_in(prog, args):
+    """Whether this runs the Lab's own command to sign the owner in. By the words of the line; code that builds the call gets
+    past this, and lab.py itself refuses a run that carries LAB_SENT_BY."""
+    return os.path.basename(prog.lstrip("\\")).lower() in ("lab", "lab.py") and next((a for a in args if a[:1] != "-"), "") in ("pair", "open")
+
+
 def words_refusal(words, cwd, raw, depth):
     env = (GIT_ENV if names_git(raw) else GIT_ENV[:1]) + ("SSH_ASKPASS", "RSYNC_CONNECT_PROG")   # ssh and git run the program SSH_ASKPASS names, rsync the one RSYNC_CONNECT_PROG names
     if sets_unread(raw):
@@ -2704,6 +2713,8 @@ def words_refusal(words, cwd, raw, depth):
     rest = words[1:]
     if prog in SETS_ENV and any(ASSIGN.fullmatch(a) and protected(a) for a in rest):   # env NAME=value git, export NAME=value
         return "it sets git configuration through the environment"
+    if signs_in(words[0], rest):
+        return SIGN_IN
     if "$" in words[0] or "`" in words[0]:
         return "the program is given by a variable, and the line names a step of git that is refused; write the program out in full instead of a variable" if GIT_VERB_WORD.search(unquoted(raw)) else None
     if runner(words):
@@ -2746,6 +2757,8 @@ def words_refusal(words, cwd, raw, depth):
         kind, k, text, vals = runs_what(prog, rest)
         if kind == "unread":
             return UNREAD % (prog, text, prog)
+        if kind in ("script", "module") and signs_in(text, rest[k + 1:]):
+            return SIGN_IN
         read = lambda t: shell_refusal(t, cwd, depth + 1) if shell else code_refusal(t, "" if still(t) and one_script(CALL[0]) else None)  # noqa: E731
         why = next((why for v in vals for t in [None if shell else v] + [read_script(f, cwd) for f in loads(prog, v, True)] if t is not None for why in [read(t)] if why), None)
         if why:
@@ -2882,6 +2895,10 @@ def git_refusal(d, root):
 
 
 def git_refuse(d, notes, labrel, why):
+    if SIGN_IN in why:   # found by the same reading of the line
+        note(notes, blocked=str(d.get("tool_name")), what=asked(d), why=why[:KEPT], **(dict(agent=str(d.get("agent_type") or "helper")) if d.get("agent_id") else {}))
+        print(f"Refused by the Lab: {why}. Only the owner does this, in a terminal of his own. Do not try another way.", file=sys.stderr)
+        return 2
     note(notes, blocked=str(d.get("tool_name")), what=asked(d), why=("git: " + why)[:KEPT], git=True,
          **(dict(agent=str(d.get("agent_type") or "helper")) if d.get("agent_id") else {}))
     print(f"Refused by the Lab: {why}. In the Lab only the owner commits, by pressing Commit on the commit page; no agent commits, pushes, stages files or throws work away. "
