@@ -328,6 +328,34 @@ def builder_preview(c):
         return [], "The review inputs could not be read within the bundle limits."
 
 
+def review_guard(files, verify_builder):
+    """Keep the exact staged evidence current through recording, including the briefs."""
+    import agy
+    staged = {}
+
+    def current(folder=None):
+        try:
+            if cast.forbidden("gemini") or (verify_builder and not verify_builder(folder)):
+                return False
+            remaining = agy.MAX_BUNDLE
+            for name in files:
+                data = agy.project_bytes(Path(name), remaining)
+                if data is None or len(data) > remaining:
+                    return False
+                remaining -= len(data)
+                if folder is not None:
+                    if Path(folder, name).read_bytes() != data:
+                        return False
+                    staged[name] = hashlib.sha256(data).digest()
+                elif staged.get(name) != hashlib.sha256(data).digest():
+                    return False
+            return True
+        except (OSError, ValueError):
+            return False
+
+    return current
+
+
 def main(argv):
     family, cid, rid = argv
     if family != "metacentrum":
@@ -361,11 +389,12 @@ def main(argv):
         if not files:
             why = (why or "The review inputs are missing or outside the allowed bundle.") + " Nothing was recorded."
         else:
+            verify = review_guard(files, verify)
             result = agy.agy_json(prompt, REVIEW_SCHEMA, s.get("model") or None, files=files, effort=s.get("effort"), strict=True, verify_bundle=verify, notice_for=cid)
             tin, tout = result["tokens_in"], result["tokens_out"]
             why = result["error"]
-            if not why and verify and not verify():
-                why = "The Builder inputs changed during review. Nothing was recorded."
+            if not why and not verify():
+                why = "The review inputs or privacy settings changed during review. Nothing was recorded."
             if not why:
                 why = record(cid, item, result["answer"])
     elif not why:

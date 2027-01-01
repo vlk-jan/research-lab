@@ -335,6 +335,27 @@ class Reviewer(Base):
             record.assert_not_called()
         self.assertTrue([c for c in sm.calls() if c["args"] != ["--version"]])
 
+    def test_changed_review_evidence_is_never_recorded(self):
+        real = agy._run
+
+        def edit(*args, **kwargs):
+            result = real(*args, **kwargs)
+            if args[0] != ["--version"]:
+                path.write_text("Changed during review")
+            return result
+
+        with mock.patch.object(agy, "_run", edit), mock.patch.object(engine_run, "record", return_value=None) as record:
+            for path in (self.page, self.watched, Path(sm.project.ROOT, self.briefs[0])):
+                with self.subTest(path=path):
+                    self.invoke(1)
+                    self.assertIn("changed during review", Path(self.out).read_text())
+                    record.assert_not_called()
+            self.builder()
+            path = Path(sm.project.ROOT, self.briefs[1])
+            self.invoke(1, "maintainability")
+            self.assertIn("changed during review", Path(self.out).read_text())
+            record.assert_not_called()
+
     def test_skeptic(self):
         def work(argv, env):
             self.assertEqual((Path(argv[0]).name, argv[1]), ("work.py", "done"))
