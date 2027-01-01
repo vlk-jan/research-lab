@@ -131,10 +131,6 @@ def session_digest(h, *, allow_cookie=True):
     return None
 
 
-def has_session(h, *, allow_cookie=True):
-    return session_digest(h, allow_cookie=allow_cookie) is not None
-
-
 def cookie_header(secret):
     """Set-Cookie value for the owner's HttpOnly SameSite=Strict session cookie."""
     attrs = f"{COOKIE}={secret}; Path=/; HttpOnly; SameSite=Strict"

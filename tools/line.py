@@ -469,20 +469,6 @@ def unassign(name, which="also"):
     return change(put)
 
 
-def set_findings(lid, page, note=None):
-    page = (page or "").replace(os.sep, "/").lstrip("/")
-    if page and (not os.path.isfile(os.path.join(PAGES, page)) or not os.path.realpath(os.path.join(PAGES, page)).startswith(os.path.realpath(PAGES) + os.sep)):
-        raise ValueError(f"No page {page} under {LABREL}/pages/.")
-
-    def put(d):
-        x = find(d, lid)
-        if not x:
-            raise ValueError("No such question.")
-        x["findings"], x["findings_note"] = page or None, (" ".join(str(note).split())[:200] if note else x.get("findings_note"))
-        return x
-    return change(put)
-
-
 def pending():
     """What waits for the owner: (proposed lines, proposed assignments to lines that are open, lines proposed for closing)."""
     d = load()
