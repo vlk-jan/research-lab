@@ -7354,26 +7354,32 @@ def _bound_entry_state(name):
     return ("missing", None)
 
 
-def bound_check(name, argv, machine):
-    """Verify the HMAC-signed approval binding in `state/bound.json` when one exists for `name`.
+def _rci_submit(argv):
+    return (isinstance(argv, (list, tuple)) and len(argv) >= 2 and isinstance(argv[0], str)
+            and os.path.basename(argv[0]) == "rci" and argv[1] == "submit")
 
-    Returns True when no binding exists, or when the stored binding matches `(argv, machine, current git tree)`
-    under `seal.KEY`. Returns False on mismatch, tampering, or if the git tree cannot be read.
-    """
-    state, _ = _bound_entry_state(name)
+
+RCI_CHANGED = "RCI submission stopped. The approved Git tree or launch binding changed or could not be verified. Reload and approve again."
+
+
+def bound_check(name, argv, machine):
+    """Structured RCI submissions require the signed entry and the tree remembered at the click."""
+    state, entry = _bound_entry_state(name)
     if state == "missing":
-        return True
-    if state != "present":
-        return False
+        return not _rci_submit(argv)
     import seal
-    if not seal.KEY:
+    if not seal.KEY or not isinstance(entry, dict):
         return False
-    try:
-        tree = bound.git_tree(ROOT)
-    except (RuntimeError, OSError):
+    tree = entry.get("tree")
+    if _rci_submit(argv) and (seal.CLICKS.get(name) or {}).get("tree") != tree:
         return False
     argv_list = list(argv) if isinstance(argv, (list, tuple)) else []
-    return bound.verify(STATE, name, argv=argv_list, machine=str(machine or ""), tree=tree, key=seal.KEY)
+    if not bound.verify(STATE, name, argv=argv_list, machine=str(machine or ""), tree=tree, key=seal.KEY):
+        return False
+    try:
+        return tree == bound.git_tree(ROOT)
+    except (RuntimeError, OSError, ValueError, subprocess.SubprocessError):
+        return False
 
 
 def _probe_launch_caps(rd):
@@ -7467,6 +7473,10 @@ def lab_launch(name, click=None, hand=None):
             return False
         # EXP_LOCK serializes starts. Consume only after the record was written.
         c = seal.CLICKS.get(on) if how == "click" and seal.KEY else None
+        if not released and _rci_submit(argv) and not bound_check(name, argv, rd.get("where") or ""):
+            seal.CLICKS.pop(name, None)
+            experiment.approval_cut(name, t)
+            return False
         if hand is not None:
             j = hand["job"]
             if experiment.launch_record(name, st, hand["where"], None if j is None else str(j), hand["minutes"], command=st["command"]) is False:   # the command is the one clicked for
@@ -7478,7 +7488,7 @@ def lab_launch(name, click=None, hand=None):
         os.makedirs(experiment.state_dir(name), exist_ok=True)
         log = open(experiment.run_log(name), "ab")
         log.write(b"\n" * bool(log.tell()) + f"# {time.strftime('%Y-%m-%d %H:%M:%S')} the Lab starts{' (launched without approval: ' + asked + ')' if released and miss else ''}: {st['command']}\n".encode()); log.flush()
-        if not released and not bound_check(name, argv, rd.get("where") or ""):
+        if not released and not _rci_submit(argv) and not bound_check(name, argv, rd.get("where") or ""):
             log.write(b"# note: code tree or launch parameters changed since approval\n"); log.flush()
         if released:
             done = experiment.launch_record(name, st, where=force.get("where"), job=force.get("job"), minutes=force.get("minutes"), force=asked, miss=miss, by="lab", release=click[1])
@@ -8604,7 +8614,7 @@ def exp_header(name, out=None):
         miss = [m for m in experiment.missing(st)[0] if not m.startswith(("the open flag", "the owner has not approved", "the latest ruling of the Judge is \"not yet\""))]
         if miss:
             act.append(f'<p class="exp-note {"warn" if ln else "act"}">A launch waits for: ' + E("; ".join(m.split(";  python3")[0] for m in miss)) + ".</p>")
-        if seen and _bound_entry_state(name)[0] != "missing" and not bound_check(name, rd.get("argv") or [], rd.get("where") or ""):
+        if seen and (_rci_submit(rd.get("argv")) or _bound_entry_state(name)[0] != "missing") and not bound_check(name, rd.get("argv") or [], rd.get("where") or ""):
             act.append('<p class="exp-note warn">Code tree changed since approval.</p>')
     elif st["bars"] and not ln and not older:
         if not st["setup"]:
@@ -13748,15 +13758,22 @@ class H(BaseHTTPRequestHandler):
                     err = remote_launch.approve(x.group(1), marks, rd, q.get("remote_folder", ""), remote_mark)
                     if not err:   # the command stored by `experiment.py ready`, never anything of this request, starts if nothing else is missing
                         import seal
+                        argv_b = rd.get("argv") if isinstance(rd, dict) and isinstance(rd.get("argv"), list) else []
                         if seal.KEY and isinstance(rd, dict):
                             try:
                                 tree = bound.git_tree(ROOT)
-                                argv_b = rd.get("argv") if isinstance(rd.get("argv"), list) else []
                                 bound.bind(STATE, x.group(1), argv=argv_b, machine=str(rd.get("where") or ""), tree=tree, key=seal.KEY)
-                            except (RuntimeError, OSError, ValueError):
-                                pass
+                                if _rci_submit(argv_b):
+                                    seal.CLICKS[x.group(1)]["tree"] = tree
+                            except (RuntimeError, OSError, ValueError, subprocess.SubprocessError):
+                                if _rci_submit(argv_b):
+                                    stale = seal.CLICKS.pop(x.group(1), None)
+                                    experiment.approval_cut(x.group(1), stale["t"] if stale else 0)
+                                    return self.send(json.dumps(dict(error=RCI_CHANGED)), "application/json")
                         try:
                             if not lab_launch(x.group(1), (cmd, None)):
+                                if _rci_submit(argv_b) and x.group(1) not in seal.CLICKS:
+                                    err = RCI_CHANGED
                                 rd = (experiment.load().get(x.group(1)) or {}).get("ready") or {}
                                 if cmd != (experiment.cost_mark(rd["argv"]) if rd.get("argv") else ""):
                                     err = CMD_CHANGED   # an agent stored another command meanwhile: it is not started, and the page asks again

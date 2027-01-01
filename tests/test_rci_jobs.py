@@ -396,10 +396,11 @@ class TestBoundServerWiring(unittest.TestCase):
             mock.patch.object(self.server, "ROOT", repo),
             mock.patch.object(self.server, "STATE", state),
         ):
-            # No binding yet -> passes
-            self.assertTrue(self.server.bound_check("exp-1", argv, machine))
+            self.assertFalse(self.server.bound_check("exp-1", argv, machine))
+            self.assertTrue(self.server.bound_check("exp-1", ["echo", "run"], machine))
 
             tree = bound.git_tree(repo)
+            self.seal.CLICKS["exp-1"] = {"tree": tree}
             bound.bind(state, "exp-1", argv=argv, machine=machine, tree=tree, key=self.seal.KEY)
             self.assertTrue(self.server.bound_check("exp-1", argv, machine))
 
@@ -470,38 +471,83 @@ class TestBoundServerWiring(unittest.TestCase):
             head_dirty, _ = server.exp_header(J.NAME)
         self.assertIn("Code tree changed since approval", head_dirty)
 
+    def call_approve(self):
+        J, X, server = self.J, self.X, self.server
+        st = X.status(J.NAME)
+        cmd = X.cost_mark(st["ready"]["argv"])
+        shown = server.shown_mark(st)
+        payload = json.dumps({
+            "token": "ok",
+            "cmd": cmd,
+            "shown": shown,
+            "bars_hash": st["marks"]["bars_hash"],
+            "cost_hash": st["marks"]["cost_hash"],
+        }).encode("utf-8")
+        sent = []
+        handler = mock.Mock()
+        handler.headers = {"Content-Length": str(len(payload)), "Sec-Fetch-Site": "same-origin"}
+        handler.rfile = io.BytesIO(payload)
+        handler.client_address = ("127.0.0.1", 12345)
+        handler.send = lambda body, ct, code=200, headers=None: sent.append((code, json.loads(body)))
+        import owner as owner_mod
+        with (
+            mock.patch.object(server, "approve_refusal", return_value=None),
+            mock.patch.object(server, "lab_launch", return_value=False),
+        ):
+            server.H._do_POST(handler, f"/api/experiment/{J.NAME}/approve", owner_mod)
+        return sent[-1]
+
+    def test_rci_binding_failure_revokes_the_click(self):
+        J, X, server = self.J, self.X, self.server
+        J.ready("rci", argv=["rci", "submit", "train.sh"])
+        J.judge("may launch")
+        X.settle(J.NAME)
+        with mock.patch.object(bound, "bind", side_effect=OSError("disk full")):
+            self.assertIn("error", self.call_approve()[1])
+        self.assertNotIn(J.NAME, self.seal.CLICKS)
+        self.assertIsNone(X.status(J.NAME)["seen"])
+
+    def test_deleted_binding_stops_a_deferred_start(self):
+        J, X, server = self.J, self.X, self.server
+        J.ready("rci", argv=["rci", "submit", "train.sh"])
+        J.judge("may launch")
+        X.settle(J.NAME)
+        self.assertEqual(self.call_approve(), (200, {"ok": True}))
+        os.remove(os.path.join(server.STATE, bound.FILE_NAME))
+        with mock.patch.object(X, "launch_record", return_value=False) as record:
+            self.assertFalse(server.lab_launch(J.NAME))
+            record.assert_not_called()
+        self.assertNotIn(J.NAME, self.seal.CLICKS)
+        self.assertIsNone(X.status(J.NAME)["seen"])
+
+    def test_rci_launch_requires_the_original_tree_before_recording(self):
+        J, X, server = self.J, self.X, self.server
+        argv = ["/opt/bin/rci", "submit", "train.sh"]
+        J.ready("rci", argv=argv)
+        J.judge("may launch")
+        X.settle(J.NAME)
+        self.assertEqual(self.call_approve(), (200, {"ok": True}))
+        with mock.patch.object(X, "launch_record", return_value=False) as record:
+            self.assertFalse(server.lab_launch(J.NAME))
+            record.assert_called_once()
+        with open(os.path.join(J.PROJECT, "another.py"), "w") as f:
+            f.write("changed")
+        self.addCleanup(os.remove, os.path.join(J.PROJECT, "another.py"))
+        # A valid sidecar for different code cannot replace the tree tied to this click.
+        bound.bind(server.STATE, J.NAME, argv=argv, machine="rci", tree=bound.git_tree(J.PROJECT), key=self.seal.KEY)
+        with mock.patch.object(X, "launch_record", return_value=False) as record:
+            self.assertFalse(server.lab_launch(J.NAME))
+            record.assert_not_called()
+        self.assertNotIn(J.NAME, self.seal.CLICKS)
+        self.assertIsNone(X.status(J.NAME)["seen"])
+
     def test_approve_route_binds_tree_and_tolerates_non_git(self):
         J, X, server, seal = self.J, self.X, self.server, self.seal
-
-        def call_approve():
-            st = X.status(J.NAME)
-            cmd = X.cost_mark(st["ready"]["argv"])
-            shown = server.shown_mark(st)
-            payload = json.dumps({
-                "token": "ok",
-                "cmd": cmd,
-                "shown": shown,
-                "bars_hash": st["marks"]["bars_hash"],
-                "cost_hash": st["marks"]["cost_hash"],
-            }).encode("utf-8")
-            sent = []
-            handler = mock.Mock()
-            handler.headers = {"Content-Length": str(len(payload)), "Sec-Fetch-Site": "same-origin"}
-            handler.rfile = io.BytesIO(payload)
-            handler.client_address = ("127.0.0.1", 12345)
-            handler.send = lambda body, ct, code=200, headers=None: sent.append((code, json.loads(body)))
-            import owner as owner_mod
-            with (
-                mock.patch.object(server, "approve_refusal", return_value=None),
-                mock.patch.object(server, "lab_launch", return_value=False),
-            ):
-                server.H._do_POST(handler, f"/api/experiment/{J.NAME}/approve", owner_mod)
-            return sent[-1]
 
         J.ready()
         J.judge("may launch")
         X.settle(J.NAME)
-        code, body = call_approve()
+        code, body = self.call_approve()
         self.assertEqual((code, body), (200, {"ok": True}))
         self.assertTrue(os.path.isfile(os.path.join(server.STATE, bound.FILE_NAME)))
         self.assertTrue(server.bound_check(J.NAME, ["echo", "run"], "dasenka"))
@@ -513,7 +559,7 @@ class TestBoundServerWiring(unittest.TestCase):
         J.judge("may launch")
         X.settle(J.NAME)
         with mock.patch.object(bound, "git_tree", side_effect=RuntimeError("not a git repo")):
-            code2, body2 = call_approve()
+            code2, body2 = self.call_approve()
         self.assertEqual((code2, body2), (200, {"ok": True}))
         self.assertFalse(os.path.exists(os.path.join(server.STATE, bound.FILE_NAME)))
 

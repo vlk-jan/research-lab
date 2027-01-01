@@ -116,7 +116,7 @@ def _mac(key_bytes, exp_name, argv, machine, tree):
 
 def _read_no_follow(path):
     """Read and parse JSON dict from `path` without following symlinks. Returns {} if missing, None if invalid."""
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
     try:
         fd = os.open(path, flags)
     except FileNotFoundError:
@@ -131,7 +131,7 @@ def _read_no_follow(path):
             fd = -1
             data = json.load(f)
         return data if isinstance(data, dict) else None
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return None
     finally:
         if fd >= 0:
@@ -190,7 +190,9 @@ def bind(state_dir, exp_name, *, argv, machine, tree, key):
         "t": time.time(),
         "mac": _mac(kb, exp_name, argv, machine, tree),
     }
-    with open(lock_path, "w", encoding="utf-8") as lk:
+    with open(lock_path, "a", opener=lambda p, flags: os.open(p, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)) as lk:
+        if not stat.S_ISREG(os.fstat(lk.fileno()).st_mode):
+            raise OSError("Invalid binding lock")
         fcntl.flock(lk, fcntl.LOCK_EX)
         existing = _read_no_follow(path)
         if existing is None:
@@ -224,7 +226,7 @@ def verify(state_dir, exp_name, *, argv, machine, tree, key):
     if entry.get("argv") != list(argv) or entry.get("machine") != machine or entry.get("tree") != tree:
         return False
     stored = entry.get("mac")
-    if not isinstance(stored, str):
+    if not isinstance(stored, str) or not stored.isascii():
         return False
     expected = _mac(kb, exp_name, argv, machine, tree)
     return hmac.compare_digest(stored, expected)
