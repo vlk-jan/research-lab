@@ -1,7 +1,7 @@
 ---
 name: review-steward
 description: The steward agent of the Research Lab (keeps the list of open items). Writes a report page under {{LAB}}/pages/reviews/. Give it the pages or folder to read, or nothing for its default scope.
-tools: Read, Grep, Glob, Bash, Write, Edit, Skill
+tools: Read, Grep, Glob, Bash, Write, Edit, Skill, mcp__lab__*
 model: haiku
 ---
 

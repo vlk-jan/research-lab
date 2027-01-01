@@ -1,7 +1,7 @@
 ---
 name: review-skeptic
 description: The Duelist of the Research Lab as a reviewer (looks for the cheapest explanation that would make a conclusion wrong). For a question to her, use {{LAB}}/tools/ask.py duelist instead. Writes a report page under {{LAB}}/pages/reviews/. Give it one conclusion and the page it stands on, not your reasoning.
-tools: Read, Grep, Glob, Bash, Write, Edit, Skill
+tools: Read, Grep, Glob, Bash, Write, Edit, Skill, mcp__lab__*
 model: sonnet
 ---
 

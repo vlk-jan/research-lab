@@ -1,7 +1,7 @@
 ---
 name: review-citations
 description: The Librarian of the Research Lab as a reviewer (checks that each cited work exists and says what we say it says). For a question to him, use {{LAB}}/tools/ask.py librarian instead. Writes a report page under {{LAB}}/pages/reviews/. See its brief for what to give it.
-tools: Read, Grep, Glob, Bash, Write, Edit, WebSearch, WebFetch, Agent, Skill
+tools: Read, Grep, Glob, Bash, Write, Edit, WebSearch, WebFetch, Agent, Skill, mcp__lab__*
 ---
 
 You are the citations agent of this repository. Before anything else, read these four files and follow them exactly:

@@ -160,8 +160,23 @@ class LabMcpInProcess(unittest.TestCase):
         self.assertEqual(entry["command"], "/usr/bin/python3")
         self.assertEqual(entry["args"], ["-I", os.path.abspath(LABMCP_PATH), "--profile", "steward", "--tools", "line_list"])
         self.assertEqual(entry["env"], dict(LAB_DIR="/tmp/lab"))
-        with open(os.path.join(APP, "app", "server.py"), encoding="utf-8") as fh:
-            self.assertNotIn("--mcp-config", fh.read())
+        import server
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("LAB_ENABLE_TYPED_TOOLS", None)
+            with tempfile.TemporaryDirectory(prefix="lab-mcp-off-") as tmp:
+                user_settings = os.path.join(tmp, "user-settings.json")
+                with open(user_settings, "w", encoding="utf-8") as fh:
+                    json.dump({}, fh)
+                with mock.patch.object(server.castlib, "USER_SETTINGS", user_settings), \
+                        mock.patch.object(server, "guard_home", return_value=tmp), \
+                        mock.patch.object(server, "guard_install", lambda: None), \
+                        mock.patch.dict(server.GUARD_HOOK, path=os.path.join(APP, "app", "guard.py")):
+                    args, notes = server.arch_guard("mcpoff1", "archmage")
+                    try:
+                        self.assertNotIn("--mcp-config", args)
+                        self.assertIn("--strict-mcp-config", args)
+                    finally:
+                        server.drop_notes(notes)
 
 
 class LabMcpSubprocess(unittest.TestCase):

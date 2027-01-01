@@ -1,7 +1,7 @@
 ---
 name: review-maintainability
 description: The maintainability reviewer of the Research Lab. Reads, changes nothing, and writes a report page under {{LAB}}/pages/reviews/. Give it the folder or files to read, or nothing for its default scope.
-tools: Read, Grep, Glob, Bash, Write, Edit, Skill
+tools: Read, Grep, Glob, Bash, Write, Edit, Skill, mcp__lab__*
 model: sonnet
 ---
 

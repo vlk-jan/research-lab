@@ -51,6 +51,11 @@ CLAUDE.md and the files like it, any .claude folder of the project, or this guar
 that choose which copy of it runs, the log of the runs (<Lab>/state/log), or the folders of this guard's copy and of the notes (program_refusal), which also
 refuses a shell line that writes any of these or a standing instruction. The owner changes them.
 
+Of the tools of an MCP server (mcp__...) a run may use only those of the Lab's own (app/labmcp.py) whose command its profile
+may run too (TYPED), from the Lab's dynamic MCP server (mcp_server.source == "dynamic" when present); every other one is refused,
+in every profile and for helpers as well. Valid calls are checked against app/tool_schema.py and then judged as the shell command
+they stand for (command_form), by every rule here for a shell line.
+
 What may leave the machine: in every profile, and for every helper, a WebSearch or WebFetch call is read first, and so is
 what an advisor tells a Searcher. It is refused when its query, address or question contains an entry of the list
 "private_words" of lab.json (whole words, upper and lower case alike, accents ignored). If lab.json cannot be read, web
@@ -414,6 +419,105 @@ ADVISES = {"review-citations": "librarian-check", "review-proof": "arithmancer-c
 
 def agent_of(d):   # the agent type of a call as the rules compare it
     return str(d.get("agent_type") or "").strip().casefold()
+
+
+# the typed tools of the Lab's own server (app/labmcp.py) that a run under each profile may use, by the beginnings of their
+# names: those whose command its Bash rules above and below allow too
+TYPED = {"archmage": ("work", "ask", "line", "send", "write", "experiment_status"),
+         "steward": ("work", "chatelaine", "line_list", "experiment_status", "experiment_approved", "experiment_flag_list"),
+         **{who + mode: tuple(t[:-3] for t in p["tools"]) for who, p in ADVISOR.items() for mode in ("", "-check")}}
+
+# each of those tools: its command, and the fields that stand on its line without a name. Mirrors app/tool_schema.py for
+# standalone lookups; app/labmcp.py and app/tool_schema.py are also loaded lazily on mcp__* calls.
+LAB_TOOLS = {
+    "machine_status": ("machine.py", "machine job"), "machine_log": ("machine.py", "machine experiment path"), "machine_fetch": ("machine.py", "machine experiment path"),
+    "work": ("work.py", "status name"), "ask": ("ask.py", "advisor question"), "write": ("write.py", "task"),
+    "send_hand": ("send.py hand", "name brief"), "send_continue": ("send.py continue", "job message"), "send_list": ("send.py list", ""), "send_status": ("send.py status", "job"),
+    "discuss_add": ("discuss.py add", "advisor title"), "discuss_list": ("discuss.py list", "advisor"), "discuss_done": ("discuss.py done", "item"),
+    "line_list": ("line.py list", ""), "line_propose": ("line.py propose", "title"), "line_assign": ("line.py assign", "experiment line"),
+    "line_close_proposal": ("line.py close-proposal", "line reason"), "line_merge": ("line.py merge", "keep fold"),
+    "library_check": ("library.py check", ""), "library_found": ("library.py found", "work"),
+    "edit_finding": ("edit.py finding", "check"), "edit_equation": ("edit.py equation", "check"), "edit_symbol": ("edit.py symbol", "check"), "look_finding": ("look.py finding", "check"),
+    "propose_experiment": ("propose.py experiment", ""), "propose_list": ("propose.py list", ""),
+    "notation_check": ("notation.py check", ""), "notation_propose": ("notation.py propose", ""), "notation_list": ("notation.py list", ""), "notation_show": ("notation.py show", "change"),
+    "experiment_status": ("experiment.py status", "experiment"), "experiment_approved": ("experiment.py approved", "experiment"), "experiment_estimate": ("experiment.py estimate", "experiment"),
+    "experiment_needs": ("experiment.py needs", "family"), "experiment_family": ("experiment.py family", "experiment family"), "experiment_flag_list": ("experiment.py flag list", ""),
+    "experiment_flag_add": ("experiment.py flag add", ""), "experiment_flag_edit": ("experiment.py flag edit", "flag"), "experiment_flag_close": ("experiment.py flag", "flag state reason"),
+    "experiment_stuck": ("experiment.py stuck", "experiment text"), "experiment_settle": ("experiment.py settle", "experiment"),
+    "commit_finding": ("commit.py finding", "title"), "commit_findings": ("commit.py findings", ""), "chatelaine_check": ("chatelaine.py check", ""), "chatelaine_list": ("chatelaine.py list", ""),
+}
+
+
+def typed(tool, profile):
+    """Whether a run under this profile may use this tool of an MCP server."""
+    name = tool.removeprefix("mcp__lab__")
+    return name != tool and name in LAB_TOOLS and (profile == "open" or any(name == t or name.startswith(t + "_") for t in TYPED.get(profile, ())))
+
+
+def typed_names(*profiles):   # for a refusal: the typed tools that every one of these profiles may use
+    return ", ".join(t for t in ("mcp__lab__" + n for n in LAB_TOOLS) if all(typed(t, p) for p in profiles))
+
+
+def _load_typed_modules(root, labrel, app):
+    """Load app/labmcp.py and app/tool_schema.py lazily when checking an mcp__* call."""
+    if not app:
+        return None, None
+    os.environ.setdefault("LAB_DIR", os.path.join(root, labrel))
+    for sub in ("tools", "app"):
+        folder = os.path.join(app, sub)
+        if os.path.isdir(folder) and folder not in sys.path:
+            sys.path.insert(0, folder)
+    import labmcp
+    import tool_schema
+    return labmcp, tool_schema
+
+
+def _typed_path_bad(value, root, labrel):
+    """Check a path-typed argument against root and <root>/<labrel>/pages."""
+    if not isinstance(value, str) or value != value.strip() or os.path.isabs(value) or ".." in value.split("/"):
+        return True
+    pages = os.path.join(root, labrel, "pages")
+    bases = (root, pages, os.path.join(pages, "experiments"))
+    return not all(same(p, root) or inside(p, root) for p in (os.path.join(b, value) for b in bases))
+
+
+def _typed_paths_problem(name, args, root, labrel, tool_schema):
+    """Validate path-typed fields against root (and labrel) in addition to tool_schema.problem."""
+    fields = tool_schema.TOOLS[name][4]
+    for key, val in args.items():
+        spec = fields.get(key) or {}
+        if spec.get("path") and _typed_path_bad(val, root, labrel):
+            return f"{key} is not a path in the project (from its top, no .., no link that leads out)"
+        if spec.get("type") == "array" and isinstance(spec.get("items"), dict) and spec["items"].get("path") and isinstance(val, list):
+            for item in val:
+                if _typed_path_bad(item, root, labrel):
+                    return f"{key} is not a path in the project (from its top, no .., no link that leads out)"
+    return None
+
+
+def command_form(d, root, labrel):
+    """The call of a typed tool as the call of the shell line it stands for, for the rules to judge. A field the tool does not
+    have becomes an option too. Who calls is not on the line (the server adds it), nor is the text of a notation page, which the command
+    reads from its standard input. The server runs the command at the top of the project, whatever folder the session is in."""
+    if not isinstance(d.get("tool_input"), dict):
+        raise ValueError("tool_input must be an object")
+    name, args = d["tool_name"].removeprefix("mcp__lab__"), dict(d["tool_input"])
+    command, bare = LAB_TOOLS[name]
+    if name in ("machine_log", "machine_fetch"):
+        line = [os.path.join(labrel, "tools", command), str(args.pop("machine")), "--" + name.removeprefix("machine_"), str(args.pop("experiment")), str(args.pop("path"))]
+    else:
+        line = [os.path.join(labrel, "tools", command.split()[0]), *command.split()[1:]] + [str(args.pop(k)) for k in bare.split() if k in args]
+    for k, v in args.items():
+        at = "--" + k.replace("_", "-")
+        if k == "text" and name.startswith("notation"):
+            line += ["--from", "-"]
+        elif k == "from" and isinstance(v, list):
+            line += [at, *map(str, v)]
+        elif isinstance(v, list):
+            line += [w for x in v for w in ([at, *map(str, x)] if isinstance(x, list) else [f"{at}={x}"])]
+        elif v is not False:
+            line.append(at if v is True else f"{at}={v}")
+    return dict(d, tool_name="Bash", tool_input=dict(command=shlex.join(["python3", *line])), cwd=root)
 
 
 # ------------------------------------------------------------------ the Chatelaine: her page, and one section of the home page
@@ -4198,13 +4302,13 @@ def main():
     profile = sys.argv[4] if len(sys.argv) > 4 else "archmage"
     here = os.path.abspath(__file__)   # the app's folder: from the hook line, or above app/ when this is app/guard.py itself; a copy without it knows none
     app = sys.argv[5] if len(sys.argv) > 5 else os.path.dirname(os.path.dirname(here)) if here.endswith(os.path.join(os.sep, "app", "guard.py")) else None
-    d = None
+    d, tool = None, None   # tool: its name as the run called it; d becomes the command a typed tool stands for
 
     def late(*_):   # ends the process here: an exception could be caught by the code that was reading
         why, call = f"the check did not finish reading this call in {SECONDS} seconds", d if isinstance(d, dict) else {}
         try:
             os.write(2, f"Refused by the Lab: {why}. Write it shorter, or as several calls; do not try another way around the check.\n".encode())
-            note(notes, blocked=str(call.get("tool_name")), what=asked(call), why=why, **(dict(agent=str(call.get("agent_type") or "helper")) if call.get("agent_id") else {}))
+            note(notes, blocked=str(tool or call.get("tool_name")), what=asked(call), why=why, **(dict(agent=str(call.get("agent_type") or "helper")) if call.get("agent_id") else {}))
         finally:
             os._exit(2)
     signal.signal(signal.SIGALRM, late)
@@ -4268,24 +4372,76 @@ def main():
             return 2
     as_ = ADVISES.get(agent_of(d)) if profile in ("archmage", "open") else None
     as_ = as_ if d.get("agent_id") or as_ == "steward" else None
-    profile = as_ or profile
+    session, profile = profile, as_ or profile   # a helper shares the server of the session
+    tool, judged = str(d.get("tool_name")), ""
+    if tool.startswith("mcp__"):   # in every profile and for every helper; a Searcher, who only reads and searches, has none
+        # a name can be copied: Claude Code says where the server comes from, and "dynamic" is --mcp-config, which only the Lab gives
+        if "mcp_server" in d:
+            srv = d["mcp_server"]
+            ours = isinstance(srv, dict) and srv.get("source") == "dynamic" and ("name" not in srv or srv.get("name") == "lab")
+        else:
+            ours = True
+        name = tool.removeprefix("mcp__lab__")
+        helper_blocked = bool(d.get("agent_id")) and (
+            (profile.partition("-")[0] in ADVISOR and as_ in (None, "librarian")) or session == "steward"
+        )
+        why = ""
+        try:
+            labmcp_mod, schema_mod = _load_typed_modules(root, labrel, app)
+        except Exception as e:  # noqa: BLE001
+            labmcp_mod, schema_mod = None, None
+            why = f"could not be checked by the Lab ({e!r})"
+        if not why:
+            if not ours:
+                why = "is from an MCP server that is not the Lab's dynamic server"
+            elif name == tool or (schema_mod is not None and name not in schema_mod.TOOLS) or name not in LAB_TOOLS:
+                why = "is not one of the Lab's typed tools"
+            elif helper_blocked or not (typed(tool, profile) and typed(tool, session)) or (
+                labmcp_mod is not None and not (name in labmcp_mod.allowed_tools(profile) and name in labmcp_mod.allowed_tools(session))
+            ):
+                why = "is not one of the typed tools this run may use"
+            elif not isinstance(d.get("tool_input"), dict):
+                why = "could not be read by the Lab's check (tool_input must be an object)"
+            else:
+                inp = d["tool_input"]
+                if schema_mod is not None:
+                    s_why = schema_mod.problem(name, inp) or _typed_paths_problem(name, inp, root, labrel, schema_mod)
+                    if s_why:
+                        why = f"has invalid arguments: {s_why}"
+                    elif name == "work":
+                        if session == "archmage" and schema_mod.RULING.intersection(inp):
+                            why = "cannot attribute a review ruling in a shared turn"
+                        elif inp.get("ruling") in ("may launch", "not yet") and (profile != "open" or (d.get("agent_id") and agent_of(d) != "review-referee")):
+                            why = "only the referee may issue a launch ruling"
+                if not why:
+                    try:
+                        d = command_form(d, root, labrel)
+                    except Exception as e:  # noqa: BLE001
+                        why = f"could not be read by the Lab's check ({e!r})"
+        if why:
+            note(notes, blocked=tool, what=asked(d), why=why[:KEPT], **(dict(agent=str(d.get("agent_type") or "helper")) if d.get("agent_id") else {}))
+            allowed_list = "" if helper_blocked else typed_names(profile, session)
+            hint = f" Typed tools on the list for this run: {allowed_list}." if allowed_list and profile != "open" else ""
+            print(f"Refused by the Lab: {tool[:200]} {why}.{hint} Do not try another way; if the work needs it, say so in your answer.", file=sys.stderr)
+            return 2
+        judged = f"{tool} is held to the rules of its command: "
     # the rewrites these two refusals name (a pipe, a file written first) pass in an open run only
     narrow = "; in this run a pipe, a redirect, { ...; } and $(...) are refused too: to read or search files, use the Read and Grep tools" \
-        if d.get("tool_name") == "Bash" and profile != "open" and not (profile == "archmage" and d.get("agent_id")) else ""
+        if tool == "Bash" and profile != "open" and not (profile == "archmage" and d.get("agent_id")) else ""
     try:   # first, for every profile and every helper: nobody but the owner commits
         gwhy = git_refusal(d, root)
     except Exception as e:  # noqa: BLE001
         gwhy = f"the Lab's check of git steps failed ({e!r})"
     if gwhy:
-        return git_refuse(d, notes, labrel, gwhy + narrow)
+        return git_refuse(dict(d, tool_name=tool), notes, labrel, judged + gwhy + narrow)
     try:   # then, for every profile and every helper: the briefs, lessons and settings are changed by the owner only
         swhy = standing_refusal(d, root, labrel)
     except Exception as e:  # noqa: BLE001
         swhy = f"the Lab's check of the standing instructions failed ({e!r})"
     if swhy:
-        note(notes, blocked=str(d.get("tool_name")), what=asked(d), why=swhy[:KEPT],
+        note(notes, blocked=tool, what=asked(d), why=swhy[:KEPT],
              **(dict(agent=str(d.get("agent_type") or "helper")) if d.get("agent_id") else {}))
-        print(f"Refused by the Lab: {swhy}. The owner changes it on the character's page /cast/<id> or by hand. Do not try another way; "
+        print(f"Refused by the Lab: {judged}{swhy}. The owner changes it on the character's page /cast/<id> or by hand. Do not try another way; "
               "say in your report what ought to change and why.", file=sys.stderr)
         return 2
     try:   # then, for every profile and every helper: the Lab's own code is not its agents' to change
@@ -4293,9 +4449,9 @@ def main():
     except Exception as e:  # noqa: BLE001
         pwhy = f"the Lab's check of its own code failed ({e!r})"
     if pwhy:
-        note(notes, blocked=str(d.get("tool_name")), what=asked(d), why=pwhy[:KEPT],
+        note(notes, blocked=tool, what=asked(d), why=pwhy[:KEPT],
              **(dict(agent=str(d.get("agent_type") or "helper")) if d.get("agent_id") else {}))
-        print(f"Refused by the Lab: {pwhy}{narrow}. The Lab's own code, {labrel}/lab, {labrel}/tools/, {labrel}/state/lab_home, the Lab's check, the standing instructions and the project's .venv are changed by the owner only, and {labrel}/state/log/ is written by the running Lab, to which {labrel}/tools/work.py reports "
+        print(f"Refused by the Lab: {judged}{pwhy}{narrow}. The Lab's own code, {labrel}/lab, {labrel}/tools/, {labrel}/state/lab_home, the Lab's check, the standing instructions and the project's .venv are changed by the owner only, and {labrel}/state/log/ is written by the running Lab, to which {labrel}/tools/work.py reports "
               f"(where the project is the Lab itself, lab.json says \"lab_is_project\": true). Do not try another way to write them; say in your report what ought to change and why.", file=sys.stderr)
         return 2
     try:   # and the editing tools stay in the project, a reviewer's in the folders of its reports
@@ -4303,14 +4459,14 @@ def main():
     except Exception as e:  # noqa: BLE001
         owhy = f"the Lab's check of where this call writes failed ({e!r})"
     if owhy:
-        note(notes, blocked=str(d.get("tool_name")), what=asked(d), why=owhy[:KEPT],
+        note(notes, blocked=tool, what=asked(d), why=owhy[:KEPT],
              **(dict(agent=str(d.get("agent_type") or "helper")) if d.get("agent_id") else {}))
-        print(f"Refused by the Lab: {owhy}. Do not try another way to write it; say in your report what ought to change there and why. A file of your own goes under {labrel}/state/scratch/.", file=sys.stderr)
+        print(f"Refused by the Lab: {judged}{owhy}. Do not try another way to write it; say in your report what ought to change there and why. A file of your own goes under {labrel}/state/scratch/.", file=sys.stderr)
         return 2
     command = str(d["tool_input"].get("command") or "") if isinstance(d.get("tool_input"), dict) else ""
     if d.get("agent_id") and d.get("tool_name") == "Bash" and "experiment.py" in command and "--partial" in command:
         why = "only the owner or the Archmage can request partial scoring"
-        note(notes, blocked="Bash", what=asked(d), why=why, agent=str(d.get("agent_type") or "helper"))
+        note(notes, blocked=tool, what=asked(d), why=why, agent=str(d.get("agent_type") or "helper"))
         print(f"Refused by the Lab: {why}.", file=sys.stderr)
         return 2
     if profile == "open":   # a run that may do anything else: a reviewer started by a rule, the Archmage with "May do the work himself" on
@@ -4326,11 +4482,11 @@ def main():
         if verdict == "allow":
             return allow("on the list of this advisor in the Lab")
         p, helper = ADVISOR[profile.partition("-")[0]], bool(d.get("agent_id")) and as_ in (None, "librarian")
-        note(notes, blocked=str(d.get("tool_name")), what=what, why=why[:KEPT], **(dict(private=True) if kind == "private" else {}),
+        note(notes, blocked=tool, what=what, why=why[:KEPT], **(dict(private=True) if kind == "private" else {}),
              **(dict(agent=str(d.get("agent_type") or "helper")) if d.get("agent_id") else {}))
         tools = ", ".join(f"python3 {labrel}/tools/{t} ..." for t in p["tools"])
-        print(f"Refused by the Lab: {why}. " + ("" if kind == "private" else f"In the Lab {p['does']}. ") + "Do not try another way. "
-              + ("" if helper or kind == "private" else f"Commands on the list, each as one plain command: {tools}, git status, git log, git diff, git show, ls, pwd, grep, rg, find, cat, head, tail, wc. "
+        print(f"Refused by the Lab: {judged}{why}. " + ("" if kind == "private" else f"In the Lab {p['does']}. ") + "Do not try another way. "
+              + ("" if helper or kind == "private" else f"On the list: the typed tools {typed_names(profile, session)}, and as one plain command each: {tools}, git status, git log, git diff, git show, ls, pwd, grep, rg, find, cat, head, tail, wc. "
                  "If the work needs more, say so in your answer."), file=sys.stderr)
         return 2
     if profile == "steward":
@@ -4342,9 +4498,9 @@ def main():
             return 0
         if verdict == "allow":
             return allow("on the Chatelaine's list in the Lab")
-        note(notes, blocked=str(d.get("tool_name")), what=what, why=why[:KEPT])
-        print(f"Refused by the Lab: {why}. The Chatelaine keeps the list and does none of the items. Do not try another way. "
-              f"She may write {labrel}/pages/open-items.md and the section \"{ATTENTION}\" of {labrel}/pages/index.md, and run, each as one plain command: "
+        note(notes, blocked=tool, what=what, why=why[:KEPT])
+        print(f"Refused by the Lab: {judged}{why}. The Chatelaine keeps the list and does none of the items. Do not try another way. "
+              f"She may write {labrel}/pages/open-items.md and the section \"{ATTENTION}\" of {labrel}/pages/index.md, use the typed tools {typed_names(profile, session)}, and run, each as one plain command: "
               f"python3 {labrel}/tools/work.py ..., python3 {labrel}/tools/chatelaine.py check|list, python3 {labrel}/tools/line.py list, python3 {labrel}/tools/commit.py status, "
               f"python3 {labrel}/tools/experiment.py status|approved <folder>, git status, git log, git diff, git show, ls, pwd, date, grep, rg, find, cat, head, tail, wc.", file=sys.stderr)
         return 2
@@ -4355,11 +4511,11 @@ def main():
             why = f"the Lab's check failed ({e!r})"
         if why is None:
             return 0
-        note(notes, blocked=str(d.get("tool_name")), what=what, why=why[:KEPT])
+        note(notes, blocked=tool, what=what, why=why[:KEPT])
         print(f"Refused by the Lab: {why}. Here you may only read and search the files of the project. Do not try another way; say in your answer what you could not read.", file=sys.stderr)
         return 2
     if profile != "archmage":
-        note(notes, blocked=str(d.get("tool_name")), what=what, why="unknown profile")
+        note(notes, blocked=tool, what=what, why="unknown profile")
         print(f"Refused by the Lab: the check was started with a profile it does not know ({profile!r}), so every step is refused.", file=sys.stderr)
         return 2
     if isinstance(d.get("agent_id"), str) and d["agent_id"]:   # a subagent: not restricted
@@ -4372,10 +4528,10 @@ def main():
         return 0
     if verdict == "allow":   # one of his few commands: approved here, so that it runs in every permission mode
         return allow("a command the Archmage may run in the Lab's chat")
-    note(notes, blocked=str(d.get("tool_name")), what=asked(d))
-    print(f"Refused by the Lab: in the Lab's chat the Archmage does not do the work himself; {why}. "
-          f"Do not try another way. To read or search files, use the Read and Grep tools. For any change or any command, send a Hand with a complete brief (as a job: python3 {labrel}/tools/send.py hand \"<name>\" '<brief>'); for text, use the Writer. "
-          f"What you may run yourself, as one plain command each: python3 {labrel}/tools/work.py ..., python3 {labrel}/tools/write.py ... "
+    note(notes, blocked=tool, what=asked(d))
+    print(f"Refused by the Lab: in the Lab's chat the Archmage does not do the work himself; {judged}{why}. "
+          f"Do not try another way. To read or search files, use the Read and Grep tools. For any change or any command, send a Hand with a complete brief (as a job: mcp__lab__send_hand or python3 {labrel}/tools/send.py hand \"<name>\" '<brief>'); for text, use the Writer. "
+          f"What you may use yourself: the typed tools {typed_names(profile)}; and as one plain command each: python3 {labrel}/tools/work.py ..., python3 {labrel}/tools/write.py ... "
           f"(--out only under {labrel}/state/drafts/), python3 {labrel}/tools/ask.py librarian|arithmancer|duelist \"<question>\", python3 {labrel}/tools/line.py list|propose|assign|close-proposal|merge ..., "
           f"python3 {labrel}/tools/send.py hand|continue|list|status ... (work for a Hand that the Lab runs on its own), "
           f"python3 {labrel}/tools/experiment.py status <folder>, "

@@ -3270,9 +3270,7 @@ def arch_guard(sid, profile="archmage", role=None, text=""):
     if not rules.ID.fullmatch(str(sid)):   # it names a file that is removed: a session id comes from a state file
         raise ValueError("not a session id of the Lab")
     notes = os.path.join(guard_home(), f"guard_{sid}.jsonl")   # not in the project: an agent could write "armed" there itself
-    for path in (notes, notes + ".scratch"):
-        if os.path.lexists(path):
-            os.remove(path)
+    drop_notes(notes)
     # a check that fails blocks: Claude Code lets a call through when a hook ends with any code other than 2, unless the
     # hook says onFailure "block" (checked with Claude Code 2.1.332); the "|| exit 2" holds the same if that field is ever dropped
     if not os.path.isfile(GUARD_HOOK["path"]):   # the owner removed it while the server ran
@@ -3319,16 +3317,31 @@ def arch_guard(sid, profile="archmage", role=None, text=""):
         hooks["Stop"] = hooks["SubagentStop"] = [dict(hooks=[dict(type="command", command=end, timeout=120)])]
     if profile in ("archmage", "open", "steward", "librarian") or profile.endswith("-check"):   # profiles that may write pages
         hooks["PostToolUse"] = [dict(matcher="Write|Edit", hooks=[dict(type="command", command=end, timeout=5)])]
+    settings = dict(own, autoMemoryEnabled=False, disableSkillShellExecution=True, hooks=hooks)
+    mcp_args = []
+    if os.environ.get("LAB_ENABLE_TYPED_TOOLS") == "1":
+        import labmcp
+        settings["enableArtifact"] = False
+        names = sorted(labmcp.allowed_tools(profile=profile))
+        if names:
+            mp = mcp_file(notes)
+            with os.fdopen(os.open(mp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600), "w", encoding="utf-8") as f:
+                json.dump(labmcp.config(stable_python(), names, profile=profile), f)
+            mcp_args = ["--mcp-config", mp]
     with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600), "w", encoding="utf-8") as f:
         # the commands in a skill's text would run as it is loaded, and PreToolUse is not asked about them
-        json.dump(dict(own, autoMemoryEnabled=False, disableSkillShellExecution=True, hooks=hooks), f)
-    return [*(["--add-dir", top] if top else []), "--setting-sources", "project,local", "--settings", path, "--strict-mcp-config"], notes   # a guarded run loads no MCP server
+        json.dump(settings, f)
+    return [*(["--add-dir", top] if top else []), "--setting-sources", "project,local", "--settings", path, *mcp_args, "--strict-mcp-config"], notes   # a guarded run loads no MCP server unless LAB_ENABLE_TYPED_TOOLS=1
+
+
+def mcp_file(notes):
+    return notes.removesuffix(".jsonl") + ".mcp.json"
 
 
 def drop_notes(notes):
-    """Removes the notes file of a guarded run that has ended, the settings file it was started with and its copy of the owner's skills."""
+    """Removes the notes file of a guarded run that has ended, the files it was started with and its copy of the owner's skills."""
     __import__("own_skills").drop(notes)
-    for p in (notes, notes + ".scratch", notes.removesuffix(".jsonl") + ".settings.json"):
+    for p in (notes, notes + ".scratch", notes.removesuffix(".jsonl") + ".settings.json", mcp_file(notes)):
         if os.path.lexists(p):
             os.remove(p)
 
@@ -13483,6 +13496,12 @@ def check():
             print(f"CAST {LABREL}/cast.json: {cid}: family {c['family']!r} cannot run here. Choices are {choices}."); bad += 1
         if c.get("fallback") is not None and (c["fallback"] not in allowed or c["fallback"] == ("chatgpt" if c.get("family") in (None, "") else c["family"])):
             print(f"CAST {LABREL}/cast.json: {cid}: fallback {c['fallback']!r} must be a different family available here. Choices are {choices}."); bad += 1
+        try:   # noticed, not counted: `lab update` leaves an edited definition as it is
+            front = split_front(read_text(cast_path(c, c["agent"])))[0] if c.get("kind") == "reviewer" and c.get("agent") else ""
+        except ValueError:
+            front = ""
+        if re.search(r"^tools:", front, re.M) and "mcp__lab__*" not in front:
+            print(f"NOTE {c['agent']}: its tools: line lacks mcp__lab__*, so this reviewer gets none of the Lab's typed tools; add it, or run `lab update` if you did not edit the file")
     if w := sandbox_unavailable():   # noticed, not counted: the machine, not the project
         print("NOTE " + w)
     for line in hard_links():   # noticed, not counted

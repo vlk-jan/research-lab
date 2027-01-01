@@ -1,7 +1,7 @@
 ---
 name: review-referee
 description: The referee agent of the Research Lab (checks that experiments followed the protocol). Writes a report page under {{LAB}}/pages/reviews/. See its brief for what to give it.
-tools: Read, Grep, Glob, Bash, Write, Edit, Skill
+tools: Read, Grep, Glob, Bash, Write, Edit, Skill, mcp__lab__*
 model: haiku
 ---
 

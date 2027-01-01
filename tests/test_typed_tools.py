@@ -1,0 +1,298 @@
+"""Tests for MT-3 (guard rules for mcp__lab__* typed tools) and offline MT-2 (reviewer declarations, check, opt-in --mcp-config)."""
+import atexit
+import contextlib
+import io
+import json
+import os
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
+APP = os.path.dirname(TESTS_DIR)
+for _p in (TESTS_DIR, os.path.join(APP, "tools"), os.path.join(APP, "app")):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+if "project" not in sys.modules:   # tools read LAB_DIR once: share one temp Lab across test modules
+    TMP = tempfile.mkdtemp(prefix="lab-test-typed-")
+    atexit.register(shutil.rmtree, TMP, True)
+    os.makedirs(os.path.join(TMP, "proj"))
+    subprocess.run(["git", "init", "-q", os.path.join(TMP, "proj")], check=True)
+    subprocess.run([sys.executable, os.path.join(APP, "lab.py"), "init", os.path.join(TMP, "proj"), "--name", "Test"],
+                   check=True, capture_output=True)
+    os.environ["LAB_DIR"] = os.path.join(TMP, "proj", "lab")
+    os.environ["XDG_STATE_HOME"] = os.path.join(TMP, "state")
+
+import cast  # noqa: E402
+import guard  # noqa: E402
+import labmcp  # noqa: E402
+import project  # noqa: E402
+import server  # noqa: E402
+import tool_schema  # noqa: E402
+from test_tool_schema import SAMPLES  # noqa: E402
+
+PROFILES = ("archmage", "open", "steward", "librarian", "librarian-check",
+            "arithmancer", "arithmancer-check", "duelist", "duelist-check", "reader")
+
+
+class TypedToolsGuard(unittest.TestCase):
+    def setUp(self):
+        self.tmp = self.enterContext(tempfile.TemporaryDirectory(prefix="lab-typed-guard-"))
+        self.enterContext(mock.patch.object(guard, "signal"))
+        self.enterContext(mock.patch.object(guard, "TOOLS", guard.TOOLS.copy()))
+        self.enterContext(mock.patch.dict(os.environ, LAB_HAND_SCRATCH=""))
+        self._n = 0
+
+    def judged(self, tool_name, tool_input, profile="archmage", **extra):
+        self._n += 1
+        notes = os.path.join(self.tmp, f"notes_{self._n}.jsonl")
+        payload = dict(hook_event_name="PreToolUse", tool_name=tool_name, tool_input=tool_input, cwd=project.ROOT, **extra)
+        with mock.patch.object(sys, "argv", ["guard.py", project.ROOT, project.LABREL, notes, profile, APP]), \
+                mock.patch.object(sys, "stdin", io.StringIO(json.dumps(payload))), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+            code = guard.main()
+        entries = [json.loads(ln) for ln in open(notes, encoding="utf-8") if ln.strip()] if os.path.exists(notes) else []
+        return code != 0, err.getvalue(), entries
+
+    def test_lab_tools_and_profiles_match_schema_and_labmcp(self):
+        self.assertEqual(set(guard.LAB_TOOLS), set(tool_schema.TOOLS))
+        for profile in (*PROFILES, "nobody"):
+            expected = labmcp.allowed_tools(profile=profile)
+            actual = {n for n in tool_schema.TOOLS if guard.typed("mcp__lab__" + n, profile)}
+            self.assertEqual(actual, expected, profile)
+
+    def test_unknown_and_rogue_mcp_tools_refused_in_every_profile(self):
+        bad_tools = (
+            "mcp__other__x", "mcp__other__work", "mcp__LAB__work",
+            "mcp__lab__bogus", "mcp__lab__work_list", "mcp__lab__commit_propose",
+            "mcp__lab__experiment_launch", "mcp__lab__", "mcp__lab__work ",
+        )
+        bad_sources = (
+            dict(name="lab", source="project"),
+            dict(name="lab", source="user"),
+            dict(name="lab", source="agent"),
+            dict(name="lab"),   # missing source
+            dict(name="other", source="dynamic"),
+            "lab",
+            None,
+        )
+        valid_work = dict(status="start", name="check")
+        for profile in (*PROFILES, "nobody"):
+            for extra in ({}, dict(agent_id="a1", agent_type="hand")):
+                for tool in bad_tools:
+                    bad, err, notes = self.judged(tool, {}, profile, **extra)
+                    self.assertTrue(bad, (tool, profile, extra))
+                    self.assertEqual([n["blocked"] for n in notes], [tool])
+                for src in bad_sources:
+                    bad, err, notes = self.judged("mcp__lab__work", valid_work, profile, mcp_server=src, **extra)
+                    self.assertTrue(bad, (src, profile, extra))
+                    self.assertIn("dynamic", err)
+                # Rogue server on unknown tool name as well (e.g. mcp__lab__work_list)
+                bad, _, _ = self.judged("mcp__lab__work_list", {}, profile, mcp_server=dict(name="lab"), **extra)
+                self.assertTrue(bad, (profile, extra))
+
+    def test_dynamic_source_or_absent_source_allowed_when_tool_permitted(self):
+        for extra in ({}, dict(mcp_server=dict(name="lab", source="dynamic"))):
+            bad, err, _ = self.judged("mcp__lab__work", dict(status="start", name="x"), "open", **extra)
+            self.assertFalse(bad, (extra, err))
+            bad, err, _ = self.judged("mcp__lab__work", dict(status="start", name="x"), "archmage", **extra)
+            self.assertFalse(bad, (extra, err))
+
+    def test_profile_allowlists_and_helpers_enforced(self):
+        # Tools outside each profile's allowlist are refused
+        for profile in PROFILES:
+            allowed = labmcp.allowed_tools(profile=profile)
+            for name, (args, _) in SAMPLES.items():
+                if name == "work" and profile == "archmage":
+                    args = dict(status="start", name="x")
+                bad, err, notes = self.judged("mcp__lab__" + name, args, profile, mcp_server=dict(name="lab", source="dynamic"))
+                if name in allowed:
+                    self.assertFalse(bad, (name, profile, err))
+                else:
+                    self.assertTrue(bad, (name, profile))
+                    self.assertEqual([n["blocked"] for n in notes], ["mcp__lab__" + name])
+        # Searcher and web-fetch helpers get NO typed tools even in open or archmage
+        for helper in ("searcher", "web-fetch"):
+            for profile in ("open", "archmage", "librarian"):
+                bad, _, _ = self.judged("mcp__lab__work", dict(status="start", name="x"), profile, agent_id="a1", agent_type=helper)
+                self.assertTrue(bad, (helper, profile))
+        # A reviewer helper inside an archmage session is restricted to the intersection of both profiles
+        bad, _, _ = self.judged("mcp__lab__library_check", {}, "archmage", agent_id="a1", agent_type="review-citations")
+        self.assertTrue(bad)
+        bad, err, _ = self.judged("mcp__lab__work", dict(status="start", name="x"), "archmage", agent_id="a1", agent_type="review-citations")
+        self.assertFalse(bad, err)
+        # A reviewer helper inside an open session keeps its own advisor-check allowlist
+        bad, _, _ = self.judged("mcp__lab__experiment_settle", dict(experiment="e"), "open", agent_id="a1", agent_type="review-citations")
+        self.assertTrue(bad)
+        bad, err, _ = self.judged("mcp__lab__library_check", {}, "open", agent_id="a1", agent_type="review-citations")
+        self.assertFalse(bad, err)
+
+    def test_schema_path_and_malformed_payload_checks(self):
+        # Malformed tool_input
+        for bad_inp in ("x", ["x"], None):
+            bad, _, _ = self.judged("mcp__lab__work", bad_inp, "open")
+            self.assertTrue(bad, bad_inp)
+        # Missing required fields / unknown fields / leading dash / bad enum
+        for tool, inp in (
+            ("mcp__lab__work", dict(status="done")),   # missing name
+            ("mcp__lab__work", dict(status="bogus", name="x")),   # invalid enum
+            ("mcp__lab__work", dict(status="done", name="x", extra="y")),   # unknown field
+            ("mcp__lab__work", dict(status="done", name="-flag")),   # leading dash
+            ("mcp__lab__experiment_flag_close", dict(flag="add", state="fixed", reason="r")),   # subcommand collision
+            ("mcp__lab__machine_log", dict(machine="box1", experiment="exp1", path="../secret.txt")),   # unsafe remote path
+        ):
+            bad, err, _ = self.judged(tool, inp, "open")
+            self.assertTrue(bad, (tool, inp, err))
+        # Path traversal and symlink escape
+        outside = os.path.join(self.tmp, "outside.md")
+        with open(outside, "w", encoding="utf-8") as fh:
+            fh.write("secret")
+        link_name = "escape_link_typed_test.md"
+        link_path = os.path.join(project.ROOT, link_name)
+        if os.path.lexists(link_path):
+            os.remove(link_path)
+        os.symlink(outside, link_path)
+        self.addCleanup(lambda: os.path.lexists(link_path) and os.remove(link_path))
+        for bad_path in ("../outside.md", "/etc/passwd", link_name):
+            bad, err, _ = self.judged("mcp__lab__work", dict(status="done", name="x", page=bad_path), "open")
+            self.assertTrue(bad, (bad_path, err))
+            bad, err, _ = self.judged("mcp__lab__write", {"task": "summarize", "from": [bad_path]}, "archmage")
+            self.assertTrue(bad, (bad_path, err))
+
+    def test_work_ruling_and_git_rules_enforced(self):
+        # Invalid ruling combinations refused by tool_schema.problem
+        bad, err, _ = self.judged("mcp__lab__work", dict(status="done", name="x", ruling="not yet"), "open")
+        self.assertTrue(bad); self.assertIn("blocking", err)
+        bad, _, _ = self.judged("mcp__lab__work", dict(status="done", name="x", ruling="fine", blocking=["p"]), "open")
+        self.assertTrue(bad)
+        # Launch ruling refused for non-referee helpers and non-open profiles
+        bad, err, _ = self.judged("mcp__lab__work", dict(status="done", name="x", ruling="may launch"), "open", agent_id="a1", agent_type="review-speed")
+        self.assertTrue(bad); self.assertIn("referee", err)
+        bad, _, _ = self.judged("mcp__lab__work", dict(status="done", name="x", ruling="may launch"), "librarian-check")
+        self.assertTrue(bad)
+        # Shared turn (archmage) cannot attribute a review ruling
+        bad, err, _ = self.judged("mcp__lab__work", dict(status="done", name="x", ruling="fine"), "archmage")
+        self.assertTrue(bad); self.assertIn("shared turn", err)
+        # Referee helper or open rule run may issue a valid launch ruling
+        bad, err, _ = self.judged("mcp__lab__work", dict(status="done", name="x", ruling="may launch"), "open", agent_id="a1", agent_type="review-referee")
+        self.assertFalse(bad, err)
+        bad, err, _ = self.judged("mcp__lab__work", dict(status="done", name="x", ruling="not yet", blocking=["fix bar"]), "open")
+        self.assertFalse(bad, err)
+        # Git steps inside typed tool arguments are still caught by git_refusal in every profile allowing work
+        for profile in ("archmage", "open", "steward", "librarian", "arithmancer", "duelist"):
+            bad, err, notes = self.judged("mcp__lab__work", dict(status="done", name="x", note="run `git push`"), profile)
+            self.assertTrue(bad, profile)
+            self.assertIn("only the owner commits", err)
+            self.assertIs(notes[0].get("git"), True)
+
+    def test_refusal_names_allowed_typed_tools_for_profile(self):
+        for profile in ("archmage", "steward", "librarian", "arithmancer", "duelist"):
+            expected = labmcp.allowed_tools(profile=profile)
+            # Refusal of a disallowed Bash command names the allowed typed tools
+            bad, err, _ = self.judged("Bash", dict(command="make"), profile)
+            self.assertTrue(bad, profile)
+            self.assertEqual(set(re.findall(r"mcp__lab__(\w+)", err)), expected, profile)
+            # Refusal of a disallowed MCP tool also names the allowed typed tools
+            bad, err, _ = self.judged("mcp__lab__experiment_settle", dict(experiment="e"), profile)
+            self.assertTrue(bad, profile)
+            self.assertIn("Typed tools on the list for this run:", err)
+            listed = err.split("Typed tools on the list for this run:", 1)[1]
+            self.assertEqual(set(re.findall(r"mcp__lab__(\w+)", listed)), expected, profile)
+        # Helper inside archmage turn sees only the intersection
+        bad, err, _ = self.judged("Bash", dict(command="make"), "archmage", agent_id="a1", agent_type="review-citations")
+        self.assertTrue(bad)
+        self.assertEqual(set(re.findall(r"mcp__lab__(\w+)", err)), {"work", "ask"})
+
+
+class OfflineMT2Wiring(unittest.TestCase):
+    def setUp(self):
+        self.tmp = self.enterContext(tempfile.TemporaryDirectory(prefix="lab-mt2-"))
+        self.user_settings = os.path.join(self.tmp, "user-settings.json")
+        with open(self.user_settings, "w", encoding="utf-8") as fh:
+            json.dump({}, fh)
+        self.enterContext(mock.patch.object(server.castlib, "USER_SETTINGS", self.user_settings))
+        self.enterContext(mock.patch.object(server, "guard_home", return_value=self.tmp))
+        self.enterContext(mock.patch.object(server, "guard_install", lambda: None))
+        self.enterContext(mock.patch.dict(server.GUARD_HOOK, path=os.path.join(APP, "app", "guard.py")))
+
+    def test_arch_guard_keeps_mcp_config_off_by_default(self):
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("LAB_ENABLE_TYPED_TOOLS", None)
+            args, notes = server.arch_guard("mt2off", "archmage")
+            self.addCleanup(server.drop_notes, notes)
+            self.assertNotIn("--mcp-config", args)
+            self.assertIn("--strict-mcp-config", args)
+            self.assertFalse(os.path.exists(server.mcp_file(notes)))
+            settings = json.load(open(args[args.index("--settings") + 1], encoding="utf-8"))
+            self.assertNotIn("enableArtifact", settings)
+
+    def test_arch_guard_writes_0600_mcp_config_when_enabled_and_drop_notes_cleans_it(self):
+        with mock.patch.dict(os.environ, {"LAB_ENABLE_TYPED_TOOLS": "1"}):
+            for profile in ("archmage", "steward", "librarian", "open"):
+                args, notes = server.arch_guard(f"mt2_{profile}", profile)
+                self.assertIn("--mcp-config", args)
+                self.assertIn("--strict-mcp-config", args)
+                mp = args[args.index("--mcp-config") + 1]
+                self.assertEqual(mp, server.mcp_file(notes))
+                self.assertTrue(os.path.isfile(mp))
+                self.assertEqual(stat.S_IMODE(os.stat(mp).st_mode), 0o600)
+                cfg = json.load(open(mp, encoding="utf-8"))
+                self.assertEqual(set(cfg["mcpServers"]), {"lab"})
+                srv_args = cfg["mcpServers"]["lab"]["args"]
+                self.assertIn("--profile", srv_args)
+                self.assertEqual(srv_args[srv_args.index("--profile") + 1], profile)
+                tools_csv = srv_args[srv_args.index("--tools") + 1]
+                self.assertEqual(set(tools_csv.split(",")), set(labmcp.allowed_tools(profile=profile)))
+                settings = json.load(open(args[args.index("--settings") + 1], encoding="utf-8"))
+                self.assertIs(settings["enableArtifact"], False)
+                server.drop_notes(notes)
+                self.assertFalse(os.path.exists(mp))
+                self.assertFalse(os.path.exists(notes.removesuffix(".jsonl") + ".settings.json"))
+            # Reader profile gets no MCP config even when enabled
+            args, notes = server.arch_guard("mt2_reader", "reader")
+            self.addCleanup(server.drop_notes, notes)
+            self.assertNotIn("--mcp-config", args)
+            self.assertFalse(os.path.exists(server.mcp_file(notes)))
+            settings = json.load(open(args[args.index("--settings") + 1], encoding="utf-8"))
+            self.assertIs(settings["enableArtifact"], False)
+
+    def test_reviewer_templates_and_check_note(self):
+        folder = os.path.join(APP, "template", "agents")
+        for fname in os.listdir(folder):
+            if not fname.endswith(".md"):
+                continue
+            text = open(os.path.join(folder, fname), encoding="utf-8").read()
+            self.assertEqual("mcp__lab__*" in text, fname.startswith("review-"), fname)
+        c = cast.registry()["speed"]
+        path = os.path.join(project.ROOT, ".claude", "agents", c["subagent"] + ".md")
+        orig = open(path, encoding="utf-8").read()
+        self.addCleanup(cast.write_atomic, path, orig)
+
+        def notes():
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                self.bad = server.check()
+            return [ln for ln in buf.getvalue().splitlines() if "mcp__lab__" in ln]
+
+        # Ensure baseline has mcp__lab__* (temp proj initialized from current template)
+        self.assertEqual(notes(), [])
+        base_bad = self.bad
+        # Removing mcp__lab__* from an edited reviewer produces a NOTE (not counted as a problem)
+        cast.write_atomic(path, orig.replace(", mcp__lab__*", ""))
+        got = notes()
+        self.assertEqual(len(got), 1, got)
+        self.assertTrue(got[0].startswith("NOTE "))
+        self.assertIn(f".claude/agents/{c['subagent']}.md", got[0])
+        self.assertEqual(self.bad, base_bad)
+        # Removing tools: entirely means the reviewer inherits all tools -> no note
+        cast.write_atomic(path, "\n".join(ln for ln in orig.splitlines() if not ln.startswith("tools:")))
+        self.assertEqual(notes(), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

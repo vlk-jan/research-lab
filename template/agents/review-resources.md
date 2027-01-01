@@ -1,7 +1,7 @@
 ---
 name: review-resources
 description: The resources reviewer of the Research Lab. Looks at every run of an experiment and reads code and job records; changes nothing, and writes a report in the experiment's folder or under {{LAB}}/pages/reviews/. Give it the folder or files to read, or nothing for its default scope.
-tools: Read, Grep, Glob, Bash, Write, Edit, Skill
+tools: Read, Grep, Glob, Bash, Write, Edit, Skill, mcp__lab__*
 model: haiku
 ---
 
