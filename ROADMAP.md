@@ -41,9 +41,15 @@ Owner-postponed work includes phone notifications and the external T3 bridge. In
 - **RCI restart checks improved.** The existing machine poller already follows recorded job IDs on restart. It now requests allocation records for those IDs and waits for consistent job-specific accounting before scoring. Today's resource metrics remain separate. Fixtures cover partial arrays, conflicts, unreachable machines, cleanup jobs and a single scoring after recovery. No automatic resubmission was added.
 - **Unattended work.** Protected report delivery checks the original end time under the same lock as publication. An interrupted batch is retried after restart. A report displayed before a failed receipt write can be repeated. Claude and Codex reset clocks support local time and named zones, with a fresh-process test for one resume.
 
+### Trial tip96
+
+- **Snapshot checks.** Research Lab now uses the launcher's private-index method even when Git status hides untracked files. Structured submissions pass the approved tree through `RCI_EXPECT_TREE`. Local `rci-config` commit `0522541` verifies the snapshot and commit before transfer. A temporary repository with a simulated SSH command exercised a matching dirty tree and rejected a later edit. Other submitting hosts require the launcher update. The binding includes tracked Lab files and excludes ignored inputs.
+- **Interrupted launches.** A lost exit status and a missing or incomplete submit record leave the launch pending. A fixture verifies that a later full record recovers the ID without a second launch or duplicate scoring.
+- **Parallel jobs.** Hand hooks reject writes through a hard link to another checkout. The two-server hub test checks independent startup, ports and shutdown. Real loopback binding is unavailable in the current test environment.
+
 ### Next implementation batch
 
-1. **RCI submission.** Verify the exact snapshot inside the launcher before submission. The installed launcher lacks this interface. Test the handoff from submission to durable scheduler ID recording, including interruption before the ID is saved. Keep unknown submissions pending for reconciliation.
-2. **Hand isolation acceptance.** Check actual shell and editing behavior on macOS and Linux, including files created after launch, concurrent checkouts, shared tools and scratch directories. Keep the feature opt-in until those tests pass.
-3. **Sustained work.** Verify two live hub servers, actual provider reset messages and interrupted delivery under sustained use. Confirm the budget unit and turn deadlines before changing settings.
+1. **RCI rollout.** Verify launcher support on each submitting host. Exercise quota checks, probe limits, interrupted submission and accounting on an approved small cluster trial. Decide how to handle changing Lab pages without excluding runnable inputs from snapshot verification.
+2. **Hand isolation acceptance.** Verify the OS sandbox on macOS and Linux, including shared tools, scratch directories and paths changed between checks. Keep the feature opt-in.
+3. **Sustained work.** Run the hub acceptance test with live sockets. Verify provider reset messages and interrupted delivery under sustained use. Confirm the budget unit and turn deadlines before changing settings.
 4. Proceed with the provider, browser and deployment gates in steps 3 and 4 above. Local fixtures cannot establish those results.

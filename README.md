@@ -87,7 +87,9 @@ Run `lab pair [<Lab folder>] [--ttl N]` to mint a short-lived, high-entropy one-
 
 Run `lab systemd [<Lab folder>] [--out <path>] [--name <unit>] [--port N]` to generate a hardened `systemd --user` `.service` unit (`NoNewPrivileges=yes`, `PrivateTmp=yes`, `ProtectSystem=strict`, `ReadWritePaths=` scoped to the project and `%h/.local/state/research-lab`) for running `lab serve` on `127.0.0.1` on a Linux host.
 
-For an approved command stored as separate arguments starting with `rci submit`, the Lab binds the Git tree, arguments and machine to the owner's click. A missing or changed signed binding cancels the approval before launch. This check covers the local tree at launch time. Shell strings and explicit force releases follow their own existing approval paths. The current launcher still starts the stored command directly. Snapshot enforcement inside `rci` and post-submit reconciliation through `tools/jobs.py` remain pending. A file can change between the local check and snapshot creation. Review the displayed Slurm caps before approving.
+For a structured `rci submit` command, the Lab binds the Git tree, arguments and machine to the owner's click. A missing or changed signed binding cancels the approval before launch. The Lab passes `RCI_EXPECT_TREE` to the launcher. Use the `rci-config` launcher from commit `0522541` or later on every submitting host. It checks the staged tree and selected commit before transfer. Older versions ignore this variable and provide only the Lab's preflight check. Ignored files linked on RCI are outside the tree check. Shell strings and explicit force releases keep their existing approval paths.
+
+Include `ALL` in any `--export` argument so the job receives the snapshot metadata. The Lab checks these arguments up to a standalone `--`. Review the displayed Slurm caps before approving. If a restart loses the launcher's exit status and no complete submit line establishes a job ID, the Lab holds the launch for confirmation. A later complete submit line allows tracking to resume. Check the machine before deciding whether to relaunch.
 
 ### Running without Codex
 
