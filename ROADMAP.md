@@ -70,6 +70,13 @@ Owner-postponed work includes phone notifications and the external T3 bridge. In
 - **Typed tools and state.** Reject duplicate JSON keys, invalid protocol versions and invalid request IDs before tool dispatch. Shared tool locks no longer truncate existing files and reject links and pipes. The real provider trial and independent MT-4 review are still open.
 - **Pairing and sustained work.** Code creation and redemption now share a process lock. Reset messages distinguish milliseconds, minutes and days. Commit-page tests use the same authenticated session to load and submit an action, including a race between two owners' sessions.
 
+### Trial tip101
+
+- **Recovery.** Experiment history, queue and work updates refuse malformed JSON, duplicate keys and unsafe file types. A damaged history holds scoring without blocking unrelated queued work. Hand checkout cleanup requires a readable queue. `lab check` identifies the affected file.
+- **Slurm arrays.** The poller retains individually observed task indices across outages and restarts. A completed subset cannot establish success. Tasks never reported individually remain outside this check.
+- **Budget.** Record previously unlogged background job charges, account for resumed sessions and retries, and compare totals before display rounding. Replaying a close keeps the original charge date. Actual provider billing still needs live verification.
+- **Typed tools.** Consultations and editing tools reject invalid combinations before dispatch. The installed CLI trial and independent review remain open.
+
 ### Next implementation batch
 
 1. **RCI rollout.** Verify launcher support on each submitting host. Implement the home-quota preflight against the host’s actual quota interface. Resource summaries are advisory. Enforce probe limits and promotion before enabling autonomous probes. Exercise interrupted submission and accounting on an approved small cluster trial. Decide how to handle changing Lab pages without excluding runnable inputs from snapshot verification.
