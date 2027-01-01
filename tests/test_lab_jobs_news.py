@@ -531,6 +531,12 @@ class LabJobsNews(unittest.TestCase):
         self.assertIn(report["commit"], page)
         self.assertIn("Different from the approved tree", page)
 
+    def test_invalid_snapshot_metadata_does_not_break_launch_history(self):
+        self.follow(record={"approved_tree": "a" * 40, "rci_snapshot": ["invalid"], "t": NOW - 60})
+        page, code = server.launch_page(self.NAME)
+        self.assertEqual(code, 200)
+        self.assertIn("No complete snapshot report available", page)
+
     def test_interrupted_rci_submit_without_output_is_not_scored(self):
         self.follow(command="rci submit train.sh", pid_t=NOW - 60, until_exit=True)
         with mock.patch.object(server, "pid_state", return_value=False):

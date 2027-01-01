@@ -553,6 +553,7 @@ APPROVAL = {"bars_hash": str, "setup_hash": str, "cost_hash": str, "t": NUMBER, 
             "files": {"*": str}, "judge_run": str, "seal": str, "cancelled_for": str, "cancelled_t": NUMBER}
 RECORD = {"t": NUMBER, "command": str, "cwd": str, "machine": str, "host": str, "by": str, "commit": str, "branch": str, "changed": [str], "diff_sha": str,
           "diff_cut": bool, "diff_file": str, "script": str, "python": str, "packages": {"*": str}, "python_path": str, "packages_note": str,
+          "approved_tree": str, "rci_snapshot": {"job": str, "prefix": str, "commit": str, "tree": str},
           "setup": str, "setup_from": str, "error": str}
 LAUNCH = {"bars_hash": str, "setup_hash": str, "cost_hash": str, "bars": str, "setup": str, "t": TIME, "where": str, "job": str, "minutes": NUMBER, "forced": str, "followed": bool,
           "missing": [str], "judge": bool, "seen": {"t": NUMBER, "of": str, "own": bool, "lowered": [str], "_need": ("t", "of")}, "note": str, "by": str, "pid": int, "pid_t": NUMBER, "command": str,
