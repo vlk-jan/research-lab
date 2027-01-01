@@ -13921,7 +13921,8 @@ def check():
     import papers_web
     for _, folder, status, _ in papers_web.papers():
         if folder and not status:
-            print(f"NOTE {os.path.relpath(folder, ROOT)}: no status page under pages/papers")
+            shown = os.path.relpath(folder, ROOT) if inside(folder, ROOT) else folder
+            print(f"NOTE {shown}: no status page under pages/papers")
     for n in lines.experiments(True):
         if not experiment.NAME.fullmatch(n):
             print(f"NOTE experiments/{n}: {experiment.BADNAME}")

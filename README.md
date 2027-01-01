@@ -71,6 +71,10 @@ When an automatic rule run or job fails with a provider usage, rate, or quota li
 
 The Lab appends bounded lifecycle events (`job_closed`, `rule_closed`, `budget_paused`, `schedule_fired`, and wake retries) to `state/events.jsonl` (`app/events.py`, refusing symlinks and trimming old lines automatically). The owner session can read recent entries via `GET /api/events` with optional `?since=`, `?kind=`, and `?limit=` filters.
 
+`papers_dir` in `lab.json` defaults to `"papers"` inside the project, and may also be an absolute or `~/` path to a non-git folder outside the repository. Dangerous locations (such as `/`, `~`, ancestors of the project, the Lab app folder, or `.ssh`, `.gnupg`, `.aws`, `.kube`, `.claude`, `.codex`, `.git`) are refused, and files are served only when their resolved realpath stays inside `papers_dir` without following symlinks.
+
+Run `lab hub [project_dir ...] [--json] [--html <file>]` for a read-only overview of multiple Research Lab projects (status, needs-you count, running/queued work, open/ready experiments, and daily budget). With no project arguments, `lab hub` reads project paths from `~/.local/state/research-lab/hub.json` (or `LAB_HUB_FILE`).
+
 ### Running without Codex
 
 Set `"family": "claude"` for the Writer, the Herald and the owl in `cast.json`, with a Claude model in their `settings`, and add the second model to `lab.json`:

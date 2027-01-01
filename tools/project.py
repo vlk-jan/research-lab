@@ -53,6 +53,10 @@ MCP_PROFILES = ("archmage", "open", "steward", "reader", "librarian", "librarian
 MCP_NAME = re.compile(r"[a-z0-9_-]+")
 MCP_TOOL = re.compile(r"[A-Za-z0-9_.:-]+")
 MCP_CMD_BAD = set(";&|<>()$`\\{}\n\r\0")
+FORBIDDEN_PAPERS_PARTS = frozenset({".ssh", ".gnupg", ".aws", ".kube", ".claude", ".codex", ".git"})
+FORBIDDEN_PAPERS_ROOTS = frozenset({"/", "/tmp", "/private/tmp", "/var/tmp", "/private/var/tmp",
+                                    "/var", "/private", "/private/var", "/etc", "/usr", "/bin",
+                                    "/sbin", "/dev", "/proc", "/sys", "/System", "/Library"})
 IMAGES = "This project may hold private images (private_images in lab.json, or a lab.json that cannot be trusted): the Lab calls no model for it until OS-level separation exists."
 
 
@@ -62,6 +66,42 @@ def inside(path, base):
         return False
     path, base = os.path.realpath(path), os.path.realpath(base)
     return path == base or path.startswith(base + os.sep)
+
+
+def papers_dir_ok(value):
+    """True when value is a valid papers_dir: a relative folder inside the project, or an absolute / ~/ folder outside sensitive locations."""
+    if not isinstance(value, str) or not value or len(value) > 1024 or "\0" in value or not value.isprintable():
+        return False
+    parts_raw = value.split("/")
+    if ".." in parts_raw:
+        return False
+    if value == "~" or (value.startswith("~") and not value.startswith("~/")):
+        return False
+    if not value.startswith(("/", "~/")):
+        return not any(part.casefold() in FORBIDDEN_PAPERS_PARTS for part in parts_raw if part)
+    expanded = os.path.expanduser(value) if value.startswith("~/") else value
+    if not os.path.isabs(expanded):
+        return False
+    home = os.path.normpath(os.path.expanduser("~"))
+    real_home = os.path.realpath(home)
+    for cand in (os.path.normpath(expanded), os.path.realpath(expanded)):
+        if cand in FORBIDDEN_PAPERS_ROOTS or cand in (home, real_home):
+            return False
+        if any(part.casefold() in FORBIDDEN_PAPERS_PARTS for part in Path(cand).parts):
+            return False
+        if inside(ROOT, cand) or inside(LAB, cand) or inside(cand, LAB) or inside(APP, cand) or inside(cand, APP):
+            return False
+    return True
+
+
+def papers_dir_path(cfg=None):
+    """Absolute path of the configured papers_dir (under ROOT if relative, expanded if / or ~/)."""
+    val = (cfg if cfg is not None else config()).get("papers_dir", "papers")
+    if isinstance(val, str) and val.startswith("~/"):
+        return os.path.expanduser(val)
+    if isinstance(val, str) and os.path.isabs(val):
+        return val
+    return os.path.join(ROOT, val or "papers")
 
 
 def writable(path):
@@ -293,8 +333,8 @@ def check_config(raw):
     if rep is not None and (not isinstance(rep, str) or os.path.isabs(rep) or ".." in rep.split("/")):
         problems.append(f"report_dir {rep!r} must be a folder from the top of the project; it is not used"); rep = None
     papers_dir = raw.get("papers_dir", "papers")
-    if not isinstance(papers_dir, str) or not papers_dir or "\0" in papers_dir or os.path.isabs(papers_dir) or ".." in papers_dir.split("/"):
-        problems.append(f"papers_dir {papers_dir!r} must be a folder from the top of the project; papers is used"); papers_dir = "papers"
+    if not papers_dir_ok(papers_dir):
+        problems.append(f"papers_dir {papers_dir!r} must be a safe folder inside the project or an outside absolute/~/ folder; papers is used"); papers_dir = "papers"
     colors = raw.get("colors", "current")
     by_name = {v.lower(): k for k, v in SCHEMES.items()}
     if isinstance(colors, str) and (colors.lower() in SCHEMES or colors.lower() in by_name):

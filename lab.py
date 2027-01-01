@@ -11,6 +11,8 @@
     lab check <Lab folder>               render every page, report broken links and missing pictures
     lab repair <Lab folder>              edit a copy of lab.json in $EDITOR and check it before replacing the original
     lab doctor [<Lab folder>]            which optional tools are present, and whether each machine answers
+    lab hub [project_dir ...] [--json] [--html <file>]
+                                         read-only overview of multiple Research Lab projects
     lab portraits <Lab folder> <folder of pictures> [--quality 80]
     lab portraits --app <folder of pictures>
 
@@ -459,6 +461,21 @@ def cmd_doctor(a):
             row(False, f"{m['name']} ({m['kind']})", "does not answer; " + err)
 
 
+def cmd_hub(a):
+    sys.path.insert(0, os.path.join(APP, "app")); sys.path.insert(0, os.path.join(APP, "tools"))
+    import hub
+    paths = hub.discover(a.projects or None)
+    rows = [hub.summarize_project(p) for p in paths]
+    if a.html:
+        target = os.path.abspath(a.html)
+        write(target, hub.render_html(rows))
+        print(f"Wrote hub overview to {target} ({len(rows)} project{'s' if len(rows) != 1 else ''}).")
+    if a.json:
+        print(json.dumps(rows, indent=2, ensure_ascii=False))
+    elif not a.html:
+        print(hub.format_text(rows))
+
+
 def cmd_portraits(a):
     sys.path.insert(0, os.path.join(APP, "tools"))
     import portraits
@@ -492,6 +509,10 @@ if __name__ == "__main__":
         p.add_argument("lab", nargs="?", help="the Lab folder of the project (or set LAB_DIR)")
     sub.choices["serve"].add_argument("--port", type=int, default=None, help="instead of the port in lab.json")
     sub.choices["serve"].add_argument("--dev", action="store_true", help="for work on the app: serve app.js and app.css as they are on disk at each request (by default they are read once, at the start)")
+    p = sub.add_parser("hub", help="read-only overview of multiple Research Lab projects"); p.set_defaults(fn=cmd_hub)
+    p.add_argument("projects", nargs="*", metavar="project_dir", help="project folders (or read from ~/.local/state/research-lab/hub.json / LAB_HUB_FILE)")
+    p.add_argument("--json", action="store_true", help="print the overview as JSON")
+    p.add_argument("--html", metavar="FILE", help="write a standalone HTML overview to FILE")
     p = sub.add_parser("portraits", help="make portraits in four sizes from a folder of square pictures"); p.set_defaults(fn=cmd_portraits)
     p.add_argument("lab", nargs="?"); p.add_argument("folder", nargs="?")
     p.add_argument("--app", action="store_true", help="write the pictures that come with the app, not those of one project")

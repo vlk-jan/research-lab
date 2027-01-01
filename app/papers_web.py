@@ -174,11 +174,12 @@ def build(name):
     result = dict(steps=[], facts=None)
     try:
         folder = next((f for n, f, _, _ in papers() if n == name), None)
-        if not folder:
+        b = _valid_base()
+        if not folder or not b or not S().project.inside(folder, b):
             return dict(error="Unknown paper or missing main.tex.")
         with ExitStack() as stack:
-            parts = Path(os.path.relpath(folder, S().ROOT)).parts
-            fd = _directory(stack, None, [os.path.realpath(S().ROOT), *parts])
+            parts = Path(os.path.relpath(folder, b)).parts
+            fd = _directory(stack, None, [b, *parts])
             work = Path(stack.enter_context(tempfile.TemporaryDirectory()))
             before = _snapshot(fd, work)
             if "main.tex" not in before or not (work / "main.tex").is_file():
@@ -207,8 +208,31 @@ def build(name):
     return result
 
 
+def _configured_dir():
+    return S().project.config().get("papers_dir", DIR)
+
+
+def _is_outside_dir(raw=None):
+    raw = _configured_dir() if raw is None else raw
+    return isinstance(raw, str) and raw.startswith(("/", "~/"))
+
+
 def base():
-    return os.path.join(S().ROOT, S().project.config().get("papers_dir", DIR))
+    raw = _configured_dir()
+    if _is_outside_dir(raw):
+        return os.path.expanduser(raw)
+    return os.path.join(S().ROOT, raw)
+
+
+def _valid_base():
+    sv = S()
+    raw = _configured_dir()
+    b = base()
+    if _is_outside_dir(raw):
+        if not sv.project.papers_dir_ok(raw) or os.path.islink(b):
+            return None
+        return os.path.realpath(b)
+    return os.path.realpath(b) if sv.project.inside(b, sv.ROOT) else None
 
 
 def row(rel):
@@ -261,8 +285,8 @@ def row_text(text):
 
 
 def folders():
-    sv, b = S(), base()
-    if not sv.inside(b, sv.ROOT) or not os.path.isdir(b):
+    sv, b = S(), _valid_base()
+    if not b or not os.path.isdir(b):
         return []
     out = []
     try:
@@ -273,7 +297,7 @@ def folders():
     for n in names:
         tex = os.path.join(b, n, "main.tex")   # realpath of the file also follows a folder that is a link
         # the folder too: a link to a folder outside whose main.tex links back in is not a paper
-        if not NAME.fullmatch(n) or not sv.inside(os.path.join(b, n), b) or not sv.inside(tex, b) or not os.path.isfile(tex):
+        if not NAME.fullmatch(n) or not sv.project.inside(os.path.join(b, n), b) or not sv.project.inside(tex, b) or not os.path.isfile(tex):
             continue
         out.append((n, os.path.join(b, n)))
     return out
@@ -300,11 +324,13 @@ def papers():
 
 
 def files(folder):
-    sv, b = S(), base()
+    sv, b = S(), _valid_base()
+    if not b or not sv.project.inside(folder, b):
+        return [], False
     out, todo, n = [], [""], 0
     pdf = os.path.join(folder, "main.pdf")
     try:   # read by its name, so that a cut listing still has it
-        if sv.inside(pdf, b) and os.path.isfile(pdf):
+        if sv.project.inside(pdf, b) and os.path.isfile(pdf):
             out.append(("main.pdf", os.stat(pdf).st_mtime))
     except OSError:
         pass
@@ -315,7 +341,7 @@ def files(folder):
                 for e in islice(it, LIMIT - n):
                     n += 1
                     rel, full = os.path.join(sub, e.name), os.path.join(folder, sub, e.name)
-                    if rel == "main.pdf" or not sv.inside(full, b):   # every entry: a link anywhere on the way may lead out
+                    if rel == "main.pdf" or not sv.project.inside(full, b):   # every entry: a link anywhere on the way may lead out
                         continue
                     if e.is_dir(follow_symlinks=False):   # a linked folder is not walked: no loops
                         todo.append(rel)
@@ -506,12 +532,15 @@ def page(name):
 
 
 def pdf(name):
+    sv, b = S(), _valid_base()
+    if not b:
+        return None
     p = next((p for p in papers() if p[0] == name), None) if NAME.fullmatch(name) else None
     full = p and p[1] and os.path.join(p[1], "main.pdf")   # a paper with no folder yet has no PDF
-    return full if full and S().inside(full, base()) and os.path.isfile(full) and not os.path.islink(full) else None   # the folder or main.pdf may be a link out; read() refuses a linked main.pdf
+    return full if full and sv.project.inside(full, b) and os.path.isfile(full) and not os.path.islink(full) else None   # the folder or main.pdf may be a link out; read() refuses a linked main.pdf
 
 
 def read(full, tail=0):
     # A paper or the whole source directory may have been swapped for a link since listing.
-    b = os.path.realpath(base())
-    return S().read_inside(full, b, tail) if S().inside(b, S().ROOT) else None
+    b = _valid_base()
+    return S().read_inside(full, b, tail) if b else None
