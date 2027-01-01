@@ -188,6 +188,25 @@ class ToolSchema(unittest.TestCase):
         self.assertEqual(tool_schema.input_schema("send_hand")["properties"]["brief"]["minLength"], 20)
         self.assertIsNone(tool_schema.problem("commit_finding", dict(SAMPLES["commit_finding"][0], fix="")))
 
+    def test_consultation_needs_a_question_unless_fetching_a_thread(self):
+        self.assertIn("question", tool_schema.problem("ask", dict(advisor="librarian")))
+
+    def test_edit_fields_match_the_selected_command(self):
+        base = dict(check="abc123", rule="units")
+        for extra in ({}, dict(mechanical=True, judgment=True), dict(mechanical=True, old="5"),
+                      dict(mechanical=True, old="5", new="5"), dict(judgment=True, where="5"),
+                      dict(judgment=True, aim="State the units"), dict(rule="", judgment=True, where="5", aim="units")):
+            with self.subTest(extra=extra):
+                self.assertTrue(tool_schema.problem("edit_finding", dict(base, **extra)))
+        self.assertIsNone(tool_schema.problem("edit_finding", dict(base, judgment=True, where="5", aim="State the units")))
+        words, _ = tool_schema.command_input("edit_finding", dict(base, mechanical=True, old="  ", new=""),
+                                             kind="rule", who="scribe")
+        self.assertEqual(words[-2:], ["--old=  ", "--new="])
+        self.assertTrue(tool_schema.problem("edit_symbol", dict(SAMPLES["edit_symbol"][0], new="x")))
+        for name, keys in (("edit_equation", ("written", "derived")), ("edit_symbol", ("old", "new", "why"))):
+            for key in keys:
+                self.assertTrue(tool_schema.problem(name, dict(SAMPLES[name][0], **{key: ""})))
+
     def test_work_uses_the_same_owner_note_rules_as_the_command(self):
         work = SAMPLES["work"][0]
         self.assertIn("at most 6", tool_schema.problem("work", dict(work, verdict="one two three four five six seven")))

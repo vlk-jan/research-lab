@@ -82,10 +82,11 @@ TOOLS = {
     "library_check": ("library.py check", None, "Which notes of the Library are not in the fixed form.", "", {}),
     "library_found": ("library.py found", None, "Report a published work that already does what the project thought was new.", "work does", dict(work=text(at=""), does=text(), note=path(), page=path())),
     "edit_finding": ("edit.py finding", None, "The Scribe records a finding in a check: mechanical (old, new) or judgment (where, aim).", "check rule", dict(
-        check=text(at="", **ID), mechanical=YES, judgment=YES, rule=text(), old=text(LONG), new=text(LONG), where=text(LONG), aim=text(), passage=number("integer"))),
+        check=text(at="", **ID), mechanical=YES, judgment=YES, rule=text(minLength=1), old=text(LONG), new=text(LONG), where=text(LONG), aim=text(), passage=number("integer"))),
     "edit_equation": ("edit.py equation", None, "The Arithmancer records an equation in a check.", "check written derived agrees", dict(
-        check=text(at="", **ID), label=text(200), written=text(LONG), derived=text(LONG), agrees=YES_NO, note=text())),
-    "edit_symbol": ("edit.py symbol", None, "The Arithmancer records a line whose symbol disagrees with the notation page.", "check old new why", dict(check=text(at="", **ID), old=text(LONG), new=text(LONG), why=text())),
+        check=text(at="", **ID), label=text(200), written=text(LONG, minLength=1), derived=text(LONG, minLength=1), agrees=YES_NO, note=text())),
+    "edit_symbol": ("edit.py symbol", None, "The Arithmancer records a line whose symbol disagrees with the notation page.", "check old new why", dict(
+        check=text(at="", **ID), old=text(LONG, minLength=1), new=text(LONG, minLength=1), why=text(minLength=1))),
     "look_finding": ("look.py finding", None, "The Painter records what she saw in a picture of a check.", "check kind picture region what", dict(
         check=text(at="", **ID), kind=one("right", "judgment"), picture=text(200), region=text(100, description="x,y,width,height in pixels"), what=text(), rule=text(), script=path(), of=number("integer"))),
     "propose_experiment": ("propose.py experiment", "--by", "Propose the smallest run that would settle a rival explanation.", "question bar minutes script page", dict(
@@ -192,6 +193,17 @@ def problem(name, args):
     for key, value in args.items():
         if why := wrong(value, fields[key], key):
             return why
+    if name == "ask" and not ("question" in args or "thread" in args):
+        return "ask needs a question or a thread"
+    if name == "edit_finding":
+        if args.get("mechanical", False) == args.get("judgment", False):
+            return "Choose either mechanical or judgment"
+        if args.get("judgment") and not (args.get("where") and args.get("aim")):
+            return "A judgment finding needs where and aim"
+        if args.get("mechanical") and not (args.get("old") and "new" in args):
+            return "A mechanical finding needs old and new"
+    if (name == "edit_symbol" or name == "edit_finding" and args.get("mechanical")) and args["old"] == args["new"]:
+        return "old and new are the same"
     if name in ("machine_log", "machine_fetch"):
         import remote_read
         if not remote_read.valid_input(args["experiment"], args["path"]):
