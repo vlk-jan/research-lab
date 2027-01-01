@@ -490,6 +490,35 @@ class LabJobsNews(unittest.TestCase):
             server.exp_exited(self.NAME, None, NOW - 60)
         self.assertEqual((self.rec()["launch"].get("job"), self.rec().get("ended"), self.scorings()), ("4732", None, 0))
 
+    def test_interrupted_rci_submit_without_output_is_not_scored(self):
+        self.follow(command="rci submit train.sh", pid_t=NOW - 60, until_exit=True)
+        with mock.patch.object(server, "pid_state", return_value=False):
+            server.exp_tick()
+            self.restart()
+            server.exp_tick()
+        self.assertEqual((self.item.call_count, self.scorings()), (1, 0))
+        self.assertIn("RCI may have submitted", self.item.call_args.args[4])
+        self.assertTrue(server.experiment.start_open(self.rec()["launch"]))
+
+    def test_interrupted_rci_submit_waits_for_a_complete_job_id(self):
+        self.follow("rci: job 47", command="/usr/local/bin/rci submit train.sh", pid_t=NOW - 60, until_exit=True)
+        with mock.patch.object(server, "pid_state", return_value=False), mock.patch.object(server, "lab_launch") as launch, \
+                mock.patch.object(server.experiment, "item_close"):
+            self.restart()
+            server.exp_tick(); server.exp_tick()
+            self.assertTrue(server.experiment.start_open(self.rec()["launch"]))
+            self.assertEqual((self.item.call_count, self.scorings()), (1, 0))
+            self.assertIsNone(self.rec().get("ended"))
+            with open(server.experiment.run_log(self.NAME), "a", encoding="utf-8") as f:
+                f.write("32  commit abc  snapshot path  cleanup 4788\n4732\n")
+            self.restart()
+            server.exp_tick(); server.exp_tick()
+            self.assertEqual(self.rec()["launch"]["jobs"], ["4732"])
+            self.assertEqual(self.scorings(), 0)
+            self.polls(CLUSTER, [slurm_text([], [("4732", "COMPLETED")])] * 2, None)
+            self.assertEqual(self.scorings(), 1)
+            launch.assert_not_called()
+
     def test_scoring_only_for_a_run_that_may_be_scored(self):   # whoever asks: the automatic end, `end`, `complete`
         for extra, ln in ((dict(stopped="its job did not complete"), {}), ({}, dict(owner_stop={"t": NOW, "label": "Box A"})), ({}, dict(job_states={"failed": 1})), ({"ended": None}, {})):
             self.follow(job="4723", exit=0, exit_t=NOW - 30, **ln)

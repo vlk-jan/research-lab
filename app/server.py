@@ -7576,6 +7576,9 @@ def exp_exited(name, code, t=None, over=False):
         ln = rec.get("launch") or {}
         if not ln or ln.get("exit_t") or t is not None and ln.get("t") != t:
             return None
+        # Decide from the same log bytes as the IDs above. A lost submit acknowledgement is not proof of completion.
+        if code is None and not over and not ids and not (rec.get("scored") or rec.get("stopped") or rec.get("withdrawn")) and exp_uncertain_start(name, ln, raw):
+            return dict(ln, uncertain=True)
         ln.update(exit=code, exit_t=now)
         labjobs.add(ln, ids, machines)   # the Herald then follows those jobs, also of a command that failed after it submitted them
         follow = labjobs.followed(ln, machines)   # its run ends with its job too, whatever --until-exit says
@@ -7589,6 +7592,9 @@ def exp_exited(name, code, t=None, over=False):
     finally:   # only now: until the exit is recorded, exp_tick takes the process for alive and records no exit of its own
         EXP_PROCS.pop(name, None)
     if not ln:
+        return
+    if ln.get("uncertain"):
+        exp_start_unknown(name, ln)
         return
     if ln.get("start_unknown"):   # known now
         experiment.item_close(experiment.item_name(name, "Start unknown"), "its start command has ended")
@@ -7696,13 +7702,22 @@ def exp_job_seen(name, t, tail=65536):
     experiment.change(put)
 
 
-def exp_number_alone(name, ln):
-    """The number a start command printed alone, with no submit line, on a machine whose jobs are followed: it may be the id of its job
-    or a count, and with its exit code not known nothing tells which. "" when there is none, or the job is known."""
-    if ln.get("job") or not (ln.get("followed") or experiment.on_machine(ln.get("where"))):
+def exp_uncertain_start(name, ln, raw=None):
+    """What needs confirmation after losing the launcher's exit code. Only a complete submit line establishes an ID."""
+    if ln.get("job"):
         return ""
-    raw = (read_inside(os.path.realpath(experiment.run_log(name)), STATE) or b"").decode("utf-8", "replace")
-    return "" if labjobs.job_in_log(raw, bare=False) else "".join(labjobs.job_in_log(raw))
+    try:
+        rci = _rci_submit(shlex.split(ln.get("command") or ""))
+    except ValueError:
+        rci = False
+    if not (rci or ln.get("followed") or experiment.on_machine(ln.get("where"))):
+        return ""
+    if rci:
+        return "RCI may have submitted a job before its ID was recorded. "
+    if raw is None:
+        raw = (read_inside(os.path.realpath(experiment.run_log(name)), STATE) or b"").decode("utf-8", "replace")
+    number = "".join(labjobs.job_in_log(raw))
+    return f"Its log holds the number {number} alone, which may be the id of its job. " if number else ""
 
 
 def exp_start_unknown(name, seen):
@@ -7724,12 +7739,12 @@ def exp_start_unknown(name, seen):
             ln = now()
         if not ln or ln.get("start_unknown") or experiment.followed(ln) and not ln.get("job_ended"):
             return
-        tool, number = f"python3 {LABREL}/tools/experiment.py", exp_number_alone(name, ln)
+        tool, uncertain = f"python3 {LABREL}/tools/experiment.py", exp_uncertain_start(name, ln)
         what = (f"The Lab stopped while it was starting {name}, so it does not know whether the start command ran or still runs. " if not ln.get("pid") else
-                f"The Lab cannot tell whether the process {ln['pid']} is still the start command of {name}. " if not number else
+                f"The Lab cannot tell whether the process {ln['pid']} is still the start command of {name}. " if not uncertain else
                 f"The start command of {name} ended or cannot be looked at, and its exit code is not known. ")
         experiment.item_wait(experiment.item_name(name, "Start unknown"), "main", f"experiments/{name}/index.md", "the start of an experiment is not known",
-                             what + (f"Its {experiment.job_words(ln)} ended. " if ln.get("job") else f"Its log holds the number {number} alone, which may be the id of its job. " if number else "Its log names no job. ")
+                             what + (f"Its {experiment.job_words(ln)} ended. " if ln.get("job") else uncertain or "Its log names no job. ")
                              + f"Nothing is started again and nothing is scored until you say. Look at {os.path.relpath(experiment.run_log(name), ROOT)} and at the machine. "
                              f"If it ran, wait until the command is over and record that: `{tool} end {name}`; the page is then scored when its jobs have ended, a number printed alone being taken for one. "
                              f"If it never ran, launch it again, with its command (`{tool} status {name}` prints it): `{tool} relaunch {name} -- <command>`.")
@@ -7813,12 +7828,12 @@ def exp_tick():
                 pid, closed = ln.get("pid") or 0, rec.get("scored") or rec.get("stopped") or rec.get("withdrawn")
                 # this server's, or one started by a server before it that still runs, or may: what cannot be told is asked again at the next look
                 here = True if name in EXP_PROCS else pid_state(pid, "LAB_EXPERIMENT=" + name, ln.get("pid_t")) if pid > 0 else None
-                if here is False and (closed or not exp_number_alone(name, ln)):
+                if here is False:
                     exp_exited(name, None, ln.get("t"))   # started by a server before this one, and gone
                 else:
                     if (here or pid > 0) and (ln.get("jobs") or not ln.get("job")):   # it may submit more
                         exp_job_seen(name, ln.get("t"))
-                    if not closed and (here is False or here is None and not ln.get("pid_t")):
+                    if not closed and here is None and not ln.get("pid_t"):
                         exp_start_unknown(name, ln)
             # its machine is named in lab.json now, and was not at the launch or the record does not say: kept, also before its job is known, so taking it out again does not make the run one without a followed job
             if isinstance(ln, dict) and not ln.get("followed") and not ln.get("job_ended") and not rec.get("scored") and experiment.on_machine(ln.get("where")):
