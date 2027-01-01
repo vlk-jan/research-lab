@@ -143,7 +143,7 @@ class StartedServer(second.Base):
         second.herald(family, cid="referee")
         item = dict(id=cast.new_run(), who="referee", request="Check.", page=PAGE, limit_s=20, status="running", started=time.time())
         rules.change(lambda items: items.append(dict(item)))
-        with mock.patch.object(server, "rule_cmd", lambda item, c: [sys.executable, os.path.join(second.BIN, "engine_run.py"), cast.family_now(c)[0]]):
+        with mock.patch.object(server, "rule_cmd", lambda item, c, **kw: [sys.executable, os.path.join(second.BIN, "engine_run.py"), cast.family_now(c)[0]]):
             server.rule_follow(item)
 
     def writer(self):

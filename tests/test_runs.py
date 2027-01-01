@@ -291,6 +291,16 @@ class Stop(unittest.TestCase):
                 self.assertEqual(closed["status"], "failed")
                 self.assertTrue(closed["review_unverified"])
 
+    def test_a_command_that_cannot_be_built_ends_the_run_as_failed(self):
+        item = self.reviewer()
+        item.update(status="running", started=time.time())
+        rules.change(lambda items: items[0].update(item))
+        with mock.patch.object(server, "rule_cmd", side_effect=TypeError("unexpected keyword")), mock.patch.object(server, "rule_retry", return_value=None):
+            server.rule_follow(rules.load()[0])
+        ended, = rules.load()
+        self.assertEqual(ended["status"], "failed")
+        self.assertIn("did not finish: TypeError('unexpected keyword')", ended["note"])
+
     def test_a_persisted_stop_cannot_target_an_adopted_process(self):
         item = self.reviewer()
         item.update(status="running", started=time.time(), pid=4242, stop="the owner")
