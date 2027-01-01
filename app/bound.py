@@ -61,7 +61,7 @@ def git_tree(root):
     os.close(fd)
     try:
         if os.path.isfile(real_index):
-            shutil.copyfile(real_index, tmp_index)
+            shutil.copy2(real_index, tmp_index)   # with its time: git compares the content of a file changed in the second the index was written
         else:
             os.unlink(tmp_index)   # let git create a fresh index
         tmp_env = dict(env, GIT_INDEX_FILE=tmp_index)

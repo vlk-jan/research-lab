@@ -217,6 +217,19 @@ class TestBound(unittest.TestCase):
         self.assertNotEqual(t2, t1)
         self.assertEqual(self._git("diff", "--cached", "--name-only"), "")
 
+    def test_git_tree_sees_an_edit_in_the_second_the_index_was_written(self):
+        self._git("config", "core.trustctime", "false")
+        path, trees = os.path.join(self.repo, "train.py"), []
+        for text in ("print('v3')\n", "print('v4')\n"):   # the same size
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(text)
+            os.utime(path, (1e9, 1e9))
+            if not trees:
+                self._git("add", "train.py")
+                os.utime(os.path.join(self.repo, ".git", "index"), (1e9, 1e9))
+            trees.append(bound.git_tree(self.repo))
+        self.assertNotEqual(*trees)
+
     def test_approval_counts_untracked_inputs_even_when_status_hides_them(self):
         self._git("config", "status.showUntrackedFiles", "no")
         before = bound.git_tree(self.repo)
