@@ -86,6 +86,19 @@ class ParseResetAtTests(unittest.TestCase):
         for message in ("resets 1pm", "resets 1:60pm", "resets 14pm", "resets 2pm (Unknown/Zone)"):
             self.assertEqual(usage_resume.parse_reset_at(message, now), now + usage_resume.DEFAULT_COOLDOWN)
 
+    def test_dst_and_malformed_clock_zones(self):
+        message = "resets 2:30am (Europe/Prague)"
+        # 02:30 happens twice. At 02:45 summer time the next occurrence is 45 minutes away.
+        autumn = datetime(2026, 10, 25, 0, 45, tzinfo=timezone.utc).timestamp()
+        self.assertEqual(usage_resume.parse_reset_at(message, autumn), autumn + 2700)
+        # 02:30 does not exist when Prague switches to summer time.
+        spring = datetime(2026, 3, 29, 0, 0, tzinfo=timezone.utc).timestamp()
+        self.assertEqual(usage_resume.parse_reset_at(message, spring), spring + usage_resume.DEFAULT_COOLDOWN)
+        now = datetime(2026, 6, 15, 13).timestamp()
+        for suffix in ("(Europe/Prague", "(Bad Zone)", "(../../foo)", "()"):
+            with self.subTest(suffix=suffix):
+                self.assertEqual(usage_resume.parse_reset_at("resets 2pm " + suffix, now), now + usage_resume.DEFAULT_COOLDOWN)
+
     def test_iso_timestamp_utc_and_offset(self):
         now = datetime(2026, 6, 15, 12, 0, 0, tzinfo=timezone.utc).timestamp()
         target = datetime(2026, 6, 15, 14, 30, 0, tzinfo=timezone.utc).timestamp()

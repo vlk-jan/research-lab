@@ -70,7 +70,7 @@ RETRY_AFTER_RX = re.compile(r"\bretry[-_\s]+after\s*[:=]\s*(\d+(?:\.\d+)?)\b", r
 
 CLOCK_RX = re.compile(
     r"\b(?:resets?(?: at)?|try again at)\s+(0?[1-9]|1[0-2])(?::([0-5]\d))?\s*(am|pm)\b"
-    r"(?:\s*\(([A-Za-z0-9_+/-]+)\))?", re.I,
+    r"(?:\s*\(([A-Za-z0-9_+/-]+)\)|(?!\s*\())", re.I,
 )
 
 
@@ -169,9 +169,15 @@ def parse_reset_at(text, now=None):
         reset = local.replace(hour=h, minute=int(minute or 0), second=0, microsecond=0)
         if reset == local.replace(second=0, microsecond=0):
             continue  # Minute precision cannot tell us whether this reset has already passed.
-        if reset < local:
-            reset += timedelta(days=1)
-        return reset.timestamp()
+        # A repeated hour has two candidate timestamps. A skipped hour has no valid round trip.
+        for day in (0, 1):
+            target = reset + timedelta(days=day)
+            for fold in (0, 1):
+                stamp = target.replace(fold=fold).timestamp()
+                if stamp > now and datetime.fromtimestamp(stamp, local.tzinfo) == target:
+                    return stamp
+            if target > local:
+                break
 
     return now + DEFAULT_COOLDOWN
 
