@@ -367,6 +367,25 @@ class HubTests(unittest.TestCase):
                 ports = {row["root"]: row["port"] for row in hub.summarize_projects(paths)}
                 self.assertEqual(ports, {first: 8000, second: 8001})
 
+    def test_hub_withholds_ambiguous_live_links_until_stale_record_clears(self):
+        import worktrees
+        with tempfile.TemporaryDirectory() as tmp:
+            one, two, three = [self._make_project(Path(tmp, name), port=8100, alive=name != "three")
+                               for name in ("one", "two", "three")]
+            with worktrees.acquire_serve_lock(Path(one, "lab", "state")):
+                rows = hub.summarize_projects([one, two, three])
+                for row in rows[:2]:
+                    self.assertFalse(row["ok"])
+                    self.assertFalse(row["alive"])
+                    self.assertIsNone(row["url"])
+                self.assertIn("multiple projects claim live port 8100", hub.format_text(rows))
+                self.assertNotIn("<a href=", hub.render_html(rows))
+                self.assertNotEqual(rows[2]["port"], 8100)
+                Path(two, "lab/state/server.json").unlink()
+                rows = hub.summarize_projects([one, two, three])
+                self.assertTrue(rows[0]["alive"])
+                self.assertEqual(hub.render_html(rows).count("<a href="), 1)
+
     def test_hub_tracks_two_live_servers_and_independent_shutdown(self):
         with socket.socket() as probe:
             try:

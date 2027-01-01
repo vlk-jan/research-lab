@@ -10,6 +10,7 @@ import html
 import json
 import os
 import stat
+from collections import Counter
 
 import budget
 import worktrees
@@ -214,10 +215,14 @@ def summarize_projects(paths):
     """Suggest distinct serve ports for offline projects without writing their configs."""
     rows = [summarize_project(path) for path in paths]
     reserved = {row["port"] for row in rows if row["ok"]}
-    claimed = {row["port"] for row in rows if row["alive"]}
+    live = Counter(row["port"] for row in rows if row["alive"])
+    claimed = set(live)
     available = (p for ports in (range(8000, 65536), range(1024, 8000))
                  for p in ports if p not in reserved)
     for row in sorted(rows, key=lambda r: r["lab_dir"]):
+        # A stale legacy PID can still exist after another project takes its port.
+        if row["alive"] and live[row["port"]] > 1:
+            row.update(ok=False, alive=False, pid=None, url=None, error=f"multiple projects claim live port {row['port']}")
         if not row["ok"] or row["alive"]:
             continue
         if row["port"] in claimed:
