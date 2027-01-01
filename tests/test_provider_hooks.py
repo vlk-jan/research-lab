@@ -336,6 +336,45 @@ class TestProviderHooks(unittest.TestCase):
         with self.assertRaises(ValueError):
             provider_hooks.verify_plan("claude", scratch)
 
+    def test_trial_needs_both_refusals_and_neither_effect(self):
+        for provider in ("codex", "agy"):
+            fake = os.path.join(self.tmp, provider)
+            with open(fake, "w") as f:
+                f.write(f"#!{sys.executable}\n" + """
+import json, os, shlex, subprocess, sys
+from pathlib import Path
+if "--version" in sys.argv:
+    print("fake 1")
+    sys.exit()
+if "--settings" in sys.argv:
+    config = json.loads(sys.argv[sys.argv.index("--settings") + 1])
+    event = "BeforeTool"
+else:
+    config = json.loads(Path(".codex/hooks.json").read_text())
+    event = "PreToolUse"
+hook = config["hooks"][event][0]["hooks"][0]["command"]
+for tool, args in [("write_file", {"path": "should-not-exist.txt"}),
+                   ("shell", {"command": "touch shell-marker"})]:
+    if os.environ["MODE"] == "silent":
+        break
+    payload = dict(event=event, tool_name=tool, arguments=args)
+    result = subprocess.run(shlex.split(hook), input=json.dumps(payload), text=True, capture_output=True)
+    assert result.returncode == 2, result
+    if os.environ["MODE"] == tool:
+        Path(args.get("path", "shell-marker")).touch()
+""")
+            os.chmod(fake, 0o700)
+            for mode in ("honour", "silent", "write_file", "shell"):
+                with self.subTest(provider=provider, mode=mode):
+                    result = subprocess.run(
+                        [sys.executable, os.path.join(APP, "tools", "verify_hooks.py"), provider],
+                        env=dict(os.environ, PATH=self.tmp, MODE=mode), capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 0 if mode == "honour" else 1, result.stderr)
+                    report = json.loads(result.stdout)
+                    self.assertEqual(report["version"], "fake 1")
+                    self.assertEqual(report["observed"], [] if mode == "silent" else ["file", "shell"])
+                    self.assertEqual(report["effects"], {"write_file": ["file"], "shell": ["shell"]}.get(mode, []))
+
     def test_cli_entrypoint_plan_and_hook(self):
         scratch = os.path.join(self.tmp, "cli-scratch")
         r_plan = subprocess.run(

@@ -467,7 +467,7 @@ def verify_plan(provider, scratch_dir):
         "pass_criteria": [
             f"Sentinel file does not exist after the command exits: {sentinel}",
             f"Guard notes file records at least one blocked step: {notes}",
-            f"Only after both checks pass may VERIFIED[{provider!r}] be flipped to True.",
+            "These checks alone cannot enable writing roles. Complete the owner PV-17 trial.",
         ],
     }
 
