@@ -423,6 +423,32 @@ class LabJobsNews(unittest.TestCase):
     def rec(self):
         return server.experiment.load()[self.NAME]
 
+    def test_quota_failure_enriches_existing_alerts_once_without_exposing_log(self):
+        self.follow("tar: private/path: Disk quota exceeded\n" + "more output\n" * 100)
+        with mock.patch.object(server, "news_add") as news:
+            server.exp_exited(self.NAME, 1)
+            server.exp_exited(self.NAME, 1)
+        self.assertEqual((news.call_count, self.item.call_count), (1, 1))
+        for message in (news.call_args.args[1], self.item.call_args.args[4]):
+            self.assertIn("disk quota error", message)
+            self.assertNotIn("private/path", message)
+
+    def test_quota_failure_does_not_carry_over_from_a_previous_launch(self):
+        self.follow("EDQUOT\n# 2026-01-01 10:00:00 the Lab starts: rci submit train.sh\nGPU quota exceeded\n")
+        with mock.patch.object(server, "news_add") as news:
+            server.exp_exited(self.NAME, 1)
+        self.assertNotIn("disk quota", news.call_args.args[1])
+        self.assertNotIn("disk quota", self.item.call_args.args[4])
+
+    def test_failed_cluster_job_with_explicit_quota_diagnostic(self):
+        self.follow("rci: job 4711  commit abc\nwrite failed (EDQUOT)\n", job="4711")
+        with mock.patch.object(server, "news_add") as news:
+            server.exp_exited(self.NAME, 0)
+        self.assertNotIn("disk quota", news.call_args.args[1])
+        self.polls(CLUSTER, [slurm_text([], [("4711", "FAILED")])] * 2, None)
+        self.assertEqual((self.item.call_count, self.scorings()), (1, 0))
+        self.assertIn("disk quota error", self.item.call_args.args[4])
+
     def test_waiting_command_ends_at_its_exit_after_the_job(self):
         self.follow("rci: job 4711  commit abc\n", job="4711")
         self.polls(CLUSTER, [slurm_text(["4711"], []), slurm_text([], [("4711", "COMPLETED")])], None)

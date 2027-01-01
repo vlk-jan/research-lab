@@ -7603,13 +7603,16 @@ def exp_exited(name, code, t=None, over=False):
     if ln.get("ended"):
         exp_run_ended(name, ln, code)
     took = f_dur(now - ln["t"])
+    failed = code not in (0, None) and not ln.get("owner_stop")
+    output = labjobs.launch_output(raw, fallback=raw) if failed else ""
+    quota = labjobs.quota_hint(output)
     news_add(ln.get("where") or "local", f"The start command of the experiment {name} ended after {took}" + (f" with code {code}." if code is not None else "; the Lab was not running then, so its code is not known.")
-             + (" The run is recorded as ended." if ln.get("ended") else f" The run is recorded as ended when its {experiment.job_words(ln)} {'have' if len(experiment.job_ids(ln)) > 1 else 'has'} ended." if ln["follow"] else ""))
-    if code not in (0, None) and not ln.get("owner_stop"):
-        tail = labjobs.launch_output(raw, fallback=raw)[-600:].encode("utf-8")[-600:].decode("utf-8", "replace")
+             + quota + (" The run is recorded as ended." if ln.get("ended") else f" The run is recorded as ended when its {experiment.job_words(ln)} {'have' if len(experiment.job_ids(ln)) > 1 else 'has'} ended." if ln["follow"] else ""))
+    if failed:
+        tail = output[-600:].encode("utf-8")[-600:].decode("utf-8", "replace")
         last = json.dumps(flat(" ".join(tail.splitlines()[-3:])), ensure_ascii=False)   # a program's output: quoted, on one line
         experiment.item_wait(experiment.item_name(name, "Start command"), "main", f"experiments/{name}/index.md", "the start command of an experiment failed",
-                             f"For the Archmage: the start command of {name} ended with code {code} after {took}. The last lines of its output: {last}")
+                             f"For the Archmage: the start command of {name} ended with code {code} after {took}.{quota} The last lines of its output: {last}")
 
 
 def exp_job_ended(key, states, tasks=None):
@@ -7678,8 +7681,13 @@ def exp_run_ended(name, ln, code):
     if not any(s != "completed" for s in ln.get("job_states") or {}):
         experiment.queue_scoring(name, code, ln.get("t"))
         return
+    quota = ""
+    if ln.get("by") == "lab" and code in (0, None) and "failed" in ln["job_states"]:
+        # shortcut: only trust a launch marker in the bounded tail until job-specific diagnostics are available.
+        raw = read_inside(os.path.realpath(experiment.run_log(name)), STATE, tail=65536) or b""
+        quota = labjobs.quota_hint(labjobs.launch_output(raw.decode("utf-8", "replace")))
     experiment.item_wait(experiment.item_name(name, "Job"), "main", f"experiments/{name}/index.md", "the job of an experiment did not complete",
-                         "For the Archmage: " + "; ".join(f"the job {j} of {name} on {ln.get('where')} ended" + (" " + ", ".join(f"{n} {s}" for s, n in st.items()) if st else "")
+                         "For the Archmage:" + quota + " " + "; ".join(f"the job {j} of {name} on {ln.get('where')} ended" + (" " + ", ".join(f"{n} {s}" for s, n in st.items()) if st else "")
                                                           for j, st in (ln.get("jobs_ended") or {ln.get("job"): ln["job_states"]}).items())
                          + ". The run is recorded as ended and nothing is scored.")
 

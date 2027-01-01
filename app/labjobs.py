@@ -230,6 +230,13 @@ def launch_output(text, *, fallback=""):
     return text[start:] if start is not None else fallback
 
 
+def quota_hint(output):
+    """Only explicit filesystem errors warrant a quota warning, never a generic Slurm failure."""
+    if re.search(r"\b(?:EDQUOT|disk quota exceeded)\b", output, re.I):
+        return " The launch log reports a disk quota error. Check space and file limits on the affected filesystem before retrying."
+    return ""
+
+
 def job_in_log(text, bare=True):
     """Among the first 20 non-empty lines after the last header, the id of every submit line ("Submitted batch job N", "job N",
     "<tool>: job N ..."), each once, else of the first that is only a number (not with bare=False): what `sbatch`, `rci submit` and
