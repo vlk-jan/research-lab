@@ -160,6 +160,25 @@ def sample(nodes=(NODE,), jobs=(), done=()):
 
 
 class MachinesReport(unittest.TestCase):
+    def test_probe_uses_only_recent_limits_from_the_same_cluster(self):
+        m = dict(name="lab", label="Cluster", kind="slurm", ssh=["lab"], probe_partitions=["poolx"])
+        h = server.probe_slurm(sample([NODE.replace("4:00:00", "0:30:15")]))
+        h.update(kind="slurm", via="lab", checked=1000)
+        rd = dict(where="Cluster", argv=["rci", "submit", "job"])
+        with mock.patch.object(server, "machines_cfg", return_value=[m]), mock.patch.object(server, "ssh") as ssh, \
+                mock.patch.dict(server.STATUS, hosts=dict(lab=h)), mock.patch.object(server.time, "time", return_value=1001), \
+                mock.patch.object(server, "_batch_text", return_value="#SBATCH -p poolx -t 30:16\ntrain"):
+            self.assertIn("30 min 15 s", server._probe_assessment(rd)[0])
+            rd["argv"] = ["rci", "submit", "-t30:15", "job"]
+            self.assertEqual(server._probe_assessment(rd), [])
+            rd["argv"] = ["rci", "submit", "job"]
+            for change in (dict(ok=False), dict(via="old"), dict(checked=0), dict(checked=1100), dict(pools={})):
+                with mock.patch.dict(h, change):
+                    self.assertEqual(server._probe_assessment(rd), [])
+            m["probe_partitions"] = []
+            self.assertIsNone(server._probe_assessment(rd))
+            ssh.assert_not_called()
+
     def test_step_memory_belongs_to_the_exact_array_task(self):
         rows = [f"{job}|train|COMPLETED|00:10:00|01:00:00|8G|{rss}|1|00:05:00|poolx"
                 for job, rss in (("12_1", ""), ("12_2.batch", "4G"), ("12_2", ""),

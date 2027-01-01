@@ -1751,7 +1751,7 @@ def remote_marker(name):
     return os.path.join(STATE, ".remote-" + hashlib.sha256(name.encode()).hexdigest())
 
 
-def launch_record(name, st, where=None, job=None, minutes=None, force=None, miss=(), by="hand", pid=None, command=None, release=None, capture=None):
+def launch_record(name, st, where=None, job=None, minutes=None, force=None, miss=(), by="hand", pid=None, command=None, release=None, capture=None, approved_tree=None):
     """Record a launch and queue the two reviewers that look at every run. Returns the note of the launch, or False
     when the ready record is no longer the one in st (nothing is then recorded)."""
     now, s, rd = time.time(), st["seen"], st["ready"] or {}
@@ -1759,6 +1759,8 @@ def launch_record(name, st, where=None, job=None, minutes=None, force=None, miss
         prov = provenance(name, st, st["command"] if by == "lab" else (command or None), where or rd.get("where"), by)
     except Exception as e:  # noqa: BLE001  the launch is recorded all the same
         prov = dict(t=now, error=repr(e)[:300])
+    if approved_tree:
+        prov["approved_tree"] = approved_tree
     note = "relaunch of the same page, with the same bars and setup" if rd.get("relaunch") and not rd.get("done") else \
         f"repeat of {s['of']}, same bars and setup as approved on {day(s['t'])}" if s and not s["own"] else None
     minutes = minutes if minutes is not None else rd.get("minutes")

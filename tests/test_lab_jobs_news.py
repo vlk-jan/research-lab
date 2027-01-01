@@ -516,6 +516,21 @@ class LabJobsNews(unittest.TestCase):
             server.exp_exited(self.NAME, None, NOW - 60)
         self.assertEqual((self.rec()["launch"].get("job"), self.rec().get("ended"), self.scorings()), ("4732", None, 0))
 
+    def test_recovered_snapshot_mismatch_is_visible_without_replacing_the_job(self):
+        self.follow("rci: job 4732  commit abcdef1234  snapshot /tmp/run  cleanup none\n4732\n",
+                    command="rci submit train.sh", record={"approved_tree": "a" * 40, "t": NOW - 60})
+        report = dict(job="4732", commit="abcdef1234" + "0" * 30, tree="b" * 40)
+        with mock.patch.object(server.bound, "reported_snapshot", return_value=report), mock.patch.object(server, "news_add") as news:
+            server.exp_exited(self.NAME, None, NOW - 60)
+        launch = self.rec()["launch"]
+        self.assertEqual(launch["jobs"], ["4732"])
+        self.assertEqual(launch["record"]["rci_snapshot"], report)
+        self.assertIn("differs from the approved tree", news.call_args.args[1])
+        page, code = server.launch_page(self.NAME)
+        self.assertEqual(code, 200)
+        self.assertIn(report["commit"], page)
+        self.assertIn("Different from the approved tree", page)
+
     def test_interrupted_rci_submit_without_output_is_not_scored(self):
         self.follow(command="rci submit train.sh", pid_t=NOW - 60, until_exit=True)
         with mock.patch.object(server, "pid_state", return_value=False):

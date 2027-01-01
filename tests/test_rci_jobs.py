@@ -173,6 +173,18 @@ class TestBound(unittest.TestCase):
         )
         return r.stdout.strip()
 
+    def test_reported_snapshot_resolves_only_one_unambiguous_commit(self):
+        commit = self._git("rev-parse", "HEAD")
+        tree = self._git("rev-parse", "HEAD^{tree}")
+        report = f"rci: job 123  commit {commit[:10]}  snapshot /home/test/.rci/runs/a  cleanup 124\n"
+        self.assertEqual(bound.reported_snapshot(self.repo, report + "123\n", ["123"]),
+                         dict(job="123", prefix=commit[:10], commit=commit, tree=tree))
+        self.assertEqual(bound.reported_snapshot(self.repo, report.replace(commit[:10], tree[:10]), ["123"]),
+                         dict(job="123", prefix=tree[:10]))
+        for output, ids in ((report * 2, ["123"]), (report, ["123", "124"]), (report, ["124"]),
+                            (report.split("snapshot")[0], ["123"]), (report.replace(commit[:10], "HEAD"), ["123"])):
+            self.assertIsNone(bound.reported_snapshot(self.repo, output, ids))
+
     def test_snapshot_script_uses_only_regular_files_from_the_bound_tree(self):
         path = os.path.join(self.repo, "job.batch")
         with open(path, "w") as f:
@@ -672,6 +684,7 @@ class TestBoundServerWiring(unittest.TestCase):
             self.assertFalse(server.lab_launch(J.NAME))
         self.assertEqual(proc.Popen.call_args.args[0], argv)
         self.assertEqual(proc.Popen.call_args.kwargs["env"]["RCI_EXPECT_TREE"], expected)
+        self.assertEqual(X.load()[J.NAME]["launch"]["record"]["approved_tree"], expected)
 
     def test_rci_launch_requires_the_original_tree_before_recording(self):
         J, X, server = self.J, self.X, self.server

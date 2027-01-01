@@ -6,7 +6,7 @@
     verify(state_dir, exp_name, *, argv, machine, tree, key)
                                                     True only when <state_dir>/bound.json holds a valid matching binding
     probe_caps(argv, script_text="")                extract Slurm resource caps from argv and #SBATCH directives
-    probe_problems(argv, script_text, *, partitions)  per-submission limits only, never permission to start a job
+    probe_problems(argv, script_text, *, partitions, partition_seconds=None)  per-submission limits only
 
 Why: `git commit-tree` changes the commit hash without changing a single file, while a git tree hash identifies the
 exact file contents. Binding an owner approval to (exp_name, argv, machine, tree) with an HMAC key held by the server
@@ -294,6 +294,29 @@ def batch_script(argv):
     return _apply_tokens(_batch_args(argv), {})
 
 
+def reported_snapshot(root, output, ids):
+    """Resolve the launcher's abbreviated commit locally. A log entry never authorizes actions."""
+    if len(ids) != 1:
+        return None
+    lines = [line.strip() for line in output.splitlines() if line.strip()][:20]
+    reports = [line for line in lines if line.startswith("rci: job ")]
+    if len(reports) != 1:
+        return None
+    match = re.fullmatch(r"rci: job ([0-9]{1,20}) +commit ([a-f0-9]{10}) +snapshot .+ +cleanup (?:none|[0-9]+)", reports[0])
+    if not match or match[1] != ids[0]:
+        return None
+    result = dict(job=match[1], prefix=match[2])
+    try:
+        commit = _run_git(root, ["rev-parse", "--disambiguate=" + match[2]])
+        if TREE_RE.fullmatch(commit) and _run_git(root, ["cat-file", "-t", commit]) == "commit":
+            tree = _run_git(root, ["rev-parse", commit + "^{tree}"])
+            if TREE_RE.fullmatch(tree):
+                result.update(commit=commit, tree=tree)
+    except (RuntimeError, ValueError, OSError, subprocess.SubprocessError):
+        pass
+    return result
+
+
 def snapshot_script(root, tree, argv):
     """Read only a regular batch file in the approved tree, preserving directive indentation."""
     script = batch_script(argv)
@@ -366,7 +389,7 @@ def _array_size(spec):
     return count, min(count, int(throttle)) if throttle else count
 
 
-def probe_problems(argv, script_text, *, partitions):
+def probe_problems(argv, script_text, *, partitions, partition_seconds=None):
     """Check one structured RCI request. Global quotas and live job counts are separate."""
     if not (isinstance(argv, (list, tuple)) and len(argv) >= 3 and all(isinstance(t, str) and "\0" not in t and t != ":" for t in argv)
             and os.path.basename(argv[0]) == "rci" and argv[1] == "submit"):
@@ -401,6 +424,8 @@ def probe_problems(argv, script_text, *, partitions):
             seconds *= 60
     if not 0 < seconds <= 240 * 60:
         problems.append("Set a positive probe time of at most 240 minutes.")
+    elif (maximum := (partition_seconds or {}).get(part)) and seconds > maximum:
+        problems.append(f"The latest check of {part} reports a limit of {maximum // 60} min {maximum % 60} s.")
 
     if any(not re.fullmatch(r"[1-9][0-9]{0,8}", caps[k]) for k in ("nodes", "ntasks") if k in caps):
         return problems + ["Probe node and task counts must be positive integers."]

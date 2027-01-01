@@ -7416,7 +7416,15 @@ def _probe_assessment(rd, tree=None):
     script = bound.snapshot_script(ROOT, tree, argv) if tree else _batch_text(argv, limit=65537)
     if len(script.encode()) > 65536 or "\ufffd" in script:
         return ["Cannot check probe limits on a script over 64 KiB or with invalid UTF-8."]
-    return bound.probe_problems(argv, script, partitions=matches[0]["probe_partitions"])
+    m = matches[0]
+    h = STATUS["hosts"].get(m["name"]) or {}
+    limits = {}
+    if h.get("ok") and _same_machine(m, h) and h.get("checked") and 0 <= time.time() - h["checked"] <= 2 * POLL_S:
+        for pool in h.get("pools", {}).values():
+            for part, seconds in pool.get("limits", {}).items():
+                if seconds and part in m["probe_partitions"]:
+                    limits[part] = min(seconds, limits.get(part, seconds))
+    return bound.probe_problems(argv, script, partitions=m["probe_partitions"], partition_seconds=limits)
 
 
 def _probe_launch_caps(rd):
@@ -7507,7 +7515,8 @@ def lab_launch(name, click=None, hand=None):
         if released:
             done = experiment.launch_record(name, st, where=force.get("where"), job=force.get("job"), minutes=force.get("minutes"), force=asked, miss=miss, by="lab", release=click[1])
         else:
-            done = experiment.launch_record(name, st, by="lab", capture=remote_launch.recording(name, c))
+            done = experiment.launch_record(name, st, by="lab", capture=remote_launch.recording(name, c),
+                                            approved_tree=c["tree"] if _rci_submit(argv) else None)
         if done is False:   # another command was stored while the record was made: neither is started, the new one stays queued
             log.write(b"# not started: the start command changed meanwhile\n"); log.close()
             return False
@@ -7572,7 +7581,9 @@ def exp_exited(name, code, t=None, over=False):
     # the ids the command printed, read before the lock is taken: a long log is not read under it, and a stray byte hides no id. With another code
     # than 0, or none known (it ended while no Lab ran), a whole submit line still counts, a number alone does not: it may be a count printed before one
     raw = (read_inside(os.path.realpath(experiment.run_log(name)), STATE) or b"").decode("utf-8", "replace")
-    ids = labjobs.job_in_log(raw if code == 0 else raw[:raw.rfind("\n") + 1], bare=code == 0) or (labjobs.job_in_log(raw) if over else [])
+    complete = raw if code == 0 else raw[:raw.rfind("\n") + 1]
+    ids = labjobs.job_in_log(complete, bare=code == 0) or (labjobs.job_in_log(raw) if over else [])
+    snapshot = bound.reported_snapshot(ROOT, labjobs.launch_output(complete), ids) if ids else None
 
     def put(d):
         rec = d.get(name) or {}
@@ -7584,6 +7595,9 @@ def exp_exited(name, code, t=None, over=False):
             return dict(ln, uncertain=True)
         ln.update(exit=code, exit_t=now)
         labjobs.add(ln, ids, machines)   # the Herald then follows those jobs, also of a command that failed after it submitted them
+        record = ln.get("record") or {}
+        if snapshot and record.get("approved_tree") and experiment.job_ids(ln) == [snapshot["job"]]:
+            record["rci_snapshot"] = snapshot
         follow = labjobs.followed(ln, machines)   # its run ends with its job too, whatever --until-exit says
         if ln.get("job_ended") if follow else ln["until_exit"] if "until_exit" in ln else (rec.get("ready") or {}).get("until_exit"):   # a launch recorded before it kept its own
             exp_end(rec, ln, now)
@@ -7606,14 +7620,18 @@ def exp_exited(name, code, t=None, over=False):
     took = f_dur(now - ln["t"])
     failed = code not in (0, None) and not ln.get("owner_stop")
     output = labjobs.launch_output(raw, fallback=raw) if failed else ""
-    quota = labjobs.quota_hint(output)
+    warning = labjobs.quota_hint(output)
+    record = ln.get("record") or {}
+    reported = record.get("rci_snapshot") or {}
+    if reported.get("tree") and reported["tree"] != record.get("approved_tree"):
+        warning += " The reported RCI snapshot differs from the approved tree. Review the launch record before using results."
     news_add(ln.get("where") or "local", f"The start command of the experiment {name} ended after {took}" + (f" with code {code}." if code is not None else "; the Lab was not running then, so its code is not known.")
-             + quota + (" The run is recorded as ended." if ln.get("ended") else f" The run is recorded as ended when its {experiment.job_words(ln)} {'have' if len(experiment.job_ids(ln)) > 1 else 'has'} ended." if ln["follow"] else ""))
+             + warning + (" The run is recorded as ended." if ln.get("ended") else f" The run is recorded as ended when its {experiment.job_words(ln)} {'have' if len(experiment.job_ids(ln)) > 1 else 'has'} ended." if ln["follow"] else ""))
     if failed:
         tail = output[-600:].encode("utf-8")[-600:].decode("utf-8", "replace")
         last = json.dumps(flat(" ".join(tail.splitlines()[-3:])), ensure_ascii=False)   # a program's output: quoted, on one line
         experiment.item_wait(experiment.item_name(name, "Start command"), "main", f"experiments/{name}/index.md", "the start command of an experiment failed",
-                             f"For the Archmage: the start command of {name} ended with code {code} after {took}.{quota} The last lines of its output: {last}")
+                             f"For the Archmage: the start command of {name} ended with code {code} after {took}.{warning} The last lines of its output: {last}")
 
 
 def exp_job_ended(key, states, tasks=None):
@@ -10890,6 +10908,17 @@ def launch_page(name):
                                          + "".join(f"<li>{E(c)}</li>" for c in ch[:200]) + (f"<li>and {len(ch) - 200} more</li>" if len(ch) > 200 else "") + "</ul>") if ch else "none"),
                 ("Python", E(r.get("python") or "not read")),
                 ("Packages", (", ".join(f"{E(m)} {E(v)}" for m, v in sorted(pk.items())) or "none found") + (f' <span class="muted small">({E(r["packages_note"])})</span>' if r.get("packages_note") else ""))]
+        if r.get("approved_tree"):
+            rows.append(("Approved tree", f'<code>{E(r["approved_tree"])}</code>'))
+            snap = r.get("rci_snapshot") or {}
+            status = "Could not resolve the commit locally." if snap else "No complete snapshot report available."
+            if snap.get("tree"):
+                status = "Matches the approved tree." if snap["tree"] == r["approved_tree"] else "Warning! Different from the approved tree."
+            if snap.get("job"):
+                status = f"Job {snap['job']} · commit {snap.get('commit') or snap.get('prefix')} · " + status
+            if snap.get("tree"):
+                rows.append(("Reported tree", f'<code>{E(snap["tree"])}</code>'))
+            rows.append(("RCI snapshot", E(status)))
         setup = r.get("setup") or ""
         import mdsafe   # the Setup is written by agents: its raw HTML is shown as text
         out.append(f'<section><h2>Run {k}, launched {exp_time(ln.get("t"))}</h2><table class="cm-rec">' + "".join(f"<tr><th>{a}</th><td>{b}</td></tr>" for a, b in rows) + "</table>"
