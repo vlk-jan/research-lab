@@ -13210,7 +13210,7 @@ class H(BaseHTTPRequestHandler):
         REQ.owner = owner.session_digest(self, allow_cookie=False)
         REQ.in_request = True
         try:
-            self._do_POST(path, owner)
+            H._do_POST(self, path, owner)
         finally:
             REQ.in_request = False
             REQ.owner = None
