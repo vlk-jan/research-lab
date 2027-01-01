@@ -87,6 +87,8 @@ SAMPLES = {
     "chatelaine_list": (dict(old=True), ["chatelaine.py", "list", "--old"]),
     "write": ({"task": "Write one sentence.", "from": [f"lab/pages/{PAGE}", "run.py"], "words": 20, "effort": "low"},
               ["write.py", "Write one sentence.", "--from", f"lab/pages/{PAGE}", "run.py", "--words=20", "--effort=low"]),
+    "algebra_check": (dict(op="equal", expr="(x+1)**2", other="x**2 + 2*x + 1"),
+                      ["algebra.py", "equal", "--expr=(x+1)**2", "--other=x**2 + 2*x + 1"]),
 }
 
 
@@ -139,7 +141,7 @@ class ToolSchema(unittest.TestCase):
                     self.assertIn(key, tool_schema.problem(name, {k: v for k, v in args.items() if k != key}))
                 for field in schema["properties"].values():
                     while field:
-                        self.assertFalse({"at", "path", "together"} & field.keys())
+                        self.assertFalse({"at", "path", "together", "allow_dash"} & field.keys())
                         field = field.get("items")
 
     def test_machine_inputs_cannot_override_the_approved_folder_or_destination(self):

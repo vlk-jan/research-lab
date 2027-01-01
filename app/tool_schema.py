@@ -115,6 +115,11 @@ TOOLS = {
     "chatelaine_list": ("chatelaine.py list", None, "The open items.", "", dict(old=YES)),
     "write": ("write.py", None, "Ask the Writer for a text from files of the project; it comes back as the answer.", "task", {
         "task": text(LONG, at=""), "from": dict(many(path()), together=True), "words": number("integer"), "effort": one("low", "medium", "high"), "quiet": YES, "no_mark": YES}),
+    "algebra_check": ("algebra.py", None, "Check symbolic equivalence (equal), simplify, or differentiate a math expression.", "op expr", dict(
+        op=one("equal", "simplify", "differentiate", at=""),
+        expr=text(500, minLength=1, allow_dash=True, description="expression (or left-hand side for equal)"),
+        other=text(500, minLength=1, allow_dash=True, description="right-hand side expression (for equal)"),
+        var=text(32, minLength=1, description="variable to differentiate with respect to (for differentiate)"))),
 }
 
 RULING = {"ruling", "reason", "verdict", "effect", "todo", "level", "flag", "blocking", "to_fix", "saves"}   # the fields of work that go with a ruling
@@ -122,7 +127,7 @@ RULING = {"ruling", "reason", "verdict", "effect", "todo", "level", "flag", "blo
 
 def schema(s):
     """A field as the client is told it: without what only this file reads."""
-    field = {k: v for k, v in s.items() if k not in ("at", "path", "together")}
+    field = {k: v for k, v in s.items() if k not in ("at", "path", "together", "allow_dash")}
     if "items" in field:
         field["items"] = schema(field["items"])
     if "enum" in field:
@@ -163,7 +168,7 @@ def wrong(v, s, name):
         return f"{name} holds a control character"
     if "minLength" in s and len(v.strip()) < s["minLength"]:
         return f"{name} cannot be blank" if s["minLength"] == 1 else f"{name} needs at least {s['minLength']} characters after trimming"
-    if v[:1] == "-":
+    if v[:1] == "-" and not s.get("allow_dash"):
         return f"{name} begins with a dash, as an option does; begin it with another character"
     if v not in s.get("enum", [v]):
         return f"{name} is not one of {', '.join(s['enum'])}"
@@ -191,6 +196,16 @@ def problem(name, args):
         import remote_read
         if not remote_read.valid_input(args["experiment"], args["path"]):
             return "Give an experiment and one safe relative file name."
+    if name == "algebra_check":
+        op = args["op"]
+        if op == "equal" and "other" not in args:
+            return "algebra_check equal needs other"
+        if op == "differentiate" and "var" not in args:
+            return "algebra_check differentiate needs var"
+        if op != "equal" and "other" in args:
+            return "other is only used with op equal"
+        if op != "differentiate" and "var" in args:
+            return "var is only used with op differentiate"
     if name == "work":
         ruling = args.get("ruling")
         blocking = any(point.strip() for point in args.get("blocking", ()))

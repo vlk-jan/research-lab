@@ -49,10 +49,11 @@ STRIP_KEYS = frozenset({
 })
 
 COMMON = frozenset({"work", "ask", "discuss_add", "discuss_list", "discuss_done"})
+ARITHMANCER_ONLY = frozenset({"algebra_check"})
 ADVISORS = {
     "librarian": COMMON | {"library_check", "library_found"},
     "arithmancer": COMMON | {"edit_finding", "edit_equation", "edit_symbol",
-                             "notation_check", "notation_propose", "notation_list", "notation_show"},
+                             "notation_check", "notation_propose", "notation_list", "notation_show"} | ARITHMANCER_ONLY,
     "duelist": COMMON | {"propose_experiment", "propose_list"},
 }
 PROFILES = {
@@ -61,7 +62,7 @@ PROFILES = {
                            "experiment_status"}),
     "steward": frozenset({"work", "chatelaine_check", "chatelaine_list", "line_list",
                           "experiment_status", "experiment_approved", "experiment_flag_list"}),
-    "open": frozenset(tool_schema.TOOLS),
+    "open": frozenset(tool_schema.TOOLS) - ARITHMANCER_ONLY,
     "reader": frozenset(),
     **{who + mode: frozenset(tools) for who, tools in ADVISORS.items() for mode in ("", "-check")},
 }
@@ -138,7 +139,7 @@ def call(name, args, allowed, get_caller=caller):
         words, stdin_text = tool_schema.command_input(name, args, kind=me.get("kind"), who=me.get("who"))
     except ValueError as exc:
         return True, f"Refused: {exc}. Nothing was done.", ""
-    script = os.path.join(COMMANDS, words[0])
+    script = os.path.join(APP_DIR, words[0]) if words[0] == "algebra.py" else os.path.join(COMMANDS, words[0])
     try:
         proc = subprocess.run(
             [sys.executable, script, *words[1:]],

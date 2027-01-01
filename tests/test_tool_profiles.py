@@ -15,14 +15,14 @@ import guard
 COMMON = {"work", "ask", "discuss_add", "discuss_list", "discuss_done"}
 ADVISORS = {
     "librarian": COMMON | {"library_check", "library_found"},
-    "arithmancer": COMMON | {"edit_finding", "edit_equation", "edit_symbol", "notation_check", "notation_propose", "notation_list", "notation_show"},
+    "arithmancer": COMMON | {"edit_finding", "edit_equation", "edit_symbol", "notation_check", "notation_propose", "notation_list", "notation_show", "algebra_check"},
     "duelist": COMMON | {"propose_experiment", "propose_list"},
 }
 EXPECTED = {
     "archmage": {"work", "ask", "write", "send_hand", "send_continue", "send_list", "send_status", "line_list",
                  "line_propose", "line_assign", "line_close_proposal", "line_merge", "experiment_status"},
     "steward": {"work", "chatelaine_check", "chatelaine_list", "line_list", "experiment_status", "experiment_approved", "experiment_flag_list"},
-    "open": set(SAMPLES),
+    "open": set(SAMPLES) - {"algebra_check"},
     "reader": set(),
     "unknown": set(),
     **{who + mode: tools for who, tools in ADVISORS.items() for mode in ("", "-check")},
@@ -38,9 +38,13 @@ class ToolProfiles(unittest.TestCase):
         self.enterContext(mock.patch.dict(os.environ, LAB_HAND_SCRATCH=""))
         self.calls = {}
         for name, (args, _) in SAMPLES.items():
-            words, _ = tool_schema.command_input(name, args, kind="rule", who="speed")
-            command = shlex.join(["python3", os.path.join(project.LABREL, "tools", words[0]), *words[1:]])
-            self.calls[name] = dict(hook_event_name="PreToolUse", tool_name="Bash", tool_input=dict(command=command), cwd=project.ROOT)
+            if name == "algebra_check":
+                self.calls[name] = dict(hook_event_name="PreToolUse", tool_name="mcp__lab__algebra_check",
+                                        tool_input=args, cwd=project.ROOT, mcp_server=dict(name="lab", source="dynamic"))
+            else:
+                words, _ = tool_schema.command_input(name, args, kind="rule", who="speed")
+                command = shlex.join(["python3", os.path.join(project.LABREL, "tools", words[0]), *words[1:]])
+                self.calls[name] = dict(hook_event_name="PreToolUse", tool_name="Bash", tool_input=dict(command=command), cwd=project.ROOT)
 
     def accepted(self, profile, names=None, **helper):
         allowed = set()
@@ -67,5 +71,5 @@ class ToolProfiles(unittest.TestCase):
             with self.subTest(agent=agent):
                 expected = set() if agent in ("searcher", "web-fetch") else EXPECTED[role]
                 helper = dict(agent_id="a1", agent_type=agent)
-                self.assertEqual(self.accepted("open", **helper), expected)
+                self.assertEqual(self.accepted("open", **helper), EXPECTED["open"] & expected)
                 self.assertEqual(self.accepted("archmage", archmage, **helper), EXPECTED["archmage"] & expected)

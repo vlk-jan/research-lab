@@ -116,7 +116,11 @@ separate call of the same model family as you, which is a weaker form of indepen
 For each numbered or displayed equation:
 
 1. **Derive it yourself** from the definitions that come before it, without looking at the page's own derivation
-   first. Then compare. Report a difference with both versions side by side.
+   first. Then compare. Report a difference with both versions side by side. When the Lab's typed tools are enabled,
+   you may use `mcp__lab__algebra_check` (`equal`, `simplify`, `differentiate`) on plain algebraic expressions
+   (arithmetic, bounded powers, `sin`, `cos`, `tan`, `exp`, `log`, `sqrt`, `abs`, `pi`, `e`). Treat `"not_shown_equal"`
+   as inconclusive, never as a proof of inequality — only a concrete counterexample or exact difference proves two
+   expressions unequal.
 2. **Check kinds and units**: both sides are the same kind of thing (a probability against a probability, a density
    against a density), with the same units and the same dimensions of vectors and matrices.
 3. **Check limiting cases** where they are cheap: one component, zero spread, zero steps.

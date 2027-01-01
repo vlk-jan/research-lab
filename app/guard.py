@@ -431,7 +431,8 @@ def agent_of(d):   # the agent type of a call as the rules compare it
 # names: those whose command its Bash rules above and below allow too
 TYPED = {"archmage": ("work", "ask", "line", "send", "write", "experiment_status"),
          "steward": ("work", "chatelaine", "line_list", "experiment_status", "experiment_approved", "experiment_flag_list"),
-         **{who + mode: tuple(t[:-3] for t in p["tools"]) for who, p in ADVISOR.items() for mode in ("", "-check")}}
+         **{who + mode: tuple(t[:-3] for t in p["tools"]) + (("algebra_check",) if who == "arithmancer" else ())
+            for who, p in ADVISOR.items() for mode in ("", "-check")}}
 
 # each of those tools: its command, and the fields that stand on its line without a name. Mirrors app/tool_schema.py for
 # standalone lookups; app/labmcp.py and app/tool_schema.py are also loaded lazily on mcp__* calls.
@@ -451,6 +452,7 @@ LAB_TOOLS = {
     "experiment_flag_add": ("experiment.py flag add", ""), "experiment_flag_edit": ("experiment.py flag edit", "flag"), "experiment_flag_close": ("experiment.py flag", "flag state reason"),
     "experiment_stuck": ("experiment.py stuck", "experiment text"), "experiment_settle": ("experiment.py settle", "experiment"),
     "commit_finding": ("commit.py finding", "title"), "commit_findings": ("commit.py findings", ""), "chatelaine_check": ("chatelaine.py check", ""), "chatelaine_list": ("chatelaine.py list", ""),
+    "algebra_check": ("algebra.py", "op"),
 }
 
 
@@ -495,7 +497,11 @@ def external_mcp_servers(raw):
 def typed(tool, profile):
     """Whether a run under this profile may use this tool of an MCP server."""
     name = tool.removeprefix("mcp__lab__")
-    return name != tool and name in LAB_TOOLS and (profile == "open" or any(name == t or name.startswith(t + "_") for t in TYPED.get(profile, ())))
+    if name == tool or name not in LAB_TOOLS:
+        return False
+    if name == "algebra_check":
+        return profile in ("arithmancer", "arithmancer-check")
+    return profile == "open" or any(name == t or name.startswith(t + "_") for t in TYPED.get(profile, ()))
 
 
 def typed_names(*profiles):   # for a refusal: the typed tools that every one of these profiles may use
@@ -4846,6 +4852,8 @@ def main():
         note(notes, blocked=tool, what=asked(d), why=why, agent=str(d.get("agent_type") or "helper"))
         print(f"Refused by the Lab: {why}.", file=sys.stderr)
         return 2
+    if tool == "mcp__lab__algebra_check":
+        return allow("on the list of this advisor in the Lab")
     if profile == "open":   # a run that may do anything else: a reviewer started by a rule, the Archmage with "May do the work himself" on
         return 0
     what = asked(d)
