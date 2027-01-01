@@ -199,6 +199,26 @@ class CompactionMarkers(unittest.TestCase):
         self.assertIn('class="compact-mark"', html)
         self.assertIn("Context compacted (142k tokens)", html)
 
+    def test_compaction_never_borrows_a_helper_context_window(self):
+        helper = dict(contextWindow=1000000)
+        main = dict(contextWindow=200000)
+        result = dict(modelUsage={"helper": helper, "main": main})
+        self.assertEqual(server.claude_context_window(result, "main"), 200000)
+        self.assertIsNone(server.claude_context_window(result))
+        self.assertEqual(server.claude_context_window(dict(modelUsage={"main": main})), 200000)
+        for usage in ({"helper": helper}, {"helper": helper, "main": dict(contextWindow=False)}):
+            with self.subTest(usage=usage):
+                self._emit([
+                    dict(type="system", subtype="init", model="main"),
+                    dict(type="system", subtype="compact_boundary", compact_metadata=dict(pre_tokens=142000)),
+                    dict(type="result", result="Done", modelUsage=usage),
+                ])
+                got = server.claude_follow(["claude", "-p", "hi"], dict(os.environ), dict(partial=""),
+                                           server.Trace("tc1", time.time()), None, "UNARMED")
+                marker, = server.compaction_views(got["compactions"])
+                self.assertNotIn("context_window", marker)
+                self.assertEqual(marker["label"], "Context compacted (142k tokens)")
+
     def test_malformed_and_partial_compact_boundary_handled_gracefully(self):
         self._emit([
             dict(type="system", subtype="init", model="claude-fake-1"),

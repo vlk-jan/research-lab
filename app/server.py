@@ -3024,13 +3024,11 @@ def claude_context_window(ev, model=None):
     mu = ev.get("modelUsage")
     if not isinstance(mu, dict):
         return None
-    ordered = ([mu[model]] if model in mu else []) + [v for k, v in mu.items() if k != model]
-    for info in ordered:
-        if isinstance(info, dict):
-            cw = _int_pos(info.get("contextWindow"))
-            if cw is not None:
-                return cw
-    return None
+    # Results include helpers. Without an init model only a single entry is unambiguous.
+    if model is None and len(mu) == 1:
+        model = next(iter(mu))
+    info = mu.get(model) if isinstance(model, str) else None
+    return _int_pos(info.get("contextWindow")) if isinstance(info, dict) else None
 
 
 def _usage_input_tokens(u):
