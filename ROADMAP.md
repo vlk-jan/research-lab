@@ -53,6 +53,11 @@ Owner-postponed work includes phone notifications and the external T3 bridge. In
 - **Hand isolation.** Added macOS and Linux checkout tests using the generated denial lists. Settings and hook checks ran locally. Kernel enforcement still needs verification on hosts that can run those sandboxes.
 - **Sustained work and pairing.** Provider reset clocks handle the repeated hour at the end of daylight saving time. Invalid zones and skipped clock times use the normal cooldown. An isolated two-device test covers pairing, restart, single-device logout and rejection of reused codes.
 
+### Trial tip98
+
+- **Probe assessment.** Added a separate Slurm partition list, approval preview and a check of the approved Git blob recorded in the event log. Checks cover one request including array concurrency. Aggregate reservations, home quota and promotion remain open. No automatic probe launches.
+- **Deployment.** Generated user services let systemd create private state on first start and preserve literal paths in the working directory and command. Linux startup and restart still need a live check.
+
 ### Next implementation batch
 
 1. **RCI rollout.** Verify launcher support on each submitting host. Implement the home-quota preflight against the host’s actual quota interface. Resource summaries are advisory. Enforce probe limits and promotion before enabling autonomous probes. Exercise interrupted submission and accounting on an approved small cluster trial. Decide how to handle changing Lab pages without excluding runnable inputs from snapshot verification.
