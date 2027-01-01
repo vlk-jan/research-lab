@@ -58,6 +58,12 @@ Owner-postponed work includes phone notifications and the external T3 bridge. In
 - **Probe assessment.** Added a separate Slurm partition list, approval preview and a check of the approved Git blob recorded in the event log. Checks cover one request including array concurrency. Aggregate reservations, home quota and promotion remain open. No automatic probe launches.
 - **Deployment.** Generated user services let systemd create private state on first start and preserve literal paths in the working directory and command. Linux startup and restart still need a live check.
 
+### Trial tip99
+
+- **RCI records.** Preserve the approved tree with each launch and compare it with the local commit identified by the launcher's report, including on restart. A mismatch warns the owner. Reports from editable logs do not authorize cancellation. Probe advisories now include recent partition time limits from the same cluster. Direct RCI checks failed at DNS resolution, so home quota and MaxArraySize remain unconfirmed.
+- **Hand isolation.** A missing checkout blocks tool use. Recovery and cleanup reject a Git pointer copied from another checkout.
+- **Recovery and hub.** Queue updates stop if existing data cannot be read or parsed. Pending report delivery retries after recovery. The hub withholds links when multiple projects claim a live port and restores them once the conflict clears.
+
 ### Next implementation batch
 
 1. **RCI rollout.** Verify launcher support on each submitting host. Implement the home-quota preflight against the host’s actual quota interface. Resource summaries are advisory. Enforce probe limits and promotion before enabling autonomous probes. Exercise interrupted submission and accounting on an approved small cluster trial. Decide how to handle changing Lab pages without excluding runnable inputs from snapshot verification.
