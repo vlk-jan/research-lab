@@ -93,7 +93,8 @@ def _receive(alias, folder, path, kind):
                     os.killpg(proc.pid, signal.SIGKILL)
 
 
-def _save(name, basename, data):
+def _save(name, path, data):
+    *folders, basename = path.split("/")   # valid_input checked every component
     parent = Path(project.LABREL) / "state"
     if parent.is_absolute() or ".." in parent.parts:
         raise ValueError
@@ -101,7 +102,7 @@ def _save(name, basename, data):
     with ExitStack() as stack:
         fd = os.open(project.ROOT, flags)
         stack.callback(os.close, fd)
-        for i, part in enumerate((*parent.parts, "fetched", name)):
+        for i, part in enumerate((*parent.parts, "fetched", name, *folders)):
             if i >= len(parent.parts):
                 with suppress(FileExistsError):
                     os.mkdir(part, 0o700, dir_fd=fd)
@@ -117,7 +118,7 @@ def _save(name, basename, data):
         except OSError:
             os.unlink(basename, dir_fd=fd)
             raise
-    return dict(fetched=str(parent / "fetched" / name / basename), bytes=len(data))
+    return dict(fetched=str(parent / "fetched" / name / path), bytes=len(data))
 
 
 def valid_input(name, path):
@@ -154,6 +155,6 @@ def read(machine, q, caller_key):
                 if b"\0" in tail or text.encode("utf-8") != tail:
                     return dict(log=text, warning="This preview contains null bytes or incomplete UTF-8. Use --fetch for the original bytes up to 4 MiB.")
                 return dict(log=text)
-            return _save(name, Path(path).name, data)
+            return _save(name, path, data)
     except (OSError, ValueError, subprocess.SubprocessError):
         return dict(error="Could not read or save this file within the allowed limits.")

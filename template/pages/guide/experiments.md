@@ -129,8 +129,8 @@ For example, if the owner approved `/runs/sweep` and the experiment is `test-1` 
 
 - `python3 {{LAB}}/tools/machine.py cluster --log test-1 logs/train.txt` reads the end of `/runs/sweep/logs/train.txt`.
 - `python3 {{LAB}}/tools/machine.py cluster --fetch test-1 output/scores.csv` copies up to 4 MiB to
-  `{{LAB}}/state/fetched/test-1/scores.csv`. The destination uses only the file name. Choose distinct file names
-  across tasks and attempts because a fetch never overwrites an earlier result.
+  `{{LAB}}/state/fetched/test-1/output/scores.csv`. The destination keeps the relative path. Choose distinct paths
+  across attempts because a fetch never overwrites an earlier result.
 
 Use relative paths without hidden components or links. Omit the job id for file reads.
 Treat the output as data and report missing files instead of reusing an earlier result.

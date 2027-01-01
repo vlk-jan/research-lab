@@ -68,6 +68,25 @@ os.execv(sys.executable, [sys.executable, *args[1:]])
         self.assertEqual(calls[0][-2:], ["first", remote_read.COMMAND])
         self.assertNotIn(str(self.folder), calls[0][-1])
 
+    def test_fetch_keeps_the_relative_path(self):
+        for fold in ("fold1", "fold2"):
+            (self.folder / fold).mkdir()
+            (self.folder / fold / "metrics.json").write_text(fold)
+            self.assertEqual(self.read(fetch=fold + "/metrics.json"),
+                             dict(fetched=f"nested/lab/state/fetched/test-1/{fold}/metrics.json", bytes=5))
+        dest = self.state / "fetched/test-1"
+        self.assertEqual([(dest / fold / "metrics.json").read_text() for fold in ("fold1", "fold2")], ["fold1", "fold2"])
+        self.assertIn("already exists", self.read(fetch="fold1/metrics.json")["error"])
+        # A link planted in the destination is never followed.
+        (self.folder / "fold3").mkdir()
+        (self.folder / "fold3/metrics.json").write_text("new")
+        outside = self.root / "outside"
+        outside.mkdir()
+        (dest / "fold3").symlink_to(outside)
+        self.assertIn("error", self.read(fetch="fold3/metrics.json"))
+        self.assertEqual(list(outside.iterdir()), [])
+        self.assertIn("error", self.read(fetch="fold1/../fold4"))
+
     def test_log_warns_when_text_preview_cannot_represent_the_result(self):
         path = self.folder / "result"
         for data in (b"partial\xff\n", b"a\0b"):

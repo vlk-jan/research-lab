@@ -44,7 +44,7 @@ From the project root, declare the experiment ready with the exact command the L
 
 - Read logs and results from an owner-approved remote folder using relative paths without hidden components or links:
   - `python3 {{LAB}}/tools/machine.py <machine> --log <folder> <rel-path>` (last 100 lines, up to 64 KiB)
-  - `python3 {{LAB}}/tools/machine.py <machine> --fetch <folder> <rel-path>` (copies up to 4 MiB to `{{LAB}}/state/fetched/<folder>/`; never overwrites an existing file)
+  - `python3 {{LAB}}/tools/machine.py <machine> --fetch <folder> <rel-path>` (copies up to 4 MiB to `{{LAB}}/state/fetched/<folder>/<rel-path>`; never overwrites an existing file)
 - Compute **Results** with a small script beside the page (no decimal point in its filename) and name that script in **Record**.
 - Score every bar under **Scored** against `python3 {{LAB}}/tools/experiment.py approved <folder>` using "holds", "fails", or "not decidable" with the measured value and source file. Never edit **Bars**, **Setup**, or prior expectations. Label extra observations "outside the bars".
 - Have the Writer write **Reading** and rewrite `short.md` as the result (at most 900 words, at most 10 numbers, ending the bars section with the italic test count linked to `index.md`). Verify all numbers, run `{{LAB}}/lab check`, and record completion with:
