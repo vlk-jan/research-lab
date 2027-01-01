@@ -27,3 +27,17 @@ Baseline is local trial tip93, fcaf0c1b. This audit follows the phase descriptio
 Owner-postponed work includes phone notifications and the external T3 bridge. Internal typed tools are separate. A generated handoff file is undecided given preserved thread history. Do not treat postponed items as release blockers.
 
 ## Delivery log
+
+### Trial tip94
+
+- **Correctness batch complete offline.** The isolated tool installation now includes the remote-file validator. Helper output no longer replaces the main turn's context estimate. The daily USD cap defers automatic work including report delivery, consultations and daily writing. Owner chat remains available. Herald passes news through without paid judgment at the cap.
+- **RCI preflight implemented.** A structured `rci submit` approval needs its original Git tree and a valid signed binding. Missing or changed evidence cancels the approval. Shell strings and explicit force releases keep their existing behavior. The installed launcher builds a new snapshot without an expected-tree argument, leaving a gap between preflight and snapshot creation.
+- **Run recovery partly complete.** The protected receipt remains authoritative. The server emits delivery outcomes after settlement. When raw steps expire, retained jobs and rules can show matching closure data. Events alone cannot restore removed history. Retry counters now stop on malformed data or exhaustion. Ten simultaneous resets with two slots started exactly once each in a simulated queue.
+- **Multi-project recovery partly complete.** Interrupted Hands can reuse verified detached checkouts. Writer tests distinguish discovery of outside papers from explicit read grants. The read-only hub suggests stable, distinct launch ports and preserves live assignments. It does not bind ports.
+
+### Next implementation batch
+
+1. **Hand isolation.** The current checkout is under `.claude/worktrees`, inside a sandbox write denial. The guard still receives the main project root. Keep the feature opt-in. Move new checkouts to a dedicated work area while preserving recovery of existing dirty ones. Derive the guard and sandbox write roots from the verified checkout before building the command. Test editing and shell tools against the main tree, a sibling checkout, symlinks, Git metadata and shared Lab state.
+2. **RCI recovery in parallel.** Agree on a launcher that verifies the exact snapshot before submission. Record the scheduler ID and reconcile after restart without resubmitting on an unknown response. Test accounting against fixtures before any live cluster trial.
+3. **Sustained work in parallel.** Exercise interrupted receipt settlement, provider-specific reset messages and bounded retries across restarts. Confirm the budget unit and turn deadlines before changing settings. Test the hub suggestions with two actual servers.
+4. Proceed with the provider, browser and deployment gates in steps 3 and 4 above. Local fixtures cannot establish those results.
