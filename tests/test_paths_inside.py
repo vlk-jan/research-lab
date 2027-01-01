@@ -342,7 +342,7 @@ class PathsInside(unittest.TestCase):
         import chat_pick
         chat_pick.put("report/j1234567", route=dict(thread="main", turn=None, session=None, queued=None))
         jobwake.closed(items[-1], "")
-        with mock.patch.object(jobwake.send, "jobs", return_value=items), mock.patch.object(jobwake, "HOLD", [False]), mock.patch.object(jobwake, "HELD", set()), \
+        with mock.patch.object(jobwake.send, "jobs", return_value=items), mock.patch.object(jobwake, "HOLD", {}), mock.patch.object(jobwake, "HELD", set()), \
                 mock.patch.object(jobwake, "FIRST", [False]):   # not the look at the start, which writes the queue
             self.assertEqual([i["id"] for i in jobwake.due()], ["j1234567"])
 

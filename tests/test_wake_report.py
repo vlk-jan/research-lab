@@ -505,6 +505,71 @@ class WakeReport(unittest.TestCase):
         self.assertIn("j0000a01", self.texts[-1])
         self.assertEqual(self.wake("j0000a01"), "told")
 
+    def later(self, seconds):
+        """The clock of the retry, moved on."""
+        clock = mock.patch.object(jobwake.time, "time", return_value=time.time() + seconds)
+        clock.start(); self.addCleanup(clock.stop)
+        return clock
+
+    def test_a_failed_delivery_is_retried_by_the_clock_and_at_most_so_often(self):
+        self.job("j0000a11")
+        self.answer = BAD
+        server.arch_inbox()
+        self.assertEqual(self.turns(), 1)
+        clock = self.later(jobwake.COOLDOWN - 60)
+        server.arch_inbox()
+        self.assertEqual(self.turns(), 0)
+        clock.stop()
+        for n in range(1, jobwake.RETRIES + 1):
+            clock = self.later(n * (jobwake.COOLDOWN + 60))
+            server.arch_inbox()
+            self.assertEqual(self.turns(), 1, n)   # with no message of the owner
+            server.arch_inbox()
+            self.assertEqual(self.turns(), 0, n)
+            clock.stop()
+        self.later(10 * 86400)
+        server.arch_inbox()
+        self.assertEqual(self.turns(), 0)
+        self.assertEqual(self.wake("j0000a11"), "pending")
+        self.answer = GOOD
+        self.assertIsNone(server.arch_start("hello"))   # his message still brings it, and clears the count
+        self.assertEqual(self.turns(), 2)
+        self.assertEqual(self.wake("j0000a11"), "told")
+        self.assertEqual(jobwake.HOLD, {})
+
+    def test_a_clock_retry_that_works_is_told_once(self):
+        self.job("j0000a12")
+        self.answer = BAD
+        server.arch_inbox()
+        self.turns()
+        self.answer = GOOD
+        self.later(jobwake.COOLDOWN + 60)
+        server.arch_inbox()
+        self.assertEqual(self.turns(), 1)
+        self.assertEqual(self.wake("j0000a12"), "told")
+        rules.change(lambda items: [i.update(wake="pending") for i in items if i["id"] == "j0000a12"])   # the receipt counts, not the queue
+        server.arch_inbox()
+        self.assertEqual(self.turns(), 0)
+
+    def test_a_clock_retry_waits_for_the_usage_limit_of_its_provider(self):
+        import usage_resume
+        paths = [os.path.join(server.STATE, f) for f in (usage_resume.STATE_FILE, usage_resume.LOCK_FILE)]
+        self.addCleanup(lambda: [os.remove(p) for p in paths if os.path.exists(p)])
+        self.job("j0000a13")
+        self.answer = dict(BAD, err="You've hit your usage limit. Resets in 2 hours.")
+        server.arch_inbox()
+        self.assertEqual(self.turns(), 1)
+        self.assertIsNotNone(usage_resume.blocked_until(server.STATE, "claude"))
+        self.answer = GOOD
+        clock = self.later(3600)
+        server.arch_inbox()
+        self.assertEqual(self.turns(), 0)
+        clock.stop()
+        self.later(3 * 3600)
+        server.arch_inbox()
+        self.assertEqual(self.turns(), 1)
+        self.assertEqual(self.wake("j0000a13"), "told")
+
     def test_a_report_left_telling_is_delivered(self):
         self.job("j0000a02", wake="telling")
         server.arch_inbox()

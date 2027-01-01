@@ -73,6 +73,8 @@ When an automatic rule run or job fails with a provider usage, rate, or quota li
 
 Use `lab import-page <src> <dest_rel> [--lab <Lab folder>] [--overwrite] [--strict-private]` (`app/page_import.py`) to safely import an external `.md` or `.txt` file into `lab/pages/<dest_rel>`. It rejects symlinks, path traversal, standing files, and oversized sources (2 MiB cap), strips control characters and dangerous raw HTML (`<script>`, `<iframe>`, etc.), reports escaping or broken relative links, warns on `private_words` (or refuses with `--strict-private`), and writes atomically.
 
+When a turn that brings job reports to the Archmage fails, the Lab tries again after five minutes, at most three times, and not while Claude is paused by a usage limit. After that the reports wait for your next message in that conversation or a restart.
+
 The Lab appends bounded lifecycle events (`job_closed`, `rule_closed`, `budget_paused`, `schedule_fired`, and job report delivery outcomes in `job_wake`) to `state/events.jsonl` (`app/events.py`, refusing symlinks and trimming old lines automatically). The owner session can read recent entries via `GET /api/events` with optional `?since=`, `?kind=`, and `?limit=` filters.
 
 `papers_dir` in `lab.json` defaults to `"papers"` inside the project, and may also be an absolute or `~/` path to a non-git folder outside the repository. Dangerous locations (such as `/`, `~`, ancestors of the project, the Lab app folder, or `.ssh`, `.gnupg`, `.aws`, `.kube`, `.claude`, `.codex`, `.git`) are refused, and files are served only when their resolved realpath stays inside `papers_dir` without following symlinks.

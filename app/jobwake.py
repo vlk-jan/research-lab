@@ -10,7 +10,8 @@
     due()       the entries to deliver now; asked only when no turn is running
 
 A report set back to "pending" would be sent again within seconds by the rules loop, and a turn that fails every
-time (no login, a usage limit) would be started over and over. After a failed delivery only that thread waits for a
+time (no login, a usage limit) would be started over and over. After a failed delivery only that thread waits: the clock
+tries again after COOLDOWN seconds and after any pause of the provider, at most RETRIES times, and then the reports wait for a
 successful turn in the same conversation or a server restart. Other conversations can still receive reports.
 A "telling" entry found at the first look after the server started was left behind by a server that stopped: it is
 set back to "pending" and sent again. One written later by something else is never sent: only this server's own
@@ -26,7 +27,8 @@ import rules
 import send
 
 HELD = {}        # job id -> end time of the report the running turn carries
-HOLD = set()     # threads waiting for a successful turn before retrying their reports
+HOLD = {}        # thread whose last delivery failed -> (failed deliveries in a row, time of the last)
+COOLDOWN, RETRIES = 300, 3
 FIRST = [True]   # no look yet since the server started
 OWED = []        # (ids, ok, when) of ended turns whose outcome is not yet written to the queue
 
@@ -106,13 +108,23 @@ def matches(item, held):
     return item.get("kind") == "job" and isinstance(jid, str) and jid in held and item.get("ended") == held[jid]
 
 
+def held(tid):
+    """Must the reports of this thread still wait after a failed delivery?"""
+    if tid not in HOLD:
+        return False
+    import usage_resume
+    n, t = HOLD[tid]
+    now = time.time()
+    return n > RETRIES or now < t + COOLDOWN or usage_resume.blocked_until(rules.STATE, "claude", now=now) is not None   # the Archmage runs on Claude only
+
+
 def settle(ok, tid):
     """The turn ended; ok: it was recorded (a turn the owner stopped counts: he saw it). Only its own ids change."""
     ids = dict(HELD); HELD.clear()
     if ok:
-        HOLD.discard(tid)
+        HOLD.pop(tid, None)
     elif ids:
-        HOLD.add(tid)
+        HOLD[tid] = (HOLD.get(tid, (0,))[0] + 1, time.time())
     if ids:
         OWED.append((ids, ok, time.time()))
     try:
@@ -156,7 +168,7 @@ def due():
             jid = i.get("id")
             if isinstance(jid, str) and rules.ID.fullmatch(jid) and i.get("wake") == "pending":
                 record = saved.get("report/" + jid, {}).get("closed")
-                if record and record.get("_thread") and record["_thread"] not in HOLD and record["ended"] == i.get("ended"):
+                if record and record.get("_thread") and not held(record["_thread"]) and record["ended"] == i.get("ended"):
                     due.append(record)
                     del saved["report/" + jid]   # only a matching row consumes the report
         return due

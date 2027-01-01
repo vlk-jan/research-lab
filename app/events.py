@@ -1,8 +1,7 @@
-"""Unified append-only event log (<state_dir>/events.jsonl) and wake-up retry checks.
+"""Unified append-only event log (<state_dir>/events.jsonl).
 
     append(state_dir, kind, **data)             append one JSON line under a thread lock, refusing symlinks
     tail(state_dir, *, since, kind, limit)      read the newest matching events, tolerating malformed lines
-    due_wakes(state_dir, now, *, cooldown_s)    undelivered closed job reports not retried within cooldown_s
 
 Every line is a JSON object `{"t": <unix seconds>, "kind": "<event>", ...}` with ASCII control
 characters sanitized. When the log exceeds MAX_LINES or MAX_BYTES, it is trimmed atomically to
@@ -18,11 +17,9 @@ import threading
 import time
 
 FILE = "events.jsonl"
-RULES_FILE = "rules.json"
 MAX_LINES = 3000
 KEEP_LINES = 2000
 MAX_BYTES = 2 * 1024 * 1024
-WAKE_KINDS = ("wake_retry", "job_wake")
 LOCK = threading.Lock()
 
 _CTRL_SPACE = re.compile(r"[\t\n\r]+")
@@ -162,55 +159,3 @@ def tail(state_dir, *, since=None, kind=None, limit=100):
     if limit is not None and len(matched) > limit:
         return matched[-limit:]
     return matched
-
-
-def due_wakes(state_dir, now=None, *, cooldown_s=300):
-    """Return undelivered closed job reports in rules.json that have not been retried within cooldown_s."""
-    now = time.time() if now is None else float(now)
-    rules_path = os.path.join(state_dir, RULES_FILE)
-    try:
-        fd = _open_regular_ro(rules_path)
-    except FileNotFoundError:
-        return []
-    with os.fdopen(fd, "r", encoding="utf-8") as f:
-        try:
-            items = json.load(f)
-        except (ValueError, RecursionError):
-            return []
-    if not isinstance(items, list):
-        return []
-
-    pending = []
-    for item in items:
-        if not isinstance(item, dict) or item.get("kind") != "job":
-            continue
-        jid = item.get("id")
-        ended = item.get("ended")
-        if (not isinstance(jid, str) or not jid
-                or item.get("wake") != "pending"
-                or item.get("status") in ("waiting", "running")
-                or type(ended) not in (int, float) or not 0 <= ended < math.inf):
-            continue
-        pending.append(item)
-    if not pending:
-        return []
-
-    last_wake = {}
-    for ev in tail(state_dir, kind=WAKE_KINDS, limit=None):
-        jid = ev.get("id") or ev.get("job_id")
-        t = ev.get("t")
-        if isinstance(jid, str) and isinstance(t, (int, float)) and not isinstance(t, bool):
-            prev = last_wake.get(jid)
-            if prev is None or t > prev:
-                last_wake[jid] = t
-
-    due = []
-    for item in pending:
-        jid = item["id"]
-        last = last_wake.get(jid)
-        if last is None or (now - last) >= cooldown_s:
-            row = dict(id=jid, name=item.get("name"), status=item.get("status"), ended=item.get("ended"), last_wake=last)
-            if item.get("page"):
-                row["page"] = item["page"]
-            due.append(row)
-    return due

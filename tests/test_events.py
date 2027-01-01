@@ -109,7 +109,7 @@ class EventsLogTests(unittest.TestCase):
             f.write('{"t":1,"kind":[]}\n{"kind":"wake_retry","t":NaN}\n{"t":')
         row = events.append(self.state, "wake_retry", t=1000, id="j1")
         self.assertEqual(events.tail(self.state), [row])
-        self.assertEqual(events.tail(self.state, kind=events.WAKE_KINDS), [row])
+        self.assertEqual(events.tail(self.state, kind=("wake_retry", "job_wake")), [row])
 
     def test_oversized_event_preserves_history(self):
         row = events.append(self.state, "tick")
@@ -117,7 +117,7 @@ class EventsLogTests(unittest.TestCase):
             events.append(self.state, "big", payload="x" * 100)
         self.assertEqual(events.tail(self.state), [row])
 
-    def test_symlink_refusal_append_tail_and_due_wakes(self):
+    def test_symlink_refusal_append_and_tail(self):
         target = os.path.join(self.state, "victim.txt")
         with open(target, "w", encoding="utf-8") as f:
             f.write('{"t": 1, "kind": "secret"}\n')
@@ -131,19 +131,13 @@ class EventsLogTests(unittest.TestCase):
         # Victim file must remain completely untouched
         self.assertEqual(open(target, encoding="utf-8").read(), '{"t": 1, "kind": "secret"}\n')
 
-        # Also test symlink refusal on rules.json in due_wakes
+        # A hard link is refused too
         os.unlink(link)
         os.link(target, link)
         with self.assertRaises(OSError):
             events.append(self.state, "job_closed", id="j1")
         with self.assertRaises(OSError):
             events.tail(self.state)
-        rules_target = os.path.join(self.state, "rules_victim.json")
-        with open(rules_target, "w", encoding="utf-8") as f:
-            json.dump([{"id": "j1", "kind": "job", "status": "done", "wake": "pending", "ended": 1000}], f)
-        os.symlink(rules_target, os.path.join(self.state, events.RULES_FILE))
-        with self.assertRaises(OSError):
-            events.due_wakes(self.state, now=2000)
 
     def test_rotation_line_cap_and_byte_cap(self):
         with mock.patch.object(events, "MAX_LINES", 30), mock.patch.object(events, "KEEP_LINES", 20):
@@ -185,54 +179,6 @@ class EventsLogTests(unittest.TestCase):
         self.assertEqual(errors, [])
         got = events.tail(self.state, limit=200)
         self.assertEqual(len(got), 100)
-
-
-class DueWakesTests(unittest.TestCase):
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix="lab-wakes-state-")
-        self.addCleanup(self.tmp.cleanup)
-        self.state = self.tmp.name
-
-    def _write_rules(self, items):
-        with open(os.path.join(self.state, events.RULES_FILE), "w", encoding="utf-8") as f:
-            json.dump(items, f)
-
-    def test_due_wakes_filters_and_deduplicates_by_cooldown(self):
-        self._write_rules([
-            {"id": "j0000001", "kind": "job", "name": "Job A", "status": "done", "wake": "pending", "ended": 1000, "page": "experiments/a/index.md"},
-            {"id": "j0000002", "kind": "job", "name": "Job B", "status": "failed", "wake": "pending", "ended": 1010},
-            {"id": "j0000003", "kind": "job", "name": "Already told", "status": "done", "wake": "told", "ended": 1000},
-            {"id": "j0000004", "kind": "job", "name": "Still running", "status": "running", "wake": None, "ended": None},
-            {"id": "r0000001", "kind": "rule", "who": "referee", "status": "done", "ended": 1000},
-        ])
-
-        # Initially both undelivered closed jobs are due
-        due0 = events.due_wakes(self.state, now=1050, cooldown_s=300)
-        self.assertEqual([d["id"] for d in due0], ["j0000001", "j0000002"])
-        self.assertEqual(due0[0]["page"], "experiments/a/index.md")
-        self.assertIsNone(due0[0]["last_wake"])
-
-        # Record wake_retry for j0000001 at t=1050
-        events.append(self.state, "wake_retry", t=1050, id="j0000001")
-
-        # Within cooldown (t=1200, 150s elapsed < 300s): only j0000002 is due
-        due1 = events.due_wakes(self.state, now=1200, cooldown_s=300)
-        self.assertEqual([d["id"] for d in due1], ["j0000002"])
-
-        # Record wake_retry for j0000002 at t=1200
-        events.append(self.state, "wake_retry", t=1200, id="j0000002")
-
-        # Neither is due at t=1349
-        self.assertEqual(events.due_wakes(self.state, now=1349, cooldown_s=300), [])
-
-        # At t=1350 (300s after j0000001's retry): j0000001 is due again, j0000002 still cooling down
-        due2 = events.due_wakes(self.state, now=1350, cooldown_s=300)
-        self.assertEqual([d["id"] for d in due2], ["j0000001"])
-        self.assertEqual(due2[0]["last_wake"], 1050)
-
-        # At t=1500: both are due again
-        due3 = events.due_wakes(self.state, now=1500, cooldown_s=300)
-        self.assertEqual([d["id"] for d in due3], ["j0000001", "j0000002"])
 
 
 class ServerEventsIntegrationTests(unittest.TestCase):
