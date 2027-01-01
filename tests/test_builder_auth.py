@@ -1,4 +1,5 @@
 """A Builder run signs only its own findings, on the running Lab."""
+import io
 import json
 import os
 import re
@@ -58,7 +59,12 @@ class BuilderAuth(unittest.TestCase):
             q = dict(point=1, token=token, quote="forged")
             role = "maintainability"
             self.assertIn("error", server.adv_post(role, "finding", q))
-            first = server.adv_post(role, "finding", q, session=True)
+            # the click itself goes through the real route, which must hand the owner's session to the token
+            body = json.dumps(q).encode()
+            h = mock.Mock(path=f"/api/advisor/{role}/finding", client_address=("127.0.0.1", 1), rfile=io.BytesIO(body),
+                          headers={"Sec-Fetch-Site": "same-origin", "X-Lab-Owner": "ok", "Content-Length": str(len(body))})
+            server.H.do_POST(h)
+            first = json.loads(h.send.call_args.args[0])
             self.assertIn("error", server.adv_post(role, "finding", q, session=True))
             tid = first["thread"]
             view = server.adv_thread_view(role, tid, clicks=True)
