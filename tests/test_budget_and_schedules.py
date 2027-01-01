@@ -514,6 +514,37 @@ class SchedulesTests(unittest.TestCase):
         self.assertEqual(called, [])
         self.assertEqual(tick(900 + 86400)["triggered"], ["daily"])
 
+    def test_a_busy_briefing_stays_due_and_is_not_reported_as_fired(self):
+        self._write_sched([dict(id="brief", kind="briefing", every_hours=1)])
+        with mock.patch.object(server, "STATE", self.state), mock.patch.object(project, "LAB", self.lab), mock.patch.object(project, "config", return_value={}), \
+                mock.patch.object(server, "emit_event") as event, mock.patch.object(server.threading.Thread, "start") as start, \
+                mock.patch.dict(server.CHAT_BUSY, briefing=True):
+            server.schedules_tick()
+            start.assert_not_called()
+            event.assert_not_called()
+            self.assertEqual(schedules.load_state(self.state), {})
+            server.CHAT_BUSY["briefing"] = False
+            server.schedules_tick()
+            start.assert_called_once()
+            event.assert_called_once_with("schedule_fired", id="brief")
+            self.assertIn("brief", schedules.load_state(self.state))
+
+    def test_a_failed_handler_stays_due_and_does_not_stop_the_others(self):
+        self._write_sched([dict(id=i, kind=k, every_hours=1) for i, k in (("brief", "briefing"), ("check", "check"))])
+        handlers = dict(briefing=mock.Mock(side_effect=RuntimeError("no thread")), check=mock.Mock(return_value=0))   # 0 is not a refusal
+        got = schedules.tick(self.root, self.state, cfg={}, now=1000, handlers=handlers)
+        self.assertEqual(got["triggered"], ["check"])
+        self.assertIn("no thread", got["problems"][0])
+        self.assertEqual(list(schedules.load_state(self.state)), ["check"])
+
+    def test_no_handler_starts_when_the_history_cannot_be_written(self):
+        self._write_sched([dict(id="brief", kind="briefing", every_hours=1)])
+        handler = mock.Mock()
+        with mock.patch.object(schedules, "save_state", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                schedules.tick(self.root, self.state, cfg={}, now=1000, handlers=dict(briefing=handler))
+        handler.assert_not_called()   # started again at every look otherwise
+
     def test_failed_rule_enqueue_remains_due(self):
         self._write_sched([dict(id="audit", kind="rule", every_hours=1, who="audit", request="Check")])
         with mock.patch.object(rules, "put", side_effect=OSError("queue unavailable")):

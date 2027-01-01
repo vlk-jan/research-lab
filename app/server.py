@@ -7337,9 +7337,10 @@ def queue_steps(k):
 def schedules_tick():
     """Run any recurring schedules from lab/schedules.json that are due (respecting daily_budget)."""
     def run_briefing(_entry):
-        if not CHAT_BUSY["briefing"]:
-            CHAT_BUSY["briefing"] = True
-            threading.Thread(target=chat_briefing, daemon=True).start()
+        if CHAT_BUSY["briefing"]:
+            return False
+        CHAT_BUSY["briefing"] = True
+        threading.Thread(target=chat_briefing, daemon=True).start()
 
     res = schedules.tick(
         ROOT,

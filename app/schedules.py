@@ -210,7 +210,8 @@ def due(entries, state, now=None):
 
 
 def tick(root, state_dir, *, cfg=None, now=None, handlers=None, schedules_path=None):
-    """Evaluate due schedules and trigger them safely, respecting daily_budget hard stop."""
+    """Evaluate due schedules and trigger them safely, respecting daily_budget hard stop.
+    handlers: {kind: function(entry)}. One that returns False (busy) or raises has not taken the entry, which stays due."""
     now = time.time() if now is None else float(now)
     path = schedules_path if schedules_path is not None else schedules_file(root)
     entries, problems = validate(path)
@@ -249,22 +250,27 @@ def tick(root, state_dir, *, cfg=None, now=None, handlers=None, schedules_path=N
                                    schedule_slot=f"{sid}:{_last_run(state, sid)}")
             except (OSError, ValueError) as e:
                 print(f"schedules: {sid} ({kind}): {e!r}", flush=True)
+                problems.append(f"schedule {sid!r} could not be queued: {e}")
+                continue
+        else:
+            save_state(state_dir, state)   # a history that cannot be written would start the same paid work at every look
+            try:
+                if kind in handlers:
+                    if handlers[kind](entry) is False:
+                        continue
+                elif kind == "briefing":
+                    import chatelaine
+                    chatelaine.write_briefing(direct=True)
+                elif kind == "check":
+                    import server
+                    server.check()
+            except Exception as e:  # noqa: BLE001
+                print(f"schedules: {sid} ({kind}): {e!r}", flush=True)
+                problems.append(f"schedule {sid!r} could not start: {e}")
                 continue
         state[sid] = dict(last_run=now, kind=kind)
         save_state(state_dir, state)
-        if not queued:
-            continue
-        try:
-            if kind in handlers:
-                handlers[kind](entry)
-            elif kind == "briefing":
-                import chatelaine
-                chatelaine.write_briefing(direct=True)
-            elif kind == "check":
-                import server
-                server.check()
+        if queued:
             triggered.append(sid)
-        except Exception as e:  # noqa: BLE001
-            print(f"schedules: {sid} ({kind}): {e!r}", flush=True)
 
     return dict(triggered=triggered, paused_by_budget=False, problems=problems)
