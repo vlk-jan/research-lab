@@ -122,7 +122,6 @@ page having text under `## Bars`, and "audited" from a ruling of the Tracker tha
 The same file is the library the app (app/server.py), work.py and write.py use.
 """
 import argparse
-import fcntl
 import hashlib
 import json
 import os
@@ -601,8 +600,7 @@ def change(fn):
     """Apply fn(d) to the state under a lock and write it back: the tools, the scan for flags and the server all write
     this file. fn changes d in place; its return value is passed on."""
     os.makedirs(STATE, exist_ok=True)
-    with open(FILE + ".lock", "w") as lk:
-        fcntl.flock(lk, fcntl.LOCK_EX)
+    with cast.state_lock(FILE + ".lock"):
         d = load()
         before = json.dumps(d, sort_keys=True)
         out = fn(d)
@@ -828,7 +826,8 @@ def state_line(st):
             if not end:
                 return "running"
             return "running until " + (time.strftime("%H:%M", time.localtime(end)) if time.strftime("%Y-%m-%d", time.localtime(end)) == today() else day(end) + " " + time.strftime("%H:%M", time.localtime(end)))
-        return "ended: " + st["stopped"] if st.get("stopped") else "ended, being scored"
+        reason = st.get("stopped") or snapshot_problem(ln)
+        return "ended: " + reason if reason else "ended, being scored"
     if not st["pending"]:
         return "being prepared"
     if st["stuck"]:
@@ -1337,9 +1336,17 @@ FOLLOW_DAYS = 14
 JOB_TERMINAL = {"completed", "failed", "cancelled", "timeout", "node_fail", "out_of_memory", "preempted", "boot_fail", "deadline", "revoked"}   # sacct's ended states: suspended, requeued and the rest are no end
 
 
+def snapshot_problem(ln):
+    record = ln.get("record") or {}
+    tree = (record.get("rci_snapshot") or {}).get("tree")
+    if tree and record.get("approved_tree") and tree != record["approved_tree"]:
+        return "the reported RCI snapshot differs from the approved tree"
+    return ""
+
+
 def incomplete(ln):
     by_job = ln.get("jobs_ended") or {ln.get("job") or "run": ln.get("job_states") or {}}
-    missing = []
+    missing = [issue] if (issue := snapshot_problem(ln)) else []
     for job, states in by_job.items():
         for state, n in states.items():
             if state != "completed":
@@ -1384,7 +1391,7 @@ def partial_problem(rec, reason):
     if states - JOB_TERMINAL - {"state unknown"}:
         return "a job is still queued or running"
     unknown = "state unknown" in states or bool(ln.get("job") and not ln.get("job_ended"))
-    if not (unknown or rec.get("stopped") or ln.get("owner_stop") or states - {"completed"} or ln.get("exit") not in (0, None)):
+    if not (unknown or snapshot_problem(ln) or rec.get("stopped") or ln.get("owner_stop") or states - {"completed"} or ln.get("exit") not in (0, None)):
         return "the run can be scored normally"
     if (unknown or ln.get("owner_stop") or (rec.get("stopped") and not states)) and "end checked" not in reason.lower():
         return 'confirm the end by including "end checked" in the reason'
@@ -1405,6 +1412,8 @@ def unsafe(rec):
         return "further attempts were declared possible, and the last one has not been named. The page is scored once, after the last attempt: `complete` names it"
     if rec.get("stopped") or ln.get("owner_stop"):
         return f"its run was stopped ({rec.get('stopped') or 'by the owner'})"
+    if issue := snapshot_problem(ln):
+        return issue
     if bad:
         return f"not every job of its run completed ({', '.join(bad)})"
     if ln.get("by") == "lab" and not rec.get("ended"):

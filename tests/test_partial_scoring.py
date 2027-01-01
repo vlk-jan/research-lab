@@ -25,6 +25,28 @@ class Partial(J.Base):
         with mock.patch.object(sys, "argv", ["experiment.py", "score", NAME, "--partial", reason]):
             X.main()
 
+    def test_snapshot_mismatch_requires_explicit_partial_scoring_after_completion(self):
+        def completed(d):
+            d[NAME].pop("stopped")
+            d[NAME]["launch"].update(job_states={"completed": 1}, jobs_ended={"42": {"completed": 1}},
+                                     record={"approved_tree": "a" * 40, "rci_snapshot": {"tree": "b" * 40}})
+        X.change(completed)
+        issue = "reported RCI snapshot differs"
+        self.assertIn(issue, X.state_line(X.status(NAME)))
+        self.assertIn(issue, X.record_scoring(NAME))
+        self.assertIsNone(X.queue_scoring(NAME, 0, self.t))
+        self.assertFalse(X.may_score(X.load()[NAME], self.t))
+        me = self.request("Use only the separately checked metrics")
+        self.assertEqual(owner.score_report(me, dict(score=NAME, launch=self.t, surprises=[])), {"ok": True})
+        self.assertIn(issue, X.say(X.status(NAME)))
+        self.assertIn(issue, "".join(server.exp_header(NAME)))
+
+    def test_matching_or_unreported_snapshot_preserves_scoring(self):
+        for report in ({}, {"prefix": "0123456789"}, {"tree": "a" * 40}):
+            launch = dict(self.ln, job_states={"completed": 1}, jobs_ended={"42": {"completed": 1}},
+                          record={"approved_tree": "a" * 40, "rci_snapshot": report})
+            self.assertTrue(X.may_score(dict(launch=launch, ended=time.time()), self.t))
+
     def test_owner(self):
         X.change(lambda d: d[NAME]["launch"].update(missing_tasks={"42": {"failed": ["42_7"]}}))
         self.assertIn("42: 1 failed (42_7)", "".join(server.exp_header(NAME)))

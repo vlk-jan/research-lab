@@ -7621,10 +7621,8 @@ def exp_exited(name, code, t=None, over=False):
     failed = code not in (0, None) and not ln.get("owner_stop")
     output = labjobs.launch_output(raw, fallback=raw) if failed else ""
     warning = labjobs.quota_hint(output)
-    record = ln.get("record") or {}
-    reported = record.get("rci_snapshot") or {}
-    if reported.get("tree") and reported["tree"] != record.get("approved_tree"):
-        warning += " The reported RCI snapshot differs from the approved tree. Review the launch record before using results."
+    if issue := experiment.snapshot_problem(ln):
+        warning += f" Warning: {issue}. Automatic scoring is on hold. Review the launch record before using results."
     news_add(ln.get("where") or "local", f"The start command of the experiment {name} ended after {took}" + (f" with code {code}." if code is not None else "; the Lab was not running then, so its code is not known.")
              + warning + (" The run is recorded as ended." if ln.get("ended") else f" The run is recorded as ended when its {experiment.job_words(ln)} {'have' if len(experiment.job_ids(ln)) > 1 else 'has'} ended." if ln["follow"] else ""))
     if failed:
