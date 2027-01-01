@@ -251,6 +251,30 @@ class LabIsProjectImmutableCopyTests(unittest.TestCase):
             self.assertFalse(reply["result"]["isError"], reply)
             self.assertIn('"equal": true', reply["result"]["content"][0]["text"])
 
+    def test_installed_server_validates_remote_files_without_the_source_tree(self):
+        with mock.patch.object(server, "guard_home", side_effect=self._real_guard_home), \
+                mock.patch.object(server, "dev_mode", return_value=False):
+            pinned = server.labmcp_install()
+        tools = os.path.join(self.tmp, "tools")
+        shutil.copytree(os.path.join(APP, "tools"), tools, ignore=shutil.ignore_patterns("__pycache__"))
+        with open(os.path.join(tools, "machine.py"), "w", encoding="utf-8") as f:
+            f.write("import sys; print(*sys.argv[1:])\n")
+        caller, record = make_caller(rid="r-mt4-machine", kind="job", who="worker")
+        self.addCleanup(os.remove, record)
+        env = dict(os.environ, LAB_TOOLS_DIR=tools, **caller)
+        for action, path in (("log", "logs/train.txt"), ("fetch", "out.bin"), ("fetch", "AGENTS.md")):
+            args = dict(machine="box", experiment="sweep", path=path)
+            req = dict(jsonrpc="2.0", id=1, method="tools/call", params=dict(name="machine_" + action, arguments=args))
+            proc = subprocess.run([sys.executable, "-I", pinned, "--profile", "open"], env=env,
+                                  input=json.dumps(req) + "\n", capture_output=True, text=True, timeout=15, check=True)
+            result = json.loads(proc.stdout)["result"]
+            if path == "AGENTS.md":
+                self.assertTrue(result["isError"])
+                self.assertIn("safe relative file name", result["content"][0]["text"])
+            else:
+                self.assertFalse(result["isError"], result)
+                self.assertEqual(result["content"][0]["text"], f"box --{action} sweep {path}")
+
     def test_arch_guard_refuses_in_tree_labmcp_when_lab_is_project(self):
         cast.write_atomic(project.CONFIG, json.dumps({"project": "Test", "lab_is_project": True}))
         project._CACHE["mtime"] = None

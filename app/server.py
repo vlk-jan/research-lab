@@ -3265,7 +3265,7 @@ def subagent_tokens(sub_type, since, total):
 
 GUARD_HOOK = dict(path=GUARD)   # the copy of guard.py that hooks run; serve() makes it
 LABMCP_SRC = os.path.join(APP, "app", "labmcp.py")
-LABMCP_HOOK = dict(path=LABMCP_SRC)   # immutable copy of labmcp.py (+ tool_schema.py, algebra.py) in guard_home
+LABMCP_HOOK = dict(path=LABMCP_SRC)   # immutable copy of labmcp.py and its app dependencies in guard_home
 
 
 def stable_python():
@@ -3310,14 +3310,15 @@ def _lab_is_project():
 
 
 def labmcp_install():
-    """Copy labmcp.py, tool_schema.py, and algebra.py atomically into guard_home outside the project so edits to
+    """Copy labmcp.py and its app dependencies atomically into guard_home outside the project so edits to
     app/labmcp.py or app/algebra.py (including when lab_is_project is true) cannot subvert a running MCP server."""
     import hashlib
     import tempfile
     if dev_mode() and not _lab_is_project():
         LABMCP_HOOK["path"] = LABMCP_SRC
         return LABMCP_HOOK["path"]
-    names = ("labmcp.py", "tool_schema.py", "algebra.py")
+    # The isolated schema imports remote_read for machine_log and machine_fetch validation.
+    names = ("labmcp.py", "tool_schema.py", "algebra.py", "remote_read.py", "remote_launch.py", "guard.py", "logbook.py", "seal.py")
     contents = {n: open(os.path.join(APP, "app", n), encoding="utf-8").read() for n in names}
     h = hashlib.sha256()
     for n in names:
