@@ -9,6 +9,7 @@
 Codes are stored in <state_dir>/pairing.json with mode 0o600, refusing symlinks via O_NOFOLLOW.
 Plaintext codes are never written to disk; at most MAX_CODES active hashes are kept.
 """
+import fcntl
 import hashlib
 import hmac
 import json
@@ -20,6 +21,7 @@ import stat
 import tempfile
 import threading
 import time
+from contextlib import contextmanager
 
 FILE = "pairing.json"
 MAX_CODES = 5
@@ -32,7 +34,6 @@ WINDOW_S = 300
 CODE_RE = re.compile(r"^[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}$")
 HASH_RE = re.compile(r"^[0-9a-f]{64}$")
 
-LOCK = threading.Lock()
 _RATE_LOCK = threading.Lock()
 _ATTEMPTS = {}
 
@@ -56,18 +57,15 @@ def _hash_code(norm_code):
     return hashlib.sha256(norm_code.encode("ascii")).hexdigest()
 
 
-def _check_dir(state_dir, *, create=False):
-    if os.path.lexists(state_dir):
-        st = os.lstat(state_dir)
-        if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
-            raise OSError(f"{state_dir} is not a real directory")
-        return
-    if not create:
-        raise FileNotFoundError(state_dir)
-    os.makedirs(state_dir, mode=0o700, exist_ok=True)
-    st = os.lstat(state_dir)
-    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
-        raise OSError(f"{state_dir} is not a real directory")
+@contextmanager
+def _locked(state_dir):
+    # The CLI and server are separate processes. The directory survives each atomic file replacement.
+    fd = os.open(state_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
 
 
 def _read_entries(state_dir):
@@ -142,13 +140,13 @@ def create_code(state_dir, *, ttl_s=DEFAULT_TTL_S, now=None):
     """Mint a one-time pairing code and persist only its SHA-256 hash and expiry."""
     if isinstance(ttl_s, bool) or not isinstance(ttl_s, (int, float)) or not math.isfinite(ttl_s) or not (0 < ttl_s <= MAX_TTL_S):
         raise ValueError(f"ttl_s must be between 0 and {MAX_TTL_S}")
-    t = _now(now)
     raw = secrets.token_hex(8).upper()
     code = f"{raw[0:4]}-{raw[4:8]}-{raw[8:12]}-{raw[12:16]}"
     digest = _hash_code(code)
-    with LOCK:
-        _check_dir(state_dir, create=True)
+    os.makedirs(state_dir, mode=0o700, exist_ok=True)
+    with _locked(state_dir):
         existing = _read_entries(state_dir)
+        t = _now(now)
         active = [e for e in existing if e["exp"] > t]
         active.append({"hash": digest, "exp": t + float(ttl_s)})
         active = active[-MAX_CODES:]
@@ -161,26 +159,19 @@ def redeem(state_dir, code, *, now=None):
     norm = _normalize(code)
     if norm is None:
         return False
-    t = _now(now)
     target = _hash_code(norm)
-    with LOCK:
-        try:
-            _check_dir(state_dir, create=False)
+    try:
+        with _locked(state_dir):
             entries = _read_entries(state_dir)
-        except OSError:
-            return False
-        matched_idx = -1
-        for i, entry in enumerate(entries):
-            if hmac.compare_digest(entry["hash"], target) and entry["exp"] > t and matched_idx == -1:
-                matched_idx = i
-        if matched_idx < 0:
-            return False
-        remaining = [e for i, e in enumerate(entries) if i != matched_idx and e["exp"] > t]
-        try:
+            t = _now(now)
+            active = [e for e in entries if e["exp"] > t]
+            remaining = [e for e in active if not hmac.compare_digest(e["hash"], target)]
+            if len(remaining) == len(active):
+                return False
             _write_entries(state_dir, remaining)
-        except OSError:
-            return False
-        return True
+            return True
+    except OSError:
+        return False
 
 
 def allow_attempt(key="local", *, now=None):

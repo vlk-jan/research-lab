@@ -5,6 +5,7 @@ import argparse
 import atexit
 import contextlib
 import email.parser
+import fcntl
 import hashlib
 import io
 import json
@@ -81,6 +82,24 @@ class PairUnitTests(unittest.TestCase):
         # File should now have 0 codes
         data = json.loads(open(os.path.join(self.state_dir, pair.FILE), encoding="utf-8").read())
         self.assertEqual(data["codes"], [])
+
+    def test_mint_and_redeem_hold_the_same_process_lock_across_replacement(self):
+        # A concurrent lab pair must not save its stale copy after the server consumes a code.
+        fd = os.open(self.state_dir, os.O_RDONLY | os.O_DIRECTORY)
+        self.addCleanup(os.close, fd)
+
+        def locked(fn):
+            def check(*args):
+                with self.assertRaises(BlockingIOError):
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return fn(*args)
+            return check
+
+        with mock.patch.object(pair, "_read_entries", locked(pair._read_entries)), \
+                mock.patch.object(pair, "_write_entries", locked(pair._write_entries)):
+            code = pair.create_code(self.state_dir)
+            self.assertTrue(pair.redeem(self.state_dir, code))
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
     def test_reject_expired_unknown_and_malformed_codes(self):
         code = pair.create_code(self.state_dir, ttl_s=60, now=1000.0)
