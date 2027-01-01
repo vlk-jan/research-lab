@@ -12,6 +12,7 @@ import os
 import stat
 
 import budget
+import worktrees
 
 E = html.escape
 DEFAULT_REGISTRY = os.path.join("~", ".local", "state", "research-lab", "hub.json")
@@ -47,7 +48,7 @@ def _dedup_paths(raw_paths):
         if not isinstance(p, str) or not p.strip() or "\0" in p:
             continue
         full = os.path.abspath(os.path.expanduser(p.strip()))
-        key = os.path.realpath(full)
+        key = os.path.realpath(_resolve_lab(full)[1])
         if key in seen:
             continue
         seen.add(key)
@@ -86,8 +87,25 @@ def _pid_alive(pid):
         return False
     except PermissionError:
         return True
+    except (OSError, OverflowError):
+        return False
+
+
+def _server_alive(state_dir, pid):
+    if not _pid_alive(pid):
+        return False
+    lock = os.path.join(state_dir, worktrees.SERVE_LOCK_FILE)
+    if not os.path.lexists(lock):
+        return True  # Older servers did not have a lock.
+    if not os.path.isfile(lock):
+        return False
+    try:
+        worktrees.probe_serve_lock(state_dir)
+    except worktrees.ServeLockError as exc:
+        return exc.pid == pid
     except OSError:
         return False
+    return False
 
 
 def _resolve_lab(root):
@@ -118,10 +136,10 @@ def summarize_project(root, today=None):
     srv_raw, _ = _read_json(os.path.join(state_dir, "server.json"), {})
     srv = srv_raw if isinstance(srv_raw, dict) else {}
     srv_port = _valid_port(srv.get("port"))
-    if srv_port:
-        port = srv_port
     pid = srv.get("pid")
-    alive = _pid_alive(pid)
+    alive = ok and srv_port is not None and _server_alive(state_dir, pid)
+    if alive:
+        port = srv_port
 
     needs_raw, _ = _read_json(os.path.join(state_dir, "needs.json"), {})
     dismissed, handed = set(), set()

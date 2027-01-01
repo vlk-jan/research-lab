@@ -331,13 +331,33 @@ class HubTests(unittest.TestCase):
             self.assertEqual(s["experiments"], {"total": 0, "open": 0, "ready": 0})
             self.assertEqual(s["budget"]["spent"], 0.0)
 
+    def test_stale_server_record_does_not_override_project_port_or_create_a_link(self):
+        import worktrees
+        with tempfile.TemporaryDirectory() as tmp:
+            p = self._make_project(Path(tmp, "proj"), port=8100)
+            state = Path(p, "lab", "state")
+            server_file = state / "server.json"
+            server_file.write_text(json.dumps(dict(port=8200, pid=10**100)))
+            self.assertEqual(hub.summarize_project(p)["port"], 8100)
+            server_file.write_text(json.dumps(dict(port=8200, pid=os.getpid())))
+            with worktrees.acquire_serve_lock(state):
+                self.assertEqual(hub.summarize_project(p)["port"], 8200)
+            summary = hub.summarize_project(p)
+            self.assertFalse(summary["alive"])
+            self.assertEqual(summary["port"], 8100)
+            self.assertNotIn("<a href=", hub.render_html([summary]))
+
     def test_discover_registry_and_cli_json_and_html(self):
         with tempfile.TemporaryDirectory(prefix="lab-hub-cli-") as tmp:
             p1 = self._make_project(Path(tmp, "p1"), name="One", port=8201, alive=True)
             p2 = self._make_project(Path(tmp, "p2"), name="Two", port=8202, alive=False)
 
             reg = Path(tmp, "hub.json")
-            reg.write_text(json.dumps({"projects": [p1, {"path": p2}, p1]}))
+            lab = os.path.join(p1, "lab")
+            alias = Path(tmp, "alias")
+            alias.symlink_to(lab)
+            self.assertEqual(hub.discover([lab, p2, p1, str(alias)]), [lab, p2])
+            reg.write_text(json.dumps({"projects": [p1, {"path": p2}, {"lab": lab}, p1]}))
             self.assertEqual(hub.discover(registry_path=str(reg)), [p1, p2])
 
             # Corrupt registry returns empty list
