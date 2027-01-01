@@ -56,6 +56,7 @@ from scrub import path_url  # noqa: E402
 import labjobs  # noqa: E402  the jobs the Lab launched, the only ones that are news (app/labjobs.py)
 import budget  # noqa: E402  daily USD budget tracking and hard-stop status (app/budget.py)
 import schedules  # noqa: E402  recurring schedules from lab/schedules.json (app/schedules.py)
+import usage_resume  # noqa: E402  provider usage-limit detection and pause/resume (app/usage_resume.py)
 
 ASSETS = os.path.join(HERE, "assets")
 WORK_TOOL = os.path.join(APP, "tools", "work.py")
@@ -6250,6 +6251,19 @@ def job_watch(jid, out):
         st.update(step=step, step_t=time.time())
 
 
+def rule_family(item, c=None):
+    """Resolved provider family for a queued rule run or job ('claude' by default)."""
+    import engines
+    c = c if c is not None else (castlib.registry().get(item.get("who")) or {})
+    try:
+        if engines.off_claude(item, c):
+            f = castlib.family_now(c)[0]
+            return f if f != "claude" else str(c.get("family") or "claude")
+    except Exception:  # noqa: BLE001
+        pass
+    return "claude"
+
+
 def job_close(item, out, timeout, err):
     """Write down how a job ended and mark it for the Archmage's wake-up."""
     import jobkeep
@@ -6265,6 +6279,18 @@ def job_close(item, out, timeout, err):
         why = err or (f"Claude Code ended with an error: {got['error'][:200]}" if got.get("error") else failure_words(out, out + ".err", got, None))
     else:
         status, why = "done", None
+    if status == "failed" and not stopped and not timeout:
+        limit_text = "\n".join(x for x in (err, got.get("error"), got.get("answer"), why, read_text(out + ".err")) if isinstance(x, str) and x.strip())
+        if usage_resume.is_usage_limit(limit_text):
+            family = rule_family(item)
+            reset_at = usage_resume.parse_reset_at(limit_text, now=now)
+            usage_resume.record(STATE, family, reset_at, reason=why or limit_text[:200], now=now)
+            resumes = int(item.get("usage_resumes") or 0)
+            if resumes < usage_resume.MAX_RESUMES and not item.get("no_retry"):
+                note = f"paused on {family} usage limit; resumes at {eu_when(reset_at)}"
+                rules.change(lambda items: [i.update(status="waiting", not_before=reset_at, started=None, ended=None, pid=None, usage_resumes=resumes + 1, note=note, error=None) for i in items if i.get("id") == jid])
+                JOB_LIVE.pop(jid, None)
+                return
     report = (got.get("answer") or "").strip()
     os.makedirs(joblib.DIR, exist_ok=True)
     castlib.write_atomic(joblib.report_file(jid), report + "\n")
@@ -6782,9 +6808,22 @@ def rule_close(item, c, out, timeout, err):
                 family = model_now(c)["family"]
                 program = "Codex" if family in castlib.CODEX_FAMILIES else "Gemini" if family == "gemini" else str(family)
             why = failure_words(out, out + ".err", got, use.get("blocked"), program)
-        again = rule_retry(item, why)
-        if again:
-            why = why.rstrip(".") + ". It was started again once (entry " + again + ")."
+        limit_text = "\n".join(x for x in (err, got.get("error"), got.get("answer"), why, read_text(out + ".err")) if isinstance(x, str) and x.strip())
+        if usage_resume.is_usage_limit(limit_text):
+            family = rule_family(item, c)
+            reset_at = usage_resume.parse_reset_at(limit_text, now=now)
+            usage_resume.record(STATE, family, reset_at, reason=why or limit_text[:200], now=now)
+            resumes = int(item.get("usage_resumes") or 0)
+            if resumes < usage_resume.MAX_RESUMES and not item.get("no_retry") and item.get("because") != experiment.RULE_PARTIAL:
+                note = f"paused on {family} usage limit; resumes at {eu_when(reset_at)}"
+                rules.change(lambda items: [i.update(status="waiting", not_before=reset_at, started=None, ended=None, pid=None, usage_resumes=resumes + 1, note=note, error=None) for i in items if i.get("id") == rid])
+                JOB_LIVE.pop(rid, None)
+                return
+            why = why.rstrip(".") + f". Reached the maximum of {usage_resume.MAX_RESUMES} usage-limit resumes."
+        else:
+            again = rule_retry(item, why)
+            if again:
+                why = why.rstrip(".") + ". It was started again once (entry " + again + ")."
     if stopped or item.get("review_unverified"):
         if item.get("adopted_review") and timeout:
             why += ". The reviewer process cannot be verified after a restart, so no signal was sent."
@@ -6843,6 +6882,7 @@ def rules_tick():
     global _BUDGET_LOGGED
     open(rules.ALIVE, "w").close()
     now, items = time.time(), rules.load()
+    usage_resume.clear_expired(STATE, now=now)
     running = [i for i in items if i.get("status") == "running"]
     due = [i for i in items if i.get("status") == "waiting" and rules.num(i.get("not_before")) <= now]
     lost = [i for i in running if not (isinstance(i.get("id"), str) and i["id"] in RULE_LIVE)]   # a bad id counts as lost, so that pick refuses it
@@ -6897,8 +6937,11 @@ def rules_tick():
                     rec["launch"].pop("scoring_queued", None)
         if not budget_reached:
             places = RunPlaces(project.config(), items)   # recount under both locks, after requeuing interrupted jobs
+            reg = castlib.registry()
             for i in sorted(items, key=lambda i: rules.num(i.get("queued"))):
                 if i.get("status") != "waiting" or rules.num(i.get("not_before")) > now:
+                    continue
+                if usage_resume.blocked_until(STATE, rule_family(i, reg.get(i.get("who")) or {}), now=now) is not None:
                     continue
                 kind = places.kind(i)
                 if places.free(kind) > 0:
@@ -13522,7 +13565,7 @@ class H(BaseHTTPRequestHandler):
                 import runlist
                 bstat = budget.status(project.config(), STATE)
                 with LOCK:
-                    return self.send(json.dumps(dict(STATUS, hosts=hosts_for_page(), machines=machines_client(), agents=[dict(w, link=on_site(w.get("link"))) for w in work_file()], news=news_today(), digest=herald_view(nv := needs_view()), needs=nv, handed=needs_handed(), arch=dict(busy=ARCH_RUN["busy"], activity=ARCH_RUN["activity"], since=ARCH_RUN["since"], refused=arch_refused()), experiments=exp_running(), rules=rules_view(), cast_now=cast_now(), notices=private_notices(), advisors=advisors_now(), running=runlist.running(), budget=dict(bstat, paused=bstat["reached"]), now=time.time())), "application/json")
+                    return self.send(json.dumps(dict(STATUS, hosts=hosts_for_page(), machines=machines_client(), agents=[dict(w, link=on_site(w.get("link"))) for w in work_file()], news=news_today(), digest=herald_view(nv := needs_view()), needs=nv, handed=needs_handed(), arch=dict(busy=ARCH_RUN["busy"], activity=ARCH_RUN["activity"], since=ARCH_RUN["since"], refused=arch_refused()), experiments=exp_running(), rules=rules_view(), cast_now=cast_now(), notices=private_notices(), advisors=advisors_now(), running=runlist.running(), budget=dict(bstat, paused=bstat["reached"]), usage_pauses=usage_resume.active(STATE), now=time.time())), "application/json")
             if path == "/api/archmage":
                 return self.send(json.dumps(arch_view(qs.get("thread", ["main"])[0])), "application/json")
             if path.startswith("/api/choices/"):   # the menu of a chat's box, asked for when it is opened: Codex is asked for its models

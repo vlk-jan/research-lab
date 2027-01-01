@@ -67,6 +67,8 @@ Set optional `daily_budget` in `lab.json` to a positive USD cap (or omit/`null` 
 
 Optional recurring schedules live in `lab/schedules.json` as a JSON list of entries (`id`, `kind` of `"briefing"`, `"check"`, or `"rule"`, either `every_hours` or `at` in `"HH:MM"` local time, `enabled`, plus `who` and `request` for `"rule"`). `lab check` validates `lab/schedules.json` and reports malformed entries. Last-run timestamps are persisted atomically in `state/schedules_state.json` to prevent double-firing across restarts, and due schedules pause when `daily_budget` is reached.
 
+When an automatic rule run or job fails with a provider usage, rate, or quota limit, the Lab parses any reported reset time (or falls back to a 15-minute cooldown), records the provider pause atomically in `state/usage_limits.json`, and holds the queued item with `not_before` instead of burning immediate retries. `rules_tick` skips queued items for paused providers, clears expired pauses automatically, and resumes held work once the reset time passes; active pauses are exposed under `"usage_pauses"` in `/api/status`.
+
 ### Running without Codex
 
 Set `"family": "claude"` for the Writer, the Herald and the owl in `cast.json`, with a Claude model in their `settings`, and add the second model to `lab.json`:
