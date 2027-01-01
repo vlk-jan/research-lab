@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import warnings
@@ -545,6 +546,73 @@ class SchedulesTests(unittest.TestCase):
                 schedules.tick(self.root, self.state, cfg={}, now=1000, handlers=dict(briefing=handler))
         handler.assert_not_called()   # started again at every look otherwise
 
+    def _server(self):
+        """The server's own look at this schedule, with its News kept in a list."""
+        told = []
+        for p in (mock.patch.object(server, "STATE", self.state), mock.patch.object(project, "LAB", self.lab), mock.patch.object(project, "config", return_value={}),
+                  mock.patch.object(server, "emit_event"), mock.patch.object(server, "news_add", side_effect=lambda where, text: told.append(text)), mock.patch.dict(server.SCHEDULE_TOLD, clear=True)):
+            p.start(); self.addCleanup(p.stop)
+        return told
+
+    def test_a_scheduled_check_runs_off_the_loop_one_at_a_time_and_tells_its_result_once(self):
+        self._write_sched([dict(id="check", kind="check", every_hours=1)])
+        told, gate, began = self._server(), threading.Event(), threading.Event()
+        self.addCleanup(gate.set)
+
+        def slow():
+            began.set()
+            gate.wait(10)
+            return 2
+
+        def finished():
+            for t in threading.enumerate():
+                if t.name == "scheduled check":
+                    t.join(10)
+        with mock.patch.object(server, "check", side_effect=slow) as check:
+            server.schedules_tick()   # returns while the check still runs
+            self.assertTrue(began.wait(10))
+            self.assertEqual(told, [])
+            schedules.save_state(self.state, {})
+            server.schedules_tick()   # due again, and the first one still runs
+            self.assertEqual(check.call_count, 1)
+            self.assertEqual(schedules.load_state(self.state), {})
+            gate.set()
+            finished()
+            self.assertEqual(len(told), 1)
+            self.assertIn("2 problems", told[0])
+            server.schedules_tick()
+            finished()
+            self.assertEqual((check.call_count, len(told)), (2, 1))   # the same result is not told again
+            check.side_effect = SystemExit("broken")
+            schedules.save_state(self.state, {})
+            server.schedules_tick()
+            finished()
+            self.assertIn("broken", told[1])
+            self.assertFalse(server.CHAT_BUSY["check"])
+
+    def test_a_problem_of_the_schedules_is_told_once_until_it_changes(self):
+        told = self._server()
+        with open(self.path, "w") as f:
+            f.write("{broken")
+        for _ in range(3):
+            server.schedules_tick()
+        self.assertEqual(len(told), 1)
+        self.assertIn("schedules.json", told[0])
+        self._write_sched([])
+        server.schedules_tick()
+        self.assertEqual(len(told), 1)
+        with open(self.path, "w") as f:
+            f.write("{broken")
+        server.schedules_tick()
+        self.assertEqual(len(told), 2)   # it came back
+        self._write_sched([dict(id="brief", kind="briefing", every_hours=1)])
+        with mock.patch.object(schedules, "save_state", side_effect=OSError("disk full")):
+            for _ in range(2):
+                with self.assertRaises(OSError):
+                    server.schedules_tick()
+        self.assertEqual(len(told), 3)
+        self.assertIn("disk full", told[2])
+
     def test_failed_rule_enqueue_remains_due(self):
         self._write_sched([dict(id="audit", kind="rule", every_hours=1, who="audit", request="Check")])
         with mock.patch.object(rules, "put", side_effect=OSError("queue unavailable")):
@@ -557,7 +625,8 @@ class SchedulesTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=project.ROOT) as folder, \
                 mock.patch.object(rules, "FILE", os.path.join(folder, "rules.json")), \
                 mock.patch.object(server, "STATE", self.state), mock.patch.object(project, "LAB", self.lab), \
-                mock.patch.object(project, "config", return_value={}), mock.patch.object(server, "emit_event") as event:
+                mock.patch.object(project, "config", return_value={}), mock.patch.object(server, "emit_event") as event, \
+                mock.patch.object(server, "news_add"):
             with mock.patch.object(schedules, "save_state", side_effect=OSError("disk full")):
                 with self.assertRaises(OSError):
                     server.schedules_tick()

@@ -7334,6 +7334,29 @@ def queue_steps(k):
     return (exp_tick, arch_wake) + ((rules_tick,) + order if RUN_ORDER["queue_first"] else order + (rules_tick,))
 
 
+SCHEDULE_TOLD = {}   # what News last said of the schedules ("tick") and of the scheduled check ("check")
+
+
+def schedule_tell(key, text):
+    """Put a problem into News when it appears or changes, not at every look."""
+    if text and SCHEDULE_TOLD.get(key) != text:
+        news_add("local", text)
+    SCHEDULE_TOLD[key] = text
+
+
+def schedule_check():
+    """The scheduled `lab check`, in a thread of its own: it renders every page, and the rules loop must go on meanwhile."""
+    try:
+        try:
+            bad = check()
+            text = f"The scheduled check of the Lab found {bad} problem{'s' if bad != 1 else ''}. Run `lab check` to see {'them' if bad != 1 else 'it'}." if bad else None
+        except (Exception, SystemExit) as e:  # noqa: BLE001
+            text = f"The scheduled check of the Lab did not finish: {e!r}"
+        schedule_tell("check", text)
+    finally:
+        CHAT_BUSY["check"] = False
+
+
 def schedules_tick():
     """Run any recurring schedules from lab/schedules.json that are due (respecting daily_budget)."""
     def run_briefing(_entry):
@@ -7342,18 +7365,29 @@ def schedules_tick():
         CHAT_BUSY["briefing"] = True
         threading.Thread(target=chat_briefing, daemon=True).start()
 
-    res = schedules.tick(
-        ROOT,
-        STATE,
-        cfg=project.config(),
-        schedules_path=os.path.join(project.LAB, "schedules.json"),
-        handlers=dict(
-            briefing=run_briefing,
-            check=lambda _e: check(),
-        ),
-    )
+    def run_check(_entry):
+        if CHAT_BUSY["check"]:
+            return False
+        CHAT_BUSY["check"] = True
+        threading.Thread(target=schedule_check, name="scheduled check", daemon=True).start()
+
+    try:
+        res = schedules.tick(
+            ROOT,
+            STATE,
+            cfg=project.config(),
+            schedules_path=os.path.join(project.LAB, "schedules.json"),
+            handlers=dict(
+                briefing=run_briefing,
+                check=run_check,
+            ),
+        )
+    except Exception as e:
+        schedule_tell("tick", f"The recurring schedules could not run: {e}")
+        raise
     for sid in res.get("triggered") or []:
         emit_event("schedule_fired", id=sid)
+    schedule_tell("tick", "Recurring schedules: " + "; ".join(res["problems"]) if res.get("problems") else None)
 
 
 def rules_loop():
@@ -11104,7 +11138,7 @@ def briefing_page(day=None):
     return shell("Briefing", "/briefing", f'<article class="prose">{body}</article>'), 200
 
 
-CHAT_BUSY = dict(briefing=False, log=False)
+CHAT_BUSY = dict(briefing=False, log=False, check=False)
 
 
 def chat_tick():
