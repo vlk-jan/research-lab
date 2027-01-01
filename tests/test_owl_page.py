@@ -223,7 +223,8 @@ class OwlPage(unittest.TestCase):
         fake = lambda cmd, *a, **k: runs.append((cmd, k.get("env") or {})) or mock.Mock(stdout="", stderr="", returncode=1)  # noqa: E731
         base = [mock.patch.dict(os.environ, {"PATH": "/usr/bin:/bin", "METACENTRUM_API_KEY": "owl-test-key"}), mock.patch.object(server.subprocess, "run", fake), mock.patch.object(C.subprocess, "run", fake),
                 mock.patch.object(C.subprocess, "Popen", side_effect=lambda cmd, *a, **k: runs.append((cmd, k.get("env") or {})) or (_ for _ in ()).throw(FileNotFoundError())),
-                mock.patch.object(C, "log_put", lambda *a, **k: None), mock.patch.object(C, "codex_problem", return_value=None)]   # the shared Lab's log of runs stays as it is
+                mock.patch.object(C, "log_put", lambda *a, **k: None), mock.patch.object(C, "codex_problem", return_value=None),
+                mock.patch.object(C, "claude_problem", return_value="The claude command line is not installed on this computer.")]   # the shared Lab's log of runs stays as it is
 
         def ask(cfg, **owl):
             runs.clear()
