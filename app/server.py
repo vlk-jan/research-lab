@@ -59,6 +59,8 @@ import budget  # noqa: E402  daily USD budget tracking and hard-stop status (app
 import events  # noqa: E402  unified event log and wake-up retries (app/events.py)
 import schedules  # noqa: E402  recurring schedules from lab/schedules.json (app/schedules.py)
 import usage_resume  # noqa: E402  provider usage-limit detection and pause/resume (app/usage_resume.py)
+import worktrees  # noqa: E402  per-Hand git worktree isolation and single-instance serve.lock (app/worktrees.py)
+from worktrees import ServeLockError, acquire_serve_lock  # noqa: E402
 
 
 def emit_event(kind, **data):
@@ -14100,7 +14102,7 @@ def check():
 def serve(port=None):
     castlib.KEY = os.environ.pop("METACENTRUM_API_KEY", None)   # no child gets it unless cast.codex_env hands it to Codex on MetaCentrum
     if project.config()["private_images"]: sys.exit("".join(f"lab.json: {p}\n" for p in project.config()["problems"]) + project.IMAGES + " The Lab does not start.")   # the problems first: they say why
-    port = port or project.config()["port"]
+    port = project.config()["port"] if port is None else port
     for p in project.config()["problems"]:
         print(f"lab.json: {p}")
     if out := path_outside(os.environ):   # the server's own too: it finds git, ssh and codex by name
@@ -14108,30 +14110,36 @@ def serve(port=None):
               "one that needs another environment names its Python by path, such as envs/dev/bin/python.")
     if w := sandbox_unavailable():
         print(w)
+    worktrees.probe_serve_lock(STATE)   # fail cleanly naming the running PID if another server already holds serve.lock, without creating files
     httpd = ThreadingHTTPServer(("127.0.0.1", port), H)   # this computer only
-    os.makedirs(STATE, exist_ok=True)   # only now, with the port held: a start that fails leaves the project as it was
-    with open(os.path.join(STATE, "lab_home"), "w", encoding="utf-8") as f:   # the project's wrappers now run this copy of the app
-        f.write(APP + "\n")
-    SERVER["port"] = port
-    if not dev_mode():
-        asset_load()
-    guard_install()
-    revoke_interrupted_reviews()
-    import seal
-    seal.start()   # a new key: an approval counts only when this run of the Lab recorded it
-    exp_tick()   # before it answers a request: every approval in the file that could still start something is one this run did not record, so it is cut and offered again
-    import owner
-    if warning := owner.restore():
-        print(warning)
-    owner.install(port)   # before server.json: `lab open` may signal as soon as it exists
-    castlib.write_atomic(os.path.join(STATE, "server.json"), json.dumps(dict(port=port, pid=os.getpid(), started=time.time(), open_signal="SIGUSR1" if hasattr(signal, "SIGUSR1") else None)) + "\n")   # tools/ask.py finds the running Lab by it
-    threading.Thread(target=poller, daemon=True).start()
-    threading.Thread(target=herald_loop, daemon=True).start()
-    threading.Thread(target=rules_loop, daemon=True).start()
-    threading.Thread(target=lambda: [print(line, flush=True) for line in hard_links()], daemon=True).start()   # beside the start, which does not wait for it
-    if app_tour_due():   # the app changed since the Painter last looked at the Lab's screens: she looks at a fixed tour, once the server answers
-        threading.Thread(target=lambda: (time.sleep(20), look_start("tour", RULE_APP, specs=tour_specs())), daemon=True).start()
-    print(f"Research Lab for {project.config()['project'] or ROOT} at {owner.login_url(port)}  (Ctrl-C to stop; the address works once, within 10 minutes)", flush=True)
-    if not sys.stdout.isatty():   # a log file or a journal: whoever reads it may use the address first
-        print("This output is not a terminal: whoever can read it can act as the owner for the next 10 minutes.", flush=True)
-    httpd.serve_forever()
+    try:
+        port = httpd.server_address[1]
+        with acquire_serve_lock(STATE):
+            os.makedirs(STATE, exist_ok=True)   # only now, with the port and lock held: a start that fails leaves the project as it was
+            with open(os.path.join(STATE, "lab_home"), "w", encoding="utf-8") as f:   # the project's wrappers now run this copy of the app
+                f.write(APP + "\n")
+            SERVER["port"] = port
+            if not dev_mode():
+                asset_load()
+            guard_install()
+            revoke_interrupted_reviews()
+            import seal
+            seal.start()   # a new key: an approval counts only when this run of the Lab recorded it
+            exp_tick()   # before it answers a request: every approval in the file that could still start something is one this run did not record, so it is cut and offered again
+            import owner
+            if warning := owner.restore():
+                print(warning)
+            owner.install(port)   # before server.json: `lab open` may signal as soon as it exists
+            castlib.write_atomic(os.path.join(STATE, "server.json"), json.dumps(dict(port=port, pid=os.getpid(), started=time.time(), open_signal="SIGUSR1" if hasattr(signal, "SIGUSR1") else None)) + "\n")   # tools/ask.py finds the running Lab by it
+            threading.Thread(target=poller, daemon=True).start()
+            threading.Thread(target=herald_loop, daemon=True).start()
+            threading.Thread(target=rules_loop, daemon=True).start()
+            threading.Thread(target=lambda: [print(line, flush=True) for line in hard_links()], daemon=True).start()   # beside the start, which does not wait for it
+            if app_tour_due():   # the app changed since the Painter last looked at the Lab's screens: she looks at a fixed tour, once the server answers
+                threading.Thread(target=lambda: (time.sleep(20), look_start("tour", RULE_APP, specs=tour_specs())), daemon=True).start()
+            print(f"Research Lab for {project.config()['project'] or ROOT} at {owner.login_url(port)}  (Ctrl-C to stop; the address works once, within 10 minutes)", flush=True)
+            if not sys.stdout.isatty():   # a log file or a journal: whoever reads it may use the address first
+                print("This output is not a terminal: whoever can read it can act as the owner for the next 10 minutes.", flush=True)
+            httpd.serve_forever()
+    finally:
+        httpd.server_close()

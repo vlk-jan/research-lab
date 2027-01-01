@@ -1,0 +1,375 @@
+"""Per-Hand git worktree isolation and single-instance `serve.lock` guard.
+
+    base_dir(root)                      <root>/.claude/worktrees, validated inside root (no symlinks)
+    create(root, job_id, base_ref=...)  create an isolated detached worktree for a Hand job
+    list_active(root)                   list active Lab-managed worktrees with HEAD/branch and dirty state
+    diff_summary(wt_path)               read-only changed files and `git diff --stat` inside a worktree
+    remove(root, job_id, force=False)   safely remove a managed worktree and run `git worktree prune`
+    cleanup_stale(root, active_ids)     remove clean orphaned worktrees not in active_ids (never dirty ones)
+    acquire_serve_lock(state_dir)       exclusive non-blocking flock on <state_dir>/serve.lock (no symlinks)
+"""
+import errno
+import fcntl
+import os
+import re
+import stat
+import subprocess
+import time
+
+JOB_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+REF_BAD_RE = re.compile(r"[\x00-\x1f\x7f\s]")
+SERVE_LOCK_FILE = "serve.lock"
+DENIED = ("UV_RUN_RECURSION_DEPTH", "LAB_RULE_STUB", "LAB_RULE_KEEP", "LAB_DEV", "LAB_RULE_MODEL", "METACENTRUM_API_KEY")
+
+
+def _git_env():
+    e = {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE") and k not in DENIED}
+    e.update(LC_ALL="C", GIT_TERMINAL_PROMPT="0", GIT_OPTIONAL_LOCKS="0", GIT_EDITOR="true", GIT_PAGER="cat")
+    return e
+
+
+def _git(cwd, *args, timeout=60):
+    """Run git in cwd: (exit code, stdout, stderr). Never prompts or takes optional locks."""
+    try:
+        r = subprocess.run(["git", "-C", cwd, *args], capture_output=True, text=True, timeout=timeout, env=_git_env())
+    except (OSError, subprocess.TimeoutExpired) as ex:
+        return (124 if isinstance(ex, subprocess.TimeoutExpired) else 1), "", str(ex)
+    return r.returncode, r.stdout, r.stderr
+
+
+def _git_bytes(cwd, *args, timeout=60):
+    """Run git in cwd returning raw bytes stdout/stderr (for -z NUL-delimited output)."""
+    try:
+        r = subprocess.run(["git", "-C", cwd, *args], capture_output=True, timeout=timeout, env=_git_env())
+    except (OSError, subprocess.TimeoutExpired) as ex:
+        return (124 if isinstance(ex, subprocess.TimeoutExpired) else 1), b"", str(ex).encode("utf-8", "replace")
+    return r.returncode, r.stdout, r.stderr
+
+
+def validate_job_id(job_id):
+    """Validate a Hand job id for safe use as a worktree directory name."""
+    if not isinstance(job_id, str) or not JOB_ID_RE.fullmatch(job_id) or ".." in job_id or "/" in job_id or "\\" in job_id:
+        raise ValueError(f"Invalid worktree job_id: {job_id!r}")
+    return job_id
+
+
+def _validate_ref(base_ref):
+    if not isinstance(base_ref, str) or not base_ref or base_ref.startswith("-") or REF_BAD_RE.search(base_ref):
+        raise ValueError(f"Invalid git base_ref: {base_ref!r}")
+    return base_ref
+
+
+def _root_real(root):
+    if not isinstance(root, (str, os.PathLike)):
+        raise ValueError(f"Invalid project root: {root!r}")
+    raw = os.fspath(root)
+    if not raw or "\0" in raw:
+        raise ValueError(f"Invalid project root: {root!r}")
+    abs_root = os.path.abspath(raw)
+    if not os.path.isdir(abs_root):
+        raise ValueError(f"Project root is not a directory: {abs_root}")
+    return os.path.realpath(abs_root)
+
+
+def base_dir(root):
+    """Return <root>/.claude/worktrees, validated to stay inside root and refusing symlinks."""
+    top = _root_real(root)
+    claude = os.path.join(top, ".claude")
+    if os.path.islink(claude):
+        raise ValueError(f"Refusing symlinked directory: {claude}")
+    if os.path.lexists(claude) and not os.path.isdir(claude):
+        raise ValueError(f"Not a directory: {claude}")
+    wt = os.path.join(claude, "worktrees")
+    if os.path.islink(wt):
+        raise ValueError(f"Refusing symlinked worktrees directory: {wt}")
+    if os.path.lexists(wt) and not os.path.isdir(wt):
+        raise ValueError(f"Not a directory: {wt}")
+    resolved = os.path.realpath(wt)
+    if resolved != wt or not resolved.startswith(top + os.sep):
+        raise ValueError(f"Worktrees directory escapes project root: {wt}")
+    return wt
+
+
+def _worktree_path(root, job_id):
+    validate_job_id(job_id)
+    bdir = base_dir(root)
+    wt = os.path.join(bdir, job_id)
+    if os.path.islink(wt):
+        raise ValueError(f"Refusing symlinked worktree path: {wt}")
+    resolved = os.path.realpath(wt)
+    if os.path.dirname(resolved) != bdir or not resolved.startswith(bdir + os.sep):
+        raise ValueError(f"Worktree path escapes worktrees directory: {wt}")
+    return bdir, wt
+
+
+def create(root, job_id, *, base_ref="HEAD"):
+    """Create an isolated detached git worktree at <root>/.claude/worktrees/<job_id>."""
+    validate_job_id(job_id)
+    _validate_ref(base_ref)
+    top = _root_real(root)
+    bdir, wt_path = _worktree_path(top, job_id)
+    if os.path.lexists(wt_path):
+        raise FileExistsError(f"Worktree already exists: {wt_path}")
+    os.makedirs(bdir, exist_ok=True)
+    # Re-verify after makedirs in case a symlink appeared concurrently.
+    bdir, wt_path = _worktree_path(top, job_id)
+    code, out, err = _git(top, "worktree", "add", "--detach", wt_path, base_ref)
+    if code != 0:
+        msg = (err or out).strip() or f"exit status {code}"
+        raise RuntimeError(f"git worktree add failed: {msg}")
+    wt_real = os.path.realpath(wt_path)
+    if os.path.islink(wt_path) or os.path.dirname(wt_real) != bdir:
+        raise ValueError(f"Created worktree path is outside {bdir}: {wt_path}")
+    hcode, hout, _ = _git(wt_real, "rev-parse", "--verify", "HEAD")
+    head = hout.strip() if hcode == 0 else ""
+    return dict(job_id=job_id, path=wt_real, base_ref=base_ref, head=head, detached=True, created=time.time())
+
+
+def _parse_porcelain(text):
+    stanzas, cur = [], {}
+    for ln in text.splitlines():
+        if not ln.strip():
+            if cur:
+                stanzas.append(cur)
+                cur = {}
+            continue
+        key, _, val = ln.partition(" ")
+        if key == "worktree":
+            cur["worktree"] = val
+        elif key == "HEAD":
+            cur["head"] = val
+        elif key == "branch":
+            cur["branch"] = val.removeprefix("refs/heads/")
+        elif key in ("detached", "bare", "locked", "prunable"):
+            cur[key] = True
+    if cur:
+        stanzas.append(cur)
+    return stanzas
+
+
+def list_active(root):
+    """List active Lab-managed worktrees under base_dir(root) with their branch/HEAD and dirty status."""
+    top = _root_real(root)
+    bdir = base_dir(top)
+    code, out, err = _git(top, "worktree", "list", "--porcelain")
+    if code != 0:
+        msg = (err or out).strip() or f"exit status {code}"
+        raise RuntimeError(f"git worktree list failed: {msg}")
+    active = []
+    for st in _parse_porcelain(out):
+        raw = st.get("worktree")
+        if not raw or os.path.islink(raw) or not os.path.isdir(raw):
+            continue
+        wt_real = os.path.realpath(raw)
+        if os.path.dirname(wt_real) != bdir:
+            continue
+        job_id = os.path.basename(wt_real)
+        try:
+            validate_job_id(job_id)
+        except ValueError:
+            continue
+        scode, sout, _ = _git(wt_real, "status", "--porcelain=v1", "--untracked-files=all")
+        dirty = (scode != 0) or bool(sout.strip())
+        branch = st.get("branch")
+        active.append(dict(
+            job_id=job_id,
+            path=wt_real,
+            head=st.get("head") or "",
+            branch=branch,
+            detached=bool(st.get("detached") or not branch),
+            dirty=dirty,
+            locked=bool(st.get("locked")),
+            prunable=bool(st.get("prunable")),
+        ))
+    active.sort(key=lambda item: item["job_id"])
+    return active
+
+
+def diff_summary(wt_path):
+    """Return read-only changed files and `git diff --stat` summary inside a worktree."""
+    if not isinstance(wt_path, (str, os.PathLike)):
+        raise ValueError(f"Invalid worktree path: {wt_path!r}")
+    raw = os.fspath(wt_path)
+    if not raw or "\0" in raw:
+        raise ValueError(f"Invalid worktree path: {wt_path!r}")
+    if os.path.islink(raw):
+        raise ValueError(f"Refusing symlinked worktree path: {raw}")
+    if not os.path.isdir(raw):
+        raise FileNotFoundError(f"Worktree directory not found: {raw}")
+    wt_real = os.path.realpath(raw)
+
+    code, raw_status, err = _git_bytes(wt_real, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames")
+    if code != 0:
+        msg = err.decode("utf-8", "replace").strip() or f"exit status {code}"
+        raise RuntimeError(f"git status failed: {msg}")
+    files = []
+    for entry in raw_status.split(b"\0"):
+        if len(entry) < 4:
+            continue
+        xy = entry[:2].decode("ascii", "replace")
+        rel = entry[3:].decode("utf-8", "surrogateescape")
+        files.append(dict(path=rel, status=xy.strip() or xy))
+
+    hcode, hout, _ = _git(wt_real, "rev-parse", "-q", "--verify", "HEAD")
+    head = hout.strip() if hcode == 0 else ""
+    dargs = ("diff", "--stat", "HEAD") if head else ("diff", "--stat")
+    dcode, dout, _ = _git(wt_real, *dargs)
+    stat_text = dout.strip() if dcode == 0 else ""
+    return dict(
+        path=wt_real,
+        head=head,
+        dirty=bool(files),
+        files=files,
+        changed_paths=[f["path"] for f in files],
+        stat=stat_text,
+    )
+
+
+def remove(root, job_id, *, force=False):
+    """Safely remove a managed worktree under base_dir(root) and run `git worktree prune`."""
+    top = _root_real(root)
+    _, wt_path = _worktree_path(top, job_id)
+    if not os.path.lexists(wt_path):
+        _git(top, "worktree", "prune")
+        return False
+    args = ["worktree", "remove"]
+    if force:
+        args.append("--force")
+    args.append(wt_path)
+    code, out, err = _git(top, *args)
+    if code != 0:
+        msg = (err or out).strip() or f"exit status {code}"
+        raise RuntimeError(f"git worktree remove failed: {msg}")
+    _git(top, "worktree", "prune")
+    return True
+
+
+def cleanup_stale(root, active_ids):
+    """Remove only clean orphaned worktrees whose job_id is not in active_ids (never deleting dirty worktrees)."""
+    top = _root_real(root)
+    active = {str(x) for x in (active_ids or ())}
+    removed, kept_dirty, kept_active = [], [], []
+    for wt in list_active(top):
+        jid = wt["job_id"]
+        if jid in active:
+            kept_active.append(jid)
+            continue
+        if wt["dirty"]:
+            kept_dirty.append(jid)
+            continue
+        remove(top, jid, force=False)
+        removed.append(jid)
+    _git(top, "worktree", "prune")
+    return dict(removed=removed, kept_dirty=kept_dirty, kept_active=kept_active)
+
+
+# ------------------------------------------------------------------ single-instance serve.lock
+class ServeLockError(RuntimeError):
+    """Raised when another `lab serve` already holds <STATE>/serve.lock."""
+    def __init__(self, message, *, pid=None, path=None):
+        super().__init__(message)
+        self.pid = pid
+        self.path = path
+
+
+class ServeLock:
+    """Handle for an acquired exclusive flock on <STATE>/serve.lock."""
+    def __init__(self, path, fd, pid):
+        self.path = path
+        self.fd = fd
+        self.pid = pid
+
+    def release(self):
+        fd = self.fd
+        if fd is None:
+            return
+        self.fd = None
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        except OSError:
+            pass
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        self.release()
+        return False
+
+
+def _read_lock_pid(fd):
+    try:
+        os.lseek(fd, 0, os.SEEK_SET)
+        raw = os.read(fd, 64).decode("utf-8", "replace").strip()
+        m = re.match(r"(\d+)", raw)
+        return int(m.group(1)) if m else None
+    except OSError:
+        return None
+
+
+def _lock_busy_error(fd, lock_path):
+    pid = _read_lock_pid(fd)
+    who = f"PID {pid}" if pid is not None else "an unknown PID"
+    return ServeLockError(
+        f"Another Research Lab server is already running for this project ({who}; lock: {lock_path}).",
+        pid=pid,
+        path=lock_path,
+    )
+
+
+def probe_serve_lock(state_dir):
+    """Check whether an existing <state_dir>/serve.lock is held, without creating or modifying files."""
+    if os.path.islink(state_dir):
+        raise OSError(errno.ELOOP, "Refusing symlinked state directory", state_dir)
+    lock_path = os.path.join(state_dir, SERVE_LOCK_FILE)
+    if not os.path.lexists(lock_path):
+        return
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(lock_path, flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise OSError(errno.EINVAL, "serve.lock is not a regular file", lock_path)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as e:
+            if e.errno in (errno.EAGAIN, errno.EACCES, errno.EWOULDBLOCK):
+                raise _lock_busy_error(fd, lock_path) from None
+            raise
+        fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
+
+
+def acquire_serve_lock(state_dir):
+    """Acquire an exclusive non-blocking flock on <state_dir>/serve.lock, refusing symlinks and writing PID."""
+    if os.path.islink(state_dir):
+        raise OSError(errno.ELOOP, "Refusing symlinked state directory", state_dir)
+    os.makedirs(state_dir, exist_ok=True)
+    if os.path.islink(state_dir):
+        raise OSError(errno.ELOOP, "Refusing symlinked state directory", state_dir)
+    lock_path = os.path.join(state_dir, SERVE_LOCK_FILE)
+    flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(lock_path, flags, 0o600)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise OSError(errno.EINVAL, "serve.lock is not a regular file", lock_path)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as e:
+            if e.errno in (errno.EAGAIN, errno.EACCES, errno.EWOULDBLOCK):
+                raise _lock_busy_error(fd, lock_path) from None
+            raise
+        pid = os.getpid()
+        os.lseek(fd, 0, os.SEEK_SET)
+        os.ftruncate(fd, 0)
+        os.write(fd, f"{pid}\n".encode("ascii"))
+        return ServeLock(lock_path, fd, pid)
+    except BaseException:
+        os.close(fd)
+        raise

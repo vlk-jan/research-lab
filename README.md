@@ -77,6 +77,8 @@ The Lab appends bounded lifecycle events (`job_closed`, `rule_closed`, `budget_p
 
 Run `lab hub [project_dir ...] [--json] [--html <file>]` for a read-only overview of multiple Research Lab projects (status, needs-you count, running/queued work, open/ready experiments, and daily budget). With no project arguments, `lab hub` reads project paths from `~/.local/state/research-lab/hub.json` (or `LAB_HUB_FILE`).
 
+`lab serve` holds an exclusive non-blocking `fcntl.flock` lock on `state/serve.lock` (refusing symlinks and recording its PID) so only one server instance runs per project at a time, releasing it on clean shutdown. `app/worktrees.py` provides per-Hand detached git worktree isolation under `.claude/worktrees/<job_id>` (refusing symlinks and invalid job IDs, inspecting diffs read-only, and cleaning up only clean orphaned worktrees while preserving dirty ones).
+
 ### Running without Codex
 
 Set `"family": "claude"` for the Writer, the Herald and the owl in `cast.json`, with a Claude model in their `settings`, and add the second model to `lab.json`:

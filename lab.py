@@ -284,6 +284,8 @@ def cmd_serve(a):
     signal.signal(signal.SIGTERM, signal.default_int_handler)   # a service manager stops it so: the same way out as ^C
     try:
         server.serve(a.port)
+    except server.ServeLockError as e:
+        sys.exit(str(e))
     except OSError as e:
         sys.exit(f"The Lab could not start on port {a.port or server.project.config()['port']}: {e.strerror}. Is another one running? Choose another port in lab.json or with --port.")
     except KeyboardInterrupt:
