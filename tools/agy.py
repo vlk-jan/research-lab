@@ -1,5 +1,5 @@
 """Gemini read-only adapter for the agy stream. The owl sees only the page in her bundle."""
-from contextlib import contextmanager, ExitStack
+from contextlib import contextmanager, ExitStack, nullcontext
 from functools import lru_cache
 import json
 import os
@@ -131,7 +131,7 @@ def version():
     return "unknown"
 
 
-def agy_json(prompt, schema=None, model=None, files=(), timeout=900, *, effort=None, strict=False, advisor_run=None, verify_bundle=None, notice_for=None):
+def agy_json(prompt, schema=None, model=None, files=(), timeout=900, *, effort=None, strict=False, advisor_run=None, verify_bundle=None, notice_for=None, bundle_dir=None):
     """Return the same fields as cast.claude_json. P0-8 still needs to confirm live schema and sandbox behavior."""
     out = dict(answer=None, error=None, model="gemini", tokens_in=None, tokens_out=None)
     try:
@@ -139,9 +139,10 @@ def agy_json(prompt, schema=None, model=None, files=(), timeout=900, *, effort=N
             return dict(out, error=why)
         out["model"] = f"gemini (agy {version()})"
         deny = ["command(*)", "write_file(*)", "read_url(*)", "execute_url(*)", "mcp(*)"]
-        if not files:
+        has_files = bool(files or bundle_dir)
+        if not has_files:
             deny.append("read_file(*)")
-        settings = dict(toolPermission="request-review" if files else "strict", permissions=dict(deny=deny))
+        settings = dict(toolPermission="request-review" if has_files else "strict", permissions=dict(deny=deny))
         args = ["-p", prompt, "--mode", "plan", "--sandbox", "--no-server", "--disable-slash-commands",
                 "--settings", json.dumps(settings), "--output-format", "stream-json"]
         if effort in cast.EFFORTS:
@@ -152,9 +153,11 @@ def agy_json(prompt, schema=None, model=None, files=(), timeout=900, *, effort=N
             args += ["--model", model]
         if schema:
             args += ["--json-schema", json.dumps(schema)]
-        with bundle(files) as folder:
+        with (nullcontext(bundle_dir) if bundle_dir is not None else bundle(files)) as folder:
             if why := cast.forbidden("gemini"):
                 return dict(out, error=why)
+            if bundle_dir is not None and (os.path.islink(folder) or not os.path.isdir(folder)):
+                return dict(out, error="A required Gemini input could not be staged. Nothing was sent.")
             if (strict or advisor_run is not None) and not complete(folder, files):
                 return dict(out, error="A required Gemini input could not be staged. Nothing was sent.")
             if advisor_run is not None and advisor_run["stopped"]:

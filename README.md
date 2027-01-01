@@ -87,6 +87,8 @@ A reviewer started by a rule may also run on `"chatgpt"` or `"metacentrum"`, exc
 
 On the Builder’s settings page, a local preview lists the briefs and source files that a Gemini review would receive for the active commit proposal. It checks the files against the proposal while the review is waiting or running. If inputs changed, are missing or are private, the page explains why it cannot show a verified list. Opening the preview makes no Gemini request.
 
+For a figure, `app/second_look.py` provides an isolated Gemini second look while the Painter stays on Claude (`engines.CLAUDE_ONLY`). It stages only one verified regular image inside the project, its caption and the figure rules in a temporary bundle that is removed after the call, validates structured findings strictly and attributes every finding to Gemini. It respects `"private": true`, `"private_images": true` and the pending P0-8 Gemini verification gate; `"private_words"` does not block it.
+
 The Archmage, the advisors, the Hands, the Searchers and the reviewers named above as staying on Claude run on Claude whatever family `cast.json` names for them. The Duelist is the exception: her rule runs follow her family and her page shows its settings, while her chat, consultations and jobs run on Claude. The pages of the others show the Claude settings and say that the entry has no effect, and `lab check` names it in a NOTE.
 
 Three keys of `lab.json` are about privacy, and each does one thing:
