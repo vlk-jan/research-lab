@@ -13,6 +13,7 @@ permanently.
     clear_expired(state_dir, now=None)        drop expired pauses from disk; return cleared families
 """
 from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
 import fcntl
 import json
 import os
@@ -66,7 +67,10 @@ REL_PART_RX = re.compile(
     re.I,
 )
 
-RETRY_AFTER_RX = re.compile(r"\bretry[-_\s]+after\s*[:=]\s*(\d+(?:\.\d+)?)\b", re.I)
+RETRY_AFTER_RX = re.compile(
+    r"\bretry[-_\s]+after\s*[:=]\s*(?:(\d+(?:\.\d+)?)|([a-z]{3}, \d{2} [a-z]{3} \d{4} \d{2}:\d{2}:\d{2} GMT))\b",
+    re.I,
+)
 
 CLOCK_RX = re.compile(
     r"\b(?:resets?(?: at)?|try again at)\s+(0?[1-9]|1[0-2])(?::([0-5]\d))?\s*(am|pm)\b"
@@ -152,13 +156,13 @@ def parse_reset_at(text, now=None):
         if got is not None:
             return got
 
-    # 4. Bare Retry-After header seconds ("Retry-After: 120")
-    for m in RETRY_AFTER_RX.finditer(text):
+    # 4. Retry-After can specify delay seconds or an absolute HTTP date.
+    for seconds, date in RETRY_AFTER_RX.findall(text):
         try:
-            secs = float(m.group(1))
-        except ValueError:
+            reset = now + float(seconds) if seconds else parsedate_to_datetime(date).timestamp()
+        except (ValueError, OverflowError, OSError):
             continue
-        got = _bound(now + secs, now)
+        got = _bound(reset, now)
         if got is not None:
             return got
 

@@ -124,6 +124,18 @@ class ParseResetAtTests(unittest.TestCase):
         self.assertAlmostEqual(usage_resume.parse_reset_at("Rate limit exceeded, try again in 45s", now=now), now + 45.0, places=3)
         self.assertAlmostEqual(usage_resume.parse_reset_at("429 Too Many Requests. Retry-After: 120", now=now), now + 120.0, places=3)
 
+    def test_retry_after_http_date(self):
+        now = datetime(2026, 6, 15, 13, tzinfo=timezone.utc).timestamp()
+        for value, delay in (
+            ("Mon, 15 Jun 2026 14:30:00 GMT", 5400),
+            ("Mon, 15 Jun 2026 12:00:00 GMT", usage_resume.DEFAULT_COOLDOWN),
+            ("Mon, 31 Jun 2026 14:30:00 GMT", usage_resume.DEFAULT_COOLDOWN),
+            ("Mon, 29 Jun 2026 14:30:00 GMT", usage_resume.MAX_COOLDOWN),
+        ):
+            with self.subTest(value=value):
+                message = f"HTTP 429 Too Many Requests\r\nretry-after: {value}\r\n"
+                self.assertEqual(usage_resume.parse_reset_at(message, now), now + delay)
+
     def test_relative_units_are_complete(self):
         now = 10000.0
         for message, delay in (
