@@ -189,7 +189,8 @@ def parse_reset_at(text, now=None):
     return now + DEFAULT_COOLDOWN
 
 
-def _clean_map(raw):
+def _clean_map(raw, now=None):
+    now = time.time() if now is None else float(now)
     if not isinstance(raw, dict):
         return {}
     out = {}
@@ -199,9 +200,11 @@ def _clean_map(raw):
         reset_at = entry.get("reset_at")
         if not _finite(reset_at) or not 0 < reset_at < 253402214400:  # Leave room for local time before year 10000.
             continue
-        rec = dict(reset_at=float(reset_at))
-        if _finite(entry.get("recorded_at")):
-            rec["recorded_at"] = float(entry["recorded_at"])
+        made = entry.get("recorded_at")
+        # from when it was recorded, so that a reset too far away still passes; never from a time to come
+        rec = dict(reset_at=min(float(reset_at), (min(made, now) if _finite(made) else now) + MAX_COOLDOWN))
+        if _finite(made):
+            rec["recorded_at"] = float(made)
         reason = entry.get("reason")
         if isinstance(reason, str) and reason.strip():
             rec["reason"] = " ".join(reason.split())[:300]
@@ -211,7 +214,7 @@ def _clean_map(raw):
     return out
 
 
-def reported(state_dir):
+def reported(state_dir, now=None):
     path = os.path.join(state_dir, STATE_FILE)
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
@@ -226,7 +229,7 @@ def reported(state_dir):
             raw = json.load(f)
     except (OSError, ValueError, RecursionError):
         return {}
-    return _clean_map(raw)
+    return _clean_map(raw, now)
 
 
 def _write(state_dir, data):
@@ -269,7 +272,7 @@ def record(state_dir, family, reset_at, reason="", now=None):
     )
     with _lock_open(state_dir) as lk:
         fcntl.flock(lk, fcntl.LOCK_EX)
-        data = reported(state_dir)
+        data = reported(state_dir, now)
         data[fam] = entry
         _write(state_dir, data)
     return dict(entry)
@@ -278,7 +281,7 @@ def record(state_dir, family, reset_at, reason="", now=None):
 def active(state_dir, now=None):
     """Return currently active provider pauses (`reset_at > now`) keyed by family."""
     now = time.time() if now is None else float(now)
-    data = reported(state_dir)
+    data = reported(state_dir, now)
     out = {}
     for fam, entry in sorted(data.items()):
         if entry["reset_at"] > now:
@@ -303,7 +306,7 @@ def clear_expired(state_dir, now=None):
         return []
     with _lock_open(state_dir) as lk:
         fcntl.flock(lk, fcntl.LOCK_EX)
-        data = reported(state_dir)
+        data = reported(state_dir, now)
         expired = [fam for fam, entry in sorted(data.items()) if entry["reset_at"] <= now]
         if not expired:
             return []

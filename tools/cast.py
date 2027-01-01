@@ -599,7 +599,10 @@ def usage_paused(family, now=None):
     until = entry.get("reset_at")
     if until is None:
         until = entry.get("until")
-    return isinstance(until, (int, float)) and not isinstance(until, bool) and math.isfinite(until) and float(until) > now
+    number = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)  # noqa: E731
+    made = entry.get("recorded_at")
+    # at most seven days from when it was recorded, as app/usage_resume.py reads it (MAX_COOLDOWN)
+    return number(until) and min(until, (min(made, now) if number(made) else now) + 7 * 86400) > now
 
 
 def fallback_of(c, *, gemini_ok=False):

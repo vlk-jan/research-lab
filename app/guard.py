@@ -49,7 +49,7 @@ known, or the check itself fails or takes longer than SECONDS, the call is refus
 In every profile, and for the calls of every helper (a Hand, a reviewer, a Searcher), the steps of git that commit,
 push, stage files, rewrite commits or throw work away are refused first (see "nobody but the owner commits" below):
 the owner commits by pressing the button on the commit page, and an agent prepares a proposal with tools/commit.py.
-Then the editing tools may not change a standing instruction: a brief, a lesson, cast.json, lab.json, the project's
+Then the editing tools may not change a standing instruction: a brief, a lesson, cast.json, lab.json, schedules.json, the project's
 CLAUDE.md and the files like it, any .claude folder of the project, or this guard (standing_refusal); nor the Lab's own code, the files of the project
 that choose which copy of it runs, the log of the runs (<Lab>/state/log), or the folders of this guard's copy and of the notes (program_refusal), which also
 refuses a shell line that writes any of these or a standing instruction. The owner changes them.
@@ -2892,7 +2892,8 @@ def git_refuse(d, notes, labrel, why):
 
 
 # ------------------------------------------------------------------ the standing instructions are the owner's
-STANDING = ("pages/guide/lessons", "pages/guide/briefs", "pages/reviews/briefs", "cast.json", "pages/guide/writer.md", "lab.json", "CLAUDE.block.md")
+STANDING = ("pages/guide/lessons", "pages/guide/briefs", "pages/reviews/briefs", "cast.json", "pages/guide/writer.md", "lab.json", "CLAUDE.block.md",
+            "schedules.json", os.path.join("state", "usage_limits.json"))   # the work the Lab starts on its own, and when a provider is used again
 STANDING_ROOT = ("CLAUDE.md", "CLAUDE.local.md", ".claude/CLAUDE.md", ".claude/rules", ".claude/settings.json", ".claude/settings.local.json", "AGENTS.md",
                  ".claude", ".mcp.json", ".codex",
                  # by name too: after a cd that cannot be followed only the files named inside a folder count (closed, in line_writes)
@@ -2951,7 +2952,7 @@ def brings_claude(prog, args, bases, root, guess):
 
 def standing_refusal(d, root, labrel):
     """Why a call of an editing tool is refused because it changes a standing instruction, or None. For every profile and
-    helper: the lessons, the briefs, cast.json, lab.json, the Writer's file, the project's block and the files above, any .claude or .codex folder, CLAUDE.md, CLAUDE.local.md and AGENTS.md below the top (nested_claude), the
+    helper: the lessons, the briefs, cast.json, lab.json, schedules.json, the pauses of the providers (state/usage_limits.json), the Writer's file, the project's block and the files above, any .claude or .codex folder, CLAUDE.md, CLAUDE.local.md and AGENTS.md below the top (nested_claude), the
     person's own ~/.claude/settings.json and settings.local.json, ~/.ssh/config and config.d, and this guard; in any letter case, through a link, and before the file exists (may_be). A write through the shell is
     read by line_writes (program_refusal), for these files too. Not covered:
     pages/guide/what-matters.md and writing.md, which agents keep current. The Lab's own code is program_refusal's."""

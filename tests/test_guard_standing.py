@@ -76,6 +76,16 @@ class Standing(unittest.TestCase):
         for path in ("lab/pages/guide/writer.md", "lab/lab.json", "CLAUDE.md", GUARD, os.path.join(os.path.dirname(GUARD), "GUARD_RUN.PY")):
             self.refused("Write", write(path))
 
+    def test_the_schedules_and_the_pauses_of_the_providers(self):   # recurring work nobody asked for, or a provider shut or opened
+        for path in ("lab/schedules.json", "lab/Schedules.JSON", "lab/state/usage_limits.json"):
+            for profile, extra in (("open", {}), ("archmage", dict(agent_id="a1", agent_type="hand")), ("steward", {})):
+                self.assertIn("standing instruction", self.refused("Write", write(path), profile, **extra))
+                self.assertEqual(run_guard("Bash", {"command": "echo x > " + path}, profile, **extra)[0], 2, (profile, path))
+        for line in ("cp a.json lab/schedules.json", "cd lab && mv x schedules.json", "rm lab/state/usage_limits.json", "python3 -c \"open('lab/schedules.json', 'w')\""):
+            self.refused("Bash", {"command": line})
+        for line in ("cat lab/schedules.json", "jq . lab/state/usage_limits.json", "echo x > lab/state/scratch.txt"):
+            self.assertEqual(run_guard("Bash", {"command": line})[0], 0, line)
+
     def test_settings_files_in_every_tool_key_and_case(self):
         for path in (".claude/settings.json", ".claude/settings.local.json", ".CLAUDE/Settings.JSON", ".claude/SETTINGS.LOCAL.json"):
             for tool in ("Write", "Edit", "MultiEdit"):

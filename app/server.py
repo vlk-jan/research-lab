@@ -7052,7 +7052,7 @@ def rules_tick():
     now, items = time.time(), rules.load()
     # Keep a later reset report even if no slot is free when it expires. Missing state leaves the queue intact.
     if any(i.get("usage_family") and i.get("status") == "waiting" for i in items):
-        reports = usage_resume.reported(STATE)
+        reports = usage_resume.reported(STATE, now)
 
         def changed_holds(rows):
             for i in rows:

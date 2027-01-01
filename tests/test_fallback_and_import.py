@@ -96,6 +96,18 @@ class UsageLimitFallbackTests(unittest.TestCase):
         os.symlink(victim, path)
         self.assertFalse(cast.usage_paused("claude"))
 
+    def test_a_pause_never_outlasts_the_longest_cooldown(self):
+        now, week = time.time(), usage_resume.MAX_COOLDOWN
+        for entry, lasts in ((dict(reset_at=now + 900 * 86400, recorded_at=now), True), (dict(reset_at=now + 900 * 86400, recorded_at=now - week - 1), False),
+                             (dict(reset_at=now + 900 * 86400, recorded_at=now + 800 * 86400), True), (dict(reset_at=now + 900 * 86400), True)):
+            with open(os.path.join(self.state_dir, usage_resume.STATE_FILE), "w", encoding="utf-8") as f:
+                json.dump({"claude": entry}, f)
+            self.assertEqual(cast.usage_paused("claude", now=now), lasts, entry)
+            until = usage_resume.blocked_until(self.state_dir, "claude", now=now)
+            self.assertEqual(until is not None, lasts, entry)
+            self.assertLessEqual(usage_resume.reported(self.state_dir, now)["claude"]["reset_at"], now + week)
+            self.assertEqual(usage_resume.clear_expired(self.state_dir, now=now), [] if lasts else ["claude"])
+
     def test_family_now_switches_to_healthy_fallback_when_primary_paused_and_returns_after_expiry(self):
         c = {"id": "herald", "family": "claude", "fallback": "chatgpt", "settings": {"model": "claude-opus-5-6"}}
         now = time.time()
