@@ -1842,6 +1842,31 @@ def shell(title, cur, body, toc=(), extra="", chat=None, page_marks=()):
 <script nonce="{n}" defer src="/assets/app.js?v={asset_v()}"></script>{nc(extra)}</body></html>"""
 
 
+def pair_page():
+    """GET /pair: the code of `lab pair` signs this browser in. The secret goes on to /#owner=, as from the address `lab serve` prints."""
+    import websec
+    return f"""<!doctype html><html lang="en" data-theme="dark" data-colors="{E(project.config()["colors"])}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sign in · Research Lab</title><link rel="icon" type="image/svg+xml" href="/assets/favicon.svg"><link rel="stylesheet" href="/assets/app.css?v={asset_v()}"></head>
+<body><main style="max-width:26rem;margin:4rem auto;padding:0 1rem"><h1>Sign in</h1>
+<p>Run <code>lab pair</code> on the computer the Lab runs on and enter the code it prints.</p>
+<form method="post"><p><label>Pairing code <input required autofocus autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="XXXX-XXXX-XXXX-XXXX" style="width:100%;font:1.1rem var(--mono);padding:.5rem"></label></p>
+<button type="submit">Sign in</button> <span role="status"></span></form>
+<noscript><p>This page needs JavaScript.</p></noscript></main>
+<script nonce="{websec.nonce()}">document.querySelector("form").addEventListener("submit", async e => {{
+  e.preventDefault();
+  const form = e.target, msg = form.querySelector("[role=status]"), button = form.querySelector("button");
+  const code = form.querySelector("input").value.replace(/[^0-9a-z]/gi, "").replace(/(.{{4}})(?=.)/g, "$1-");
+  button.disabled = true; msg.textContent = "";
+  try {{
+    const r = await fetch("/api/pair/redeem", {{method: "POST", headers: {{"Content-Type": "application/json"}}, body: JSON.stringify({{code}})}});
+    const d = await r.json();
+    if (d.owner) return location.replace("/#owner=" + d.owner);
+    msg.textContent = d.error || "The Lab did not accept the code.";
+  }} catch (err) {{ msg.textContent = "The Lab does not answer."; }}
+  button.disabled = false;
+}});</script></body></html>"""
+
+
 def machines_client():
     """The machines as the browser needs them (assets/app.js): name, label, kind and the cap, in the order of lab.json."""
     return [dict(name=m["name"], label=m["label"], kind=m["kind"], gpu_cap=m["gpu_cap"]) for m in machines_cfg()]
@@ -14150,6 +14175,8 @@ class H(BaseHTTPRequestHandler):
                 if not REQ.browser:
                     return self.send("Open this address directly in your browser.", code=403)
                 import owner; return owner.login(self, path[7:])
+            if path == "/pair":
+                return self.send(pair_page())
             if path == "/":   # the first visit of the day opens the briefing, once it is written
                 day = chat.today()
                 if day in chat.briefings() and f"lab_briefing={day}" not in (self.headers.get("Cookie") or "") and "home" not in qs:

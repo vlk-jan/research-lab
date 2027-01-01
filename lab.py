@@ -8,7 +8,7 @@
                                    of the template that changed since the project took them
     lab serve <Lab folder> [--port N] [--dev]    the web app, on this computer only (--dev: the app's files are read at each request)
     lab open <Lab folder>                the running server prints a fresh owner address in its own terminal
-    lab pair <Lab folder> [--ttl N]      mint a one-time pairing code for POST /api/pair/redeem: the way to sign in to a Lab without a terminal (a service)
+    lab pair <Lab folder> [--ttl N]      mint a one-time pairing code for the page /pair: the way to sign in to a Lab without a terminal (a service)
     lab systemd <Lab folder> [--out FILE] [--name UNIT] [--port N]
                                          render a systemd --user .service unit for `lab serve`
     lab check <Lab folder>               render every page, report broken links and missing pictures
@@ -358,7 +358,11 @@ def cmd_pair(a):
     mins = a.ttl // 60
     dur = f"{mins} minute{'s' if mins != 1 else ''}" if a.ttl % 60 == 0 and mins > 0 else f"{a.ttl} seconds"
     print(f"One-time pairing code (valid once, for {dur}): {code}")
-    print('Redeem with POST /api/pair/redeem {"code": "..."} on the running Lab server, then open http://127.0.0.1:<port>/#owner=<the "owner" value of the reply> in your browser.')
+    try:
+        port = int(json.load(open(os.path.join(server.STATE, "server.json"), encoding="utf-8"))["port"])   # the running server's, which --port may have set
+    except (OSError, ValueError, KeyError, TypeError):
+        port = server.project.config()["port"]
+    print(f"Open http://127.0.0.1:{port}/pair in the browser to sign in and enter the code there.")
 
 
 def cmd_systemd(a):
@@ -578,7 +582,7 @@ if __name__ == "__main__":
     sub.choices["init"].add_argument("--name", default=None, help="the project's name as shown in the bar (default: the folder's name)")
     sub.choices["init"].add_argument("--force", action="store_true", help="replace files that differ from the template")
     sub.choices["update"].add_argument("--take", nargs="+", metavar="FILE", help="template files to copy over the project's, as listed by update")
-    for name, fn, text in (("serve", cmd_serve, "run the web app"), ("open", cmd_open, "ask the running server to print a fresh owner address"), ("pair", cmd_pair, "mint a one-time pairing code for POST /api/pair/redeem"), ("systemd", cmd_systemd, "render a hardened systemd --user unit file for lab serve"), ("check", cmd_check, "render every page and report broken links"), ("repair", cmd_repair, "edit and check a copy of lab.json"), ("doctor", cmd_doctor, "report optional tools and machines")):
+    for name, fn, text in (("serve", cmd_serve, "run the web app"), ("open", cmd_open, "ask the running server to print a fresh owner address"), ("pair", cmd_pair, "mint a one-time code that signs a browser in on the page /pair"), ("systemd", cmd_systemd, "render a systemd --user unit file for lab serve"), ("check", cmd_check, "render every page and report broken links"), ("repair", cmd_repair, "edit and check a copy of lab.json"), ("doctor", cmd_doctor, "report optional tools and machines")):
         p = sub.add_parser(name, help=text); p.set_defaults(fn=fn)
         p.add_argument("lab", nargs="?", help="the Lab folder of the project (or set LAB_DIR)")
     sub.choices["serve"].add_argument("--port", type=int, default=None, help="instead of the port in lab.json")

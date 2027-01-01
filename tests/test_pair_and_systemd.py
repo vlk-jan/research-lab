@@ -7,6 +7,7 @@ import contextlib
 import email.parser
 import fcntl
 import hashlib
+import http.client
 import io
 import json
 import os
@@ -17,9 +18,11 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import types
 import unittest
 import warnings
+from http.server import ThreadingHTTPServer
 from unittest import mock
 
 warnings.simplefilter("ignore", ResourceWarning)
@@ -152,6 +155,7 @@ class PairUnitTests(unittest.TestCase):
         text = out.getvalue()
         m = re.search(r"([0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4})", text)
         self.assertTrue(m, text)
+        self.assertIn(f"http://127.0.0.1:{server.project.config()['port']}/pair", text)
         self.assertTrue(pair.redeem(server.guard_home(), m.group(1)))
         self.assertFalse(pair.redeem(server.guard_home(), m.group(1)))
 
@@ -290,6 +294,46 @@ class PairHttpTests(unittest.TestCase):
         pair.reset_rate_limit()
         st_ok, _, body_ok = self.post("/api/pair/redeem", {"code": valid})
         self.assertEqual(st_ok, 200, body_ok)
+
+
+class PairPageTests(unittest.TestCase):
+    """The page /pair over a real connection, as a browser uses it."""
+    def setUp(self):
+        owner.SESSIONS.clear()
+        pair.reset_rate_limit()
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.H)
+        self.port = httpd.server_address[1]
+        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(lambda: (httpd.shutdown(), httpd.server_close(), thread.join(10)))
+
+    def ask(self, method, path, body=None, **headers):
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=20)
+        self.addCleanup(c.close)
+        if body is not None:
+            headers.update({"Content-Type": "application/json", "Sec-Fetch-Site": "same-origin", "Origin": f"http://127.0.0.1:{self.port}"})
+        c.request(method, path, None if body is None else json.dumps(body), headers)
+        resp = c.getresponse()
+        return resp.status, resp.headers, resp.read().decode("utf-8")
+
+    def test_page_signs_a_browser_in_once(self):
+        status, headers, page = self.ask("GET", "/pair")
+        self.assertEqual(status, 200)
+        self.assertEqual(headers["Cache-Control"], "no-store")
+        nonce = re.search(r"script-src 'nonce-([^']+)'", headers["Content-Security-Policy"]).group(1)
+        self.assertEqual(re.findall(r"<script[^>]*>", page), [f'<script nonce="{nonce}">'])
+        self.assertNotRegex(page, r"<[^>]+\son[a-z]+=")   # no inline handler: the policy would not run it
+        endpoint = re.search(r'fetch\("([^"]+)"', page).group(1)
+        self.assertIn('location.replace("/#owner=" + d.owner)', page)
+
+        code = pair.create_code(server.guard_home(), ttl_s=300)
+        self.assertEqual(self.ask("POST", "/api/owner/cookie", {})[0], 403)
+        status, _, body = self.ask("POST", endpoint, {"code": code})
+        self.assertEqual(status, 200, body)
+        secret = json.loads(body)["owner"]
+        self.assertRegex(secret, r"^[A-Za-z0-9_-]+$")   # what the script of every page takes from /#owner=
+        self.assertEqual(self.ask("POST", "/api/owner/cookie", {}, **{"X-Lab-Owner": secret})[0], 200)
+        self.assertEqual(self.ask("POST", endpoint, {"code": code})[0], 403)
 
 
 class SystemdUnitTests(unittest.TestCase):
