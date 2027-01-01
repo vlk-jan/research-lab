@@ -15,7 +15,7 @@ import repair
 
 FIELDS = {"daily_budget", "project", "port", "machines", "private", "run_limit", "commit_large_file_mb", "report_dir", "papers_dir",
           "run_limits", "archmage_bypass", "builder_evening", "chatelaine_morning", "chatelaine_evening", "colors", "screen_width"}
-MACHINE = {"name", "label", "kind", "ssh", "partitions", "gpu_cap", "ignore_gpus", "pools"}
+MACHINE = {"name", "label", "kind", "ssh", "partitions", "probe_partitions", "gpu_cap", "ignore_gpus", "pools"}
 CHANGED = "lab.json or cast.json changed since you opened Settings. Reload before saving."
 BAD = "Invalid settings. Check the fields and try again."
 
@@ -49,7 +49,7 @@ def checked(lab):
     for m in lab.get("machines", []):
         require(isinstance(m["name"], str) and isinstance(m.get("label", ""), str) and len(m.get("label", "")) <= 24)
         require(type(m.get("gpu_cap")) in (int, type(None)))
-        require(all(isinstance(m.get(k, []), list) for k in ("ssh", "partitions", "ignore_gpus")))
+        require(all(isinstance(m.get(k, []), list) for k in ("ssh", "partitions", "probe_partitions", "ignore_gpus")))
         require(isinstance(m.get("pools", {}), dict))
     return cfg
 
@@ -101,6 +101,8 @@ def merge(q, current, lab, reg):
         for m in rows:
             require(isinstance(m, dict) and m.keys() <= MACHINE and isinstance(m.get("name"), str))
             old = previous.pop(m["name"], {})
+            if "probe_partitions" in old and m.get("kind") == "slurm":
+                m.setdefault("probe_partitions", old["probe_partitions"])
             m.update({k: v for k, v in old.items() if k not in MACHINE})
         require(all(m.keys() <= MACHINE for m in previous.values()),
                 "A machine with additional settings cannot be removed or renamed here. Edit lab.json by hand.")

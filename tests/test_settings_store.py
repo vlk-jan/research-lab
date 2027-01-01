@@ -78,6 +78,31 @@ class Settings(unittest.TestCase):
         args, kw = h.send.call_args
         return kw.get("code", 200), json.loads(args[0])
 
+    def test_probe_partitions_are_explicit_and_independent_of_monitoring(self):
+        self.data["machines"][0].update(kind="slurm", partitions=["gpu"])
+        self.lab.write_text(json.dumps(self.data))
+        machine = self.form()["lab"]["machines"][0]
+        self.assertEqual(machine["probe_partitions"], [])
+        for update, expected in (({"probe_partitions": ["debug"]}, ["debug"]), ({}, ["debug"]), ({"probe_partitions": []}, [])):
+            machine.pop("probe_partitions", None)
+            machine.update(update)
+            result = self.save(dict(marks=self.form()["marks"], lab=dict(machines=[machine]), cast={}))
+            self.assertNotIn("error", result)
+            saved = self.form()["lab"]["machines"][0]
+            self.assertEqual(saved["partitions"], ["gpu"])
+            self.assertEqual(saved["probe_partitions"], expected)
+
+    def test_bad_probe_partitions_disable_probes_and_refuse_save(self):
+        before = self.pair()
+        for kind, probes in (("box", ["gpu"]), ("slurm", None), ("slurm", "gpu"), ("slurm", ["gpu", "--all"]), ("slurm", [1])):
+            machine = dict(name="alpha", kind=kind, probe_partitions=probes)
+            cfg, problems = project.check_config(dict(machines=[machine]))
+            self.assertTrue(any("probe_partitions" in p for p in problems))
+            self.assertEqual(cfg["machines"][0]["probe_partitions"], [])
+            result = self.save(dict(marks=self.form()["marks"], lab=dict(machines=[machine]), cast={}))
+            self.assertIn("error", result)
+            self.assertEqual(self.pair(), before)
+
     def test_owner_session_required_for_both_actions(self):
         old = self.pair()
         for action in ("read", "save"):

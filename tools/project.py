@@ -295,6 +295,11 @@ def check_config(raw):
         parts = m.get("partitions") or []
         if not isinstance(parts, list) or not all(isinstance(p, str) and NAME.fullmatch(p) for p in parts):
             problems.append(f"machine {name}: partitions must be a list of partition names"); continue
+        probes = m.get("probe_partitions", [])
+        if (not isinstance(probes, list) or (probes and kind != "slurm")
+                or not all(isinstance(p, str) and NAME.fullmatch(p) for p in probes)):
+            problems.append(f"machine {name}: probe_partitions must list partition names on a Slurm cluster; probes disabled")
+            probes = []
         cap = m.get("gpu_cap")
         if cap is not None and (not isinstance(cap, int) or cap < 1):
             problems.append(f"machine {name}: gpu_cap must be a whole number above zero, or left out"); cap = None
@@ -305,7 +310,8 @@ def check_config(raw):
         if not isinstance(pools, dict) or not all(isinstance(k, str) and NAME.fullmatch(k) and isinstance(v, str) and re.fullmatch(r"[A-Za-z0-9 ._()-]{1,24}", v) for k, v in pools.items()):
             problems.append(f"machine {name}: pools must map GRES models or partition names to short labels (letters, digits, spaces, . _ ( ) -)"); pools = {}
         seen.add(name)
-        machines.append(dict(name=name, label=str(m.get("label") or name)[:24], kind=kind, ssh=aliases, partitions=parts, gpu_cap=cap, ignore_gpus=ign, pools=pools, skills=skills(m, f"machine {name}: ")))
+        machines.append(dict(name=name, label=str(m.get("label") or name)[:24], kind=kind, ssh=aliases, partitions=parts,
+                             probe_partitions=probes, gpu_cap=cap, ignore_gpus=ign, pools=pools, skills=skills(m, f"machine {name}: ")))
     words = raw.get("private_words", [])   # only a missing key means no words: false, null or "" may be a list gone wrong
     if not isinstance(words, list) or not all(isinstance(w, str) and w.strip() for w in words):
         problems.append("private_words must be a list of words; until it is, no web search and no commit message is let through"); words = []

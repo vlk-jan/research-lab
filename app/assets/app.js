@@ -1941,7 +1941,8 @@ function prefsMachine(m, added = false) {
     ${field("label", "Display label", m.label, 'maxlength="24"')}
     <label>Kind<select data-machine="kind"><option value="box">Workstation</option><option value="slurm"${m.kind === "slurm" ? " selected" : ""}>Slurm cluster</option></select></label>
     ${field("ssh", "SSH aliases", csv(m.ssh))}
-    ${field("partitions", "Slurm partitions", csv(m.partitions))}
+    ${field("partitions", "Monitored partitions", csv(m.partitions))}
+    ${field("probe_partitions", "Probe partitions", csv(m.probe_partitions), m.kind === "slurm" ? "" : "disabled")}
     ${field("gpu_cap", "GPU cap", m.gpu_cap ?? "", 'type="number" min="1"')}
     ${field("ignore_gpus", "GPU numbers to ignore", csv(m.ignore_gpus))}
     <label>Pool labels, one name=label per line<textarea data-machine="pools" rows="2">${esc(Object.entries(m.pools || {}).map(([k, v]) => k + "=" + v).join("\n"))}</textarea></label>
@@ -1963,6 +1964,7 @@ function prefsMachineValue(f) {
   const ignore = list(values.ignore_gpus);
   if (ignore.some(x => !/^\d+$/.test(x) || Number(x) > 63)) throw issue("ignore_gpus", "GPU numbers must be whole numbers from 0 to 63.");
   return {...values, ssh: list(values.ssh), partitions: list(values.partitions), gpu_cap: values.gpu_cap ? Number(values.gpu_cap) : null,
+    probe_partitions: values.kind === "slurm" ? list(values.probe_partitions || "") : [],
     ignore_gpus: ignore.map(Number), pools: result};
 }
 function prefsFields(d) {
@@ -1975,7 +1977,7 @@ function prefsFields(d) {
     if (c.families.length) add("Agents", "family", c.name + " · Provider", "Changing provider clears the saved model for this agent.", c.families, "", id);
     if (c.efforts.length) add("Agents", "effort", c.name + " · Effort", "Choose how much reasoning this agent should use.", c.efforts, "", id);
   }
-  add("Machines", "machines", "Project machines", "Separate SSH aliases, partitions and GPU numbers with commas. A blank cap means no cap. Remove and add to rename. Machines with extra settings must be renamed or removed in lab.json.", "machines");
+  add("Machines", "machines", "Project machines", "Separate SSH aliases, partitions and GPU numbers with commas. List probe partitions to show advisory limits on approvals. Monitoring alone leaves these checks off. A blank cap means no cap. Remove and add to rename. Machines with extra settings must be renamed or removed in lab.json.", "machines");
   add("Schedule", "chatelaine_morning", "Morning review", "When the Chatelaine checks open items, in server time.", "time", "required");
   add("Schedule", "builder_evening", "Evening code review", "When the Builder reviews code on days without a proposal.", "time", "required");
   add("Schedule", "chatelaine_evening", "Daily log", "When the Chatelaine writes the daily log, in server time.", "time", "required");
@@ -2230,6 +2232,11 @@ function prefsPatch(rows, marks, read) {
     if (!mine(e.target) || !marks || pressed()) return;
     if (e.target.id === "prefs-query") filter();
     else if (!e.target.closest("[data-local]")) {
+      if (e.target.dataset.machine === "kind") {
+        const probes = e.target.closest(".prefs-machine").querySelector('[data-machine="probe_partitions"]');
+        probes.disabled = e.target.value !== "slurm";
+        if (probes.disabled) probes.value = "";
+      }
       if (rows[e.target.closest(".prefs-row")?.dataset.index]?.key === "run_limits") switchLimits(e.target);
       schedule(e.target.matches("select,[type=checkbox]") ? 0 : 450);
     }
