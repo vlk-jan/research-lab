@@ -56,13 +56,13 @@ EPOCH_RX = re.compile(
 )
 
 REL_PHRASE_RX = re.compile(
-    r"(?:resets?\s+in|try\s+again\s+in|retry\s+(?:after|in)|available\s+in|wait(?:\s+for)?)\s+"
-    r"((?:\d+(?:\.\d+)?\s*(?:hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)(?:\s*,?\s*(?:and\s+)?)?)+)",
+    r"(?:resets?\s+in|try\s+again\s+in|retry\s+(?:after|in)|available\s+in|wait(?:\s+for)?)\s+",
     re.I,
 )
 
 REL_PART_RX = re.compile(
-    r"(\d+(?:\.\d+)?)\s*(hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)(?=\b|\d)",
+    r"(\d+(?:\.\d+)?)\s*(days?|d|hours?|hrs?|h|milliseconds?|ms|minutes?|mins?|m|seconds?|secs?|s)(?=\b|\d)"
+    r"\s*,?\s*(?:and\s+)?",
     re.I,
 )
 
@@ -133,14 +133,17 @@ def parse_reset_at(text, now=None):
     # 3. Relative duration phrases ("resets in 2 hours", "try again in 45s", "resets in 1h 30m")
     for m in REL_PHRASE_RX.finditer(text):
         secs = 0.0
-        for num_s, unit in REL_PART_RX.findall(m.group(1)):
-            try:
-                n = float(num_s)
-            except ValueError:
-                continue
-            u = unit.lower()
-            if u.startswith("h"):
+        pos = m.end()
+        while part := REL_PART_RX.match(text, pos):
+            pos = part.end()
+            n = float(part[1])
+            u = part[2].lower()
+            if u.startswith("d"):
+                secs += n * 86400.0
+            elif u.startswith("h"):
                 secs += n * 3600.0
+            elif u == "ms" or u.startswith("milli"):
+                secs += n / 1000.0
             elif u.startswith("m"):
                 secs += n * 60.0
             else:

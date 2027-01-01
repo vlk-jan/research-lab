@@ -124,6 +124,19 @@ class ParseResetAtTests(unittest.TestCase):
         self.assertAlmostEqual(usage_resume.parse_reset_at("Rate limit exceeded, try again in 45s", now=now), now + 45.0, places=3)
         self.assertAlmostEqual(usage_resume.parse_reset_at("429 Too Many Requests. Retry-After: 120", now=now), now + 120.0, places=3)
 
+    def test_relative_units_are_complete(self):
+        now = 10000.0
+        for message, delay in (
+            ("Rate limit exceeded, try again in 500ms", 0.5),
+            ("Retry after 1s250ms", 1.25),
+            ("Resets in 1 day, 2 hours and 4 minutes", 93840),
+            ("Resets in 8d", usage_resume.MAX_COOLDOWN),
+            ("Wait for 5 messages", usage_resume.DEFAULT_COOLDOWN),
+            ("Try again in 2 months", usage_resume.DEFAULT_COOLDOWN),
+        ):
+            with self.subTest(message=message):
+                self.assertEqual(usage_resume.parse_reset_at(message, now), now + delay)
+
     def test_fallback_and_upper_bound(self):
         now = 10000.0
         self.assertAlmostEqual(usage_resume.parse_reset_at("Out of extra usage", now=now), now + usage_resume.DEFAULT_COOLDOWN, places=3)
