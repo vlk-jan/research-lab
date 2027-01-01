@@ -188,7 +188,7 @@ def probe_cmd(m, jobs=()):
         return BOX_CMD
     cmd = SLURM_CMD.replace("PARTS", ("-p " + ",".join(m["partitions"])) if m["partitions"] else "")
     ids = ",".join(dict.fromkeys(b for b in map(labjobs.base, jobs) if b))   # digits only: the ids are written by agents and reach a shell
-    return cmd.replace('echo "#end"', 'echo "#follow"; sacct -u "$USER" -j ' + ids + " -n -P -o " + re.search(r"sacct .* -o (\S+)", cmd).group(1) + ' && echo "#follow-ok"\necho "#end"') if ids else cmd
+    return cmd.replace('echo "#end"', 'echo "#follow"; sacct -X -u "$USER" -j ' + ids + " -n -P -o " + re.search(r"sacct .* -o (\S+)", cmd).group(1) + ' && echo "#follow-ok"\necho "#end"') if ids else cmd
 
 
 # ------------------------------------------------------------------ compute status

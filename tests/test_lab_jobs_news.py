@@ -593,10 +593,31 @@ class LabJobsNews(unittest.TestCase):
 
     def test_check_asks_the_accounting_of_followed_jobs(self):
         cmd = server.probe_cmd(CLUSTER, ["202", "303_4", "x;y", "", "77+0"])
-        self.assertIn('echo "#follow"; sacct -u "$USER" -j 202,303,77 -n -P -o ', cmd)
+        self.assertIn('echo "#follow"; sacct -X -u "$USER" -j 202,303,77 -n -P -o ', cmd)
         self.assertLess(cmd.index("#follow"), cmd.index('echo "#end"'))
         self.assertIn(' && echo "#follow-ok"', cmd); self.assertIn('%R" && echo "#queue-ok"', cmd)   # only a command that succeeded says so
         self.assertNotIn("#follow", server.probe_cmd(CLUSTER, []))
+
+    def test_restart_requires_job_specific_accounting_before_scoring(self):
+        self.follow(job="4726", exit=0, exit_t=NOW - 30)
+        self.polls(CLUSTER, [slurm_text(["4726"], [])], None)
+        self.restart()
+        today = [("4726_0", "COMPLETED"), ("4726_1", "COMPLETED")]
+        self.polls(CLUSTER, [RuntimeError("unreachable"), slurm_text([], today, follow=[]),
+                             slurm_text([], today, follow=today[:1]), slurm_text([], today, follow=[("4726_0", "FAILED"), today[1]])], None)
+        self.assertIsNone(self.rec().get("ended"))
+        self.assertEqual(self.scorings(), 0)
+        got = self.polls(CLUSTER, [slurm_text([], [], follow=today)] * 2, None)
+        self.assertNotIn("asked for more", str(got))
+        self.assertTrue(self.rec().get("ended"))
+        self.assertEqual(self.scorings(), 1)
+
+    def test_cleanup_job_cannot_score_a_launch_or_raise_resource_flags(self):
+        self.follow(job="4726", exit=0, exit_t=NOW - 30)
+        self.polls(CLUSTER, [slurm_text([], [("4726", "COMPLETED")], {"4726": "rci-cleanup"})] * 2, None)
+        self.assertIsNone(self.rec().get("ended"))
+        self.assertEqual(self.scorings(), 0)
+        self.assertEqual(server.STATUS["hosts"]["clusta"]["done"][0]["flags"], [])
 
     def test_array_with_a_task_failed_on_an_earlier_day(self):
         self.follow(job="4727", exit=0, exit_t=NOW - 30)

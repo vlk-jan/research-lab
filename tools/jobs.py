@@ -92,7 +92,7 @@ def _unknown(ids):
     return {jid: {"state": "unknown", "exit_code": None, "name": None} for jid in ids}
 
 
-def _is_cleanup(name):
+def is_cleanup(name):
     low = (name or "").strip().lower()
     return low == CLEANUP_NAME or low.startswith(CLEANUP_NAME + "-")
 
@@ -153,9 +153,9 @@ def reconcile(job_ids, *, env=None, timeout=30):
         state_raw = parts[1].strip()
         exit_code = parts[2].strip()
         job_name = "|".join(parts[3:]).strip()
-        if not jid:
+        if jid not in ids:
             continue
-        if _is_cleanup(job_name):
+        if is_cleanup(job_name):
             skipped_cleanup.add(jid)
             continue
         state = state_raw.split()[0].lower() if state_raw else "unknown"

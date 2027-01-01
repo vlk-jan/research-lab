@@ -11,8 +11,8 @@ Only these are news; every job of the owner still counts for capacity and is lis
     mark(h, m, out, p, launches, old) marks the Lab's jobs in a machine's answer (out, its text) and keeps the launches and marks present in h["lab"],
                    with those of the last check (p) that left the record while their job runs; launches: own(m) taken before the machine
                    was asked (a launch recorded while it answered is not judged by that answer), and old the list own() added to then;
-                   on a cluster also the launches whose every task has ended, by the whole accounting answer (h["follow"], the followed
-                   jobs' from their start, and today's) when both it and the queue answered (h["answered"]), in h["acct"]; a launch
+                   on a cluster also the launches whose every task has ended, by the job-specific accounting answer (h["follow"])
+                   when both it and the queue answered (h["answered"]), in h["acct"]; a launch
                    that is in neither the queue nor the accounting at two checks in a row that both answered (h["answered"]), still
                    recorded or not, is there with the state UNKNOWN,
                    and the newest 14 ended jobs in h["done"], the list shown; in h["ends"] {key: the accounting's states} of those in h["acct"],
@@ -34,6 +34,7 @@ import time
 
 import cast
 import experiment
+import jobs
 
 DAYS = experiment.FOLLOW_DAYS
 MAX_MARKS = 20   # sentences about marks per machine and check
@@ -121,7 +122,16 @@ def mark(h, m, out="", p=None, launches=None, old=None):
         elif marked(j["name"]) and base(j["id"]) not in {base(x) for _, _, x in launches}:   # a dropped launch is followed as itself
             j["lab"] = "mark:" + marked(j["name"])
     rows = {}
-    for x in h.pop("follow", []) + h["done"]:   # of two rows of one id, one that has not ended wins: an end is not taken from the staler answer
+    follow = h.pop("follow", [])
+    confirmed = {x["id"]: x["state"] for x in follow}
+    unread = h.pop("unread", set())
+    for x in follow + h["done"]:   # when the answers disagree, a nonterminal state wins
+        if jobs.is_cleanup(x["name"]):
+            x["flags"] = []
+            unread.add(base(x["id"]))
+        # A partial array or conflicting terminal states cannot prove completion after a restart.
+        if confirmed.get(x["id"]) != x["state"]:
+            unread.add(base(x["id"]))
         if x["id"] not in rows or x["state"] not in TERMINAL:
             rows[x["id"]] = x
     rows = list(rows.values())
@@ -131,7 +141,6 @@ def mark(h, m, out="", p=None, launches=None, old=None):
     live = h["jobs"] + [j for j in rows if j["state"] not in TERMINAL]
     running |= {base(j["id"]) for j in live}
     # nor is an accounting with a row that could not be read, which may be a task that failed: any job's when the row's id is lost
-    unread = h.pop("unread", set())
     running |= {base(j) for _, _, j in launches} if "" in unread else unread
     h["lab"] = {k: [n, j, m["label"]] + tag(k) for k, n, j in launches if base(j) in running}
     h["marks"] = sorted({marked(j["name"]) for j in live} - {None})
@@ -149,7 +158,9 @@ def mark(h, m, out="", p=None, launches=None, old=None):
             continue
         # an end only by an answer of both the queue and the followed jobs' accounting: today's rows alone miss a task that failed on an earlier day
         if done and answered:
-            h["acct"][k] = [n, j, m["label"], dict(collections.Counter(x["state"] for x in done)), list(dict.fromkeys(f for x in done for f in x.get("flags") or []))] + tag(k)
+            # Only today's query includes job steps. Allocation-only accounting can report zero CPU usage.
+            flags = dict.fromkeys(f for x in h["done"] if base(x["id"]) == base(j) for f in x.get("flags") or [])
+            h["acct"][k] = [n, j, m["label"], dict(collections.Counter(x["state"] for x in done)), list(flags)] + tag(k)
         else:   # neither the queue nor the accounting has it: once more, then its end is told as not known (current or left the record)
             seen = ((p or {}).get("lab") or {}).get(k, [])[3:]
             missing = seen == tag(k) + ["missing"]

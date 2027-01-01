@@ -99,6 +99,7 @@ class TestJobsSubmitAndReconcile(unittest.TestCase):
             "print('1003|COMPLETED|0:0|rci-cleanup')\n"
             "print('1004|COMPLETED|0:0|rci-cleanup-1001')\n"
             "print('1005|CANCELLED by 1000|0:15|aborted')\n"
+            "print('9999|COMPLETED|0:0|unrelated')\n"
         )
         got = jobs.reconcile(["1001", "1002", "1003", "1004", "1005"], env=self.env)
         recorded = json.loads(open(self.log_file, encoding="utf-8").read())
