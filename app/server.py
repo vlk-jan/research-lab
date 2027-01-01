@@ -7398,6 +7398,7 @@ def _rci_submit(argv):
             and os.path.basename(argv[0]) == "rci" and argv[1] == "submit")
 
 
+BOUND_BROKEN = f"Cannot read {LABREL}/state/{bound.FILE_NAME}, so this approval could not be bound to the code. Nothing was overwritten. Restore a valid file or move it away, then approve again."
 RCI_CHANGED = "RCI submission stopped. The approved Git tree or launch binding changed or could not be verified. Reload and approve again."
 
 
@@ -13871,7 +13872,7 @@ class H(BaseHTTPRequestHandler):
                                 if _rci_submit(argv_b):
                                     stale = seal.CLICKS.pop(x.group(1), None)
                                     experiment.approval_cut(x.group(1), stale["t"] if stale else 0)
-                                    return self.send(json.dumps(dict(error=RCI_CHANGED)), "application/json")
+                                    return self.send(json.dumps(dict(error=BOUND_BROKEN if _bound_entry_state(x.group(1))[0] == "invalid" else RCI_CHANGED)), "application/json")
                             else:
                                 if (issues := _probe_assessment(rd, tree)) is not None:
                                     emit_event("probe_checked", name=x.group(1), tree=tree, problems=issues)
@@ -14324,7 +14325,7 @@ def check():
     if cfg["daily_budget"] is not None:
         print(f"NOTE {LABREL}/lab.json: daily_budget is ${cfg['daily_budget']:.2f} USD")
     import work
-    for path, kind in ((experiment.FILE, dict), (rules.FILE, list), (work.PATH, list)):
+    for path, kind in ((experiment.FILE, dict), (rules.FILE, list), (work.PATH, list), (os.path.join(STATE, bound.FILE_NAME), dict)):
         try:
             castlib.read_state(path, kind)
         except (OSError, ValueError) as exc:

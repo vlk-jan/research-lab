@@ -101,6 +101,7 @@ def _mac(key_bytes, exp_name, argv, machine, tree):
 
 def _read_no_follow(path):
     """Read and parse JSON dict from `path` without following symlinks. Returns {} if missing, None if invalid."""
+    from agy_stream import unique_keys
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
     try:
         fd = os.open(path, flags)
@@ -114,7 +115,7 @@ def _read_no_follow(path):
             return None
         with os.fdopen(fd, "r", encoding="utf-8") as f:
             fd = -1
-            data = json.load(f)
+            data = json.load(f, object_pairs_hook=unique_keys)
         return data if isinstance(data, dict) else None
     except (OSError, ValueError, RecursionError):
         return None
@@ -180,10 +181,8 @@ def bind(state_dir, exp_name, *, argv, machine, tree, key):
             raise OSError("Invalid binding lock")
         fcntl.flock(lk, fcntl.LOCK_EX)
         existing = _read_no_follow(path)
-        if existing is None:
-            if os.path.islink(path):
-                raise OSError(f"refusing symlink: {path}")
-            existing = {}
+        if existing is None:   # the bindings of the other experiments may still be recovered from it
+            raise OSError(f"refusing to replace an unreadable binding history: {path}")
         existing[exp_name] = entry
         _write_atomic(path, json.dumps(existing, indent=1, sort_keys=True, ensure_ascii=False) + "\n")
     return dict(entry)

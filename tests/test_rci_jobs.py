@@ -272,6 +272,18 @@ class TestBound(unittest.TestCase):
             bound.bind(self.state_dir, "exp-1", argv=["echo", "hi"], machine="rci", tree="a" * 40, key=key)
         self.assertFalse(bound.verify(self.state_dir, "exp-1", argv=["echo", "hi"], machine="rci", tree="a" * 40, key=key))
 
+    def test_bind_never_replaces_a_damaged_history(self):
+        path = os.path.join(self.state_dir, "bound.json")
+        os.makedirs(self.state_dir, exist_ok=True)
+        for raw in (b'{"exp-0": {"tree":', b"[]", b'{"a": {}, "a": {}}', b"\xff", b""):
+            with self.subTest(raw=raw):
+                with open(path, "wb") as f:
+                    f.write(raw)
+                with self.assertRaisesRegex(OSError, "bound.json"):
+                    bound.bind(self.state_dir, "exp-1", argv=["echo"], machine="rci", tree="a" * 40, key=b"key")
+                with open(path, "rb") as f:
+                    self.assertEqual(f.read(), raw)
+
     def test_probe_limits_use_effective_options_and_array_concurrency(self):
         script = "#!/bin/bash\n#SBATCH -p gpu -t04:00:00 --gres=gpu:a100:1\ntrain\n#SBATCH -G8"
 
@@ -617,6 +629,22 @@ class TestBoundServerWiring(unittest.TestCase):
             self.assertIn("error", self.call_approve()[1])
         self.assertNotIn(J.NAME, self.seal.CLICKS)
         self.assertIsNone(X.status(J.NAME)["seen"])
+
+    def test_damaged_binding_history_is_kept_and_named(self):
+        J, X, server = self.J, self.X, self.server
+        path = os.path.join(server.STATE, bound.FILE_NAME)
+        with open(path, "w") as f:
+            f.write('{"older": {')
+        J.ready("rci", argv=["rci", "submit", "train.sh"])
+        J.judge("may launch")
+        X.settle(J.NAME)
+        self.assertIn("state/bound.json", self.call_approve()[1]["error"])
+        self.assertNotIn(J.NAME, self.seal.CLICKS)
+        with open(path) as f:
+            self.assertEqual(f.read(), '{"older": {')
+        with mock.patch.object(server, "all_pages", return_value=[]), contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertTrue(server.check())
+        self.assertRegex(out.getvalue(), r"STATE \S*state/bound\.json: .*Restore a valid file")
 
     def test_deleted_binding_stops_a_deferred_start(self):
         J, X, server = self.J, self.X, self.server
