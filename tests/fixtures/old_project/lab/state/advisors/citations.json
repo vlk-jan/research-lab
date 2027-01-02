@@ -1,0 +1,26 @@
+{
+ "threads": [
+  {
+   "id": "21dfad563d",
+   "kind": "owner",
+   "title": "Ramp sources",
+   "session": "326e3ac9-a245-49dc-b2b2-caa50ce02965",
+   "started": false,
+   "chat": [
+    {
+     "role": "you",
+     "text": "Who used a ramp first?",
+     "t": 1798885778.9461288
+    },
+    {
+     "role": "advisor",
+     "text": "The shelf does not say.",
+     "t": 1798885778.9461288
+    }
+   ],
+   "created": 1798885778.9458392,
+   "updated": 1798885778.9458392,
+   "archived": false
+  }
+ ]
+}

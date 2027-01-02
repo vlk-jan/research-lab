@@ -1,0 +1,21 @@
+{
+ "lines": [
+  {
+   "id": "ramp-shape",
+   "title": "Ramp shape",
+   "question": "Which ramp shape holds on the held-out set?",
+   "state": "open",
+   "findings": null,
+   "findings_note": null,
+   "created": "2027-01-02",
+   "opened": null,
+   "closed": null,
+   "proposed_by": "archmage",
+   "proposed_t": 1798885778.942691,
+   "why": null,
+   "close_proposal": null
+  }
+ ],
+ "proposed": {},
+ "declined": []
+}

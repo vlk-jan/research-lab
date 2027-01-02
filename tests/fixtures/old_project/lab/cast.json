@@ -1,0 +1,332 @@
+{
+ "cast": [
+  {
+   "id": "main",
+   "name": "The Archmage",
+   "label": "main agent",
+   "job": "The main agent, and the one you talk with: he plans, decides who does what, and checks what comes back.",
+   "kind": "main",
+   "family": "claude",
+   "portrait": "archmage",
+   "color": "#8fb4ff",
+   "plain": true,
+   "instruction": "lab/pages/guide/briefs/archmage.md",
+   "lessons": "lab/pages/guide/lessons/main.md",
+   "agent": null,
+   "settings": {
+    "model": "",
+    "permission_mode": "auto",
+    "may_work": false
+   }
+  },
+  {
+   "id": "worker",
+   "name": "A Hand",
+   "label": "at work",
+   "job": "A worker the Archmage sends to do one piece of work: code, an experiment, a search or a figure.",
+   "kind": "worker",
+   "family": "claude",
+   "portrait": "hand",
+   "color": "#9fd3ff",
+   "plain": true,
+   "instruction": "lab/pages/guide/briefs/hand.md",
+   "lessons": "lab/pages/guide/lessons/worker.md",
+   "agent": ".claude/agents/hand.md",
+   "subagent": "hand",
+   "settings": {
+    "may_interrupt": true
+   }
+  },
+  {
+   "id": "searcher",
+   "name": "A Searcher",
+   "label": "searching",
+   "job": "A helper the Librarian sends with one question: it reads and searches the web, returns passages with their citations, and changes nothing.",
+   "kind": "searcher",
+   "family": "claude",
+   "portrait": "hand_amber",
+   "color": "#e2a84a",
+   "plain": true,
+   "instruction": ".claude/agents/searcher.md",
+   "lessons": "lab/pages/guide/lessons/searcher.md",
+   "agent": ".claude/agents/searcher.md",
+   "subagent": "searcher",
+   "settings": {
+    "may_interrupt": true
+   }
+  },
+  {
+   "id": "writer",
+   "name": "The Writer",
+   "label": "writing",
+   "job": "Turns finished work into text for a page, a paper or a report.",
+   "kind": "writer",
+   "family": "chatgpt",
+   "portrait": "writer",
+   "color": "#c8ccd4",
+   "plain": true,
+   "instruction": "lab/pages/guide/writer.md",
+   "lessons": "lab/pages/guide/lessons/writer.md",
+   "agent": null,
+   "settings": {
+    "model": "",
+    "effort": "high",
+    "may_interrupt": true
+   },
+   "also": [
+    {
+     "label": "In a chat about a page",
+     "path": "lab/pages/guide/briefs/writer_chat.md"
+    }
+   ]
+  },
+  {
+   "id": "herald",
+   "name": "The Herald",
+   "label": "news",
+   "job": "Reads every message from an agent or a machine and decides whether to tell you now, later or not at all.",
+   "kind": "herald",
+   "family": "chatgpt",
+   "portrait": "herald",
+   "color": "#7cc4ee",
+   "plain": true,
+   "instruction": "lab/pages/guide/briefs/herald.md",
+   "also": [
+    {
+     "label": "What matters to me",
+     "path": "lab/pages/guide/what-matters.md"
+    }
+   ],
+   "lessons": "lab/pages/guide/lessons/herald.md",
+   "agent": null,
+   "settings": {
+    "model": "",
+    "effort": "medium",
+    "may_interrupt": true
+   }
+  },
+  {
+   "id": "owl",
+   "name": "The owl",
+   "label": "explains",
+   "job": "Explains a page or a passage when you ask.",
+   "kind": "owl",
+   "family": "chatgpt",
+   "portrait": "owl",
+   "color": "#e8e2d0",
+   "plain": true,
+   "instruction": "lab/pages/guide/briefs/owl.md",
+   "lessons": "lab/pages/guide/lessons/owl.md",
+   "agent": null,
+   "settings": {
+    "model": "",
+    "effort": "medium"
+   }
+  },
+  {
+   "id": "maintainability",
+   "name": "The Builder",
+   "label": "maintainability",
+   "job": "Looks for code that will cost time or cause a mistake the next time it is changed.",
+   "kind": "reviewer",
+   "family": "claude",
+   "portrait": "builder",
+   "color": "#3f9a80",
+   "plain": false,
+   "instruction": "lab/pages/reviews/briefs/maintainability.md",
+   "lessons": "lab/pages/guide/lessons/maintainability.md",
+   "agent": ".claude/agents/review-maintainability.md",
+   "subagent": "review-maintainability",
+   "settings": {
+    "may_interrupt": true
+   }
+  },
+  {
+   "id": "speed",
+   "name": "The Clockwright",
+   "label": "speed",
+   "job": "Looks for time spent that does not need to be spent.",
+   "kind": "reviewer",
+   "family": "claude",
+   "portrait": "clockwright",
+   "color": "#e58a3a",
+   "plain": false,
+   "instruction": "lab/pages/reviews/briefs/speed.md",
+   "lessons": "lab/pages/guide/lessons/speed.md",
+   "agent": ".claude/agents/review-speed.md",
+   "subagent": "review-speed",
+   "settings": {
+    "may_interrupt": true
+   }
+  },
+  {
+   "id": "resources",
+   "name": "The Vaultwarden",
+   "label": "resources",
+   "job": "Looks for jobs that asked for much more than they used, and for idle processes.",
+   "kind": "reviewer",
+   "family": "claude",
+   "portrait": "vaultwarden",
+   "color": "#dc6470",
+   "plain": false,
+   "instruction": "lab/pages/reviews/briefs/resources.md",
+   "lessons": "lab/pages/guide/lessons/resources.md",
+   "agent": ".claude/agents/review-resources.md",
+   "subagent": "review-resources",
+   "settings": {
+    "may_interrupt": true
+   }
+  },
+  {
+   "id": "audit",
+   "name": "The Tracker",
+   "label": "results audit",
+   "job": "Checks that the numbers and statements on an experiment page are supported by its code and data.",
+   "kind": "reviewer",
+   "family": "claude",
+   "portrait": "tracker",
+   "color": "#f0b63a",
+   "plain": false,
+   "instruction": "lab/pages/reviews/briefs/audit.md",
+   "lessons": "lab/pages/guide/lessons/audit.md",
+   "agent": ".claude/agents/review-audit.md",
+   "subagent": "review-audit",
+   "settings": {
+    "may_interrupt": true
+   }
+  },
+  {
+   "id": "editor",
+   "name": "The Scribe",
+   "label": "edit",
+   "job": "Reads texts against the writing guide; her mechanical fixes are applied, and what needs judgment goes to the Writer once.",
+   "kind": "reviewer",
+   "family": "claude",
+   "portrait": "scribe",
+   "color": "#e9e2cf",
+   "plain": false,
+   "instruction": "lab/pages/reviews/briefs/editor.md",
+   "lessons": "lab/pages/guide/lessons/editor.md",
+   "agent": ".claude/agents/review-editor.md",
+   "subagent": "review-editor",
+   "settings": {
+    "may_interrupt": true
+   }
+  },
+  {
+   "id": "steward",
+   "name": "The Chatelaine",
+   "label": "open items",
+   "job": "Keeps the list of what was started, promised or asked for and is not done.",
+   "kind": "reviewer",
+   "family": "claude",
+   "portrait": "chatelaine",
+   "color": "#b9c2cf",
+   "plain": false,
+   "instruction": "lab/pages/reviews/briefs/steward.md",
+   "lessons": "lab/pages/guide/lessons/steward.md",
+   "agent": ".claude/agents/review-steward.md",
+   "subagent": "review-steward",
+   "settings": {
+    "may_interrupt": true
+   }
+  },
+  {
+   "id": "skeptic",
+   "name": "The Duelist",
+   "label": "second opinion",
+   "job": "An advisor: takes one conclusion and the page it stands on, looks for the cheapest explanation that would make it wrong, and proposes the smallest run that would settle it.",
+   "kind": "reviewer",
+   "family": "claude",
+   "portrait": "duelist",
+   "color": "#e07a98",
+   "plain": false,
+   "instruction": "lab/pages/reviews/briefs/skeptic.md",
+   "lessons": "lab/pages/guide/lessons/skeptic.md",
+   "agent": ".claude/agents/review-skeptic.md",
+   "subagent": "review-skeptic",
+   "settings": {
+    "may_interrupt": true
+   },
+   "tier": "advisor",
+   "advisor": "duelist",
+   "in_bar": false
+  },
+  {
+   "id": "viewer",
+   "name": "The Painter",
+   "label": "look",
+   "job": "Looks at pages, figures and the report's PDF as you see them, and reports what cannot be read or understood.",
+   "kind": "reviewer",
+   "family": "claude",
+   "portrait": "painter",
+   "color": "#58bcd0",
+   "plain": false,
+   "instruction": "lab/pages/reviews/briefs/viewer.md",
+   "lessons": "lab/pages/guide/lessons/viewer.md",
+   "agent": ".claude/agents/review-viewer.md",
+   "subagent": "review-viewer",
+   "settings": {
+    "may_interrupt": true
+   }
+  },
+  {
+   "id": "referee",
+   "name": "The Judge",
+   "label": "protocol check",
+   "job": "Checks that experiments followed the protocol: bars first, then the run, then the score.",
+   "kind": "reviewer",
+   "family": "claude",
+   "portrait": "judge",
+   "color": "#c9a24e",
+   "plain": false,
+   "instruction": "lab/pages/reviews/briefs/referee.md",
+   "lessons": "lab/pages/guide/lessons/referee.md",
+   "agent": ".claude/agents/review-referee.md",
+   "subagent": "review-referee",
+   "settings": {
+    "may_interrupt": true
+   }
+  },
+  {
+   "id": "proof",
+   "name": "The Arithmancer",
+   "label": "arithmancer",
+   "job": "An advisor: derives equations again, explains them step by step, and keeps the notation page with you.",
+   "kind": "reviewer",
+   "family": "claude",
+   "portrait": "arithmancer",
+   "color": "#b48cf0",
+   "plain": false,
+   "instruction": "lab/pages/guide/briefs/arithmancer.md",
+   "lessons": "lab/pages/guide/lessons/proof.md",
+   "agent": ".claude/agents/review-proof.md",
+   "subagent": "review-proof",
+   "settings": {
+    "may_interrupt": true
+   },
+   "tier": "advisor",
+   "advisor": "arithmancer"
+  },
+  {
+   "id": "citations",
+   "name": "The Librarian",
+   "label": "librarian",
+   "job": "An advisor: answers what is known, tests whether an idea is new, checks what a cited work says, and keeps the Library.",
+   "kind": "reviewer",
+   "family": "claude",
+   "portrait": "librarian",
+   "color": "#c99a62",
+   "plain": false,
+   "instruction": "lab/pages/guide/briefs/librarian.md",
+   "lessons": "lab/pages/guide/lessons/citations.md",
+   "agent": ".claude/agents/review-citations.md",
+   "subagent": "review-citations",
+   "settings": {
+    "may_interrupt": true
+   },
+   "tier": "advisor",
+   "advisor": "librarian"
+  }
+ ]
+}

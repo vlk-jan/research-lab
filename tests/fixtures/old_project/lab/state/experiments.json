@@ -1,0 +1,31 @@
+{
+ "2026-12-01-ramp": {
+  "approval": {
+   "bars_hash": "0ba7598dd51abe0f",
+   "setup_hash": "70504c5ba1875a91",
+   "cost_hash": "a15538ca3a401381",
+   "t": 1798885778.945088,
+   "bars": "- Error below 0.1 on the held-out set.",
+   "setup": "One run of `train.py`, about 10 minutes on ws-alpha.",
+   "cost": {
+    "where": null,
+    "minutes": null,
+    "request": {},
+    "expected": null
+   },
+   "cmd": null,
+   "argv_mark": null,
+   "judge_run": "0d4597984953"
+  }
+ },
+ "2026-12-02-edge": {
+  "launch": {
+   "t": 1798882178.945388,
+   "where": "ws-alpha",
+   "minutes": 10,
+   "by": "hand"
+  },
+  "ended": 1798882778.945388,
+  "scored": 1798883778.945388
+ }
+}

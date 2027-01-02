@@ -1,0 +1,16 @@
+{
+ "session": "11111111-2222-3333-4444-555555555555",
+ "started": true,
+ "chat": [
+  {
+   "role": "you",
+   "text": "Where do we stand?",
+   "t": 1798885278.945639
+  },
+  {
+   "role": "archmage",
+   "text": "The **ramp** run waits for your word.",
+   "t": 1798885378.9456398
+  }
+ ]
+}

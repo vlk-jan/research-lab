@@ -1,0 +1,12 @@
+[
+ {
+  "name": "News",
+  "kind": "news",
+  "who": "herald",
+  "where": "ws-alpha",
+  "status": "done",
+  "started": 1798885778.9468129,
+  "ended": 1798885778.9468129,
+  "say": "The sweep has ended."
+ }
+]

@@ -1,0 +1,19 @@
+{
+ "id": "6c44a3e26c",
+ "kind": "text",
+ "created": 1798885778.947542,
+ "state": "open",
+ "round": null,
+ "rounds": [],
+ "findings": [],
+ "page": "findings/ramp.md",
+ "target": "findings/ramp.md",
+ "because": "asked",
+ "scope": "file",
+ "who": "editor",
+ "apply": true,
+ "tex": false,
+ "applied": [],
+ "proposed": [],
+ "passages": []
+}

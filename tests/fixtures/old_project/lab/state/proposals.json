@@ -1,0 +1,15 @@
+[
+ {
+  "id": "a1b2c3d4",
+  "question": "Does a steeper ramp hold?",
+  "bar": "Error below 0.1.",
+  "minutes": 10,
+  "script": "train.py",
+  "page": "experiments/2026-12-01-ramp/index.md",
+  "rival": "",
+  "by": "skeptic",
+  "t": 1798885778.946615,
+  "state": "proposed",
+  "rule_run": null
+ }
+]

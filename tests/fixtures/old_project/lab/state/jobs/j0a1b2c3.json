@@ -1,0 +1,10 @@
+{
+ "id": "j0a1b2c3",
+ "who": "worker",
+ "name": "Sweep of ramps",
+ "request": "Run the sweep.",
+ "status": "done",
+ "queued": 1798884778.946615,
+ "started": 1798884878.946615,
+ "ended": 1798885678.946615
+}

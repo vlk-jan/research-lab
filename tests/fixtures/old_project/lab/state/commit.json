@@ -1,0 +1,13 @@
+{
+ "proposal": {
+  "t": 1798885778.946615,
+  "message": "Add the ramp finding",
+  "group": null,
+  "by": "worker",
+  "include": null,
+  "head": "0000000000000000000000000000000000000000",
+  "builder_files": [],
+  "builder_run": null,
+  "status": "waiting"
+ }
+}
