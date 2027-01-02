@@ -897,6 +897,55 @@ echo 4711
         self.assertIsNone(X.load()[J.NAME].get("launch"))
         self.assertFalse(server.lab_launch(J.NAME, hand=dict(job="9")))
 
+    def rule(self, ruling="may launch"):
+        """A ruling of the Judge, stored with the marks the running Lab stores (app/logbook.py)."""
+        import cast
+        self.J.judge(ruling)
+        cast.log_change("referee", cast.log_read("referee")[-1]["run"], lambda r: dict(r, **self.X.marks_of(self.J.PAGE)))
+
+    def test_a_forced_click_ends_when_the_ready_record_changes(self):
+        import owner
+        J, X, server = self.J, self.X, self.server
+        self.probe_cluster()
+        self.offer_probe("long.batch")
+        X.change(lambda d: d[J.NAME]["ready"].update(force=dict(reason="deadline", t=time.time())))
+        shown = X.load()[J.NAME]["ready"]
+        click = X.force_mark(shown)
+        for field, value in (("probe", None), ("where", "local"), ("until_exit", False), ("relaunch", True), ("minutes", 300)):
+            with self.subTest(field=field):
+                X.change(lambda d: d[J.NAME].update(ready={k: v for k, v in dict(shown, **{field: value}).items() if v is not None}))
+                with mock.patch.object(server, "approve_refusal", return_value=None):
+                    self.assertEqual(owner.force_allow(None, J.NAME, dict(cmd=click)), dict(error=server.CMD_CHANGED))
+                self.assertFalse(server.lab_launch(J.NAME, (X.cost_mark(shown["argv"]), click)))
+                self.assertIsNone(X.load()[J.NAME].get("launch"))
+        self.assertEqual(X.force_mark(dict(shown, reading="done", flags=[dict(id="f1")])), click)   # what the reading check writes
+
+    def test_a_ruling_and_a_click_end_when_the_probe_flag_or_the_machine_changes(self):
+        J, X, server = self.J, self.X, self.server
+        self.probe_cluster()
+        self.offer_probe()
+        shown = X.load()[J.NAME]["ready"]
+        for field, value in (("probe", None), ("where", "local")):
+            with self.subTest(field=field):
+                X.change(lambda d: d[J.NAME].update(ready=shown))
+                self.rule()
+                self.assertTrue(X.status(J.NAME)["judge_ok"])
+                self.assertIsNone(X.approve(J.NAME, seal=self.seal.sign))
+                X.change(lambda d: d[J.NAME].update(ready={k: v for k, v in dict(shown, **{field: value}).items() if v is not None}))
+                st = X.status(J.NAME)
+                self.assertFalse(st["judge_ok"] or st["judge_here"] or st["offer"])
+                self.assertIn("the machine or the probe declaration changed", " ".join(X.missing(st)[0]))
+                self.assertFalse(server.lab_launch(J.NAME))
+                J.finish_rule_runs()
+                self.assertIn("judge queued", X.settle(J.NAME))
+                self.rule()   # the click was for the other record
+                self.assertFalse(server.lab_launch(J.NAME))
+                self.assertIsNone(X.load()[J.NAME].get("launch"))
+        # a Lab without these gates keeps a ruling as before
+        server.machines_cfg()[0].update(probe_partitions=[], home_quota=None)
+        self.assertNotIn("gates", X.marks_of(J.PAGE))
+        self.assertTrue(X.status(J.NAME)["judge_ok"])
+
     def test_at_most_three_probes_run_at_once(self):
         J, X, server = self.J, self.X, self.server
         queue = self.probe_cluster()

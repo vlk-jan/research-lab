@@ -224,15 +224,36 @@ def mark(text):
     return hashlib.sha256(flat.encode("utf-8")).hexdigest()[:16] if flat else None
 
 
-def marks_of(page):
-    """The marks of the two sections a launch is approved on, as they are now: {bars_hash, setup_hash}."""
-    text = page_text(page)
-    return dict(bars_hash=mark(section(text, "Bars")), setup_hash=mark(section(text, "Setup")))
+def marks_of(page, d=None):
+    """The marks of the two sections a launch is approved on, as they are now: {bars_hash, setup_hash}, and `gates` (gates_mark)
+    where that is set. d: the state already loaded."""
+    text, rec = page_text(page), (load() if d is None else d).get(name_of(page))
+    g = gates_mark(rec.get("ready") if isinstance(rec, dict) else None)
+    return dict(bars_hash=mark(section(text, "Bars")), setup_hash=mark(section(text, "Setup")), **(dict(gates=g) if g else {}))
+
+
+def gates_mark(rd):
+    """A mark of what of a ready record decides which checks of a cluster hold its launch: whether it is a probe, and its machine.
+    None without a ready record, and in a Lab whose lab.json sets neither check."""
+    import project
+    if not isinstance(rd, dict) or not any(m.get("home_quota") or m.get("probe_partitions") for m in project.config()["machines"]):
+        return None
+    return cost_mark([bool(rd.get("probe")), str(rd.get("where") or "").lower()])
 
 
 def same(a, b):
     """Were two things (a ruling, an approval, the page) given on the same Bars and Setup?"""
     return bool(a and b and a.get("bars_hash") and a.get("bars_hash") == b.get("bars_hash") and a.get("setup_hash") == b.get("setup_hash"))
+
+
+def same_ruled(j, now):
+    """Was the ruling j given on the page as its marks say it is now, and for the same kind of launch (gates_mark)?"""
+    return same(j, now) and not (j.get("gates") and now.get("gates") and j["gates"] != now["gates"])
+
+
+def ruled_key(now):
+    """What the Judge is asked about once."""
+    return "|".join(str(now[k]) for k in ("bars_hash", "setup_hash", "gates") if k in now)
 
 
 def repeats_of(text):
@@ -748,7 +769,7 @@ def status(name, d=None):
     already loaded (under the lock of a change), so that what is checked is what is then written."""
     page = f"experiments/{name}/index.md"
     text, d = page_text(page), load() if d is None else d
-    rec, revs, now = d.get(name) if isinstance(d.get(name), dict) else {}, reviews(page), marks_of(page)
+    rec, revs, now = d.get(name) if isinstance(d.get(name), dict) else {}, reviews(page), marks_of(page, d)
     bars, setup = section(text, "Bars"), section(text, "Setup")
     rd = rec.get("ready") if isinstance(rec.get("ready"), dict) else None
     cost = cost_of(setup, rd)
@@ -759,8 +780,8 @@ def status(name, d=None):
     if rd and not rd.get("probe") and (rec.get("launch") or {}).get("probe"):   # a full run after a probe: what was ruled and approved was the probe
         cut_t = max(cut_t, num(rec["launch"].get("t")))
     judge = next((r for r in reversed(ruled) if r["who"] == "referee" and r["ruling"] in BEFORE and r["ended"] > cut_t), None)
-    judge_ok = bool(judge and judge["ruling"] == "may launch" and same(judge, now))
-    judge_here = bool(judge and same(judge, now))   # the latest ruling was given on the text as it is now
+    judge_ok = bool(judge and judge["ruling"] == "may launch" and same_ruled(judge, now))
+    judge_here = bool(judge and same_ruled(judge, now))   # the latest ruling was given on the text as it is now
     ap, ap_page = last_seen(name, d)
     if ap and cut_t and num(ap.get("t")) <= cut_t:
         ap, ap_page = None, None
@@ -973,10 +994,10 @@ def missing(st):
     if not j:
         out.append("the Judge has not ruled on this page")
     elif j["ruling"] != "may launch":
-        out.append(f"the latest ruling of the Judge is \"{j['ruling']}\"" + ("" if same(j, st["marks"]) else ", given on an earlier text of the Bars or the Setup; he rules again on the new text")
+        out.append(f"the latest ruling of the Judge is \"{j['ruling']}\"" + ("" if same_ruled(j, st["marks"]) else ", given on an earlier text of the Bars or the Setup; he rules again on the new text" if not same(j, st["marks"]) else ", given before the machine or the probe declaration changed; he rules again")
                    + (f" ({j['reason']})" if j.get("reason") else ""))
     elif not st["judge_ok"]:
-        out.append("the Bars or the Setup section changed after the Judge ruled \"may launch\", so a new ruling is needed")
+        out.append(f"{'the Bars or the Setup section' if not same(j, st['marks']) else 'the machine or the probe declaration'} changed after the Judge ruled \"may launch\", so a new ruling is needed")
     need = st["bars"] and not st["seen"]
     if need:
         out.append("the owner has not approved the bars and the cost as they are now (" + differs_words(st) + ")"
@@ -1056,8 +1077,9 @@ def item_needed(kind, name):
 
 
 def force_mark(rd):
+    """The mark of a forced request as the page shows it: the whole ready record, but for what the reading check writes into it, and the files of its command."""
     try:
-        return cost_mark([rd.get("argv"), rd.get("force"), command_files(rd.get("argv") or [])])
+        return cost_mark([{k: v for k, v in rd.items() if k not in ("reading", "flags")}, command_files(rd.get("argv") or [])])
     except OSError:
         return ""
 
@@ -1204,7 +1226,7 @@ def settle(name):
     if not st["exists"] or not st["pending"] or st["older"]:
         return did
     page, now = st["page"], time.time()
-    key = f"{st['marks']['bars_hash']}|{st['marks']['setup_hash']}"
+    key = ruled_key(st["marks"])
     rec = load().get(name) or {}
     # notes of the Judge, kept with the experiment
     if [x["text"] for x in st["judge_notes"]] != [x.get("text") for x in rec.get("judge_notes") or []]:
@@ -1701,7 +1723,7 @@ def make_ready(name, argv, where=None, minutes=None, until_exit=False, sync=Fals
         rules.put("referee", RULE_BEFORE, st["page"], ask("before", name))
 
         def asked(d):
-            d.setdefault(name, {})["judge_asked"] = f"{st['marks']['bars_hash']}|{st['marks']['setup_hash']}"
+            d.setdefault(name, {})["judge_asked"] = ruled_key(st["marks"])
         change(asked)
     return st
 
@@ -1943,7 +1965,7 @@ def say(st):
         out.append(f"  withdrawn:     at {when(w.get('t'))}: {w.get('reason')}. Nothing starts it; `ready` brings it back, with a new ruling of the Judge and a new approval.")
     out.append("  bars written:  " + ("yes" if st["bars"] else "no") + ("" if st["setup"] else "; no Setup section") + ("; the Setup section does not name: " + ", ".join(st["setup_lacks"]) if st["setup_lacks"] else ""))
     out.append("  the Judge:     " + (f"\"{j['ruling']}\" at {when(j['ended'])}" + (f": {j['reason']}" if j.get("reason") else "")
-                                      + ("" if st["judge_here"] else "; the Bars or the Setup changed since, a new ruling is needed") if j else "no ruling")
+                                      + ("" if st["judge_here"] else f"; {'the Bars or the Setup' if not same(j, st['marks']) else 'the machine or the probe declaration'} changed since, a new ruling is needed") if j else "no ruling")
                + ("; he is asked again (queued)" if st["judge_queued"] else ""))
     for b in st["blocking"]:
         out.append(f"    blocking:    {b}")
