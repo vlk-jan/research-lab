@@ -84,14 +84,20 @@ def unprotected():
 
 def restore():
     """Called before serving. Only where the sandbox is enforced (server.sandbox_profile) may browser sessions be restored.
-    Elsewhere a file of this run alone lists them for `lab devices`, and the next start trusts neither file."""
+    Elsewhere a file of this run alone lists them for `lab devices`, and the next start replaces both files when it finds that one.
+    This is no protection from an agent of such a run: it has the rights of the account, so it can write a sign-in into KEPT and remove LIVE.
+    Nothing this account keeps could tell, since the agent can read and write all of it, a key too. So the owner is told what to remove (the returned words)."""
     global SESSION_FILE
+    import server
     SESSION_FILE = None
     SAVED.clear(); SESSIONS.clear(); CODES.clear()
+    why = unprotected()
+    if why:
+        why += (f" The agents of this run may be able to forge a sign-in or a pairing code for a later run, and the Lab cannot detect that. Before you trust a later run with the sandbox, stop the Lab, "
+                f"end what its agents left running, and delete every {KEPT} and {pair.FILE} under {server.guard_root()}. This signs every browser out.")
     try:
         home = private_home()
         kept, live = os.path.join(home, KEPT), os.path.join(home, LIVE)
-        why = unprotected()
         with pair._locked(home):
             if why:
                 if os.path.lexists(kept):
@@ -111,7 +117,7 @@ def restore():
             SESSION_FILE = live
             return why
     except (OSError, ValueError) as e:
-        return f"Sign-in lasts until restart: {e}" if str(e) else UNVERIFIED
+        return why or (f"Sign-in lasts until restart: {e}" if str(e) else UNVERIFIED)
 
 
 def read_sessions(path):

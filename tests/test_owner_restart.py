@@ -237,7 +237,7 @@ class Restart(unittest.TestCase):
         kept = self.sign_in()
         with mock.patch.object(server, "sandbox_profile", return_value={}):
             self.assertTrue(owner.restore())
-            self.assertFalse(self.path.exists())   # agents could write it from now on: what a later start finds there is not trusted
+            self.assertFalse(self.path.exists())
             first, second = self.sign_in(), self.sign_in()
             (one, _), path = owner.devices(owner.session_file()), owner.session_file()
             self.assertNotEqual(path, str(self.path))
@@ -247,12 +247,38 @@ class Restart(unittest.TestCase):
             self.assertIsNone(owner.refusal(second, "/api/commit"))
             with mock.patch.object(time, "time", return_value=time.time() + 100 * 86400):
                 self.assertIsNone(owner.refusal(second, "/api/commit"))   # as before: until the restart
-            self.path.write_text(json.dumps({hashlib.sha256(second.headers["X-Lab-Owner"].encode()).hexdigest(): time.time() + 86400}))   # as an agent could
+            self.path.write_text(json.dumps({hashlib.sha256(second.headers["X-Lab-Owner"].encode()).hexdigest(): time.time() + 86400}))   # as an agent could; one who leaves the other file there gains nothing
             self.path.chmod(0o600)
         self.assertIsNone(owner.restore())
         for h in (kept, first, second):
             self.assertTrue(owner.refusal(h, "/api/commit"))
         self.assertEqual(owner.session_file(), str(self.path))
+
+    def test_known_limit_an_agent_without_the_sandbox_can_forge_a_sign_in_for_later(self):
+        """Not a protection: what README says of a run without the sandbox. The agent has the account's rights, so it can also remove the mark of that run."""
+        secret, now = "forged", time.time()
+        with mock.patch.object(server, "sandbox_profile", return_value={}):
+            warning = owner.restore()
+            self.path.write_text(json.dumps({hashlib.sha256(secret.encode()).hexdigest(): dict(exp=now + 86400, label="Firefox on Linux", paired=now, seen=now)}))
+            self.path.chmod(0o600)
+            self.path.with_name(owner.LIVE).unlink()
+        self.assertIsNone(owner.restore())
+        self.assertTrue(owner.secret_digest(secret))
+        self.assertEqual(len(owner.devices(owner.session_file())), 1)   # `lab devices` shows it
+        # so the start of that run tells the owner what to remove, and that ends it
+        for word in (owner.KEPT, pair.FILE, server.guard_root()):
+            self.assertIn(word, warning)
+        self.path.unlink()
+        self.assertIsNone(owner.restore())
+        self.assertIsNone(owner.secret_digest(secret))
+
+    def test_every_start_without_the_sandbox_tells_what_to_remove_after_it(self):
+        with mock.patch.object(server, "sandbox_profile", return_value={}):
+            self.assertIn(owner.KEPT, owner.restore())
+            with pair._locked(self.path.parent), mock.patch.object(pair, "LOCK_WAIT_S", 0):
+                self.assertIn(owner.KEPT, owner.restore())
+        with mock.patch.object(server, "settings_file", return_value={"sandbox": {"excludedCommands": ["tool"]}}):
+            self.assertIn(owner.KEPT, owner.restore())
 
     def test_a_file_that_is_gone_or_broken_signs_nobody_in(self):
         h = self.sign_in()
