@@ -409,7 +409,7 @@ def _now(top, tmp, paths):
 
 
 def _unreachable(top, paths, tmp):
-    """Why one of these files cannot be put in its place, or None: its folder is a link or a file, closed, or on another disk than .git."""
+    """Why one of these files cannot be put in its place, or None: its folder is a link or a file, in a repository of its own, closed, or on another disk than .git."""
     for p in paths:
         up = os.path.dirname(os.path.join(top, p))
         while not os.path.lexists(up):
@@ -418,6 +418,10 @@ def _unreachable(top, paths, tmp):
             return f"the folder of {p} is a link or a file in the project"
         if os.stat(up).st_dev != os.stat(tmp).st_dev or not os.access(up, os.W_OK | os.X_OK):
             return f"the folder of {p} cannot be written from the project's .git"
+        while up != top:
+            if os.path.lexists(os.path.join(up, ".git")):
+                return f"{p} is in a Git repository of its own in the project"
+            up = os.path.dirname(up)
     return None
 
 

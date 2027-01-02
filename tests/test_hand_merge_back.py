@@ -4,6 +4,7 @@
 """
 import json
 import os
+import shutil
 import subprocess
 import time
 import unittest
@@ -229,6 +230,22 @@ class Merging(MergeBack):
         tw._git(os.path.join(self.path, "inner"), "init", "-q"); tw._git(os.path.join(self.path, "inner"), "add", "a"); tw._git(os.path.join(self.path, "inner"), "commit", "-qm", "inner")
         self.assertIn("inner is a link or a repository", self.merge()["why"])
         self.assertFalse(os.path.lexists(os.path.join(self.root, "way")) or os.path.lexists(os.path.join(self.root, "inner")))
+
+    def test_a_repository_that_only_the_project_has_is_left_alone(self):
+        write("x = 2\n", self.path, "code.py")
+        write("new\n", self.path, "sub", "deep", "new.txt")
+        for kind in ("folder", "file"):   # a repository; a linked checkout or a submodule
+            for ignored in ("", "sub/\n"):
+                with self.subTest(kind=kind, ignored=ignored):
+                    shutil.rmtree(os.path.join(self.root, "sub"), ignore_errors=True)
+                    write(ignored, self.root, ".gitignore")
+                    write("x = 1\n", self.root, "code.py")
+                    write("x\n", self.root, "sub", "deep", "there.txt")   # the nearest folder has no .git of its own
+                    write("gitdir: /elsewhere\n", self.root, "sub", *((".git", "HEAD") if kind == "folder" else (".git",)))
+                    before = self.tree()
+                    got = self.merge()
+                    self.assertEqual((got["merged"], self.tree()), (False, before))
+                    self.assertIn("sub/deep/new.txt is in a Git repository of its own", got["why"])
 
     def test_a_folder_that_is_a_link_or_a_file_in_the_project(self):
         outside = os.path.join(self.tmp.name, "outside")
