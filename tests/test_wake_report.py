@@ -6,6 +6,7 @@ The real arch_run runs; the turn itself (claude_follow) is stood in for, and the
 thread are kept and run one after the other by the test.
 """
 import atexit
+import json
 import os
 import shutil
 import subprocess
@@ -38,6 +39,7 @@ server.castlib.USER_SETTINGS = os.path.join(os.path.dirname(os.path.abspath(__fi
 import work  # noqa: E402
 
 GOOD = dict(answer="hello", err=None, model="claude-fake-1", tin=None, tout=None, cost=None)
+FOLLOW = server.claude_follow   # the real one, which setUp replaces
 BAD = dict(answer="", err="Claude Code is not installed", model=None, tin=None, tout=None, cost=None)
 
 
@@ -559,7 +561,7 @@ class WakeReport(unittest.TestCase):
         self.answer = dict(BAD, err="You've hit your usage limit. Resets in 2 hours.")
         server.arch_inbox()
         self.assertEqual(self.turns(), 1)
-        self.assertIsNotNone(usage_resume.blocked_until(server.STATE, "claude"))
+        server.usage_pause("claude", self.answer["err"])   # as the real claude_follow does (the next test)
         self.answer = GOOD
         clock = self.later(3600)
         server.arch_inbox()
@@ -569,6 +571,26 @@ class WakeReport(unittest.TestCase):
         server.arch_inbox()
         self.assertEqual(self.turns(), 1)
         self.assertEqual(self.wake("j0000a13"), "told")
+
+    def test_an_undated_limit_during_a_delivery_keeps_the_longer_pause(self):
+        """Through the real claude_follow, which records the limit."""
+        import usage_resume
+        paths = [os.path.join(server.STATE, f) for f in (usage_resume.STATE_FILE, usage_resume.LOCK_FILE)]
+        self.addCleanup(lambda: [os.remove(p) for p in paths if os.path.exists(p)])
+        start, later = subprocess.Popen, time.time() + 86400
+        code = "print(%r); raise SystemExit(1)" % json.dumps(dict(type="result", is_error=True, result="You've hit your usage limit"))
+
+        def limited(family, cmd, **kw):   # the pause named by another run comes while this turn goes
+            usage_resume.record(server.STATE, "claude", later)
+            return start([sys.executable, "-c", code], **kw)
+        self.job("j0000a14")
+        with mock.patch.object(server, "claude_follow", FOLLOW), mock.patch.object(server.castlib, "provider_start", limited), \
+                mock.patch.object(server.shutil, "which", return_value="claude"):
+            server.arch_inbox()
+            self.started.pop(0)()
+        self.assertIn("usage limit", server.arch_state()["chat"][-1]["text"])
+        self.assertEqual(self.wake("j0000a14"), "pending")
+        self.assertEqual(usage_resume.blocked_until(server.STATE, "claude"), later)
 
     def test_a_report_left_telling_is_delivered(self):
         self.job("j0000a02", wake="telling")

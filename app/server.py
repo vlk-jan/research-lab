@@ -3955,11 +3955,6 @@ def arch_run(text, summon=None, rule=None, shown=None, headline=None, pick=None,
         arch_save(root)
         receipts = __import__("jobwake").receipts() if (stopped or not err) and __import__("jobwake").HELD else {}
         chat_pick.put_many({"session/" + arch_key(tid): dict(session=sid, started=d["started"]), **receipts})
-    if err and not stopped and __import__("jobwake").HELD and usage_resume.is_usage_limit(str(err)):   # the clock sends the reports again once the limit is over (jobwake.held)
-        try:
-            usage_resume.record(STATE, "claude", usage_resume.parse_reset_at(str(err)), reason=str(err)[:200])
-        except OSError as e:
-            print(f"archmage: usage pause: {e!r}", flush=True)
     # at once: the answer is saved, so a step below that fails must not send its reports again
     reports = __import__("jobwake").settle(bool(stopped or not err), tid)
     for jid, ended in reports.items():
