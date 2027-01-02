@@ -998,9 +998,9 @@ def item_open(title):
 
 
 def item_wait(title, who, page, because, note):
-    """Put (or refresh) an item that waits for someone; it shows in the bar until it is closed."""
-    subprocess.run([sys.executable, WORK, "wait", title, "--who", who, "--page", page, "--no-log", "--sent-by", "rule", "--because", because, "--link", "/" + page, "--note", cut(note, 900)],
-                   capture_output=True)
+    """Put (or refresh) an item that waits for someone; it shows in the bar until it is closed. True once it is in the list."""
+    return subprocess.run([sys.executable, WORK, "wait", title, "--who", who, "--page", page, "--no-log", "--sent-by", "rule", "--because", because, "--link", "/" + page, "--note", cut(note, 900)],
+                          capture_output=True).returncode == 0
 
 
 def item_close(title, note):

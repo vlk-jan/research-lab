@@ -322,9 +322,13 @@ class LabJobsNews(unittest.TestCase):
         self.addCleanup(X.change, lambda d: d.pop(name, None))
         row = "4712|train|PENDING|0:00|1:00:00|gpu|1;gres/gpu:1|4|16G|({})\n"
         waits, never = (slurm_text([], [("4711", "FAILED")], follow=[("4712", "PENDING")], queue=row.format(why)) for why in ("Dependency", "DependencyNeverSatisfied"))
-        with mock.patch.object(X, "item_wait") as wait, mock.patch.object(X, "item_close") as close:
+        with mock.patch.object(X, "item_wait", return_value=False) as wait, mock.patch.object(X, "item_close") as close:
             self.polls(CLUSTER, [waits], None)
             wait.assert_not_called()
+            self.polls(CLUSTER, [never], None)   # the item could not be written: the owner does not know yet
+            wait.assert_called_once()
+            self.assertIsNone(X.load()[name]["launch"].get("jobs_never"))
+            wait.reset_mock(return_value=True); wait.return_value = True
             self.polls(CLUSTER, [never, never], None)
             self.restart()
             self.polls(CLUSTER, [never], None)
@@ -336,6 +340,14 @@ class LabJobsNews(unittest.TestCase):
             self.polls(CLUSTER, [slurm_text([], [("4712", "CANCELLED")])], None)
             close.assert_called_once_with(f"Dependency: {name}", "the job has left the queue")
         self.assertEqual(X.load()[name]["stopped"], "its job did not complete")
+
+    def test_an_item_that_could_not_be_written_says_so(self):
+        X = server.experiment
+        with mock.patch.object(X, "WORK", os.path.join(X.STATE, "no-such-tool.py")):
+            self.assertFalse(X.item_wait("Dependency: x", "main", "experiments/x/index.md", "a test", "note"))
+        self.addCleanup(X.item_close, "Dependency: x", "done")
+        self.assertTrue(X.item_wait("Dependency: x", "main", "experiments/x/index.md", "a test", "note"))
+        self.assertTrue(X.item_open("Dependency: x"))
 
     def test_bare_number_waits_for_the_exit(self):   # a count printed before the submit line is not taken for the job
         self.assertIsNone(self.running("12\n").get("job"))

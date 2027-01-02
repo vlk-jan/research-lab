@@ -7843,22 +7843,30 @@ def exp_job_ended(key, states, tasks=None):
 
 
 def exp_job_never(key):
-    """A machine check found a job of a launch waiting for a dependency that failed (key as in exp_job_ended): the owner is told once.
+    """A machine check found a job of a launch waiting for a dependency that failed (key as in exp_job_ended): the owner is told once,
+    so the job is noted only when the item is in the list; until then every check tries again.
     Nothing is cancelled and the run goes on; once the job has left the queue its end is recorded as any other."""
     name, _, job = key.split("|", 2)
 
-    def put(d):
+    def fresh(d):
         ln = (d.get(name) or {}).get("launch") or {}
-        if f"{name}|{ln.get('t')}|{job}" != key or job not in experiment.job_ids(ln) or job in (ln.get("jobs_never") or []):
-            return None
-        ln["jobs_never"] = (ln.get("jobs_never") or []) + [job]
-        return dict(ln)
-    if ln := experiment.change(put):
-        many = len(ln["jobs_never"]) > 1
-        experiment.item_wait(experiment.item_name(name, "Dependency"), "main", f"experiments/{name}/index.md", "a job of an experiment can never start",
-                             f"The job{'s' * many} {', '.join(ln['jobs_never'])} of {name} on {ln.get('where')} can never start: a job {'they depend' if many else 'it depends'} on failed (Slurm: {labjobs.NEVER}). "
-                             f"Slurm keeps {'them' if many else 'it'} in the queue until someone cancels {'them' if many else 'it'}, and the run counts as running until then. "
-                             "The Lab cancelled nothing. Look at the job that failed, cancel the waiting one and launch again.")
+        return ln if f"{name}|{ln.get('t')}|{job}" == key and job in experiment.job_ids(ln) and job not in (ln.get("jobs_never") or []) else None
+
+    def put(d):
+        if (ln := fresh(d)) is not None:
+            ln["jobs_never"] = (ln.get("jobs_never") or []) + [job]
+        return ln is not None
+    if (ln := fresh(experiment.load())) is None:
+        return
+    jobs = (ln.get("jobs_never") or []) + [job]
+    many = len(jobs) > 1
+    if not experiment.item_wait(experiment.item_name(name, "Dependency"), "main", f"experiments/{name}/index.md", "a job of an experiment can never start",
+                                f"The job{'s' * many} {', '.join(jobs)} of {name} on {ln.get('where')} can never start: a job {'they depend' if many else 'it depends'} on failed (Slurm: {labjobs.NEVER}). "
+                                f"Slurm keeps {'them' if many else 'it'} in the queue until someone cancels {'them' if many else 'it'}, and the run counts as running until then. "
+                                "The Lab cancelled nothing. Look at the job that failed, cancel the waiting one and launch again."):
+        print(f"rules: job {key}: the item for the owner could not be written; the next check tries again", flush=True)
+    elif not experiment.change(put):   # a later launch replaced this one meanwhile
+        experiment.item_close(experiment.item_name(name, "Dependency"), "a later launch replaced the run")
 
 
 def exp_end(rec, ln, now):
