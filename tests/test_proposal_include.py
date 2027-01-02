@@ -68,8 +68,8 @@ class ProposalInclude(unittest.TestCase):
             page = server.commit_page()
             if isinstance(page, bytes):
                 page = page.decode()
-            key = page.split('id="mk-key" popover', 1)[1].split("</div>", 1)[0]
-            self.assertIn('data-marks="page" hidden><strong>Commit files', key)
+            key = page.split('id="page-key" popover', 1)[1].split("</div>", 1)[0]
+            self.assertIn('data-marks="page"><strong>Commit files', key)
             self.assertIn("larger than 17 MB", key)
             self.assertIn("new folder", key)
             for size in C.SIZES.values():

@@ -156,10 +156,12 @@ addEventListener("storage", e => {
   }
 });
 let sidePopup;
-if (marks) marks.addEventListener("toggle", () => {
-  const barKey = marks.querySelector('[data-marks="bar"] ul');
-  if (barKey && marks.matches(":popover-open")) barKey.innerHTML = barMarkRows();
-  anchorPanel(marks, own("#side [popovertarget=mk-key]"));
+for (const panel of [marks, $("page-key")]) {
+  if (panel) panel.addEventListener("toggle", () => anchorPanel(panel, own(`[popovertarget="${panel.id}"]`)));
+}
+const workKey = $("work-key");
+if (workKey) workKey.addEventListener("toggle", () => {
+  if (workKey.open) workKey.querySelector("ul").innerHTML = barMarkRows();
 });
 addEventListener("keydown", e => {
   if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
@@ -666,14 +668,23 @@ document.addEventListener("click", e => { const b = e.target.closest("button.new
 // null for the default; the choices are asked for each time it is opened. Returns what closes it and shows the pick as it is.
 const FAMILY = {claude: "Claude", chatgpt: "ChatGPT", metacentrum: "MetaCentrum", gemini: "Gemini"};
 const pickWords = m => [FAMILY[m.family] || m.family, m.model || m.default || "default model", m.effort && "effort " + m.effort].filter(Boolean).join(" · ");
-// Small provider marks use the surrounding theme and never load a remote image.
+// Claude and Gemini from Simple Icons (CC0). OpenAI from Font Awesome Free 7.1.0
+// by Fonticons, Inc. (https://fontawesome.com/license/free, CC BY 4.0). Colors follow the UI.
 function providerMark(family) {
   let mark = "";
-  if (family === "claude") mark = Array.from({length: 12}, (_, i) => `<path transform="rotate(${i * 15} 12 12)" d="M12 1L12 23" stroke="rgb(220,129,92)" stroke-width="1.7" stroke-linecap="round"/>`).join("");
-  if (family === "gemini") mark = '<path fill="rgb(103,150,248)" d="M12 0Q13 11 24 12Q13 13 12 24Q11 13 0 12Q11 11 12 0Z"/>';
-  if (family === "chatgpt") mark = Array.from({length: 6}, (_, i) => `<path transform="rotate(${i * 60} 12 12)" d="M8.5 14V7a5.4 5.4 0 0 1 10.2-2.4L19.6 6 12 10.1" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>`).join("");
-  if (family === "metacentrum") mark = '<path d="M2 20V4l10 10L22 4v16" stroke="currentColor" stroke-width="3" fill="none"/>';
-  return `<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">${mark}</svg>`;
+  let size = 24;
+  if (family === "claude") {
+    mark = '<path fill="#d97757" d="m4.714 15.956 4.718-2.648.079-.23-.08-.128h-.23l-.79-.048-2.695-.073-2.337-.097-2.265-.122-.57-.121-.535-.704.055-.353.48-.321.685.06 1.518.104 2.277.157 1.651.098 2.447.255h.389l.054-.158-.133-.097-.103-.098-2.356-1.596-2.55-1.688-1.336-.972-.722-.491L2 6.223l-.158-1.008.656-.722.88.06.224.061.893.686 1.906 1.476 2.49 1.833.364.304.146-.104.018-.072-.164-.274-1.354-2.446-1.445-2.49-.644-1.032-.17-.619a3 3 0 0 1-.103-.729L6.287.133 6.7 0l.995.134.42.364.619 1.415L9.735 4.14l1.555 3.03.455.898.243.832.09.255h.159V9.01l.127-1.706.237-2.095.23-2.695.08-.76.376-.91.747-.492.583.28.48.685-.067.444-.286 1.851-.558 2.903-.365 1.942h.213l.243-.242.983-1.306 1.652-2.064.728-.82.85-.904.547-.431h1.032l.759 1.129-.34 1.166-1.063 1.347-.88 1.142-1.263 1.7-.79 1.36.074.11.188-.02 2.853-.606 1.542-.28 1.84-.315.832.388.09.395-.327.807-1.967.486-2.307.462-3.436.813-.043.03.049.061 1.548.146.662.036h1.62l3.018.225.79.522.473.638-.08.485-1.213.62-1.64-.389-3.825-.91-1.31-.329h-.183v.11l1.093 1.068 2.003 1.81 2.508 2.33.127.578-.321.455-.34-.049-2.204-1.657-.85-.747-1.925-1.62h-.127v.17l.443.649 2.343 3.521.122 1.08-.17.353-.607.213-.668-.122-1.372-1.924-1.415-2.168-1.141-1.943-.14.08-.674 7.254-.316.37-.728.28-.607-.461-.322-.747.322-1.476.388-1.924.316-1.53.285-1.9.17-.632-.012-.042-.14.018-1.432 1.967-2.18 2.945-1.724 1.845-.413.164-.716-.37.066-.662.401-.589 2.386-3.036 1.439-1.882.929-1.086-.006-.158h-.055L4.138 18.56l-1.13.146-.485-.456.06-.746.231-.243 1.907-1.312Z"/>';
+  }
+  if (family === "gemini") {
+    mark = '<path fill="#568af2" d="M11.04 19.32Q12 21.51 12 24q0-2.49.93-4.68.96-2.19 2.58-3.81t3.81-2.55Q21.51 12 24 12q-2.49 0-4.68-.93a12.3 12.3 0 0 1-3.81-2.58 12.3 12.3 0 0 1-2.58-3.81Q12 2.49 12 0q0 2.49-.96 4.68-.93 2.19-2.55 3.81a12.3 12.3 0 0 1-3.81 2.58Q2.49 12 0 12q2.49 0 4.68.96 2.19.93 3.81 2.55t2.55 3.81"/>';
+  }
+  if (family === "chatgpt") {
+    size = 512;
+    mark = '<path fill="currentColor" d="M196.4 185.8v-48.6c0-4.1 1.5-7.2 5.1-9.2l97.8-56.3c13.3-7.7 29.2-11.3 45.6-11.3 61.4 0 100.4 47.6 100.4 98.3 0 3.6 0 7.7-.5 11.8l-101.5-59.4c-6.1-3.6-12.3-3.6-18.4 0zm228.3 189.4V259c0-7.2-3.1-12.3-9.2-15.9L287 168.4l42-24.1c3.6-2 6.7-2 10.2 0l97.8 56.4c28.2 16.4 47.1 51.2 47.1 85 0 38.9-23 74.8-59.4 89.6zM166.2 272.8l-42-24.6c-3.6-2-5.1-5.1-5.1-9.2V126.4c0-54.8 42-96.3 98.8-96.3 21.5 0 41.5 7.2 58.4 20l-100.9 58.4c-6.1 3.6-9.2 8.7-9.2 15.9v148.5zm90.4 52.2-60.2-33.8v-71.7l60.2-33.8 60.2 33.8v71.7zm38.7 155.7c-21.5 0-41.5-7.2-58.4-20l100.9-58.4c6.1-3.6 9.2-8.7 9.2-15.9V237.9l42.5 24.6c3.6 2 5.1 5.1 5.1 9.2v112.6c0 54.8-42.5 96.3-99.3 96.3zM173.8 366.5l-97.7-56.3C47.9 293.8 29 259 29 225.2c0-39.4 23.6-74.8 59.9-89.6v116.7c0 7.2 3.1 12.3 9.2 15.9l128 74.2-42 24.1c-3.6 2-6.7 2-10.2 0zm-5.6 84c-57.9 0-100.4-43.5-100.4-97.3 0-4.1.5-8.2 1-12.3l100.9 58.4c6.1 3.6 12.3 3.6 18.4 0l128.5-74.2v48.6c0 4.1-1.5 7.2-5.1 9.2l-97.8 56.3c-13.3 7.7-29.2 11.3-45.6 11.3zm127 60.9c62 0 113.7-44 125.4-102.4 57.3-14.9 94.2-68.6 94.2-123.4 0-35.8-15.4-70.7-43-95.7 2.6-10.8 4.1-21.5 4.1-32.3 0-73.2-59.4-128-128-128-13.8 0-27.1 2-40.4 6.7-23-22.5-54.8-36.9-89.6-36.9-62 0-113.7 44-125.4 102.4-57.3 14.8-94.2 68.6-94.2 123.4 0 35.8 15.4 70.7 43 95.7-2.6 10.8-4.1 21.5-4.1 32.3 0 73.2 59.4 128 128 128 13.8 0 27.1-2 40.4-6.7 23 22.5 54.8 36.9 89.6 36.9"/>';
+  }
+  if (family === "metacentrum") mark = '<text x="12" y="18" text-anchor="middle" fill="currentColor" font-size="17" font-weight="600">M</text>';
+  return `<svg viewBox="0 0 ${size} ${size}" width="16" height="16" aria-hidden="true">${mark}</svg>`;
 }
 function pickLimits(limits) {
   const now = Date.now();
@@ -1679,6 +1690,7 @@ function openDrawer(what) {
   if (!OPEN) { if (prev) { KEPT = prev; KEPT_SCROLL = [...$("drawer").querySelectorAll("*")].concat($("drawer")).filter(x => x.scrollTop).map(x => [x, x.scrollTop]); if ($("drawer").contains(document.activeElement)) KEPT_SCROLL.focus = document.activeElement; } }   // hidden, not emptied: shown again as it was
   else { back = OPEN === KEPT && !!$("drawer-b").firstChild; KEPT = null;
     if (!back && (!OPEN.startsWith("adv:") || !own(`[data-adv-panel="${OPEN.slice(4)}"]`))) $("drawer-b").innerHTML = ""; }   // each drawer builds its own content
+  if ($("work-key")) $("work-key").hidden = OPEN !== "work";
   $("drawer").hidden = !OPEN; document.body.classList.toggle("drawer-open", !!OPEN);
   all(".bar [data-open]").forEach(b => b.classList.toggle("on", b.dataset.open === OPEN));
   if (!PAGE_CHAT) objPut("nb-chat", {open: OPEN, last: OPEN || prev || objGet("nb-chat").last || null});
@@ -1900,7 +1912,7 @@ function render() {
     briefing.querySelector('[data-open="work"]').textContent = "Background work · " + live.length;
   }
   if (nb) nb.innerHTML = n0 ? `<button type="button" class="quest ${n0.level}${nd.length ? "" : " folded"}" data-need="0" aria-label="Needs you · ${nall.length}" title="${esc(nall.length > 1 ? plural(nall.length, "item") + " wait for you: open the list" : n0.why)}">${pic((CAST[n0.who] || CAST.herald).img, 44)}<i class="mark">!</i><span class="need-label">${nall.length} to review</span><span class="pp-t">${esc((CAST[n0.who] || CAST.herald).name)}<small>${esc((n0.why || "").slice(0, 44))}</small></span>${nd.length > 1 ? `<span class="more">+${nd.length - 1}</span>` : ""}</button>` : "";
-  if (n0) nb.querySelector(".quest").onclick = () => { if (nall.length > 1) { if (OPEN !== "needs") openDrawer("needs"); return; } if (n0.open.startsWith("page:")) { if (onSite(n0.open.slice(5))) location.href = n0.open.slice(5); return; } if (OPEN !== n0.open) openDrawer(n0.open); render(); };
+  if (n0) nb.querySelector(".quest").onclick = () => { if (OPEN !== "needs") openDrawer("needs"); };
   // who is working: one counter (a ring and a number of one width); its hover lists who, and when the next thing ends
   const ag = live.filter(w => w.kind === "agent" && CAST[w.who] && w.who !== "main" && /running|working|stopping/.test(w.status)), jobs = live.filter(w => w.kind === "job"), wk = $("working");
   // when the next thing ends: cluster jobs by their time limit (the latest it can end), agents by their usual time

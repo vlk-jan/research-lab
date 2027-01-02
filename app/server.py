@@ -1676,7 +1676,7 @@ if(key&&box){
   var names=[];
   for(var section of box.children){
     var tab=section.dataset.marks;
-    section.hidden=tab==="bar"?!names.length:tab!=="page"&&tab!==(k==="now"?"experiments":k);
+    section.hidden=tab!==(k==="now"?"experiments":k);
     if(tab==="experiments"){
       var square=section.querySelector(".square");
       if(square)square.hidden=k==="now";
@@ -1695,12 +1695,13 @@ if(has(p)){k=p;keep=true;}else if(k==="@qe"){try{k=localStorage.getItem("nb-tab-
 if(!has(k))k="questions";window.nbTab(k,keep);}})();</script>"""
 
 
-def marks_popup(marks):
-    """The chosen panel tab and the page share one key, built from the same tables as the marks."""
+def marks_popup(marks, *, page=False):
+    """Build a legend for the sidebar tabs or the current page."""
     sections = []
 
     def section(tab, title, rows):
-        sections.append(f'<section data-marks="{tab}" hidden><strong>{title}</strong><ul>{rows}</ul></section>')
+        hidden = "" if page else " hidden"
+        sections.append(f'<section data-marks="{tab}"{hidden}><strong>{title}</strong><ul>{rows}</ul></section>')
 
     changed = '<li><i class="u"></i>Changed since you last opened this page.</li>'
     square = ('<li class="square"><i class="qsq" style="--qh:var(--q0)"></i>Matching squares link pages to an investigation. '
@@ -1766,7 +1767,9 @@ def marks_popup(marks):
             f'<li>{pill_raw(cls, label)}{E(meaning)}</li>' for cls, label, meaning in SCRIBE_MARKS.values()))
     if not sections:
         return "", ""
-    section("bar", "Top bar and background work", "")   # app.js fills this last section from the drawer's marks
+    if page:
+        return ('<button type="button" class="page-key-button" popovertarget="page-key">Page legend</button>',
+                '<div id="page-key" popover role="region" aria-label="Page legend">' + "".join(sections) + '</div>')
     return ('<button type="button" class="nav-tool" popovertarget="mk-key" title="Marks" aria-label="Marks" hidden>?</button>',
             '<div id="mk-key" popover role="region" aria-label="Marks">' + "".join(sections) + '</div>')
 
@@ -1806,7 +1809,8 @@ def shell(title, cur, body, toc=(), extra="", chat=None, page_marks=()):
     experiments = exp_index()
     marks = {"experiments"} if experiments else set()
     side = nav_html(cur, experiments, marks)
-    key_button, key = marks_popup(marks.union(page_marks))
+    key_button, key = marks_popup(marks)
+    page_button, page_key = marks_popup(page_marks, page=True)
     offline = use_offline_assets(cfg)
     has_local_katex = websec.local_katex(ASSETS)
     fonts_link = "" if offline else '<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;600&family=JetBrains+Mono:wght@400;500&display=swap">\n'
@@ -1838,9 +1842,9 @@ def shell(title, cur, body, toc=(), extra="", chat=None, page_marks=()):
 <button class="pp round" data-open="news" type="button" style="--c:#7cc4ee" title="News and messages">{pic(face_of("herald", "herald"), 44)}<span class="badge" id="news-n" hidden></span><span class="pp-t">Herald<small id="news-s">no news</small></span></button>
 <button class="pp" id="pp-arch" data-open="archmage" type="button" style="--c:#8fb4ff" title="Talk with the Archmage, the main agent">{pic(face_of("main", "archmage"), 44)}<span class="shield" id="arch-shield" hidden></span><span class="pp-t">Archmage<small id="arch-s">talk</small></span></button>
 <button class="bar-mt" id="bar-mt" type="button" aria-expanded="false" aria-controls="bar-more" title="The advisors and the owl" aria-label="More: the advisors and the owl" hidden><span aria-hidden="true">•••</span></button><span class="bar-more" id="bar-more">{advisors_bar}<button class="pp round" data-open="owl" type="button" title="Ask the owl to explain something">{pic(face_of("owl", "owl"), 44)}<span class="pp-t">Owl<small>ask</small></span></button></span><button type="button" id="chat-tog" class="chat-tog" title="Show the chat (])" aria-label="Show the chat" aria-expanded="false" aria-controls="drawer">{mark("pane-r")}</button></header>
-<aside id="drawer" class="drawer" hidden><header><h2 id="drawer-t"></h2><span class="dw-b"><a id="drawer-note" href="/guide/notation.md" target="_blank" rel="noopener" hidden>Notation</a><a id="drawer-tab" target="_blank" rel="opener" hidden title="Open this chat in a tab of its own, for a second window or monitor"><span class="w">Own tab </span>↗</a><span id="drawer-size" class="nc-view" role="group" aria-label="Chat size"><button type="button" data-size="full">Full</button><button type="button" data-size="half">Half</button><button type="button" data-size="narrow">Narrow</button></span></span></header><div id="drawer-b"></div></aside>
+<aside id="drawer" class="drawer" hidden><header><h2 id="drawer-t"></h2><span class="dw-b"><a id="drawer-note" href="/guide/notation.md" target="_blank" rel="noopener" hidden>Notation</a><a id="drawer-tab" target="_blank" rel="opener" hidden title="Open this chat in a tab of its own, for a second window or monitor"><span class="w">Own tab </span>↗</a><span id="drawer-size" class="nc-view" role="group" aria-label="Chat size"><button type="button" data-size="full">Full</button><button type="button" data-size="half">Half</button><button type="button" data-size="narrow">Narrow</button></span></span></header><details class="work-key" id="work-key" hidden><summary>Top bar and activity legend</summary><ul></ul></details><div id="drawer-b"></div></aside>
 <div id="owl-sel" class="sel-menu" hidden><button type="button" data-sel="owl">{pic(face_of("owl", "owl"), 18, 'class="round" alt=""')}Ask the owl</button>{sel_more}</div>
-<div class="frame"><aside class="side" id="side">{side}{key_button}{key}</aside>{nc(PANEL_JS)}<main class="main{' wide' if not toc else ''}">{body}</main>{tocs}</div>
+<div class="frame"><aside class="side" id="side">{side}{key_button}{key}</aside>{nc(PANEL_JS)}<main class="main{' wide' if not toc else ''}">{page_button}{page_key}{body}</main>{tocs}</div>
 {settings_ui.dialog() if cur != "/settings" else ""}
 {katex_js}<script nonce="{n}">window.NB_CAST = {json.dumps(cast_client()).replace("<", "\\u003c")}; window.NB_LAB = {json.dumps(lab).replace("<", "\\u003c")};</script>
 <script nonce="{n}" defer src="/assets/app.js?v={asset_v()}"></script>{nc(extra)}</body></html>"""

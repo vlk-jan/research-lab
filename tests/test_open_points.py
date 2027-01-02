@@ -595,7 +595,11 @@ class OpenPoints(unittest.TestCase):
             self.assertNotIn("sr-lg", body)
             self.assertEqual(out["marks"], {"steps", "reviews"})
             page = server.shell("Test", "/" + PAGE, body, page_marks=out["marks"])
-            key = re.search(r'<div id="mk-key" popover.*?</div>', page, re.S).group(0)
+            sidebar = re.search(r'<aside class="side".*?</aside>', page, re.S)[0]
+            self.assertNotIn('data-marks="page"', sidebar)
+            self.assertNotIn('data-marks="bar"', sidebar)
+            self.assertIn('popovertarget="page-key"', page)
+            key = re.search(r'<div id="page-key" popover.*?</div>', page, re.S).group(0)
             for cls in server.SR_STEP_WORDS:
                 self.assertIn(f'class="sr-h {cls}"', key)
             for cls in ("good", "warn", "next", "bad", "failed", "never", "notyet", "info"):

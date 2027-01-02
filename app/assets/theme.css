@@ -108,6 +108,8 @@ html[data-cast-style="monogram"] .bar .pp.busy::before { outline: 2px solid var(
 #lab-appearance [name="lab-theme"]:is([value="Zinc"], [value="Chat"], [value="Grove"], [value="Ocean"], [value="Ember"], [value="Iris"]) + span {
   --paper: initial; --rail: initial; --action: initial;
 }
+#lab-appearance > label { white-space: nowrap; }
+#prefs-page #lab-appearance select { width: auto; }
 #lab-appearance small { flex-basis: 100%; color: var(--fg2); }
 #lab-appearance :is([value="Nord"], [value="Dracula"]) + span { color-scheme: dark; }
 #lab-appearance [name="lab-theme"]:not([value="Project"]) + span::before {
@@ -137,7 +139,7 @@ html[data-cast-style="monogram"] .bar .pp.busy::before { outline: 2px solid var(
   html:not([data-bar="auto"]) .bar:not(.fit-menu) .quest :is(.more, .mark, img) { display: none; }
 }
 @media (min-width: 761px) {
-  :root { --bar-height: 3.5rem; --side: 17rem; }
+  :root { --bar-height: 3.5rem; --side: 19.5rem; }
   :root[data-cast-style="portraits"] { --bar-height: 4rem; }
   :root[data-cast-style="monogram"] { --face-size: 32px; }
   body { background: var(--rail, color-mix(in srgb, var(--bg) 95%, black)); }

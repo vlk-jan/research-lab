@@ -122,7 +122,7 @@ class MarkKeyFilter(unittest.TestCase):
 
     def test_check_key_shows_only_the_current_review_and_its_answers(self):
         def key(page):
-            return page.split('id="mk-key" popover', 1)[1].split("</div>", 1)[0]
+            return page.split('id="page-key" popover', 1)[1].split("</div>", 1)[0]
         c = dict(id="a1", kind="look", who="viewer", state="closed", look="tour", findings=[dict(k=1, kind="right")])
         with mock.patch.object(server.checklib, "load", return_value=c):
             tour = key(server.look_page("a1"))
@@ -145,7 +145,7 @@ class MarkKeyFilter(unittest.TestCase):
             for view in (tour, text):
                 self.assertIn(server.pill_raw("good", server.check_state("closed")), view)
                 self.assertIn(server.pill_raw("bad", server.check_state("failed")), view)
-                self.assertIn('data-marks="bar"', view)
+                self.assertNotIn('data-marks="bar"', view)
 
     @unittest.skipUnless(shutil.which("node"), "needs node")
     def test_bar_key_uses_work_origins_and_only_configured_machine_dots(self):
@@ -185,7 +185,7 @@ class MarkKeyFilter(unittest.TestCase):
             self.assertIn(server.E(description), key)
 
     @unittest.skipUnless(shutil.which("node"), "needs node")
-    def test_only_the_active_tab_and_current_map_are_explained(self):
+    def test_only_the_active_tab_is_explained(self):
         update = server.PANEL_JS.split("var key=document", 1)[1].split("if(keep)", 1)[0]
         script = """
         const assert = require("node:assert/strict");
@@ -205,14 +205,9 @@ class MarkKeyFilter(unittest.TestCase):
         assert(!square.hidden);
         assert.deepEqual(update("library"),[]);
         assert(button.hidden && box.closed);
-        box.children.push(section("page"));
-        assert.deepEqual(update("library"),["page"]);
-        assert(!button.hidden);
-        assert.deepEqual(update("findings"),["findings","page"]);
-        assert.equal(button.title,"findings, page");
-        box.children.push(section("bar"));
-        assert.deepEqual(update("library"),["page","bar"]);
-        box.children.splice(-2,1);
+        box.children.push(section("page"), section("bar"));
+        assert.deepEqual(update("findings"),["findings"]);
+        assert.equal(button.title,"findings");
         assert.deepEqual(update("library"),[]);
         assert(button.hidden);
         """
