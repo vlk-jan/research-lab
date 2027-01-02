@@ -609,7 +609,8 @@ class TestBoundServerWiring(unittest.TestCase):
             head_dirty, _ = server.exp_header(J.NAME)
         self.assertIn("Code tree changed since approval", head_dirty)
 
-    def call_approve(self):
+    def call_approve(self, launch=mock.Mock(return_value=False)):
+        """The owner's click. launch stands in for the start it makes; None lets the real one run."""
         J, X, server = self.J, self.X, self.server
         st = X.status(J.NAME)
         cmd = X.cost_mark(st["ready"]["argv"])
@@ -630,7 +631,7 @@ class TestBoundServerWiring(unittest.TestCase):
         import owner as owner_mod
         with (
             mock.patch.object(server, "approve_refusal", return_value=None),
-            mock.patch.object(server, "lab_launch", return_value=False),
+            mock.patch.object(server, "lab_launch", launch or server.lab_launch),
         ):
             server.H._do_POST(handler, f"/api/experiment/{J.NAME}/approve", owner_mod)
         return sent[-1]
@@ -742,18 +743,19 @@ echo 4711
         return os.path.join(bin_dir, "seen")
 
     def approve_and_launch(self, argv):
-        """The owner's click, then the Lab's own start until its command has ended; (the approval page, the launch recorded)."""
+        """The owner's click and the start it makes, until the command has ended; (the approval page, the launch recorded)."""
         J, X, server = self.J, self.X, self.server
         J.ready("rci", argv=argv)
         J.judge("may launch")
         X.settle(J.NAME)
         page = server.exp_header(J.NAME)[0]
-        self.assertEqual(self.call_approve(), (200, {"ok": True}))
-        self.assertTrue(server.lab_launch(J.NAME))
+        self.assertEqual(self.call_approve(launch=None), (200, {"ok": True}))
         for _ in range(200):
             if J.NAME not in server.EXP_PROCS:
                 break
             time.sleep(0.05)
+        self.assertNotIn(J.NAME, server.EXP_PROCS)
+        self.assertIsNotNone(X.load()[J.NAME].get("launch"), "the click started nothing")
         return page, X.load()[J.NAME]["launch"]
 
     def test_a_submit_runs_end_to_end_from_the_approved_tree(self):
