@@ -156,15 +156,15 @@ def alive(rec):
 
 
 def save(more=None):
-    """Write SAVED, and more, to the file, without the browsers that were signed out of the file meanwhile. Called with LOCK held."""
-    with pair._locked(os.path.dirname(SESSION_FILE)):
-        try:
-            there = read_sessions(SESSION_FILE)
-        except ValueError:
-            there = {}
-        keep = {k: r for k, r in SAVED.items() if k in there and alive(r)}
-        keep = dict([*keep.items(), *(more or {}).items()][-10:])
-        write_sessions(SESSION_FILE, keep)
+    """Write SAVED, and more, to the file, without the browsers that were signed out of the file meanwhile. Called with the lock of its folder held,
+    and LOCK inside it: whoever waits for the first must not hold up every request with the second."""
+    try:
+        there = read_sessions(SESSION_FILE)
+    except ValueError:
+        there = {}
+    keep = {k: r for k, r in SAVED.items() if k in there and alive(r)}
+    keep = dict([*keep.items(), *(more or {}).items()][-10:])
+    write_sessions(SESSION_FILE, keep)
     SAVED.clear(); SAVED.update(keep)
 
 
@@ -184,7 +184,8 @@ def signed_in(digest):
     if now - rec["seen"] > 3600:   # to the hour: not a write for every request
         rec["seen"] = now
         try:
-            save()
+            with pair._locked(os.path.dirname(SESSION_FILE), wait=0):   # never a wait here: LOCK is held
+                save()
         except OSError:   # only shown to the owner
             pass
     return digest in SAVED
@@ -293,13 +294,13 @@ def clear_cookie_header():
 def logout(h):
     secret = h.headers["X-Lab-Owner"]
     key = hashlib.sha256(secret.encode()).hexdigest()
+    if key in SAVED:
+        try:
+            revoke(SESSION_FILE, key)
+        except (OSError, ValueError):
+            return dict(error="Could not remove the saved sign-in. Please try signing out again.")
     with LOCK:
-        if key in SAVED:
-            try:
-                revoke(SESSION_FILE, key)
-            except (OSError, ValueError):
-                return dict(error="Could not remove the saved sign-in. Please try signing out again.")
-            SAVED.pop(key)
+        SAVED.pop(key, None)
         if secret in SESSIONS:
             SESSIONS.remove(secret)
     import server
@@ -351,11 +352,12 @@ def install(port):
 def new_session(agent=None):
     """Issue a fresh owner session secret, writing only its SHA-256 digest and the browser's name when SESSION_FILE is active."""
     s = secrets.token_urlsafe(24)
-    with LOCK:
-        if SESSION_FILE:
+    if SESSION_FILE:
+        with pair._locked(os.path.dirname(SESSION_FILE)), LOCK:
             now = time.time()
             save({hashlib.sha256(s.encode()).hexdigest(): dict(exp=now + LIFETIME if os.path.basename(SESSION_FILE) == KEPT else None, label=browser_name(agent), paired=now, seen=now)})
-        else:
+    else:
+        with LOCK:
             SESSIONS.append(s)
             del SESSIONS[:-10]
     return s

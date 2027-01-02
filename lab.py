@@ -362,7 +362,10 @@ def cmd_pair(a):
     use_lab(a.lab)
     import pair
     import server
-    code = pair.create_code(server.guard_home(), ttl_s=a.ttl)
+    try:
+        code = pair.create_code(server.guard_home(), ttl_s=a.ttl)
+    except OSError as e:
+        sys.exit(f"No pairing code was made: {e}")
     mins = a.ttl // 60
     dur = f"{mins} minute{'s' if mins != 1 else ''}" if a.ttl % 60 == 0 and mins > 0 else f"{a.ttl} seconds"
     print(f"One-time pairing code (valid once, for {dur}): {code}")

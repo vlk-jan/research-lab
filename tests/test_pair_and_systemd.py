@@ -93,21 +93,52 @@ class PairUnitTests(unittest.TestCase):
 
     def test_mint_and_redeem_hold_the_same_process_lock_across_replacement(self):
         # A concurrent lab pair must not save its stale copy after the server consumes a code.
-        fd = os.open(self.state_dir, os.O_RDONLY | os.O_DIRECTORY)
-        self.addCleanup(os.close, fd)
+        def busy():
+            with self.assertRaises(BlockingIOError), pair._locked(self.state_dir, wait=0):
+                pass
 
         def locked(fn):
-            def check(*args):
-                with self.assertRaises(BlockingIOError):
-                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                return fn(*args)
-            return check
+            return lambda *args: (busy(), fn(*args))[1]
 
         with mock.patch.object(pair, "_read_entries", locked(pair._read_entries)), \
                 mock.patch.object(pair, "_write_entries", locked(pair._write_entries)):
             code = pair.create_code(self.state_dir)
             self.assertTrue(pair.redeem(self.state_dir, code))
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with pair._locked(self.state_dir, wait=0):
+            pass
+
+    def test_a_lock_an_agent_can_take_with_read_access_holds_up_nothing(self):
+        fd = os.open(self.state_dir, os.O_RDONLY | os.O_DIRECTORY)   # all that the agents' sandbox leaves open
+        self.addCleanup(os.close, fd)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        made = []
+        t = threading.Thread(target=lambda: made.append(pair.create_code(self.state_dir)), daemon=True)
+        t.start(); t.join(5)
+        self.assertEqual(len(made), 1)
+        self.assertEqual(stat.S_IMODE(os.lstat(os.path.join(self.state_dir, pair.LOCK)).st_mode), 0o200)
+        if os.getuid():   # flock needs no more than an open file, so the lock file must not open for reading
+            with self.assertRaises(PermissionError):
+                os.open(os.path.join(self.state_dir, pair.LOCK), os.O_RDONLY)
+
+    def test_the_wait_for_a_busy_lock_ends(self):
+        code = pair.create_code(self.state_dir)
+        with pair._locked(self.state_dir), mock.patch.object(pair, "LOCK_WAIT_S", 0.2):
+            with self.assertRaises(BlockingIOError):
+                pair.create_code(self.state_dir)
+            with self.assertRaises(BlockingIOError):   # not "invalid code"
+                pair.redeem(self.state_dir, code)
+        self.assertTrue(pair.redeem(self.state_dir, code))
+
+    def test_a_lock_file_that_is_not_the_labs_own_is_refused(self):
+        path = os.path.join(self.state_dir, pair.LOCK)
+        other = os.path.join(self.state_dir, "other")
+        open(other, "w").close()
+        os.chmod(other, 0o200)
+        for make in (lambda: os.symlink(other, path), lambda: os.link(other, path), lambda: os.mkfifo(path, 0o200), lambda: (os.link(other, path), os.remove(other), os.chmod(path, 0o600))):
+            make()
+            with self.assertRaises(OSError), pair._locked(self.state_dir):
+                pass
+            os.remove(path)
 
     def test_reject_expired_unknown_and_malformed_codes(self):
         code = pair.create_code(self.state_dir, ttl_s=60, now=1000.0)
@@ -247,7 +278,7 @@ class PairHttpTests(unittest.TestCase):
         self.addCleanup(os.remove, real + "-link")
         within = os.path.join(server.ROOT, "state-in-project")
         self.addCleanup(shutil.rmtree, within, True)
-        shutil.copytree(real, within)
+        shutil.copytree(real, within, ignore=shutil.ignore_patterns(pair.LOCK))   # it opens for writing only
         for folder in (real + "-link", within):
             with mock.patch.dict(os.environ, XDG_STATE_HOME=folder):
                 status, _, body = self.post("/api/pair/redeem", {"code": code})
@@ -255,6 +286,14 @@ class PairHttpTests(unittest.TestCase):
             self.assertIn("private folder", body)
         self.assertEqual(owner.SESSIONS, [])
         self.assertEqual(self.post("/api/pair/redeem", {"code": code})[0], 200)   # a refusal spent nothing
+
+    def test_a_busy_lock_spends_neither_the_code_nor_an_attempt(self):
+        code = pair.create_code(server.guard_home(), ttl_s=300)
+        with pair._locked(server.guard_home()), mock.patch.object(pair, "LOCK_WAIT_S", 0.05):
+            for _ in range(pair.MAX_ATTEMPTS + 1):
+                status, _, body = self.post("/api/pair/redeem", {"code": code})
+                self.assertEqual(status, 503, body)
+        self.assertEqual(self.post("/api/pair/redeem", {"code": code})[0], 200)
 
     def test_paired_devices_restart_and_revoke_independently(self):
         tmp = self.enterContext(tempfile.TemporaryDirectory())
@@ -623,8 +662,8 @@ class DoctorServiceTests(unittest.TestCase):
     def test_state_folder_that_cannot_be_locked(self):
         flock = fcntl.flock
 
-        def refuse(fd, how):   # the guard folder is locked itself, in the state folder a file, as serve.lock is
-            if stat.S_ISREG(os.fstat(fd if isinstance(fd, int) else fd.fileno()).st_mode):
+        def refuse(fd, how):   # the guard folder has a lock file that stays, the state folder a temporary one without a name
+            if not os.fstat(fd if isinstance(fd, int) else fd.fileno()).st_nlink:
                 raise OSError("no locks available")
             return flock(fd, how)
         with mock.patch.object(fcntl, "flock", side_effect=refuse):

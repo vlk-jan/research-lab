@@ -1,4 +1,5 @@
 """Owner sessions across restarts, using an isolated state directory and no listener."""
+import fcntl
 import hashlib
 import io
 import json
@@ -6,12 +7,14 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
 
 from test_owner import server
 import owner
+import pair
 
 
 class Restart(unittest.TestCase):
@@ -136,6 +139,37 @@ class Restart(unittest.TestCase):
         owner.restore()
         self.assertTrue(owner.refusal(first, "/api/commit"))
         self.assertEqual(len(owner.devices(owner.session_file())), 2)
+
+    def test_a_lock_held_by_an_agent_stops_no_request(self):
+        h = self.sign_in()
+        fd = os.open(self.path.parent, os.O_RDONLY | os.O_DIRECTORY)   # all that the agents' sandbox leaves open
+        self.addCleanup(os.close, fd)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        said = []
+        with mock.patch.object(time, "time", return_value=time.time() + 7200):   # last seen is due
+            t = threading.Thread(target=lambda: said.append(owner.refusal(h, "/api/commit")), daemon=True)
+            t.start(); t.join(5)
+        self.assertEqual(said, [None])
+
+    def test_a_busy_lock_skips_last_seen_and_holds_up_no_other_request(self):
+        first, second = self.sign_in(), self.sign_in()
+        code, raw, failed, out = owner.login_url(8000).split("/")[-1], self.path.read_text(), mock.Mock(), []
+        with pair._locked(self.path.parent), mock.patch.object(pair, "LOCK_WAIT_S", 1):
+            acts = [threading.Thread(target=owner.login, args=(failed, code)), threading.Thread(target=lambda: out.append(owner.logout(first)))]
+            for t in acts:
+                t.start()
+            time.sleep(0.2)   # both wait for the lock now
+            t0 = time.monotonic()
+            with mock.patch.object(time, "time", return_value=time.time() + 7200):
+                self.assertIsNone(owner.refusal(second, "/api/commit"))
+            self.assertLess(time.monotonic() - t0, 0.4)
+            for t in acts:
+                t.join(5)
+        self.assertEqual(failed.send.call_args.kwargs["code"], 503)
+        self.assertIn("error", out[0])
+        self.assertEqual(self.path.read_text(), raw)
+        self.assertTrue(owner.logout(first)["ok"])
+        self.assertTrue(owner.refusal(first, "/api/commit"))
 
     def test_what_is_kept_of_a_browser(self):
         h = mock.Mock(headers={"User-Agent": "Mozilla/5.0 (X11; Linux x86_64; <b>\x1b[2J) Gecko/20100101 Firefox/140.0"})

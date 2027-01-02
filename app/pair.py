@@ -7,7 +7,8 @@
     reset_rate_limit()                      clear in-memory rate-limit counters
 
 Codes are stored in <state_dir>/pairing.json with mode 0o600, refusing symlinks via O_NOFOLLOW.
-Plaintext codes are never written to disk; at most MAX_CODES active hashes are kept.
+Both hold the lock file (_locked), which owner.py also holds to change the file of sign-ins. While another holds it they
+raise BlockingIOError after LOCK_WAIT_S. Plaintext codes are never written to disk; at most MAX_CODES active hashes are kept.
 """
 import fcntl
 import hashlib
@@ -24,6 +25,8 @@ import time
 from contextlib import contextmanager
 
 FILE = "pairing.json"
+LOCK = "lock"
+LOCK_WAIT_S = 2
 MAX_CODES = 5
 DEFAULT_TTL_S = 300
 MAX_TTL_S = 86400
@@ -58,11 +61,28 @@ def _hash_code(norm_code):
 
 
 @contextmanager
-def _locked(state_dir):
-    # The CLI and server are separate processes. The directory survives each atomic file replacement.
-    fd = os.open(state_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+def _locked(state_dir, wait=None):
+    """Hold the lock file of state_dir, which the CLI and the server share; BlockingIOError when it is still busy after wait seconds (LOCK_WAIT_S).
+    The agents' sandbox lets them read the folder, and flock asks for no more than an open file. So the lock file opens for writing only
+    (mode 0200), which the sandbox denies them, and nobody waits without an end for one who gets hold of it all the same."""
+    top = os.open(state_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
+        fd = os.open(LOCK, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o200, dir_fd=top)
+    finally:
+        os.close(top)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or stat.S_IMODE(st.st_mode) != 0o200 or st.st_nlink != 1:
+            raise OSError(f"{os.path.join(state_dir, LOCK)} is not the Lab's own lock file. Remove it and try again.")
+        end = time.monotonic() + (LOCK_WAIT_S if wait is None else wait)
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= end:
+                    raise BlockingIOError(f"{os.path.join(state_dir, LOCK)} is held by another process. Try again.") from None
+            time.sleep(0.02)
         yield
     finally:
         os.close(fd)
@@ -155,7 +175,7 @@ def create_code(state_dir, *, ttl_s=DEFAULT_TTL_S, now=None):
 
 
 def redeem(state_dir, code, *, now=None):
-    """Redeem a one-time pairing code. Deletes it immediately on first valid use."""
+    """Redeem a one-time pairing code. Deletes it immediately on first valid use. BlockingIOError: the lock is busy, so nothing is known of the code."""
     norm = _normalize(code)
     if norm is None:
         return False
@@ -170,6 +190,8 @@ def redeem(state_dir, code, *, now=None):
                 return False
             _write_entries(state_dir, remaining)
             return True
+    except BlockingIOError:
+        raise
     except OSError:
         return False
 
