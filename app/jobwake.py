@@ -6,7 +6,7 @@
     "told"      that turn was recorded (told_t: when)
 
     take(items) the closed reports the turn being started carries
-    settle(ok, tid) that turn ended: its ids become "told" when it was recorded, else "pending" again
+    settle(ok, tid) that turn ended: its ids become "told" when it was recorded, else "pending" again (retry=False: for the owner's next message only)
     due()       the entries to deliver now; asked only when no turn is running
 
 A report set back to "pending" would be sent again within seconds by the rules loop, and a turn that fails every
@@ -123,14 +123,14 @@ def held(tid, saved):
     return n > RETRIES or n > 0 and now < t + COOLDOWN
 
 
-def settle(ok, tid):
+def settle(ok, tid, retry=True):
     """The turn ended; ok: it was recorded (a turn the owner stopped counts: he saw it). Only its own ids change."""
     import chat_pick
     ids = dict(HELD); HELD.clear()
     if ok:
         HOLD[tid] = None
     elif ids:
-        HOLD[tid] = [(failures(tid, chat_pick.read()) or (0,))[0] + 1, time.time()]
+        HOLD[tid] = [(failures(tid, chat_pick.read()) or (0,))[0] + 1 if retry else RETRIES + 1, time.time()]
     if ids:
         OWED.append((ids, ok, time.time()))
     try:

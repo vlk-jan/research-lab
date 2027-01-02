@@ -154,6 +154,13 @@ class Settings(unittest.TestCase):
             self.assertEqual(result["lab"]["daily_budget"], limit)
             self.assertEqual(project.config()["daily_budget"], limit)
 
+    def test_set_and_clear_the_limits_of_a_turn(self):
+        for minutes in (20, None):
+            limits = dict(turn_stall_minutes=minutes, turn_limit_minutes=minutes)
+            result = self.save(dict(marks=self.form()["marks"], lab=limits, cast={}))
+            self.assertEqual({k: result["lab"][k] for k in limits}, limits)
+            self.assertEqual({k: project.config()[k] for k in limits}, limits)
+
     def test_legacy_limits_and_archmage_default_survive_unrelated_saves(self):
         for limit in (None, 9):
             original = dict(self.data)
@@ -192,6 +199,8 @@ class Settings(unittest.TestCase):
                              ("run_limit", [True, 1.5, 0, 17, None]),
                              ("run_limits", [False, [], None, {"hands": 3}, dict(limits, other=2),
                                              *[dict(limits, advisors=v) for v in (0, 17, 1.5, "2", True, None)]]),
+                             ("turn_stall_minutes", [0, 1.5, 1441, True, "2"]),
+                             ("turn_limit_minutes", [0, 1.5, 1441, True, "2"]),
                              ("archmage_bypass", [0, 1, None, "true", {}])):
             for value in invalid:
                 with self.subTest(key=key, value=value):

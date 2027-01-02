@@ -21,7 +21,8 @@ project is read from that folder; the app's own folder holds no project data.
               character, the reading check for flags and the second derivation of equations: {"family": "chatgpt" | "claude" | "metacentrum" | "gemini",
               "model": "...", "fallback": the other family when its own cannot be used}; without it, ChatGPT through Codex. tools/cast.py second_model() reads it), and run_limit (how many runs
               go at once: advisors, rule runs and jobs together; 4), run_limits (optional separate caps for hands, reviewers and advisors),
-              archmage_bypass (his automatic turns are exempt by default), and private (true: only Claude is used, nothing goes to Codex; false), and skills
+              archmage_bypass (his automatic turns are exempt by default), turn_stall_minutes and turn_limit_minutes (a turn of the Archmage's or an advisor's
+              chat is ended when its provider has written nothing for so long, or when it has gone on for so long; off unless set), and private (true: only Claude is used, nothing goes to Codex; false), and skills
               (folders of the owner's own skills, which app/own_skills.py gives to the runs; a machine may have its own; {"path": folder, "read": the sum of its files} for one he has read). In watch, "who" names characters by id or by name
               ("scribe", "arithmancer", "duelist", "painter", "librarian"); tools/cast.py resolve() turns names into ids.
     writable(path)      True when the Lab may write path: not a link, and in the project or the Lab folder once its folder's links are followed, never in a .git, and a page only
@@ -46,7 +47,7 @@ POLL_S = 90
 CLAUDE_MODEL = "claude-opus-5-6"   # the Claude model of the Herald and of the second model when none is named
 SCHEMES = {"current": "Current neutral", "slate": "Night slate", "oak": "Lamp and oak", "desk": "Lit desk"}   # app/assets/app.css holds their colors
 KEYS = ("project", "port", "machines", "private_words", "watch", "commit_large_file_mb", "builder_evening", "report_dir", "papers_dir", "colors", "chatelaine_morning", "chatelaine_evening",
-        "screen_width", "second_model", "run_limit", "run_limits", "archmage_bypass", "daily_budget", "offline_assets", "hand_worktrees", "private", "private_images", "lab_is_project", "papers", "skills", "outside_folders", "mcp_servers")   # every key of lab.json the Lab knows: check_config reads them, and the guard reads lab_is_project (app/guard.py)
+        "screen_width", "second_model", "run_limit", "run_limits", "archmage_bypass", "daily_budget", "turn_stall_minutes", "turn_limit_minutes", "offline_assets", "hand_worktrees", "private", "private_images", "lab_is_project", "papers", "skills", "outside_folders", "mcp_servers")   # every key of lab.json the Lab knows: check_config reads them, and the guard reads lab_is_project (app/guard.py)
 MCP_PROFILES = ("archmage", "open", "steward", "reader", "librarian", "librarian-check",
                 "arithmancer", "arithmancer-check", "duelist", "duelist-check")
 MCP_NAME = re.compile(r"[a-z0-9_-]+")
@@ -268,7 +269,7 @@ def check_config(raw):
         return []
     if not isinstance(raw, dict):
         return dict(project="", port=8000, machines=[], private_words=[], watch=[], commit_large_file_mb=1, builder_evening="18:00", report_dir=None, papers_dir="papers", colors="current",
-                    chatelaine_morning="07:00", chatelaine_evening="19:00", screen_width=1500, second_model=dict(family="chatgpt", model=""), run_limit=4, run_limits={}, archmage_bypass=True, daily_budget=None, offline_assets=False, hand_worktrees=False, private=True, private_images=True, papers=None, skills=[], outside_folders=dict(read=[], write=[]), mcp_servers={}), ["lab.json must hold one object"]
+                    chatelaine_morning="07:00", chatelaine_evening="19:00", screen_width=1500, second_model=dict(family="chatgpt", model=""), run_limit=4, run_limits={}, archmage_bypass=True, daily_budget=None, turn_stall_minutes=None, turn_limit_minutes=None, offline_assets=False, hand_worktrees=False, private=True, private_images=True, papers=None, skills=[], outside_folders=dict(read=[], write=[]), mcp_servers={}), ["lab.json must hold one object"]
     port = raw.get("port", 8000)
     if not isinstance(port, int) or not 1024 <= port <= 65535:
         problems.append(f"port {port!r} is not a number from 1024 to 65535; 8000 is used"); port = 8000
@@ -376,6 +377,11 @@ def check_config(raw):
             daily_budget = None
         else:
             daily_budget = float(daily_budget)
+    turns = {k: raw.get(k) for k in ("turn_stall_minutes", "turn_limit_minutes")}
+    for k, v in turns.items():
+        if v is not None and (type(v) is not int or not 1 <= v <= 1440):
+            problems.append(f"{k} {v!r} is not a whole number of minutes from 1 to 1440, or null; no such limit is used")
+            turns[k] = None
     offline_assets = raw.get("offline_assets", False)
     if not isinstance(offline_assets, bool):
         problems.append("offline_assets must be true or false; false is used")
@@ -402,7 +408,7 @@ def check_config(raw):
     return dict(project=str(raw.get("project") or "")[:80], port=port, machines=machines, private_words=[w.strip() for w in words if w.strip()], watch=watch,
                 commit_large_file_mb=big, builder_evening=eve, report_dir=rep, papers_dir=papers_dir, colors=colors, screen_width=width, second_model=second, run_limit=limit, run_limits=dict(limits), archmage_bypass=bypass,
                 daily_budget=daily_budget, offline_assets=offline_assets, hand_worktrees=hand_worktrees, private=private, private_images=images, papers=reg, skills=skills(raw), outside_folders=outside_lists(raw.get("outside_folders", {}), problems),
-                mcp_servers=mcp_servers_cfg(raw.get("mcp_servers", {}), problems), **hours), problems
+                mcp_servers=mcp_servers_cfg(raw.get("mcp_servers", {}), problems), **hours, **turns), problems
 
 
 def _once(pairs):

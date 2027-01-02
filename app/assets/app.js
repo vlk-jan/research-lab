@@ -1993,6 +1993,8 @@ function prefsFields(d) {
   add("Privacy", "private", "Private project", "Limit this project to Claude. Private words block matching web searches and Lab commit messages. Your selected provider can still receive them in prompts. Private images block all providers.", "checkbox");
   add("Appearance", "screen_width", "Screenshot width", "Width in pixels for the Painter’s page captures.", "number", 'required min="600" max="4000"');
   add("Advanced", "daily_budget", "Daily budget (USD)", "Leave blank for unlimited spending. At the limit, new automatic runs pause until tomorrow. Direct chats remain available.", "number", 'min="0" step="any"');
+  add("Advanced", "turn_stall_minutes", "End a silent chat turn after (minutes)", "Leave blank for no limit. A turn of the Archmage or an advisor is ended when its provider has written nothing for this long. A long command he waits for is silent too. The chat and News say so. It is not started again.", "number", 'min="1" max="1440"');
+  add("Advanced", "turn_limit_minutes", "End any chat turn after (minutes)", "Leave blank for no limit. Counts the whole turn of the Archmage or an advisor, also when you started it.", "number", 'min="1" max="1440"');
   add("Advanced", "port", "Server port", "Used the next time the server starts.", "number", 'required min="1024" max="65535"');
   add("Advanced", "commit_large_file_mb", "Large file threshold", "Mark larger files on the commit page, in MB.", "number", 'required min="0" step="any"');
   const limits = d.lab.run_limits || {}, shared = d.lab.run_limit, number = 'required min="1" max="16"';

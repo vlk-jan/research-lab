@@ -63,6 +63,10 @@ with open({CALLS!r}, "a", encoding="utf-8") as f:
         resume_id=resume_id,
         meta_key=os.environ.get("METACENTRUM_API_KEY"),
     )) + "\\n")
+if ctrl.get("hang"):
+    import time
+    print(json.dumps(dict(type="turn.started")), flush=True)
+    time.sleep(60)
 if is_resume and ctrl.get("flip_private_on_resume"):
     p = {project.CONFIG!r}
     d = dict(json.load(open(p, encoding="utf-8")), private=True)
@@ -492,6 +496,19 @@ class WriterCodexResumeTests(unittest.TestCase):
         self.assertFalse(c3[0]["is_resume"])
         self.assertEqual(m3["text"], "A3")
         self.assertEqual(self._thread().get("codex_sessions"), {"chatgpt": "codex-fresh-3"})
+
+    def test_a_turn_ended_by_a_limit_of_the_lab_is_not_sent_again(self):
+        self._pick("chatgpt", model="gpt-x")
+        self._send("Q1", codex_answer="A1", session_id="codex-1")
+        for key in ("turn_stall_minutes", "turn_limit_minutes"):
+            with self.subTest(key=key), mock.patch.object(project, "config", return_value=dict(project.config(), **{key: 0.05})), mock.patch.object(server, "news_add"):
+                m, c = self._send("Q2", hang=True)
+            self.assertEqual(len(c), 1)   # no second call with the whole conversation
+            self.assertTrue(m["error"])
+            self.assertIn(key, m["text"])
+            self.assertFalse(server.adv_busy(self.tid))
+        m, c = self._send("Q3", codex_answer="A3")   # the session stays, as after a Stop
+        self.assertEqual((m["text"], len(c), c[0]["resume_id"]), ("A3", 1, "codex-1"))
 
     def test_private_project_switch_never_resumes_prior_codex_session(self):
         self._pick("chatgpt", model="gpt-x")

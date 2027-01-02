@@ -622,6 +622,20 @@ class WakeReport(unittest.TestCase):
         server.arch_inbox()
         self.assertEqual(self.turns(), 0)
 
+    def test_a_delivery_ended_by_a_limit_of_the_lab_waits_for_the_owner(self):
+        self.job("j0000a15")
+        self.answer = dict(BAD, err="The Lab ended this turn.", overdue=True)
+        server.arch_inbox()
+        self.assertEqual(self.turns(), 1)
+        self.assertEqual(self.wake("j0000a15"), "pending")
+        self.later(86400)
+        server.arch_inbox()
+        self.assertEqual(self.turns(), 0)   # the clock does not send it again
+        self.answer = GOOD
+        server.arch_message("go on")
+        self.assertEqual(self.turns(), 2)   # the owner's turn, and then the report
+        self.assertEqual(self.wake("j0000a15"), "told")
+
     def test_a_clock_retry_waits_for_the_usage_limit_of_its_provider(self):
         import usage_resume
         paths = [os.path.join(server.STATE, f) for f in (usage_resume.STATE_FILE, usage_resume.LOCK_FILE)]

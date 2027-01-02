@@ -3172,16 +3172,54 @@ def compact_mark_html(raw):
     return "".join(out)
 
 
+class TurnWatch:
+    """Ends a turn of a chat whose provider has written nothing for turn_stall_minutes, or which has gone on for
+    turn_limit_minutes (lab.json; both are off unless set), as Stop does. `why` then says so: the turn closes with it as
+    its error and is not started again."""
+    def __init__(self, run, proc):
+        cfg = project.config()
+        self.stall, self.limit = cfg.get("turn_stall_minutes"), cfg.get("turn_limit_minutes")
+        self.run, self.proc, self.why, self.done = run, proc, None, threading.Event()
+        self.heard = time.monotonic()   # a clock that stands still while the computer sleeps
+        self.began = self.heard - max(0, time.time() - (run.get("since") or time.time()))   # the turn, which may be at its second process
+        if self.stall or self.limit:
+            threading.Thread(target=self.watch, daemon=True).start()
+
+    def watch(self):
+        while not self.done.wait(1) and not self.run.get("stopped") and self.proc.returncode is None:
+            now = time.monotonic()
+            if self.limit and now - self.began > self.limit * 60:
+                self.why = f"The Lab ended this turn because it had gone on for {self.limit} minutes (turn_limit_minutes in lab.json). It was not started again."
+            elif self.stall and now - self.heard > self.stall * 60:
+                self.why = f"The Lab ended this turn because its provider had written nothing for {self.stall} minutes (turn_stall_minutes in lab.json). It was not started again."
+            if self.why:
+                stop_group(self.proc.pid)
+                who = self.run.get("who") or "main"   # the run of the Archmage names nobody
+                news_add("local", f"{(castlib.registry().get(who) or {}).get('name') or who}: {self.why}")
+                return
+
+    def communicate(self, text):
+        """proc.communicate, which also takes note of when something was written."""
+        size = 0
+        while True:
+            try:
+                return self.proc.communicate(text, **(dict(timeout=1) if self.stall else {}))
+            except subprocess.TimeoutExpired as e:
+                text, n = None, len(e.output or b"") + len(e.stderr or b"")   # all of it so far
+                if n > size:
+                    size, self.heard = n, time.monotonic()
+
+
 def claude_follow(cmd, env, run, trace, notes, unarmed):
     """Run Claude Code for one turn of a chat and follow its events to the end. `run` is the dict the browser is shown
     from while the turn goes (activity, partial, trace, refused, proc). `notes` is the notes file of the guard, or None
     when the turn runs without it; `unarmed` is what to say when Claude Code did not load the guard, in which case the
     turn is stopped before its first step. Returns dict(answer, err, model, tin, tout, cost, compactions)
-    with fill when the main assistant reported context usage."""
+    with fill when the main assistant reported context usage, and overdue when a limit of lab.json ended it (TurnWatch)."""
     import labmcp
     answer, err, checked, lacks = "", None, False, None
     typed = bool(notes) and gives_typed_tools(notes)
-    dump = None
+    dump = watch = None
     model, tin, tout, cost, tasks = None, None, None, None, {}
     compactions, context_window, peak_tokens, fill = [], None, 0, None
     if project.config()["private_images"]: return dict(answer="", err=project.image_refusal(), model=None, tin=None, tout=None, cost=None, compactions=[])   # a turn of the Archmage or an advisor: nothing starts
@@ -3190,10 +3228,12 @@ def claude_follow(cmd, env, run, trace, notes, unarmed):
             raise FileNotFoundError("claude")
         proc = castlib.provider_start("claude", cmd, cwd=ROOT, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
         run.update(proc=proc, turn=trace.turn)
+        watch = TurnWatch(run, proc)
         dump = turn_log(trace.turn)
         if run.get("stopped"):   # Stop came before there was a process to signal
             threading.Thread(target=stop_group, args=(proc.pid,), daemon=True).start()
         for ln in proc.stdout:
+            watch.heard = time.monotonic()
             try:
                 ev = json.loads(ln)
             except (ValueError, RecursionError):
@@ -3302,7 +3342,11 @@ def claude_follow(cmd, env, run, trace, notes, unarmed):
             threading.Thread(target=stop_group, args=(run["proc"].pid,), daemon=True).start()
     if dump:
         dump.close()
-    if err:
+    if watch:
+        watch.done.set()
+    if watch and watch.why:
+        answer, err = "", watch.why
+    elif err:
         usage_pause("claude", err)
     if compactions:
         for c in compactions:
@@ -3318,6 +3362,8 @@ def claude_follow(cmd, env, run, trace, notes, unarmed):
     result = dict(answer=answer, err=err, model=model, tin=tin, tout=tout, cost=cost, compactions=compactions)
     if fill is not None:
         result["fill"] = fill
+    if watch and watch.why:
+        result["overdue"] = True
     return result
 
 
@@ -4024,7 +4070,7 @@ def arch_run(text, summon=None, rule=None, shown=None, headline=None, pick=None,
         receipts = __import__("jobwake").receipts() if (stopped or not err) and __import__("jobwake").HELD else {}
         chat_pick.put_many({"session/" + arch_key(tid): dict(session=sid, started=d["started"]), **receipts})
     # at once: the answer is saved, so a step below that fails must not send its reports again
-    reports = __import__("jobwake").settle(bool(stopped or not err), tid)
+    reports = __import__("jobwake").settle(bool(stopped or not err), tid, retry=not got.get("overdue"))
     for jid, ended in reports.items():
         emit_event("job_wake", id=jid, ended=ended, turn=turn, status="delivered" if receipts else "pending")
     long = time.time() - t0 > 60
@@ -4555,6 +4601,7 @@ def writer_codex(system, prompt, family, s, run, turn, *, resume_id=None):
         got["err"] = "not a Codex session id"
         return got
     fd, out = tempfile.mkstemp(prefix="lab-writer-", suffix=".md"); os.close(fd)
+    watch = None
     if resume_id:
         cmd = ["codex", "exec", "-s", "read-only", "--color", "never", "-C", ROOT,
                "resume", "--json", *castlib.codex_args(WRITER, s=s, family=family), "-o", out, str(resume_id), "-"]
@@ -4568,23 +4615,28 @@ def writer_codex(system, prompt, family, s, run, turn, *, resume_id=None):
         proc = castlib.provider_start(family, cmd, cwd=ROOT, env=castlib.codex_env(family), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                       encoding="utf-8", errors="replace", start_new_session=True)
         run.update(proc=proc, turn=turn, model=model)
+        watch = TurnWatch(run, proc)
         castlib.private_notice(WRITER, family, notice_text)
         if run.get("stopped"):   # Stop came before there was a process to signal
             threading.Thread(target=stop_group, args=(proc.pid,), daemon=True).start()
-        said, side = proc.communicate(stdin_text)
+        said, side = watch.communicate(stdin_text)
         with open(out, encoding="utf-8", errors="replace") as f:
             # A failed command can leave a partial draft in the output file.
             answer = f.read().strip() if proc.returncode == 0 else ""
         tin, tout = castlib.codex_usage(said)
         sid = (castlib.codex_session_id(said) or resume_id) if (proc.returncode == 0 and answer) else None
         got.update(answer=answer, err=None if answer else castlib.codex_error(said, side), model=model, tin=tin, tout=tout, session_id=sid)
-        if got["err"]:
+        if watch.why:
+            got.update(answer="", err=watch.why, session_id=None, blocked=True)   # blocked: adv_run sends it no second time
+        elif got["err"]:
             usage_pause(family, got["err"])
     except castlib.ProviderBlocked as e:
         got.update(err=str(e), blocked=True)
     except OSError as e:
         got.update(err=castlib.codex_problem(fresh=True) or f"Codex could not be started ({type(e).__name__}).", blocked=True)
     finally:
+        if watch:
+            watch.done.set()
         os.remove(out)
         run.update(turn=None, model=None)
     return got

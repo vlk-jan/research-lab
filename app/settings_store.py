@@ -14,7 +14,7 @@ import project
 import repair
 
 FIELDS = {"daily_budget", "project", "port", "machines", "private", "run_limit", "commit_large_file_mb", "report_dir", "papers_dir",
-          "run_limits", "archmage_bypass", "builder_evening", "chatelaine_morning", "chatelaine_evening", "colors", "screen_width"}
+          "run_limits", "archmage_bypass", "turn_stall_minutes", "turn_limit_minutes", "builder_evening", "chatelaine_morning", "chatelaine_evening", "colors", "screen_width"}
 MACHINE = {"name", "label", "kind", "ssh", "partitions", "probe_partitions", "gpu_cap", "ignore_gpus", "pools"}
 CHANGED = "lab.json or cast.json changed since you opened Settings. Reload before saving."
 BAD = "Invalid settings. Check the fields and try again."
@@ -39,6 +39,8 @@ def checked(lab):
     cfg, problems = project.check_config(known)
     if any(p.startswith("daily_budget ") for p in problems):
         raise Refusal("Enter a positive daily budget in USD or leave it blank.")
+    if any(p.startswith("turn_") for p in problems):
+        raise Refusal("Use a whole number of minutes from 1 to 1440 for each limit on a chat turn or leave it blank.")
     if any(p.startswith(("run_limit", "archmage_bypass")) for p in problems):
         raise Refusal("Use a whole number from 1 to 16 for each limit, and either true or false for the Archmage switch.")
     require(not problems, "Check lab.json for invalid settings with lab check. Nothing was saved.")
