@@ -7018,7 +7018,7 @@ def rule_follow(item, adopt=False):
     job = item.get("kind") == "job"
     scratch = None
     adopted_review = adopt and not job   # the cast can change across restarts, so never rely on it for process identity
-    stopped = signalled = False
+    stopped = signalled = void = False
     out, proc, err, timeout, pid = os.path.join(joblib.DIR if job else RULE_DIR, rid + ".jsonl"), None, None, False, item.get("pid")
     try:
         if adopted_review and (item.get("stop") == "the owner" or not pid):
@@ -7091,6 +7091,7 @@ def rule_follow(item, adopt=False):
             if typed and text:   # also of a run that has ended
                 err = labmcp.not_started(text)
                 if err:
+                    void = True
                     if ours and not adopted_review:
                         stop_group(pid)
                     elif ours:
@@ -7147,7 +7148,7 @@ def rule_follow(item, adopt=False):
                         err = "Stop could not be confirmed. Check whether the reviewer is still running."
                     if not stopped and (requested or adopted_review and (timeout or err)):
                         item = dict(item, no_retry=True, review_unverified=True, adopted_review=adopted_review)
-                    rule_close(dict(item, stop="the owner" if stopped else None), c, out, timeout, err)
+                    rule_close(dict(item, stop="the owner" if stopped else None, void=void), c, out, timeout, err)
                 finally:
                     REVIEW_PROCS.pop(rid, None)
                     JOB_STOP.pop(rid, None)
@@ -7210,7 +7211,7 @@ def rule_retry(item, why):
     if item.get("because") == experiment.RULE_ENDED and "launch" not in item:   # a scoring that names no launch (an earlier version's) would be taken for the newest
         return None
     new = dict(item, id=castlib.new_run(), status="waiting", queued=time.time(), not_before=time.time() + 30, started=None, ended=None, pid=None, retry_of=item["id"], note=None, error=None)
-    for k in ("tokens_in", "tokens_out", "cost_usd", "model_used", "retried", "reason", "run_family"):
+    for k in ("tokens_in", "tokens_out", "cost_usd", "model_used", "retried", "reason", "run_family", "void"):
         new.pop(k, None)
 
     def add(items):
@@ -7243,12 +7244,13 @@ def discard_review(item, c, use, now, status, why):
 
 def rule_close(item, c, out, timeout, err):
     """Write down how a rule run ended: its tokens and cost on the reviewer's own record of the run, a record of its
-    own when the reviewer wrote none, and the end in the queue."""
+    own when the reviewer wrote none, and the end in the queue. With "void" in the item what the run did
+    does not count, also a ruling it gave before it was stopped."""
     rid, who, now, got = item["id"], item["who"], time.time(), rule_output(out)
     if item.get("because") == experiment.RULE_PARTIAL:
         import owner
         owner.PARTIAL.pop(rid, None)
-    err = err or got["error"]
+    err, void = err or got["error"], item.get("void")
     limit = f_dur(rules.num(item.get("limit_s")))
     why = f"ran out of time after {limit}, the limit of a rule run" if timeout else (f"did not finish: {err}" if err else None)
     use = {k: got[k] for k in ("model", "tokens_in", "tokens_out", "cost_usd") if got[k] is not None}
@@ -7262,7 +7264,7 @@ def rule_close(item, c, out, timeout, err):
     status = "ran out of time" if timeout else "failed"
     if stopped:
         status, why, err = "stopped", "stopped by the owner", None
-    elif not item.get("review_unverified") and not timeout and not (rec and rec.get("ended")):   # it ended without a ruling: say why in words, and try it once more
+    elif not item.get("review_unverified") and not timeout and (void or not (rec and rec.get("ended"))):   # it ended without a ruling: say why in words, and try it once more
         import engines
         family = item["run_family"] if item.get("run_family") in castlib.FAMILIES else rule_family(item, c)   # none: started by an earlier version
         if not why:
@@ -7284,6 +7286,8 @@ def rule_close(item, c, out, timeout, err):
                     import chat_pick   # once, and through the queue: rules_tick asks the budget, the places and the settings as for any run
                     hold = dict(not_before=now, usage_fallback=True)
                     note = f"{chat_pick.NAMES[family]} hit its usage limit; moved to the fallback, {chat_pick.NAMES[to]}"
+                if void and rec:
+                    discard_review(item, c, {}, now, "failed", why)
                 if any(use.get(k) for k in ("tokens_in", "tokens_out", "cost_usd")):
                     try:   # a row per attempt, as for a job (budget.record_job); without rule_run, which would make it the review of the next attempt
                         castlib.log_put(castlib.record(run=f"rule-{rid}-{usage_resume.attempt(item)}", who=who, name=(c.get("label") or who).capitalize(), asked=item.get("request"), started=item.get("started"), ended=now,
@@ -7299,7 +7303,7 @@ def rule_close(item, c, out, timeout, err):
                 why = why.rstrip(".") + ". It was started again once (entry " + again + ")."
     if got.get("typed_lost") and why and not stopped:
         why = f"{why.rstrip('.')}; {TYPED_LOST}"
-    if stopped or item.get("review_unverified"):
+    if stopped or void and rec or item.get("review_unverified"):
         if item.get("adopted_review") and timeout:
             why += ". The reviewer process cannot be verified after a restart, so no signal was sent."
         discard_review(item, c, use, now, status, why)

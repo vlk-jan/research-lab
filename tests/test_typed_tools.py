@@ -455,6 +455,13 @@ cmd = json.load(open(args[args.index("--settings") + 1]))["hooks"]["SessionStart
 subprocess.run(cmd, shell=True, input=json.dumps(dict(hook_event_name="SessionStart")), text=True)
 say = lambda **ev: print(json.dumps(ev), flush=True)
 say(type="system", subtype="init", model="claude-fake-1", mcp_servers=json.loads(os.environ["FAKE_SERVERS"]))
+if os.environ.get("FAKE_RULING"):   # a reviewer that gives its ruling before the Lab has looked at its events
+    sys.path.insert(0, {os.path.join(APP, "tools")!r})
+    import cast, work
+    row = dict(run=cast.new_run(), who="maintainability", name="Review", started=time.time(), ended=time.time(), status="done", ruling=os.environ["FAKE_RULING"], rule_run=os.environ["LAB_RULE_RUN"])
+    cast.log_put(cast.record(**row))
+    with work.updating() as items:
+        work.save([*items, row])
 for n, answer in enumerate(json.loads(os.environ["FAKE_ANSWERS"])):
     say(type="assistant", message=dict(content=[dict(type="tool_use", id=f"t{{n}}", name="mcp__lab__work", input={{}})]))
     say(type="user", message=dict(content=[dict(type="tool_result", tool_use_id=f"t{{n}}", is_error=answer != "ok", content=answer)]))
@@ -475,6 +482,7 @@ class TypedToolsServerThatFails(unittest.TestCase):
         self.enterContext(mock.patch.object(server.castlib, "USER_SETTINGS", os.path.join(self.bin, "no-user-settings.json")))
         self.enterContext(mock.patch.dict(os.environ, {"PATH": self.bin + ":/usr/bin:/bin", "LAB_ENABLE_TYPED_TOOLS": "1"}))   # no real claude
         os.environ.pop("LAB_RULE_STUB", None)
+        os.environ.pop("FAKE_RULING", None)
 
     def servers(self, *rows, sleep="0", answers=()):
         os.environ.update(FAKE_SERVERS=json.dumps([dict(name=n, status=s) for n, s in rows]), FAKE_SLEEP=sleep, FAKE_ANSWERS=json.dumps(answers))
@@ -502,8 +510,8 @@ class TypedToolsServerThatFails(unittest.TestCase):
         self.servers()
         self.assertIsNone(self.turn()["err"])
 
-    def rule(self):
-        item = dict(id=cast.new_run(), who="maintainability", request="Review x.", because="a test", page=None, limit_s=120, no_retry=True)
+    def rule(self, **kw):
+        item = dict(dict(id=cast.new_run(), who="maintainability", request="Review x.", because="a test", page=None, limit_s=120, no_retry=True), **kw)
         kept = {}
         for path in (rules.FILE, work.PATH, cast.log_path("maintainability")):
             kept[path] = None
@@ -535,6 +543,25 @@ class TypedToolsServerThatFails(unittest.TestCase):
             self.assertIn(NOT_STARTED, rec["result"])
         self.servers(("lab", "connected"))
         self.assertNotIn("typed tools", self.rule()["result"])
+
+    def test_a_ruling_given_without_the_server_is_taken_back(self):
+        os.environ["FAKE_RULING"] = "may launch"
+        for sleep in ("30", "0"):
+            self.servers(("lab", "failed"), sleep=sleep)
+            rec = self.rule()
+            self.assertEqual((rec["status"], rec["ruling"]), ("failed", None))
+            self.assertIn(NOT_STARTED, rec["result"])
+            self.assertEqual([(w["status"], w["ruling"]) for w in work.load() if w.get("rule_run") == rec["rule_run"]], [("failed", None)])
+        self.servers(("lab", "connected"))
+        rec = self.rule()
+        self.assertEqual((rec["status"], rec["ruling"]), ("done", "may launch"))
+
+    def test_a_ruling_given_without_the_server_is_taken_back_before_a_wait_for_the_usage_limit(self):
+        os.environ["FAKE_RULING"] = "may launch"
+        self.servers(("lab", "failed"))
+        with mock.patch.object(server.usage_resume, "is_usage_limit", return_value=True), mock.patch.object(server, "usage_pause", return_value=(time.time() + 60, True)):
+            rec = self.rule(no_retry=False)
+        self.assertEqual((rec["status"], rec["ruling"]), ("failed", None))
 
     def test_a_server_that_ends_during_the_run_is_named(self):
         gone = "MCP error -32000: Connection closed"
