@@ -868,6 +868,13 @@ echo 4711
 
     def probe_cluster(self, **machine):
         """quota_cluster() with probes allowed on its partition cpu, and a fake squeue; queue(*rows) makes its rows the last answer."""
+        import chat_pick
+        forget = lambda: os.path.lexists(chat_pick.path()) and os.remove(chat_pick.path())  # noqa: E731  the probes of another test
+        forget()
+        self.addCleanup(forget)
+        asked = mock.patch.object(self.server, "PROBE_ASK_S", 0, create=True)   # an answer of this fake queue is asked for when it is given
+        asked.start()
+        self.addCleanup(asked.stop)
         self.quota_cluster()("10 100\n")
         bin_dir = os.environ["PATH"].split(os.pathsep)[0]
         rows = os.path.join(bin_dir, "rows")
@@ -1028,6 +1035,97 @@ echo 4711
         self.assertEqual(server.probe_hold(X.load()[J.NAME]["ready"]), "")
         server.STATUS["hosts"]["rci"]["checked"] -= 3 * server.POLL_S
         self.assertIn("cannot be counted", server.probe_hold(X.load()[J.NAME]["ready"]))
+
+    def start_probe(self, script="probe.batch"):
+        self.offer_probe(script)
+        self.assertEqual(self.call_approve(launch=None), (200, {"ok": True}))
+        self.wait_for_exit()
+        return self.X.load()[self.J.NAME]["launch"]
+
+    def test_a_probe_counts_until_the_queue_drops_it_whatever_the_project_says(self):
+        J, X, server = self.J, self.X, self.server
+        queue = self.probe_cluster(gpu_cap=2)
+        ln = self.start_probe("gpu.batch")
+        running, gpu = X.load()[J.NAME], dict(argv=["rci", "submit", "gpu.batch"], where="rci", probe=True)
+        self.open_probes("1", "2")
+        rows = ("1", "RUNNING", 0), ("2", "RUNNING", 0)
+        queue(*rows, ("4711", "RUNNING", 1))
+        plain = {k: v for k, v in ln.items() if k != "probe"}
+        for what, rec in (("no flag", dict(running, launch=plain)), ("ended", dict(running, ended=9, launch=dict(ln, job=None, jobs=[]))), ("another launch", dict(running, launch=dict(plain, t=9, where="local"))), ("gone", None)):
+            with self.subTest(what=what):
+                X.change(lambda d: d.pop(J.NAME, None) if rec is None else d.update({J.NAME: rec}))
+                self.assertIn("3 probes", server.probe_hold(dict(gpu, argv=["rci", "submit", "probe.batch"])))
+        self.seal.start()   # a restart forgets every click, and no probe
+        queue(*rows, ("4711", "PENDING", 1), ("50", "RUNNING", 1))
+        self.assertIn("GPU cap", server.probe_hold(gpu))
+        self.assertIn("3 probes", server.probe_hold(dict(gpu, argv=["rci", "submit", "probe.batch"])))
+        queue(*rows, ("broken", "RUNNING", 1))   # not a complete answer
+        self.assertIn("cannot be counted", server.probe_hold(dict(gpu, argv=["rci", "submit", "probe.batch"])))
+        queue(*rows)
+        self.assertEqual(server.probe_hold(gpu), "")
+        with mock.patch.object(server, "PROBE_ASK_S", 20):   # that answer may have been asked for before the job was submitted
+            self.assertIn("3 probes", server.probe_hold(gpu))
+
+    def test_a_probe_whose_job_id_is_not_known_counts_as_any_new_short_job(self):
+        import chat_pick
+        J, X, server = self.J, self.X, self.server
+        queue = self.probe_cluster()
+        queue(("50", "RUNNING", 1))
+        with mock.patch.object(server.labjobs, "job_in_log", return_value=[]):   # its log was emptied
+            self.start_probe()
+        X.change(lambda d: (d[J.NAME].update(ended=9), d[J.NAME]["launch"].update(job="1", jobs=["1"]), d.update(other=dict(launch=dict(t=5, where="rci", job="4711"), ended=9))))   # nor do ids an agent wrote settle it
+        m, count = server.machines_cfg()[0], lambda: len(server._open_probes(m, server.STATUS["hosts"]["rci"]))  # noqa: E731
+        queue(("50", "RUNNING", 1), ("4711", "RUNNING", 0))
+        self.assertEqual(count(), 1)
+        queue(("50", "RUNNING", 1))
+        self.assertEqual(count(), 0)
+        key = next(k for k in chat_pick.read() if k.startswith("probe/"))
+        queue(("50", "RUNNING", 1), ("4711", "RUNNING", 0))
+        chat_pick.put(key, code=1)   # rci refused it and named no job: nothing was submitted
+        self.assertEqual(count(), 0)
+
+    def test_the_protected_list_of_probes_is_kept_short_and_needed(self):
+        import chat_pick
+        J, X, server = self.J, self.X, self.server
+        queue = self.probe_cluster()
+        chat_pick.put("main", pick=dict(family="claude"))
+        chat_pick.put("probe/old/5", machine="rci", t=5, jobs=["9"], exit=6, code=0, queue=[])
+        chat_pick.put("probe/live/5", machine="rci", t=5, jobs=["8"], exit=6, code=0, queue=[])
+        queue(("8", "RUNNING", 0))
+        ln = self.start_probe()
+        kept = chat_pick.read()
+        self.assertEqual(sorted(kept), ["main", "probe/" + J.NAME + "/" + repr(ln["t"]), "probe/live/5"])
+        self.assertEqual({k: kept[f"probe/{J.NAME}/{ln['t']!r}"][k] for k in ("machine", "t", "jobs", "code", "queue")}, dict(machine="rci", t=ln["t"], jobs=["4711"], code=0, queue=["8"]))
+        queue()
+        with open(chat_pick.path(), "w") as f:
+            f.write("{")
+        ready = dict(argv=["rci", "submit", "probe.batch"], where="rci", probe=True)
+        self.assertIn("cannot be counted", server.probe_hold(ready))
+        server._probe_assessment(ready)   # the page is shown all the same
+
+    def test_a_probe_that_cannot_be_kept_does_not_start(self):
+        import chat_pick
+        J, X, server = self.J, self.X, self.server
+        self.probe_cluster()
+        self.offer_probe()
+        with mock.patch.object(chat_pick, "put_many", side_effect=OSError("disk full")):
+            self.call_approve(launch=None)
+        self.assertFalse(os.path.exists(os.path.join(os.environ["PATH"].split(os.pathsep)[0], "seen")))   # rci was not called
+        self.assertIsNone(X.load()[J.NAME].get("launch"))
+        self.assertTrue(server.lab_launch(J.NAME))   # the click is kept
+        self.wait_for_exit()
+
+    def test_a_forced_probe_is_kept_too(self):
+        import chat_pick
+        import owner
+        J, X, server = self.J, self.X, self.server
+        self.probe_cluster()
+        self.offer_probe()
+        X.change(lambda d: d[J.NAME]["ready"].update(force=dict(reason="deadline", t=time.time())))
+        with mock.patch.object(server, "approve_refusal", return_value=None):
+            self.assertEqual(owner.force_allow(None, J.NAME, dict(cmd=X.force_mark(X.load()[J.NAME]["ready"]))), dict(ok=True))
+        self.wait_for_exit()
+        self.assertEqual([v["jobs"] for k, v in chat_pick.read().items() if k.startswith("probe/")], [["4711"]])
 
     def test_waiting_probes_count_against_the_gpu_cap(self):
         queue = self.probe_cluster(gpu_cap=2)

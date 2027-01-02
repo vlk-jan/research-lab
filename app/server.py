@@ -7839,8 +7839,8 @@ def _probe_assessment(rd, tree=None):
     limits = {}
     remaining = None if m.get("gpu_cap") else 1  # At most one GPU per probe even without a cluster cap.
     if _recent(m, h):
-        if m.get("gpu_cap") and h.get("queue_complete") and h.get("gpus_in_use") is not None:
-            remaining = m["gpu_cap"] - h["gpus_in_use"] - _open_probes(m, h).count(False)   # one that waits is taken to need its GPU
+        if m.get("gpu_cap") and h.get("queue_complete") and h.get("gpus_in_use") is not None and (runs := _open_probes(m, h)) is not None:
+            remaining = m["gpu_cap"] - h["gpus_in_use"] - runs.count(False)   # one that waits is taken to need its GPU
         for pool in h.get("pools", {}).values():
             for part, seconds in pool.get("limits", {}).items():
                 if seconds and part in m["probe_partitions"]:
@@ -7849,22 +7849,86 @@ def _probe_assessment(rd, tree=None):
 
 
 PROBES_AT_ONCE = 3
+PROBE_ASK_S = 20   # an answer of a cluster may have been asked for this long before it came (the timeout of ssh)
+
+
+# The probes the Lab started are kept where no agent writes (chat_pick, in guard_home), one entry each: "probe/<experiment>/<t of the
+# launch>" -> {machine, t, queue: the jobs the queue had before, jobs: the ids its start command printed, exit, code}.
+def _probes_kept(m):
+    """The entries of the cluster m. Raises when they cannot be read: then nobody knows how many run."""
+    import chat_pick
+    return {k: v for k, v in chat_pick.read(writing=True).items() if k.startswith("probe/") and v.get("machine") == m["name"]}
+
+
+def _probe_keep(name, where, capture):
+    """What launch_record calls with the launch before it is written: a probe that cannot be kept is neither recorded nor started."""
+    def keep(launch):
+        import chat_pick
+        m = next(m for m in machines_cfg() if labjobs.named(dict(where=where), [m]))
+        h = STATUS["hosts"].get(m["name"]) or {}
+        kept, runs = _probes_kept(m), _probe_runs(m, h)
+        # the entries of probes that are over go in the same write: probe_hold has just seen a recent, complete queue
+        chat_pick.put_many({**{k: dict.fromkeys(v) for k, v in kept.items() if k not in runs},
+                            f"probe/{name}/{launch['t']!r}": dict(machine=m["name"], t=launch["t"], queue=sorted({labjobs.base(j["id"]) for j in h.get("jobs", [])}))})
+        if capture:
+            capture(launch)
+    return keep
+
+
+def _probe_exited(name, t, ids, code):
+    """Keep the jobs of a probe's start command that has ended. Without them, its entry counts any job that may be its own (_probe_runs)."""
+    import chat_pick
+    key = f"probe/{name}/{t!r}"
+    try:
+        if old := chat_pick.mine(key):
+            chat_pick.put(key, jobs=sorted({*(old.get("jobs") or []), *map(labjobs.base, ids)}), exit=time.time(), code=code)
+    except (OSError, ValueError) as e:
+        print(f"rules: the jobs of the probe {name} could not be kept: {e!r}", flush=True)
+
+
+def _probe_runs(m, h):
+    """{key: whether the last answer h shows a job of it running} of the probes the Lab launched on the cluster m that may still run, by
+    what the Lab kept itself and by state/experiments.json, which agents can write: that one can add a probe or a job, and take none away.
+    Counted there: a run that has not ended, one whose job the queue still has, whatever the record says of its end, and one launched
+    since that answer. Counted of the Lab's own: one whose start command runs, or ended after that answer was asked for, and one whose job the queue still has."""
+    kept, queue, out = _probes_kept(m), h.get("jobs", []), {}
+    ids = {k: set(v.get("jobs") or []) for k, v in kept.items()}
+    asked = (h.get("checked") or 0) - PROBE_ASK_S
+
+    def look(key, mine, more):
+        states = {j["state"] for j in queue if labjobs.base(j["id"]) in mine}
+        if states or more:
+            out[key] = out.get(key, False) or "running" in states
+    for name, rec in experiment.load().items():
+        for run in [rec, *(rec.get("history") or [])]:
+            ln = run.get("launch") or {}
+            key, mine = f"probe/{name}/{ln.get('t')!r}", {labjobs.base(j) for j in experiment.job_ids(ln)}
+            if key in ids:
+                ids[key] |= mine
+            if ln.get("probe") and labjobs.named(ln, [m]):
+                look(key, mine, not run.get("ended") or experiment.num(ln.get("t")) > (h.get("checked") or 0))
+    known = {i for v in kept.values() for i in v.get("jobs") or []}   # by the Lab's own list only
+    for k, v in kept.items():
+        mine = ids[k]
+        if not v.get("jobs") and not v.get("code"):   # it may have submitted a job the Lab has no id of: any new one that a probe may ask for
+            mine |= {i for j in queue if (i := labjobs.base(j["id"])) not in known and i not in v["queue"] and _probe_like(m, j)}
+        look(k, mine, "exit" not in v and k.split("/")[1] in EXP_PROCS or (v.get("exit") or v["t"]) >= asked)
+    return out
+
+
+def _probe_like(m, j):
+    try:
+        return bool(set(j["partition"].split(",")) & set(m.get("probe_partitions") or [])) and j["limit"] != "UNLIMITED" and secs(j["limit"]) <= 240 * 60
+    except (ValueError, IndexError, OverflowError):
+        return True
 
 
 def _open_probes(m, h):
-    """Per probe the Lab launched on the cluster m that may still run, whether the last answer h shows a job of it running. Counted: a run
-    that has not ended, one whose job the queue still has, whatever the record says of its end, and one launched since that answer."""
-    out = []
-    for rec in experiment.load().values():
-        for run in [rec, *(rec.get("history") or [])]:
-            ln = run.get("launch") or {}
-            if not ln.get("probe") or not labjobs.named(ln, [m]):
-                continue
-            ids = {labjobs.base(j) for j in experiment.job_ids(ln)}
-            states = {j["state"] for j in h.get("jobs", []) if labjobs.base(j["id"]) in ids}
-            if states or not run.get("ended") or experiment.num(ln.get("t")) > (h.get("checked") or 0):
-                out.append("running" in states)
-    return out
+    """_probe_runs as a list, or None when the Lab's own list cannot be read."""
+    try:
+        return list(_probe_runs(m, h).values())
+    except (OSError, ValueError):
+        return None
 
 
 def probe_hold(rd, tree=None):
@@ -7878,7 +7942,10 @@ def probe_hold(rd, tree=None):
     h = STATUS["hosts"].get(m["name"]) or {}
     if not _recent(m, h) or not h.get("queue_complete"):
         return f"the probes on {m['label']} cannot be counted without a recent, complete queue"
-    n = len(_open_probes(m, h))
+    runs = _open_probes(m, h)
+    if runs is None:
+        return f"the probes on {m['label']} cannot be counted: the Lab's own list of them cannot be read"
+    n = len(runs)
     return f"{n} probes on {m['label']} may still run, and at most {PROBES_AT_ONCE} may at once" if n >= PROBES_AT_ONCE else ""
 
 
@@ -7981,10 +8048,13 @@ def lab_launch(name, click=None, hand=None):
             log.write(f"# note: {unread}\n".encode()); log.flush()
         if not released and not _rci_submit(argv) and not bound_check(name, argv, rd.get("where") or ""):
             log.write(b"# note: code tree or launch parameters changed since approval\n"); log.flush()
+        capture = None if released else remote_launch.recording(name, c)
+        if rd.get("probe"):
+            capture = _probe_keep(name, where, capture)
         if released:
-            done = experiment.launch_record(name, st, where=force.get("where"), job=force.get("job"), minutes=force.get("minutes"), force=asked, miss=miss, by="lab", release=click[1])
+            done = experiment.launch_record(name, st, where=force.get("where"), job=force.get("job"), minutes=force.get("minutes"), force=asked, miss=miss, by="lab", release=click[1], capture=capture)
         else:
-            done = experiment.launch_record(name, st, by="lab", capture=remote_launch.recording(name, c),
+            done = experiment.launch_record(name, st, by="lab", capture=capture,
                                             approved_tree=c["tree"] if _rci_submit(argv) else None)
         if done is False:   # another command was stored while the record was made: neither is started, the new one stays queued
             log.write(b"# not started: the start command changed meanwhile\n"); log.close()
@@ -8008,8 +8078,8 @@ def lab_launch(name, click=None, hand=None):
                     c["finished"] = d[name]["launch"]["t"]
                 d[name]["stopped"] = "the start command could not be started"
                 d[name]["launch"]["scoring_queued"] = d[name]["ended"]
-            experiment.change(failed)
-            exp_exited(name, 127)
+                return d[name]["launch"]["t"]
+            exp_exited(name, 127, experiment.change(failed))
             return False
         finally:
             if not log.closed:
@@ -8057,6 +8127,7 @@ def exp_exited(name, code, t=None, over=False):
     complete = raw if code == 0 else raw[:raw.rfind("\n") + 1]
     ids = labjobs.job_in_log(complete, bare=code == 0) or (labjobs.job_in_log(raw) if over else [])
     snapshot = bound.reported_snapshot(ROOT, labjobs.launch_output(complete), ids) if ids else None
+    _probe_exited(name, t, ids, code)
 
     def put(d):
         rec = d.get(name) or {}
