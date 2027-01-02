@@ -454,7 +454,8 @@ args = sys.argv[1:]
 cmd = json.load(open(args[args.index("--settings") + 1]))["hooks"]["SessionStart"][0]["hooks"][0]["command"]
 subprocess.run(cmd, shell=True, input=json.dumps(dict(hook_event_name="SessionStart")), text=True)
 say = lambda **ev: print(json.dumps(ev), flush=True)
-say(type="system", subtype="init", model="claude-fake-1", mcp_servers=json.loads(os.environ["FAKE_SERVERS"]))
+for rows in json.loads(os.environ["FAKE_SERVERS"]):   # null: an event without the list
+    say(type="system", subtype="init", model="claude-fake-1", **({{}} if rows is None else dict(mcp_servers=rows)))
 if os.environ.get("FAKE_RULING"):   # a reviewer that gives its ruling before the Lab has looked at its events
     sys.path.insert(0, {os.path.join(APP, "tools")!r})
     import cast, work
@@ -465,9 +466,10 @@ if os.environ.get("FAKE_RULING"):   # a reviewer that gives its ruling before th
 for n, answer in enumerate(json.loads(os.environ["FAKE_ANSWERS"])):
     say(type="assistant", message=dict(content=[dict(type="tool_use", id=f"t{{n}}", name="mcp__lab__work", input={{}})]))
     say(type="user", message=dict(content=[dict(type="tool_result", tool_use_id=f"t{{n}}", is_error=answer != "ok", content=answer)]))
-say(type="assistant", message=dict(content=[]))
+if not os.environ.get("FAKE_NO_STEP"):
+    say(type="assistant", message=dict(content=[]))
 time.sleep(float(os.environ["FAKE_SLEEP"]))
-say(type="result", is_error=False, result="done")
+say(type="result", is_error=bool(os.environ.get("FAKE_ERROR")), result=os.environ.get("FAKE_ERROR", "done"))
 """
 
 
@@ -482,10 +484,11 @@ class TypedToolsServerThatFails(unittest.TestCase):
         self.enterContext(mock.patch.object(server.castlib, "USER_SETTINGS", os.path.join(self.bin, "no-user-settings.json")))
         self.enterContext(mock.patch.dict(os.environ, {"PATH": self.bin + ":/usr/bin:/bin", "LAB_ENABLE_TYPED_TOOLS": "1"}))   # no real claude
         os.environ.pop("LAB_RULE_STUB", None)
-        os.environ.pop("FAKE_RULING", None)
+        for name in ("FAKE_RULING", "FAKE_NO_STEP", "FAKE_ERROR"):
+            os.environ.pop(name, None)
 
-    def servers(self, *rows, sleep="0", answers=()):
-        os.environ.update(FAKE_SERVERS=json.dumps([dict(name=n, status=s) for n, s in rows]), FAKE_SLEEP=sleep, FAKE_ANSWERS=json.dumps(answers))
+    def servers(self, *rows, sleep="0", answers=(), inits=None):
+        os.environ.update(FAKE_SERVERS=json.dumps([[dict(name=n, status=s) for n, s in rows]] if inits is None else inits), FAKE_SLEEP=sleep, FAKE_ANSWERS=json.dumps(answers))
 
     def turn(self):
         args, notes = server.arch_guard("typed-turn", "archmage")
@@ -500,10 +503,43 @@ class TypedToolsServerThatFails(unittest.TestCase):
             self.assertIn(NOT_STARTED, got["err"] or "", rows)
             self.assertEqual(got["model"], "claude-fake-1")   # the session began: the next message resumes it
             self.assertLess(time.time() - t0, 20)
-        for status in ("connected", "pending"):   # pending: it may still come
-            self.servers(("lab", status))
-            got = self.turn()
-            self.assertEqual((got["err"], got["answer"]), (None, "done"))
+        self.servers(("lab", "connected"))
+        got = self.turn()
+        self.assertEqual((got["err"], got["answer"]), (None, "done"))
+
+    LAB = staticmethod(lambda status: [dict(name="lab", status=status)])
+    UNSAID = ([], [None], ["connected"], [{"lab": "connected"}], [[["lab", "connected"]]], [[dict(name="lab")]])   # no first event, or one that does not list the server
+
+    def test_nothing_is_accepted_before_the_server_is_listed_as_connected(self):
+        both = mock.patch.object(project, "config", return_value=dict(project.config(), turn_stall_minutes=1, turn_limit_minutes=2))
+        for no_step in ("", "1"):   # a first step; a result with no step before it
+            os.environ["FAKE_NO_STEP"] = no_step
+            for inits in (*self.UNSAID, [self.LAB("failed")], [self.LAB("pending")], [self.LAB("failed"), self.LAB("connected")]):
+                self.servers(inits=inits)
+                for limits in (contextlib.nullcontext(), both):
+                    with self.subTest(no_step=no_step, inits=inits, limits=limits), limits:
+                        got = self.turn()
+                        self.assertIn(NOT_STARTED, got["err"] or "")
+                        self.assertEqual((got["answer"], got.get("overdue")), ("", None))
+            for inits in ([self.LAB("connected")], [self.LAB("pending"), self.LAB("connected")]):   # it came before the first step
+                self.servers(inits=inits)
+                with both:
+                    got = self.turn()
+                self.assertEqual((got["err"], got["answer"]), (None, "done"))
+
+    def test_the_limits_of_a_turn_still_end_one_whose_server_is_not_said(self):
+        os.environ["FAKE_NO_STEP"] = "1"
+        for name in ("turn_stall_minutes", "turn_limit_minutes"):
+            self.servers(("lab", "failed"), sleep="30")
+            with mock.patch.object(project, "config", return_value=dict(project.config(), **{name: 1 / 60})), mock.patch.object(server, "news_add"):
+                got = self.turn()
+            self.assertIn(name, got["err"])
+            self.assertTrue(got["overdue"])
+
+    def test_an_error_of_the_run_itself_is_not_hidden(self):
+        os.environ.update(FAKE_NO_STEP="1", FAKE_ERROR="No conversation found with session ID")
+        self.servers(inits=[])
+        self.assertEqual(self.turn()["err"], "No conversation found with session ID")
 
     def test_a_run_that_was_given_no_typed_tools_is_not_stopped(self):
         os.environ.pop("LAB_ENABLE_TYPED_TOOLS")
@@ -546,12 +582,19 @@ class TypedToolsServerThatFails(unittest.TestCase):
 
     def test_a_ruling_given_without_the_server_is_taken_back(self):
         os.environ["FAKE_RULING"] = "may launch"
-        for sleep in ("30", "0"):
-            self.servers(("lab", "failed"), sleep=sleep)
+        for inits, sleep in (([self.LAB("failed")], "30"), ([self.LAB("failed")], "0"), ([self.LAB("pending")], "0"), *((u, "0") for u in self.UNSAID[:2])):
+            self.servers(inits=inits, sleep=sleep)
+            os.environ["FAKE_NO_STEP"] = "" if sleep == "30" else "1"
             rec = self.rule()
             self.assertEqual((rec["status"], rec["ruling"]), ("failed", None))
             self.assertIn(NOT_STARTED, rec["result"])
             self.assertEqual([(w["status"], w["ruling"]) for w in work.load() if w.get("rule_run") == rec["rule_run"]], [("failed", None)])
+        os.environ["FAKE_ERROR"] = "it broke"   # no first event, and the result is an error: the ruling does not stand either
+        self.servers(inits=[])
+        rec = self.rule()
+        self.assertEqual((rec["status"], rec["ruling"]), ("failed", None))
+        self.assertIn("it broke", rec["result"])
+        del os.environ["FAKE_ERROR"]
         self.servers(("lab", "connected"))
         rec = self.rule()
         self.assertEqual((rec["status"], rec["ruling"]), ("done", "may launch"))

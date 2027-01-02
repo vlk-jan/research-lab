@@ -3223,8 +3223,8 @@ def claude_follow(cmd, env, run, trace, notes, unarmed):
     turn is stopped before its first step. Returns dict(answer, err, model, tin, tout, cost, compactions)
     with fill when the main assistant reported context usage, and overdue when a limit of lab.json ended it (TurnWatch)."""
     import labmcp
-    answer, err, checked, lacks = "", None, False, None
-    typed = bool(notes) and gives_typed_tools(notes)
+    answer, err, checked = "", None, False
+    told = None if notes and gives_typed_tools(notes) else True   # labmcp.start: True, or why the run has no typed tools
     dump = watch = None
     model, tin, tout, cost, tasks = None, None, None, None, {}
     compactions, context_window, peak_tokens, fill = [], None, 0, None
@@ -3270,11 +3270,11 @@ def claude_follow(cmd, env, run, trace, notes, unarmed):
                 run.update(trace=trace.rows(), refused=trace.refused())
             except Exception:  # noqa: BLE001
                 pass
-            lacks = lacks or (labmcp.not_started(ln) if typed else None)
+            told = told or labmcp.start(ln)
             if notes and not checked and ev.get("type") in ("assistant", "user"):
                 # the first step: by now the session has started, so the guard must have written its line
                 checked = True
-                halt = lacks if guard_notes(notes)[0] else unarmed   # not at the init line: the next message resumes this session, so it must have begun
+                halt = (None if told is True else told) if guard_notes(notes)[0] else unarmed   # not at the init line: the next message resumes this session, so it must have begun
                 if halt:
                     err = halt
                     try:   # the whole group: a program it started would hold the pipe; the wait below collects it
@@ -3318,6 +3318,8 @@ def claude_follow(cmd, env, run, trace, notes, unarmed):
                 answer = str(ev.get("result") or "")
                 if ev.get("is_error"):
                     err = answer or str(ev.get("subtype") or "ended with an error")
+                elif told is not True:   # an answer with no step before it
+                    answer, err = "", told
                 cost = event_cost(ev) if "total_cost_usd" in ev else cost
                 # the numbers of the last result event count the whole turn, the subagents included
                 try:
@@ -7018,7 +7020,8 @@ def rule_follow(item, adopt=False):
     job = item.get("kind") == "job"
     scratch = None
     adopted_review = adopt and not job   # the cast can change across restarts, so never rely on it for process identity
-    stopped = signalled = void = False
+    stopped = signalled = typed = False
+    told = None   # labmcp.start of a run that was given typed tools
     out, proc, err, timeout, pid = os.path.join(joblib.DIR if job else RULE_DIR, rid + ".jsonl"), None, None, False, item.get("pid")
     try:
         if adopted_review and (item.get("stop") == "the owner" or not pid):
@@ -7087,11 +7090,11 @@ def rule_follow(item, adopt=False):
                 logbook.drop(rid)
                 signalled = stop_group(proc.pid)
                 break
-            text = read_text(out) if notes and not armed and ours is not None else ""   # read once: both checks see the same lines
-            if typed and text:   # also of a run that has ended
-                err = labmcp.not_started(text)
-                if err:
-                    void = True
+            text = read_text(out) if notes and not (armed and (told or not typed)) and ours is not None else ""   # read once: both checks see the same lines
+            if typed and text and not told:   # also of a run that has ended
+                told = labmcp.start(text)
+                if told and told is not True:
+                    err = told
                     if ours and not adopted_review:
                         stop_group(pid)
                     elif ours:
@@ -7148,7 +7151,7 @@ def rule_follow(item, adopt=False):
                         err = "Stop could not be confirmed. Check whether the reviewer is still running."
                     if not stopped and (requested or adopted_review and (timeout or err)):
                         item = dict(item, no_retry=True, review_unverified=True, adopted_review=adopted_review)
-                    rule_close(dict(item, stop="the owner" if stopped else None, void=void), c, out, timeout, err)
+                    rule_close(dict(item, stop="the owner" if stopped else None, void=typed and told is not True), c, out, timeout, err)
                 finally:
                     REVIEW_PROCS.pop(rid, None)
                     JOB_STOP.pop(rid, None)
