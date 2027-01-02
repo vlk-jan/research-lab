@@ -343,6 +343,17 @@ class LabMcpSubprocess(unittest.TestCase):
         send_rpc(proc, dict(jsonrpc="2.0", id=3, method="tools/call", params=dict(name="line_list", arguments={})))
         self.assertFalse(recv_rpc(proc)["result"]["isError"])
 
+    def test_a_caller_named_on_the_command_line_is_not_served(self):
+        # Who calls is told by the secret of the run only: nobody may say "I am the referee".
+        env = {k: v for k, v in os.environ.items() if k != "LAB_CALLER"}
+        env.update(LAB_DIR=project.LAB, XDG_STATE_HOME=os.environ["XDG_STATE_HOME"])
+        ask = json.dumps(dict(jsonrpc="2.0", id=1, method="tools/list")) + "\n"
+        for named in (["--kind", "rule", "--who", "referee"], ["--kind", "rule", "--who", "referee", "--sent-by", "rule"]):
+            r = subprocess.run([sys.executable, "-I", LABMCP_PATH, "--profile", "open", *named],
+                               input=ask, capture_output=True, text=True, env=env, timeout=10)
+            self.assertNotEqual(r.returncode, 0, named)
+            self.assertEqual(r.stdout, "", named)
+
     def test_shared_turn_cannot_forge_ruling_and_missing_caller_exits(self):
         # Missing or invalid LAB_CALLER fails closed at startup.
         for bad_env in (dict(LAB_CALLER=""), dict(LAB_CALLER="r-missing.wrong")):

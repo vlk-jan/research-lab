@@ -19,7 +19,7 @@
 
 Every tool call is checked against the configured allowlist and validated by app/tool_schema.py before
 executing tools/<script> directly with subprocess.run(..., shell=False). Caller identity comes only from
-the Lab's run record (LAB_CALLER) or server startup options, never from tool arguments.
+the Lab's run record (LAB_CALLER), never from tool arguments or the command line.
 """
 import argparse
 import hashlib
@@ -411,28 +411,13 @@ def _parse_tools(values):
     return out
 
 
-def _startup_caller(args):
-    if os.environ.get("LAB_CALLER"):
-        return caller
-    if args.kind and args.who:
-        if args.kind not in ("turn", "thread", "job", "rule") or not rules.ID.fullmatch(args.who):
-            return None
-        static = dict(kind=args.kind, who=args.who, sent_by=args.sent_by or "archmage")
-        return lambda: static
-    return None
-
-
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Offline stdio MCP server for the Lab's typed commands.")
     ap.add_argument("--profile", help="guard profile name (e.g. archmage, steward, open, librarian)")
     ap.add_argument("--tools", action="append", help="comma-separated allowlist of tool names")
-    ap.add_argument("--kind", help="caller kind when running without LAB_CALLER (turn, thread, job, rule)")
-    ap.add_argument("--who", help="caller id when running without LAB_CALLER")
-    ap.add_argument("--sent-by", dest="sent_by", help="LAB_SENT_BY value when running without LAB_CALLER")
     args = ap.parse_args(argv)
 
-    get_caller = _startup_caller(args)
-    me = get_caller() if get_caller else None
+    me = caller()
     if not me:
         sys.exit("This server serves a run that the Lab started and that is still going; LAB_CALLER names none.")
 
@@ -450,7 +435,7 @@ def main(argv=None):
     if profile is None and tools is None and me.get("profile"):
         profile = me["profile"]
 
-    serve(sys.stdin.buffer, sys.stdout.buffer, allowed_tools(profile=profile, tools=tools), get_caller, port=startup_port)
+    serve(sys.stdin.buffer, sys.stdout.buffer, allowed_tools(profile=profile, tools=tools), port=startup_port)
 
 
 if __name__ == "__main__":
