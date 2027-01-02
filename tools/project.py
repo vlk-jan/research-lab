@@ -93,16 +93,6 @@ def papers_dir_ok(value):
     return True
 
 
-def papers_dir_path(cfg=None):
-    """Absolute path of the configured papers_dir (under ROOT if relative, expanded if / or ~/)."""
-    val = (cfg if cfg is not None else config()).get("papers_dir", "papers")
-    if isinstance(val, str) and val.startswith("~/"):
-        return os.path.expanduser(val)
-    if isinstance(val, str) and os.path.isabs(val):
-        return val
-    return os.path.join(ROOT, val or "papers")
-
-
 def writable(path):
     """True when the Lab may write path: not a link itself, no .. in it, and its folder, links followed, lies in the project or the Lab
     folder, not in a .git, and for a path under pages/ in the pages folder."""

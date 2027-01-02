@@ -85,8 +85,8 @@ class PathsClick(unittest.TestCase):
     # ---- the Scribe's buttons
     def test_text_buttons_change_and_show_nothing_outside(self):
         c = self.text()
-        self.assertEqual(server.text_undo(c["id"], 1), dict(error=OUT))
-        self.assertEqual(server.text_apply_proposed(c["id"]), dict(error=OUT))
+        self.assertEqual(server.text_actions.save(c["id"], "undo", 1, None), dict(error=OUT))
+        self.assertEqual(server.text_actions.save(c["id"], "apply", None, None), dict(error=OUT))
         self.unchanged()
         status, body = self.get(f"/text/{c['id']}")
         self.assertEqual(status, 200)
@@ -94,8 +94,8 @@ class PathsClick(unittest.TestCase):
         self.assertIn(OUT.encode(), body)
         for t in ("/etc/hosts", f"{project.LABREL}/pages/../../{self.rel}"):   # an absolute path, dot segments
             c = self.text(target=t)
-            self.assertEqual(server.text_undo(c["id"], 1), dict(error=OUT))
-            self.assertEqual(server.text_apply_proposed(c["id"]), dict(error=OUT))
+            self.assertEqual(server.text_actions.save(c["id"], "undo", 1, None), dict(error=OUT))
+            self.assertEqual(server.text_actions.save(c["id"], "apply", None, None), dict(error=OUT))
         self.unchanged()
 
     def test_honest_text_buttons_still_work(self):
@@ -105,11 +105,11 @@ class PathsClick(unittest.TestCase):
         self.addCleanup(os.remove, f)
         c = self.text(target="click-report.tex")
         self.assertIn(b"the PWNED words", self.get(f"/text/{c['id']}")[1])
-        self.assertEqual(server.text_undo(c["id"], 1), dict(ok=True))
+        self.assertEqual(server.text_actions.save(c["id"], "undo", 1, None), dict(ok=True))
         self.assertEqual(open(f, encoding="utf-8").read(), "the PWNED words stay here.\n")
         with open(f, "w", encoding="utf-8") as fh:
             fh.write(SECRET)
-        self.assertEqual(server.text_apply_proposed(c["id"]), dict(ok=True))
+        self.assertEqual(server.text_actions.save(c["id"], "apply", None, None), dict(ok=True))
         self.assertEqual(open(f, encoding="utf-8").read(), "the PWNED words stay here.\n")
 
     # ---- the notation page's change sets

@@ -9484,30 +9484,6 @@ def page_extras(rel, body, out=None):
 LINE_ROW = re.compile(r"<p>\s*(Line|Also)\s*:.*?</p>\s*", re.S)
 
 
-def line_note(name):
-    """For the header of an experiment page: the line it belongs to (and its second line), or what is proposed."""
-    e = exp_index().get(name)
-    if not e:
-        return None
-    d = lines.load()
-    L = {x["id"]: x for x in d["lines"]}
-    hue = q_hue(d)
-    link = lambda lid: f'<a class="qlink" href="/line/{E(lid)}" style="--qh: var(--q{hue[lid]})">{E(L[lid]["title"])}</a>' + (" " + pill_raw("mid", "suggested investigation") if L[lid]["state"] == "proposed" else "") + (" (closed)" if L[lid]["state"] == "closed" else "")  # noqa: E731
-    parts = []
-    if e["line"] in L:
-        parts.append("Part of the investigation: " + link(e["line"]))
-    elif e["line_row"]:
-        parts.append(f"Part of the investigation: {E(e['line_row'])} " + pill_raw("warn", "no investigation of this name"))
-    if e["also"] in L:
-        parts.append("also " + link(e["also"]))
-    prop = [(k, e[k]) for k in ("pline", "palso") if e[k] in L]
-    if prop:
-        parts.append("suggested for " + " and ".join(link(v) + (" as its second investigation" if k == "palso" else "") for k, v in prop) + ", not yet confirmed")
-    if not parts:
-        return ("", 'Not part of an investigation yet. <a href="/line/">The investigations</a>.')
-    return ("", "; ".join(parts) + ".")
-
-
 def findings_lead(rel):
     """The lead of a findings page: what stands under its title before the first section, as HTML."""
     text = read_text(os.path.join(PAGES, rel)) if inside(os.path.join(PAGES, rel), PAGES) else ""
@@ -11611,14 +11587,6 @@ def text_change(c, old, new, kind, ref):
     watch_seen(full)
     checklib.change(c["id"], lambda d: d["applied"].append(dict(k=len(d["applied"]) + 1, kind=kind, ref=ref, before=old, after=new, before_ctx=pre + old + post, after_ctx=pre + new + post, t=time.time())))
     return "applied", ""
-
-
-def text_undo(cid, k):
-    return text_actions.save(cid, "undo", k, None)
-
-
-def text_apply_proposed(cid):
-    return text_actions.save(cid, "apply", None, None)
 
 
 def writer_sources(passage):

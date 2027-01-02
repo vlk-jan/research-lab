@@ -132,9 +132,9 @@ class PathsInside(unittest.TestCase):
             c = fresh()
             self.assertEqual(server.text_change(c, old, new, "mechanical", 1), ("refused", server.BARS))
             c = fresh(applied=[dict(k=1, before=new, after=old, before_ctx=new, after_ctx=old, t=1)])
-            self.assertIn(server.BARS, server.text_undo(c["id"], 1).get("error", ""))
+            self.assertIn(server.BARS, server.text_actions.save(c["id"], "undo", 1, None).get("error", ""))
             c = fresh(apply=False, state="closed", proposed=[dict(before=old, after=new)])
-            self.assertIn(server.BARS, server.text_apply_proposed(c["id"]).get("error", ""))
+            self.assertIn(server.BARS, server.text_actions.save(c["id"], "apply", None, None).get("error", ""))
             self.assertEqual(open(page, encoding="utf-8").read(), body)
         for name in ("experiments", "EXPERIMENTS", "experiment\u017f"):   # the last with a long s, the same letter on a Mac volume
             other = os.path.join(project.PAGES, name, "paths-bars", "index.md")
@@ -145,7 +145,7 @@ class PathsInside(unittest.TestCase):
                 self.assertEqual(open(page, encoding="utf-8").read(), body)
         c = fresh()
         self.assertEqual(server.text_change(c, "rezult", "result", "mechanical", 1), ("applied", ""))
-        self.assertEqual(server.text_undo(c["id"], 1), dict(ok=True))
+        self.assertEqual(server.text_actions.save(c["id"], "undo", 1, None), dict(ok=True))
         self.assertEqual(open(page, encoding="utf-8").read(), body)
 
     def test_writer_is_not_started_on_a_file_outside(self):

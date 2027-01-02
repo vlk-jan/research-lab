@@ -99,7 +99,6 @@ class OutsideSources(unittest.TestCase):
         cfg.update(papers_dir=str(self.notes), outside_folders={})
         cast.write_atomic(project.CONFIG, json.dumps(cfg))
         project._CACHE["mtime"] = None
-        self.assertEqual(project.papers_dir_path(), str(self.notes))
 
         # A Codex fixture with no other provider on PATH.
         exe = self.home / "codex"
