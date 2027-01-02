@@ -87,6 +87,16 @@ class Standing(unittest.TestCase):
         for line in ("cat lab/schedules.json", "jq . lab/state/usage_limits.json", "echo x > lab/state/scratch.txt"):
             self.assertEqual(run_guard("Bash", {"command": line})[0], 0, line)
 
+    def test_the_record_of_the_provider_checks(self):   # it turns on what an unchecked provider may not do
+        folder = os.path.join(os.environ["XDG_STATE_HOME"], "research-lab")
+        path = os.path.join(folder, "verified.json")
+        for profile, extra in (("open", {}), ("archmage", dict(agent_id="a1", agent_type="hand")), ("steward", {})):
+            self.refused("Write", write(path), profile, **extra)
+            self.refused("Edit", write(os.path.join(folder, "VERIFIED.json")), profile, **extra)
+            for line in ("echo x > " + path, "cp a.json " + path, f"python3 -c \"open('{path}', 'w')\"", "lab/lab verify --check agy-reviewer"):
+                self.assertEqual(run_guard("Bash", {"command": line}, profile, **extra)[0], 2, (profile, line))
+        self.assertIn("as the owner", self.refused("Bash", {"command": "lab/lab verify"}))
+
     def test_no_agent_signs_a_browser_in_as_the_owner(self):
         runs = [(p, {}) for p in ("open", "archmage", "librarian", "librarian-check", "arithmancer", "duelist", "steward", "reader")] + [("archmage", dict(agent_id="a1", agent_type="hand"))]
         for profile, extra in runs:

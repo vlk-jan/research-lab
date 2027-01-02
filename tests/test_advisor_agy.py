@@ -76,6 +76,7 @@ if __name__ == "__main__":
         import cast
         import engines
         import project
+        import verified
 
         calls = root / "calls"
         reply = root / "reply"
@@ -108,7 +109,7 @@ print("test" if args == ["--version"] else json.dumps(dict(event="result", statu
         assert "P0-8" in server.adv_thread_view(cid, tid)["gemini"]["why"]
         assert "P0-8" in send()["error"]
         assert not calls.exists()
-        with patch.object(engines, "ADVISOR_AGY_VERIFIED", True):
+        with patch.object(verified, "ok", {"agy-advisor"}.__contains__):
             assert "error" in send(False)
             assert engines.advisor_problem("writer")
             assert server.advisor_bundle(cid, dict(kind="owner")) == (["lab/pages/guide/briefs/arithmancer.md"], None)

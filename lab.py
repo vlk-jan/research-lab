@@ -13,6 +13,8 @@
                                          render a systemd --user .service unit for `lab serve`
     lab check <Lab folder>               render every page, report broken links and missing pictures
     lab repair <Lab folder>              edit a copy of lab.json in $EDITOR and check it before replacing the original
+    lab verify [--check NAME | --clear NAME]
+                                         list, make or take back your checks of a provider on this machine
     lab katex                            download the pinned KaTeX into the app, for offline assets
     lab doctor [<Lab folder>]            which optional tools are present, and whether each machine answers
     lab hub [project_dir ...] [--json] [--html <file>]
@@ -35,6 +37,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 
 APP = os.path.dirname(os.path.abspath(__file__))
 TEMPLATE = os.path.join(APP, "template")
@@ -368,6 +371,40 @@ def cmd_pair(a):
     print(f"Open http://127.0.0.1:{port}/pair in the browser to sign in and enter the code there.")
 
 
+def cmd_verify(a):
+    """The owner's checks of a provider on this machine (tools/verified.py). One that is made again counts as not made until it is confirmed."""
+    if os.environ.get("LAB_SENT_BY"):
+        sys.exit("Only the owner can record a provider check.")
+    if a.lab:
+        use_lab(a.lab)
+    sys.path.insert(0, os.path.join(APP, "tools"))
+    import verified
+    if unknown := next((n for n in (a.check, a.clear) if n and n not in verified.CHECKS), None):
+        sys.exit(f"{unknown!r} is not a check. They are: {', '.join(verified.CHECKS)}.")
+    try:
+        if a.clear:
+            verified.clear(a.clear)
+        if a.check:
+            if not sys.stdin.isatty():
+                sys.exit("Run this in a terminal of your own: it asks you to confirm the check.")
+            tool, what = verified.CHECKS[a.check]
+            verified.clear(a.check)
+            if a.check.startswith("hooks-"):
+                import verify_hooks
+                if verify_hooks.trial(tool):
+                    sys.exit("The trial did not show both refusals, so nothing was recorded.")
+            print(what + ".")
+            if input("Did you see all of this on this machine? Type yes to record it: ").strip() != "yes":
+                sys.exit("Nothing was recorded.")
+            verified.put(a.check, version([tool, "--version"]))
+    except (OSError, EOFError, ValueError, subprocess.SubprocessError) as e:
+        sys.exit(f"Nothing was recorded. {e}")
+    made = verified.entries()
+    for name in verified.CHECKS:
+        e = made.get(name)
+        print(f"  {name:14s}" + (f"verified {time.strftime('%d.%m.%Y', time.localtime(e['t']))} with {e['version']}" if e else "not verified"))
+
+
 def cmd_systemd(a):
     use_lab(a.lab)
     import deploy
@@ -659,6 +696,10 @@ if __name__ == "__main__":
     sub.choices["systemd"].add_argument("--out", metavar="FILE", default=None, help="write the rendered .service unit to FILE")
     sub.choices["systemd"].add_argument("--name", metavar="UNIT", default=None, help="unit label for Description=")
     sub.choices["systemd"].add_argument("--port", type=int, default=None, help="override the port in ExecStart=")
+    p = sub.add_parser("verify", help="list, make or take back your checks of a provider on this machine"); p.set_defaults(fn=cmd_verify)
+    p.add_argument("lab", nargs="?", help="the Lab folder of the project (not needed)")
+    p.add_argument("--check", metavar="NAME", help="make this check and record it")
+    p.add_argument("--clear", metavar="NAME", help="forget this check, which turns off what it allows")
     sub.add_parser("katex", help="download the pinned KaTeX into the app, for offline assets").set_defaults(fn=cmd_katex)
     p = sub.add_parser("hub", help="read-only overview of multiple Research Lab projects"); p.set_defaults(fn=cmd_hub)
     p.add_argument("projects", nargs="*", metavar="project_dir", help="project folders (or read from ~/.local/state/research-lab/hub.json / LAB_HUB_FILE)")

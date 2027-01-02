@@ -1,9 +1,9 @@
 """Offline hook-guard adapter and PV-17 verification harness for Codex and agy (Gemini).
 
 Writing roles on Codex and Gemini remain disabled until the owner runs the PV-17 scratch check
-against their installed CLI and confirms PreToolUse denial enforcement (`VERIFIED`).
+against their installed CLI and confirms PreToolUse denial enforcement (`lab verify`, recorded by tools/verified.py).
 
-    VERIFIED                                    explicit owner-verification gate per provider
+    is_verified(provider)                       did the owner verify it on this machine
     normalize_event(provider, payload)          translate Codex / agy hook JSON to app/guard.py schema (fail closed)
     judge(provider, payload, root, labrel, notes, profile)
                                                 evaluate through app/guard.py and format provider denial/allow JSON
@@ -19,10 +19,6 @@ import re
 import shlex
 import subprocess
 import sys
-
-# Explicit owner-verification gate (PV-17). Writing roles on Codex and Gemini stay disabled
-# until the owner confirms PreToolUse denial enforcement on their installed CLI.
-VERIFIED = {"codex": False, "agy": False}
 
 PROVIDERS = ("codex", "agy")
 GUARD_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "guard.py")
@@ -241,7 +237,9 @@ def _normalize_tool_input(tool_name, raw_name, inp):
 
 def is_verified(provider):
     """True only when the owner has explicitly verified PreToolUse denial enforcement (PV-17)."""
-    return bool(VERIFIED.get(provider))
+    sys.path.append(os.path.join(APP_DIR, "tools"))   # last: this file also runs by itself, as a hook
+    import verified
+    return verified.ok(f"hooks-{provider}")
 
 
 def normalize_event(provider, payload):

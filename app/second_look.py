@@ -23,8 +23,8 @@ import agy
 from agy_stream import unique_keys
 import cast
 import project
+import verified
 
-VERIFIED = False   # P0-8 gate: bundle isolation, image handling and schema handling must be verified before live use
 WHO = "gemini"
 ATTRIBUTION = "Gemini second look"
 IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg")
@@ -177,7 +177,7 @@ def available():
     """(True, None) when a Gemini second look may run, else (False, reason)."""
     if why := cast.forbidden("gemini"):
         return False, why
-    if not VERIFIED:
+    if not verified.ok("agy-picture"):   # P0-8: bundle isolation, image handling and schema handling
         return False, "P0-8 pending. Gemini's bundle isolation, image handling and schema handling are unverified."
     if why := cast.family_problem("gemini", gemini_ok=True):
         return False, why

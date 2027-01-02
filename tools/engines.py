@@ -18,6 +18,7 @@ import tempfile
 import threading
 
 import cast
+import verified
 from agy_stream import unique_keys
 
 # ponytail: two calls at once for the whole process, whatever the family; a limit per family if one is ever too slow
@@ -104,7 +105,6 @@ def rule_cmd(item, c):
 # Owner chat only. Neither cast settings nor a saved pick can authorize a Gemini turn.
 ADVISOR_BRIEFS = {"citations": "guide/briefs/librarian.md", "proof": "guide/briefs/arithmancer.md",
                   "skeptic": "reviews/briefs/skeptic.md"}
-ADVISOR_AGY_VERIFIED = False
 
 
 def advisor_problem(cid):
@@ -112,6 +112,6 @@ def advisor_problem(cid):
         return "Gemini cannot take this role."
     if why := cast.forbidden("gemini"):
         return why
-    if not ADVISOR_AGY_VERIFIED:
+    if not verified.ok("agy-advisor"):
         return "P0-8 pending. Gemini's bundle isolation, home access and schema handling are unverified."
     return cast.family_problem("gemini", gemini_ok=True)

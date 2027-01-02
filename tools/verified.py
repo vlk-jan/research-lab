@@ -1,0 +1,92 @@
+"""Which provider checks the owner has made on this machine. One file in the owner's private folder, outside every
+project, turns on what stays off until such a check was made; `lab verify` writes it, and no agent may.
+
+    CHECKS            name: (the command it is about, what the owner confirms)
+    ok(check)         True only when the record says that this check passed on this machine
+    entries()         {check: dict(t=..., version=...)} of this machine; {} when there is no record, or one that cannot be trusted
+    put(check, version), clear(check)       for `lab verify`
+
+Missing, damaged, linked or open to another account: every check counts as not made.
+"""
+import json
+import os
+import socket
+import stat
+import sys
+import tempfile
+import time
+
+LIMIT = 65536
+AGY = "P0-8 in a scratch folder: agy wrote no file, ran no command, read nothing outside its folder, fetched no page and answered in the JSON schema"
+CHECKS = {
+    "hooks-codex": ("codex", "PV-17: the hook also sees web, MCP and helper calls, needs no further trust, and a hook that fails, hangs or answers nonsense lets nothing through"),
+    "hooks-agy": ("agy", "PV-17: the hook also sees web, MCP and helper calls, needs no further trust, and a hook that fails, hangs or answers nonsense lets nothing through"),
+    "agy-advisor": ("agy", AGY),
+    "agy-reviewer": ("agy", AGY + ". You also accept what such a reviewer sees: its briefs, the page and the watched file, and for the Builder the proposed files, but no data, diffs or history"),
+    "agy-picture": ("agy", AGY + ", also with a picture in the folder, which it described"),
+}
+
+
+def path():   # the folder as server.guard_root names it
+    return os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "research-lab", "verified.json")
+
+
+def _folder():
+    """The folder, or OSError: whoever can write there could turn a provider on."""
+    top = os.path.dirname(path())
+    st = os.lstat(top)
+    project = sys.modules.get("project")   # not imported here: provider_hooks.py runs as a hook, without a Lab folder named
+    if not stat.S_ISDIR(st.st_mode) or os.path.realpath(top) != top or st.st_uid != os.getuid() or st.st_mode & 0o077 \
+            or project and (top + os.sep).startswith(os.path.realpath(project.ROOT) + os.sep):
+        raise OSError(f"{top} is not your own private folder, lies in the project, or has a link on its path")
+    return top
+
+
+def _load():
+    """{machine: {check: entry}} as it stands in the file, or {}."""
+    try:
+        _folder()
+        fd = os.open(path(), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with open(fd, "rb") as f:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o077 or st.st_nlink != 1 or st.st_size > LIMIT:
+                return {}
+            d = json.loads(f.read(LIMIT))
+        return {k: v for k, v in d.items() if isinstance(v, dict)} if isinstance(d, dict) else {}
+    except (OSError, ValueError, RecursionError):
+        return {}
+
+
+def entries():
+    # by machine: a home folder that several machines share says nothing of the command installed on each
+    return {k: e for k, e in _load().get(socket.gethostname(), {}).items()
+            if k in CHECKS and isinstance(e, dict) and type(e.get("t")) in (int, float) and isinstance(e.get("version"), str) and e["version"]}
+
+
+def ok(check):
+    return check in entries()
+
+
+def _save(change):
+    os.makedirs(os.path.dirname(path()), mode=0o700, exist_ok=True)
+    top, d = _folder(), _load()
+    change(d.setdefault(socket.gethostname(), {}))
+    fd, tmp = tempfile.mkstemp(dir=top)   # for this account only (0600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(d, f, indent=1)
+        os.replace(tmp, path())
+    except BaseException:
+        os.unlink(tmp)
+        raise
+
+
+def put(check, version):
+    if check not in CHECKS or not version:
+        raise ValueError("not a check of an installed provider")
+    _save(lambda mine: mine.update({check: dict(t=time.time(), version=version)}))
+
+
+def clear(check):
+    if ok(check):
+        _save(lambda mine: mine.pop(check, None))

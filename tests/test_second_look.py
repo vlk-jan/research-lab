@@ -11,6 +11,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_second_model_agy import Base, agy, agy_answer, sm  # noqa: E402
 import engines  # noqa: E402
 import second_look  # noqa: E402
+import verified  # noqa: E402
 
 PNG_1X1 = (
     b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
@@ -44,7 +45,7 @@ class SecondLook(Base):
         agy_answer(self.valid_payload)
 
     def test_gate_blocks_until_verified(self):
-        self.assertFalse(second_look.VERIFIED)
+        self.assertFalse(verified.ok("agy-picture"))
         ok, why = second_look.available()
         self.assertFalse(ok)
         self.assertIn("P0-8", why)
@@ -70,7 +71,7 @@ class SecondLook(Base):
             self.assertEqual(Path(dest, "rules.md").read_text(), "Use readable labels.\n")
 
     def test_privacy_gates_and_private_words(self):
-        with mock.patch.object(second_look, "VERIFIED", True):
+        with mock.patch.object(verified, "ok", {"agy-picture"}.__contains__):
             sm.private(True)
             ok, why = second_look.available()
             self.assertFalse(ok)
@@ -102,7 +103,7 @@ class SecondLook(Base):
             self.assertTrue(res["ok"], res["error"])
 
     def test_missing_agy_refuses(self):
-        with mock.patch.object(second_look, "VERIFIED", True):
+        with mock.patch.object(verified, "ok", {"agy-picture"}.__contains__):
             self.without("agy")
             ok, why = second_look.available()
             self.assertFalse(ok)
@@ -135,7 +136,7 @@ class SecondLook(Base):
                 str(secret.relative_to(sm.project.ROOT)),
                 "does/not/exist.png",
             ]
-            with mock.patch.object(second_look, "VERIFIED", True):
+            with mock.patch.object(verified, "ok", {"agy-picture"}.__contains__):
                 for bad in bad_paths:
                     with self.subTest(path=bad):
                         res = second_look.run(bad, "Caption")
@@ -144,7 +145,7 @@ class SecondLook(Base):
             self.assertEqual(sm.calls(), [])
 
     def test_valid_run_attributes_findings_and_cleans_up(self):
-        with mock.patch.object(second_look, "VERIFIED", True):
+        with mock.patch.object(verified, "ok", {"agy-picture"}.__contains__):
             res = second_look.run(
                 self.rel_img,
                 "Latency by batch size.",
@@ -184,7 +185,7 @@ class SecondLook(Base):
             (folder / name).write_bytes(b"unexpected")
             return run(*args, **kwargs)
 
-        with mock.patch.object(second_look, "VERIFIED", True), mock.patch.object(agy, "agy_json", altered), \
+        with mock.patch.object(verified, "ok", {"agy-picture"}.__contains__), mock.patch.object(agy, "agy_json", altered), \
                 mock.patch.object(agy, "version", return_value="offline"), mock.patch.object(agy, "_run") as dispatch:
             for name in ("extra.md", "rules.md", "caption.txt", "picture.png"):
                 with self.subTest(name=name):
@@ -198,7 +199,7 @@ class SecondLook(Base):
             self.img.write_bytes(PNG_1X1 + b"changed")
             return dict(answer=self.valid_payload)
 
-        with mock.patch.object(second_look, "VERIFIED", True), mock.patch.object(agy, "agy_json", answer):
+        with mock.patch.object(verified, "ok", {"agy-picture"}.__contains__), mock.patch.object(agy, "agy_json", answer):
             result = second_look.run(self.rel_img, "Caption", record=True)
         self.assertFalse(result["ok"])
         self.assertIn("picture changed", result["error"])
@@ -231,7 +232,7 @@ class SecondLook(Base):
                     second_look.parse_findings(raw)
 
     def test_malformed_or_failed_agy_records_nothing_and_cleans_up(self):
-        with mock.patch.object(second_look, "VERIFIED", True):
+        with mock.patch.object(verified, "ok", {"agy-picture"}.__contains__):
             # Malformed structured response (one valid item + one bad item -> must not silently drop)
             agy_answer(dict(
                 summary="Looks okay.",

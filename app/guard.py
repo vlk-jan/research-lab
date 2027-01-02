@@ -2679,13 +2679,13 @@ def trapped(args):   # the line trap keeps for later
     return next((a for a in args if a[:1] != "-"), "")
 
 
-SIGN_IN = "it runs `lab pair` or `lab open`, which sign a browser in as the owner"
+SIGN_IN = "it runs `lab pair`, `lab open` or `lab verify`, which act as the owner"
 
 
 def signs_in(prog, args):
-    """Whether this runs the Lab's own command to sign the owner in. By the words of the line; code that builds the call gets
+    """Whether this runs the Lab's own command to sign the owner in, or to record his check of a provider. By the words of the line; code that builds the call gets
     past this, and lab.py itself refuses a run that carries LAB_SENT_BY."""
-    return os.path.basename(prog.lstrip("\\")).lower() in ("lab", "lab.py") and next((a for a in args if a[:1] != "-"), "") in ("pair", "open")
+    return os.path.basename(prog.lstrip("\\")).lower() in ("lab", "lab.py") and next((a for a in args if a[:1] != "-"), "") in ("pair", "open", "verify")
 
 
 def words_refusal(words, cwd, raw, depth):
@@ -2922,6 +2922,7 @@ STANDING_ROOT = ("CLAUDE.md", "CLAUDE.local.md", ".claude/CLAUDE.md", ".claude/r
 CLAUDE_PROJECTS = os.path.expanduser("~/.claude/projects")
 STANDING_HOME = (CLAUDE_PROJECTS,) + tuple(os.path.join(os.path.expanduser("~"), ".claude", n) for n in ("settings.json", "settings.local.json"))   # the person's own: their hooks and rules reach every session of his
 STANDING_HOME += tuple(os.path.join(os.path.expanduser("~"), ".ssh", n) for n in ("config", "config.d"))   # ssh reads its config there by default: a ProxyCommand or Match exec in it runs here at every ssh
+STANDING_HOME += (os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "research-lab", "verified.json"),)   # the owner's checks of the providers (tools/verified.py): they turn on what stays off without them
 
 
 def nested_claude(path, root, name=".claude"):
@@ -2973,7 +2974,7 @@ def brings_claude(prog, args, bases, root, guess):
 def standing_refusal(d, root, labrel):
     """Why a call of an editing tool is refused because it changes a standing instruction, or None. For every profile and
     helper: the lessons, the briefs, cast.json, lab.json, schedules.json and its history (state/schedules_state.json), the pauses of the providers (state/usage_limits.json), the Writer's file, the project's block and the files above, any .claude or .codex folder, CLAUDE.md, CLAUDE.local.md and AGENTS.md below the top (nested_claude), the
-    person's own ~/.claude/settings.json and settings.local.json, ~/.ssh/config and config.d, and this guard; in any letter case, through a link, and before the file exists (may_be). A write through the shell is
+    person's own ~/.claude/settings.json and settings.local.json, ~/.ssh/config and config.d, the record of his provider checks (verified.json), and this guard; in any letter case, through a link, and before the file exists (may_be). A write through the shell is
     read by line_writes (program_refusal), for these files too. Not covered:
     pages/guide/what-matters.md and writing.md, which agents keep current. The Lab's own code is program_refusal's."""
     if d.get("tool_name") not in WRITE:

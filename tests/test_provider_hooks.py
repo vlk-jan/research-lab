@@ -39,6 +39,7 @@ import engines  # noqa: E402
 import project  # noqa: E402
 import provider_hooks  # noqa: E402
 import rules  # noqa: E402
+import verified  # noqa: E402
 
 
 EXPECTED_CLOSED_PAIRS = [
@@ -176,10 +177,16 @@ class TestProviderHooks(unittest.TestCase):
         return hso.get("permissionDecision"), hso.get("permissionDecisionReason", "")
 
     def test_verified_gate_is_false_for_both_providers(self):
-        self.assertEqual(provider_hooks.VERIFIED, {"codex": False, "agy": False})
         self.assertFalse(provider_hooks.is_verified("codex"))
         self.assertFalse(provider_hooks.is_verified("agy"))
         self.assertFalse(provider_hooks.is_verified("unknown"))
+
+    def test_the_owners_record_opens_one_provider_alone(self):
+        with mock.patch.dict(os.environ, XDG_STATE_HOME=os.path.realpath(self.tmp)):
+            verified.put("hooks-codex", "codex 1")
+            self.assertEqual([provider_hooks.is_verified(p) for p in ("codex", "agy", "unknown")], [True, False, False])
+            plan = subprocess.run([sys.executable, os.path.join(APP, "app", "provider_hooks.py"), "plan", "codex", self.tmp], capture_output=True, text=True, check=True)
+            self.assertTrue(json.loads(plan.stdout)["verified"])
 
     def test_normalize_event_valid_codex_and_agy(self):
         ev, err = provider_hooks.normalize_event("codex", {
