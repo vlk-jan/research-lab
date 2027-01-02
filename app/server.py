@@ -5824,7 +5824,8 @@ def settings_html(c, recs=()):
         o.append(f'<label>Model<input name="model" type="text" value="{E(str(s.get("model") or ""))}" placeholder="default of Gemini" autocomplete="off"></label>')
         o.append(effort())
         note = ("Gemini is experimental. It receives the Herald’s instructions, messages and briefing facts in an empty folder."
-                if c["id"] == "herald" else "Gemini receives the page and the conversation.")
+                if c["id"] == "herald" else "For the runs that a rule starts, Gemini receives the instructions, the request and the files they name, and answers once; it sees no other data, code or history." if c.get("kind") == "reviewer"
+                else "Gemini receives the page and the conversation.")
     elif claude_cli(c):
         o.append(f'<label>Model<input name="model" type="text" value="{E(str(s.get("model") or ""))}" placeholder="{claude_default(c)[0]}" list="claude-models" autocomplete="off">{claude_models()}</label>')
         o.append(effort())

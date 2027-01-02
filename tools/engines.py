@@ -81,8 +81,11 @@ ANY_FAMILY = ("owl", "writer", "herald")   # with the reviewers not in CLAUDE_ON
 
 def families(c):
     if c.get("kind") == "reviewer":
-        # Commit reviews need diffs and imports. Experiment reviews and second opinions need code and data.
-        return ("claude",) if c.get("id") in CLAUDE_ONLY else cast.VOICE_FAMILIES
+        if c.get("id") in CLAUDE_ONLY:
+            return ("claude",)
+        # Commit reviews need diffs and imports. Experiment reviews and second opinions need code and data. The bundle of
+        # tools/engine_run.py holds none of these, which the owner accepts with this check
+        return cast.FAMILIES if verified.ok("agy-reviewer") else cast.VOICE_FAMILIES
     return cast.voice_families(c) if c.get("id") in ANY_FAMILY else ("claude",)
 
 

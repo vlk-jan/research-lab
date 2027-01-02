@@ -15,6 +15,7 @@ from test_reviewer_engine import answer  # noqa: E402
 import engine_run  # noqa: E402
 import engines  # noqa: E402
 import rules  # noqa: E402
+import verified  # noqa: E402
 
 
 class Reviewer(Base):
@@ -24,10 +25,12 @@ class Reviewer(Base):
         registry = sm.cast.registry()
         self.c = registry["skeptic"]
         # The synthetic role has complete evidence in its two briefs, page and watched file.
-        real = engines.families
-        self.roles = mock.patch.object(engines, "families", side_effect=lambda c: sm.cast.FAMILIES if c.get("id") == "skeptic" else real(c))
-        self.roles.start()
-        self.addCleanup(self.roles.stop)
+        private = tempfile.TemporaryDirectory()
+        self.addCleanup(private.cleanup)
+        home = mock.patch.dict(os.environ, XDG_STATE_HOME=os.path.realpath(private.name))
+        home.start()
+        self.addCleanup(home.stop)
+        verified.put("agy-reviewer", "agy 1")
         self.briefs = []
         for _ in range(2):
             with tempfile.NamedTemporaryFile(dir=sm.project.PAGES, suffix=".md", delete=False) as brief:
@@ -69,12 +72,21 @@ class Reviewer(Base):
         self.assertEqual(ex.exception.code, code, Path(self.out).read_text())
         self.assertEqual(sm.server.rule_output(self.out)["error"] is None, code == 0)
 
-    def test_real_reviewers_require_more_than_the_page_bundle(self):
-        self.roles.stop()
-        for c in sm.cast.registry().values():
-            if c.get("kind") == "reviewer":
-                self.assertNotIn("gemini", engines.families(c))
-                self.assertIsNone(sm.cast.fallback_of(dict(c, family="chatgpt", fallback="gemini")))
+    def test_only_the_owners_check_lets_a_reviewer_run_on_gemini(self):
+        reviewers = [c for c in sm.cast.registry().values() if c.get("kind") == "reviewer"]
+        free = [c for c in reviewers if c["id"] not in engines.CLAUDE_ONLY]
+        self.assertIn("gemini", engines.families(self.c))
+        self.assertEqual([c for c in reviewers if "gemini" in engines.families(c)], free)
+        note = sm.server.settings_html(dict(self.c, family="gemini"))
+        self.assertIn("the files they name", note)
+        self.assertEqual(sm.server.model_now(self.c)["engine"], "agy")
+        verified.clear("agy-reviewer")
+        for c in reviewers:
+            self.assertEqual(engines.families(c), sm.cast.VOICE_FAMILIES if c in free else ("claude",))
+            self.assertIsNone(sm.cast.fallback_of(dict(c, family="chatgpt", fallback="gemini")))
+        for check in set(verified.CHECKS) - {"agy-reviewer"}:
+            verified.put(check, "1")
+        self.assertNotIn("gemini", engines.families(self.c))
         with mock.patch.object(engine_run, "record") as record:
             self.invoke(1)
             record.assert_not_called()
@@ -82,11 +94,8 @@ class Reviewer(Base):
 
     def builder(self, daily=False):
         commit = engine_run.commit
-        self.roles.stop()
-        real = engines.families
         sm.cast.registry()["maintainability"] = dict(self.c, id="maintainability")
-        for patch in (mock.patch.object(engines, "families", side_effect=lambda c: sm.cast.FAMILIES if c.get("id") == "maintainability" else real(c)),
-                      mock.patch.object(commit, "FILE", str(Path(self.out).with_name("commit.json"))),
+        for patch in (mock.patch.object(commit, "FILE", str(Path(self.out).with_name("commit.json"))),
                       mock.patch.object(commit, "item_wait")):
             patch.start()
             self.addCleanup(patch.stop)
