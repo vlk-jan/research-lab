@@ -295,7 +295,7 @@ def request_of(text):
         out.setdefault(k, set()).add(v)
     head = re.split(r"[,;:]", t, maxsplit=1)[0].strip()
     if re.fullmatch(r"[a-z][\w.@-]*", head) and head not in ("up", "one", "two", "both", "no", "cpu", "gpu", "the", "a", "any", "same", "as"):
-        put("machines", head)   # the request names its machine first: "dasenka, both graphics cards, ..."
+        put("machines", head)   # the request names its machine first: "ws-alpha, both graphics cards, ..."
     for m in machine_names():
         if re.search(rf"(?<![\w-]){re.escape(m)}(?![\w-])", t):
             put("machines", m)
