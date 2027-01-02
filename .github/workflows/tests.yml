@@ -15,9 +15,11 @@ jobs:
         run: |
           sudo apt-get update && sudo apt-get install -y bubblewrap socat
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0   # Ubuntu refuses bwrap otherwise
-          bwrap --ro-bind / / --unshare-all true   # fail here, or the kernel sandbox tests would skip
+          bwrap --ro-bind / / --dev /dev --unshare-net --unshare-pid --proc /proc true   # fail here, or the kernel sandbox tests would skip
           echo "LAB_CHROMIUM=$(command -v google-chrome)" >> "$GITHUB_ENV"
       - if: runner.os == 'macOS'
-        run: echo "LAB_CHROMIUM=/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" >> "$GITHUB_ENV"
+        run: |
+          /usr/bin/sandbox-exec -p '(version 1)(allow default)' /usr/bin/true   # fail here, or the kernel sandbox tests would skip
+          echo "LAB_CHROMIUM=/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" >> "$GITHUB_ENV"
       - run: test -x "$LAB_CHROMIUM"   # the runner images ship Chrome; without it the browser tests would skip
       - run: uv run --no-project --python 3.12 --with markdown==3.7 python -m unittest discover -s tests
