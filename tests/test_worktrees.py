@@ -543,11 +543,13 @@ class WorktreeWiringTests(unittest.TestCase):
         self.assertTrue(clean_rec["worktree_removed"])
         self.assertFalse(clean_rec["worktree_diff"]["dirty"])
 
-        # 2. Dirty Hand job worktree -> preserved on close with diff_summary recorded
+        # 2. Dirty Hand job worktree that does not apply to the project -> preserved on close with diff_summary recorded (test_hand_merge_back.py has the one that does)
         dirty_item = {"id": "j0000021", "kind": "job", "who": "worker", "name": "dirty-job", "started": time.time()}
         dirty_wt = server.hand_worktree_prepare(dirty_item)
         with open(os.path.join(dirty_wt, "code.py"), "w", encoding="utf-8") as f:
             f.write("x = 123\n")
+        with open(os.path.join(self.root, "code.py"), "w", encoding="utf-8") as f:
+            f.write("x = 9\n")
         rules.change(lambda items: items.append(dict(dirty_item, status="running")))
         dirty_out = os.path.join(self.jobs_dir, "j0000021.jsonl")
         with open(dirty_out, "w", encoding="utf-8") as f:

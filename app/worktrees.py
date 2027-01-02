@@ -6,20 +6,27 @@
     diff_summary(wt_path)               read-only changed files and `git diff --stat` inside a worktree
     remove(root, job_id, force=False)   safely remove one managed worktree
     cleanup_stale(root, active_ids)     remove clean orphaned worktrees not in active_ids (never dirty ones)
+    merge_back(root, job_id, refuse)    bring a Hand's edits to the project's files, all of them or none
     acquire_serve_lock(state_dir)       exclusive non-blocking flock on <state_dir>/serve.lock (no symlinks)
 """
 import errno
 import fcntl
 import os
 import re
+import shlex
 import stat
 import subprocess
+import tempfile
+import threading
 import time
 
 JOB_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 REF_BAD_RE = re.compile(r"[\x00-\x1f\x7f\s]")
 SERVE_LOCK_FILE = "serve.lock"
 START = "refs/worktree/lab-start"  # Git keeps this ref private to the checkout and removes it with it.
+# Trees of a merge-back, private to the checkout too: what the Hand left, the project's files before and after, and what was brought back.
+HAND, BEFORE, AFTER, MERGED = ("refs/worktree/lab-" + n for n in ("hand", "before", "after", "merged"))
+MERGE_LOCK = threading.Lock()
 DENIED = ("UV_RUN_RECURSION_DEPTH", "LAB_RULE_STUB", "LAB_RULE_KEEP", "LAB_DEV", "LAB_RULE_MODEL", "METACENTRUM_API_KEY")
 
 
@@ -38,10 +45,10 @@ def _git(cwd, *args, timeout=60):
     return r.returncode, r.stdout, r.stderr
 
 
-def _git_bytes(cwd, *args, timeout=60):
-    """Run git in cwd returning raw bytes stdout/stderr (for -z NUL-delimited output)."""
+def _git_bytes(cwd, *args, timeout=60, data=None, index=None):
+    """Run git in cwd returning raw bytes stdout/stderr (for -z NUL-delimited output). data: its input; index: the index file it uses instead of its own."""
     try:
-        r = subprocess.run(["git", "-C", cwd, *args], capture_output=True, timeout=timeout, env=_git_env())
+        r = subprocess.run(["git", "-C", cwd, *args], capture_output=True, timeout=timeout, input=data, env=dict(_git_env(), **({"GIT_INDEX_FILE": index} if index else {})))
     except (OSError, subprocess.TimeoutExpired) as ex:
         return (124 if isinstance(ex, subprocess.TimeoutExpired) else 1), b"", str(ex).encode("utf-8", "replace")
     return r.returncode, r.stdout, r.stderr
@@ -274,7 +281,7 @@ def diff_summary(wt_path):
         if len(entry) < 4:
             continue
         xy = entry[:2].decode("ascii", "replace")
-        rel = entry[3:].decode("utf-8", "surrogateescape")
+        rel = entry[3:].decode("utf-8", "replace")   # only shown, and saved as UTF-8
         files.append(dict(path=rel, status=xy.strip() or xy))
 
     hcode, hout, _ = _git(wt_real, "rev-parse", "-q", "--verify", "HEAD")
@@ -295,7 +302,7 @@ def diff_summary(wt_path):
 
 
 def remove(root, job_id, *, force=False):
-    """Safely remove one managed worktree without pruning unrelated Git metadata."""
+    """Safely remove one managed worktree without pruning unrelated Git metadata. One with changes goes only when the project has them all."""
     top = _root_real(root)
     _, wt_path = _worktree_path(top, job_id)
     if not os.path.lexists(wt_path):
@@ -303,10 +310,10 @@ def remove(root, job_id, *, force=False):
     summary = diff_summary(wt_path)
     if not summary["start"]:
         raise RuntimeError("Not a Lab-managed worktree.")
-    if not force and (summary["dirty"] or _git(wt_path, "symbolic-ref", "-q", "HEAD")[0] != 1):
+    if not force and (_git(wt_path, "symbolic-ref", "-q", "HEAD")[0] != 1 or summary["dirty"] and not _brought_back(wt_path, summary)):
         raise RuntimeError("Worktree has changes or is no longer detached.")
     args = ["worktree", "remove"]
-    if force:
+    if force or summary["dirty"]:
         args.append("--force")
     args.append(wt_path)
     code, out, err = _git(top, *args)
@@ -326,12 +333,179 @@ def cleanup_stale(root, active_ids):
         if jid in active or wt["locked"] or not wt["detached"]:
             kept_active.append(jid)
             continue
-        if wt["dirty"]:
+        try:
+            remove(top, jid, force=False)
+        except RuntimeError:
+            if not wt["dirty"]:
+                raise
             kept_dirty.append(jid)
             continue
-        remove(top, jid, force=False)
         removed.append(jid)
     return dict(removed=removed, kept_dirty=kept_dirty, kept_active=kept_active)
+
+
+# ------------------------------------------------------------------ bringing a Hand's edits back to the project
+def _must(cwd, *args, **kw):
+    """The output of a git step that has to succeed."""
+    code, out, err = _git_bytes(cwd, *args, **kw)
+    if code:
+        raise RuntimeError(f"git {args[0]} failed: " + (err.decode("utf-8", "replace").strip()[:400] or f"exit status {code}"))
+    return out
+
+
+def _ref(path, name):
+    return _git(path, "rev-parse", "-q", "--verify", name)[1].strip()
+
+
+def _entries(cwd, tree):
+    """{path: "mode id"} of every file in a tree."""
+    out = {}
+    for row in _must(cwd, "ls-tree", "-r", "-z", tree).split(b"\0"):
+        if row:
+            head, _, name = row.partition(b"\t")
+            mode, _, oid = head.decode("ascii").split()
+            out[os.fsdecode(name)] = f"{mode} {oid}"
+    return out
+
+
+def _snapshot(path, tmp):
+    """The checkout as a tree: what was committed there, edited, deleted and newly written, without what Git ignores."""
+    index = os.path.join(tmp, "hand")   # not the checkout's own index, where a flag can hide an edit
+    _must(path, "read-tree", "HEAD", index=index)
+    _must(path, "add", "-A", "--", ".", index=index)
+    return _must(path, "write-tree", index=index).decode().strip()
+
+
+def _brought_back(path, summary):
+    """Whether the project has all that the checkout holds: no commit of its own, no ignored file, no edit since the merge-back."""
+    mark = _ref(path, MERGED)
+    if not mark or summary["start"] != summary["head"] or any(f["status"] == "!!" for f in summary["files"]):
+        return False
+    with tempfile.TemporaryDirectory(dir=_git_dir(path)) as tmp:
+        return _snapshot(path, tmp) == mark
+
+
+def _git_dir(path):
+    """The checkout's own folder in the project's .git: no agent writes there, and it goes with the checkout."""
+    return _must(path, "rev-parse", "--absolute-git-dir").decode("utf-8", "surrogateescape").rstrip("\n")
+
+
+def _index(cwd, tmp, entries):
+    """A new index file that holds these entries."""
+    fd, index = tempfile.mkstemp(dir=tmp)
+    os.close(fd)
+    os.remove(index)   # Git takes an empty file for a damaged index
+    _must(cwd, "update-index", "-z", "--index-info", index=index, data=b"".join(os.fsencode(f"{e}\t{p}") + b"\0" for p, e in entries.items() if e))
+    return index
+
+
+def _now(top, tmp, paths):
+    """(tree, entries) of these paths as the project's files are now, whether Git tracks them or not."""
+    index = _index(top, tmp, {})
+    _must(top, "update-index", "--add", "--remove", "-z", "--stdin", index=index, data=b"".join(os.fsencode(p) + b"\0" for p in paths))
+    tree = _must(top, "write-tree", index=index).decode().strip()
+    return tree, _entries(top, tree)
+
+
+def _unreachable(top, paths, tmp):
+    """Why one of these files cannot be put in its place, or None: its folder is a link or a file, closed, or on another disk than .git."""
+    for p in paths:
+        up = os.path.dirname(os.path.join(top, p))
+        while not os.path.lexists(up):
+            up = os.path.dirname(up)
+        if os.path.realpath(up) != up or not os.path.isdir(up):
+            return f"the folder of {p} is a link or a file in the project"
+        if os.stat(up).st_dev != os.stat(tmp).st_dev or not os.access(up, os.W_OK | os.X_OK):
+            return f"the folder of {p} cannot be written from the project's .git"
+    return None
+
+
+def merge_back(root, job_id, refuse, hold=None):
+    """Bring what a Hand left in its checkout, committed or not, to the project's files: all of it or nothing.
+
+    refuse(path) says why a file may not be changed in the project, or None; hold, why nothing is brought back this time.
+    The change goes in as `git apply` would put it, and neither the project's index nor its history is touched. Returns
+    dict(merged, paths, ignored, why, done, command): why is given when something stays in the checkout only, done names
+    the files that an interrupted merge-back had already changed, and command applies the rest by hand.
+
+    The trees before and after are kept in the checkout's refs before the first file is changed, so a merge-back that was
+    interrupted goes on from there. ponytail: a file saved by another program in the instant between the last look at it
+    and its replacement is lost; the other Hands' merge-backs wait for the lock."""
+    top = _root_real(root)
+    path = existing(top, job_id)
+    if not path:
+        raise ValueError("The Hand checkout is missing.")
+    with MERGE_LOCK, tempfile.TemporaryDirectory(dir=_git_dir(path), prefix="lab-merge-") as tmp:
+        start, left = _ref(path, START), _snapshot(path, tmp)
+        base, hand = _entries(top, start), _entries(top, left)
+        paths = sorted(p for p in base.keys() | hand.keys() if base.get(p) != hand.get(p))
+        shown = lambda ps: [os.fsencode(p).decode("utf-8", "replace") for p in ps]  # noqa: E731
+        out = dict(merged=False, paths=shown(paths), ignored=[f["path"] for f in diff_summary(path)["files"] if f["status"] == "!!"], why=None, done=[], command=None)
+        if not paths or _ref(path, MERGED) == left:
+            return dict(out, merged=bool(paths))
+
+        def stays(why, done=()):
+            q = shlex.quote(top)
+            only = " -- " + " ".join(shlex.quote(":(literal)" + p) for p in paths if p not in done) if done else ""
+            return dict(out, why=" ".join(shown([why])[0].split()), done=shown(done), command=shown([f"git -C {q} diff --binary {start} {left}{only} | git -C {q} apply --reject"])[0])
+
+        before, after = _ref(path, BEFORE), _ref(path, AFTER)
+        if after and _ref(path, HAND) != left:
+            return stays("the checkout was changed after a merge-back that was interrupted")
+        _must(path, "update-ref", HAND, left)   # Git keeps the tree for the command
+        if hold and not after:   # one that has begun is finished
+            return stays(hold)
+        for p in paths:
+            if {e.split()[0] for e in (base.get(p), hand.get(p)) if e} - {"100644", "100755"}:
+                return stays(f"{p} is a link or a repository of its own")
+            if p.split("/")[0].casefold() == ".lab-work":
+                return stays(f"{p} lies in the folder of the Hand checkouts")
+            if p not in hand and os.path.lexists(os.path.join(path, p)):
+                return stays(f"{p} was taken out of Git but is still in the checkout")
+            if why := refuse(p):
+                return stays(why)
+        if why := _unreachable(top, paths, tmp):
+            return stays(why)
+        try:
+            tree, now = _now(top, tmp, paths)
+        except RuntimeError as e:   # a folder stands where the file goes
+            return stays(f"it does not fit the project's files as they are now ({e})")
+        if not after:
+            # a file that the project already has as the Hand left it counts as unchanged there
+            index = _index(top, tmp, {p: base.get(p) if now.get(p) == hand.get(p) else now.get(p) for p in paths})
+            patch = _must(top, "diff-tree", "-p", "-U3", "--binary", "--full-index", "--no-renames", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", start, left)
+            code, _, err = _git_bytes(top, "-c", "apply.ignoreWhitespace=no", "apply", "--cached", "--whitespace=nowarn", "-", index=index, data=patch)
+            if code:
+                said = "; ".join(ln.removeprefix("error: ") for ln in err.decode("utf-8", "replace").splitlines() if ln.startswith("error: "))
+                return stays(f"it does not apply cleanly to the project's files as they are now ({said[:400] or 'git apply failed'})")
+            before, after = tree, _must(top, "write-tree", index=index).decode().strip()
+            _must(path, "update-ref", BEFORE, before)
+            _must(path, "update-ref", AFTER, after)   # last: with it the merge-back has begun
+        was, want = _entries(top, before), _entries(top, after)
+        done = [p for p in paths if now.get(p) == want.get(p) != was.get(p)]
+        if odd := [p for p in paths if now.get(p) not in (was.get(p), want.get(p))]:
+            return stays(f"a merge-back was interrupted, and {', '.join(odd[:5])} changed in the project since", done)
+        todo = [p for p in paths if now.get(p) != want.get(p)]
+        new = os.path.join(tmp, "new")
+        _must(top, "checkout-index", "-a", f"--prefix={new}/", index=_index(top, tmp, {p: want.get(p) for p in todo}))
+        try:
+            for p in todo:
+                full, old = os.path.join(top, p), was.get(p)
+                if p in want:
+                    os.makedirs(os.path.dirname(full), exist_ok=True)
+                    if old and old.split()[0] == want[p].split()[0]:
+                        os.chmod(os.path.join(new, p), stat.S_IMODE(os.lstat(full).st_mode))   # a private file stays private
+                if os.path.realpath(os.path.dirname(full)) != os.path.dirname(full):
+                    raise OSError(f"the folder of {p} became a link")
+                if p in want:
+                    os.replace(os.path.join(new, p), full)
+                else:
+                    os.unlink(full)
+                done.append(p)
+        except OSError as e:
+            return stays(f"the merge-back was interrupted ({e})", done)
+        _must(path, "update-ref", MERGED, left)
+        return dict(out, merged=True)
 
 
 # ------------------------------------------------------------------ single-instance serve.lock

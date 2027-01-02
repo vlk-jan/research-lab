@@ -2353,6 +2353,12 @@ def needs_view():
             link = on_site(d.get("link"))
             out.append(dict(key="h|" + d["key"], who=d.get("source") or "herald", title=d.get("headline") or "", what=d.get("text") or "", t=d.get("t"), link=link,
                             level="warn", open="page:" + link if link else "news"))
+    for i in rl.values():   # edits of a Hand that are only in its checkout, until the owner removes it
+        m, wt = i.get("worktree_merge"), i.get("worktree")
+        if i.get("kind") == "job" and isinstance(m, dict) and m.get("why") and isinstance(wt, str) and os.path.isdir(wt):
+            link = on_site(f"/run/{i['id']}")
+            out.append(dict(key=f"m|{i['id']}", who="main", title=f"Edits of a Hand to apply: {str(i.get('name') or i['id'])[:120]}", what=f"Not brought to the project: {str(m['why'])[:400]}. The run page says how to apply them.",
+                            t=rules.num(i.get("ended")) or None, link=link, level="warn", open="page:" + link if link else "archmage"))
     out += text_actions.needs()
     out += notation_web.needs()   # a change set of the notation page that waits for the owner's Agree or Decline
     out += flag_needs()   # a flag of a card whose cost so far has reached the cost of its fix (experiment.flag_histories)
@@ -6568,6 +6574,44 @@ def hand_worktree_prepare(item):
     return item["worktree"]
 
 
+def hand_edit_refusal(path):
+    """Why an edit that a Hand made in its checkout may not reach this file of the project, or None: what the check of
+    each call would say of the same edit made there directly."""
+    guard, full = guard_module(), os.path.join(ROOT, path)
+    d = dict(tool_name="Write", tool_input=dict(file_path=full), cwd=ROOT)
+    why = guard.git_refusal(d, ROOT) or guard.standing_refusal(d, ROOT, LABREL) or guard.program_refusal(d, ROOT, LABREL, APP, os.path.join(guard_root(), "notes")) or guard.outside_refusal(d, ROOT, LABREL)
+    return why and why.replace(full, path)
+
+
+def hand_merge_back(item, status):
+    """Bring the edits in the checkout of a Hand's ended job to the project. Returns what is kept of it in the job's entry."""
+    hold = f"the job did not finish ({status})" if status != "done" else None if project.config().get("hand_worktrees") else "hand_worktrees is off in lab.json"
+    try:
+        return worktrees.merge_back(ROOT, item["id"], hand_edit_refusal, hold)
+    except Exception as e:  # noqa: BLE001  the edits stay in the checkout
+        return dict(merged=False, paths=[], ignored=[], why=f"the Lab could not do it: {str(e)[:300]}", done=[], command=None)
+
+
+def hand_merge_said(m, path, removed):
+    """What the report of a job says of its edits, for the Archmage and the owner."""
+    some = lambda ps: ", ".join(ps[:20]) + (f" and {len(ps) - 20} more" if len(ps) > 20 else "")  # noqa: E731
+    if m["merged"]:
+        say = f"The Lab brought the Hand's edits from its checkout to the project. They are not committed: {some(m['paths'])}."
+        if not removed:
+            say += f" The checkout is kept at `{path}`" + (f", since these files, which Git ignores, were not brought over: {some(m['ignored'])}." if m["ignored"] else ".")
+    elif m["why"]:
+        say = f"The Hand's edits were not brought to the project: {m['why']}."
+        if m["done"]:
+            say += f" These files of the project were already changed: {some(m['done'])}."
+        if m["command"]:
+            say += f" To apply them, the owner runs this in a terminal; what does not fit is written beside its file with the ending .rej:\n```\n{m['command']}\n```"
+    elif not m["ignored"]:
+        return ""
+    else:
+        say = f"Git ignores what the Hand wrote in its checkout, so it was not brought to the project: {some(m['ignored'])}. The checkout is kept at `{path}`."
+    return "\n\n---\n" + say
+
+
 def worktrees_reconcile():
     """Prune clean orphaned Hand worktrees not belonging to any waiting or running job."""
     if not _is_git_repo(ROOT):
@@ -6668,21 +6712,30 @@ def job_close(item, out, timeout, err):
             wt_diff = worktrees.diff_summary(wt_path)
         except Exception as e:  # noqa: BLE001
             wt_diff = dict(path=wt_path, dirty=True, error=str(e)[:200], files=[], changed_paths=[], stat="")
-        wt_removed = False
-        if not wt_diff.get("dirty"):
+        wt_removed, wt_merge = False, None
+        saved = item.get("worktree_merge")
+        if wt_diff.get("error") and isinstance(saved, dict) and saved.get("merged") is True and not os.path.lexists(wt_path):   # the Lab stopped after it brought them back
+            wt_diff, wt_removed, wt_merge = dict(path=wt_path, dirty=True, files=[], changed_paths=[], stat=""), True, dict(dict(paths=[], ignored=[]), **saved)
+        elif wt_diff.get("dirty") and not wt_diff.get("error"):
+            wt_merge = hand_merge_back(item, status)
+            if wt_merge["merged"]:   # saved before the checkout goes: after a restart nothing else says so
+                rules.change(lambda items: [i.update(worktree_merge=wt_merge) for i in items if i.get("id") == jid])
+        if not wt_removed and (not wt_diff.get("dirty") or wt_merge and wt_merge["merged"] and not wt_merge["ignored"]):
             try:
                 wt_removed = worktrees.remove(ROOT, jid, force=False)
             except Exception as e:  # noqa: BLE001
                 wt_diff["remove_error"] = str(e)[:200]
-        wt_meta = dict(worktree_diff=wt_diff, worktree_removed=wt_removed)
+        wt_meta = dict(worktree_diff=wt_diff, worktree_removed=wt_removed, **(dict(worktree_merge=wt_merge) if wt_merge else {}))
         if wt_diff.get("error"):
             report = (report + "\n\nThe Lab could not verify the Hand checkout. Check it before continuing.").strip()
+        elif wt_merge and wt_merge["merged"]:
+            report = (report + hand_merge_said(wt_merge, wt_path, wt_removed)).strip()
         elif wt_diff.get("dirty"):
             changed = ", ".join(wt_diff.get("changed_paths") or []) or "HEAD changed"
             wt_note = f"\n\n---\nWorktree preserved at `{wt_path}` (dirty: {changed})."
             if wt_diff.get("stat"):
                 wt_note += f"\n```\n{wt_diff['stat']}\n```"
-            report = (report + wt_note).strip()
+            report = (report + wt_note + hand_merge_said(wt_merge, wt_path, False)).strip()
     os.makedirs(joblib.DIR, exist_ok=True)
     castlib.write_atomic(joblib.report_file(jid), report + "\n")
     secs = round(now - (item.get("started") or now), 1)
