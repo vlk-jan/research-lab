@@ -11,6 +11,7 @@ import http.client
 import io
 import json
 import os
+import pathlib
 import re
 import shlex
 import shutil
@@ -304,6 +305,8 @@ class PairPageTests(unittest.TestCase):
     def setUp(self):
         owner.SESSIONS.clear()
         pair.reset_rate_limit()
+        tmp = self.enterContext(tempfile.TemporaryDirectory())   # by its real path, as in PairHttpTests
+        self.enterContext(mock.patch.dict(os.environ, XDG_STATE_HOME=os.path.realpath(tmp)))
         httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.H)
         self.port = httpd.server_address[1]
         thread = threading.Thread(target=httpd.serve_forever, daemon=True)
@@ -327,16 +330,39 @@ class PairPageTests(unittest.TestCase):
         self.assertEqual(re.findall(r"<script[^>]*>", page), [f'<script nonce="{nonce}">'])
         self.assertNotRegex(page, r"<[^>]+\son[a-z]+=")   # no inline handler: the policy would not run it
         endpoint = re.search(r'fetch\("([^"]+)"', page).group(1)
-        self.assertIn('location.replace("/#owner=" + d.owner)', page)
 
         code = pair.create_code(server.guard_home(), ttl_s=300)
         self.assertEqual(self.ask("POST", "/api/owner/cookie", {})[0], 403)
         status, _, body = self.ask("POST", endpoint, {"code": code})
         self.assertEqual(status, 200, body)
         secret = json.loads(body)["owner"]
-        self.assertRegex(secret, r"^[A-Za-z0-9_-]+$")   # what the script of every page takes from /#owner=
+        self.assertRegex(secret, r"^[A-Za-z0-9_-]+$")   # what the script of every page takes from /#owner=, the way left without storage
         self.assertEqual(self.ask("POST", "/api/owner/cookie", {}, **{"X-Lab-Owner": secret})[0], 200)
         self.assertEqual(self.ask("POST", endpoint, {"code": code})[0], 403)
+
+    @unittest.skipUnless(shutil.which("node"), "needs node")
+    def test_page_keeps_the_secret_out_of_the_address(self):
+        """An address stays in the history and in the navigation entry; the secret goes where app.js reads it."""
+        script = re.search(r"<script[^>]*>(.*)</script>", self.ask("GET", "/pair")[2], re.S).group(1)
+        js = pathlib.Path(APP, "app", "assets", "app.js").read_text(encoding="utf-8")
+        self.assertIn('localStorage.getItem("lab-owner")', js)
+        subprocess.run(["node", "-e", """
+const assert = require("node:assert/strict");
+let submit, full = false, stored = {}, went = [];
+const part = {"[role=status]": {}, button: {}, input: {value: "abcd 1234-ABCD1234"}};
+const form = {addEventListener: (_, fn) => submit = fn, querySelector: s => part[s]};
+const document = {querySelector: () => form}, location = {replace: url => went.push(url)};
+const fetch = async (url, o) => { assert.equal(JSON.parse(o.body).code, "abcd-1234-ABCD-1234"); return {json: async () => ({ok: true, owner: "s3cret"})}; };
+Object.defineProperty(globalThis, "localStorage", {value: {setItem(k, v) { if (full) throw new Error("no storage"); stored[k] = v; }}});
+""" + script + """
+(async () => {
+  const e = {target: form, preventDefault() {}};
+  await submit(e);
+  assert.deepEqual([went, stored], [["/"], {"lab-owner": "s3cret"}]);
+  full = true; await submit(e);
+  assert.deepEqual(went, ["/", "/#owner=s3cret"]);
+})().catch(err => {console.error(err); process.exitCode = 1;});
+"""], check=True, timeout=60)
 
 
 class SystemdUnitTests(unittest.TestCase):

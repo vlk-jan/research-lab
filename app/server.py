@@ -1843,7 +1843,8 @@ def shell(title, cur, body, toc=(), extra="", chat=None, page_marks=()):
 
 
 def pair_page():
-    """GET /pair: the code of `lab pair` signs this browser in. The secret goes on to /#owner=, as from the address `lab serve` prints."""
+    """GET /pair: the code of `lab pair` signs this browser in. The page keeps the secret as the script of every page does
+    with the one from /#owner= (shell), and so in no address; only a browser without storage is sent there."""
     import websec
     return f"""<!doctype html><html lang="en" data-theme="dark" data-colors="{E(project.config()["colors"])}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Sign in · Research Lab</title><link rel="icon" type="image/svg+xml" href="/assets/favicon.svg"><link rel="stylesheet" href="/assets/app.css?v={asset_v()}"></head>
@@ -1860,7 +1861,10 @@ def pair_page():
   try {{
     const r = await fetch("/api/pair/redeem", {{method: "POST", headers: {{"Content-Type": "application/json"}}, body: JSON.stringify({{code}})}});
     const d = await r.json();
-    if (d.owner) return location.replace("/#owner=" + d.owner);
+    if (d.owner) {{
+      try {{ localStorage.setItem("lab-owner", d.owner); }} catch (err) {{ return location.replace("/#owner=" + d.owner); }}
+      return location.replace("/");
+    }}
     msg.textContent = d.error || "The Lab did not accept the code.";
   }} catch (err) {{ msg.textContent = "The Lab does not answer."; }}
   button.disabled = false;
