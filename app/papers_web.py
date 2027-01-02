@@ -489,7 +489,7 @@ def page(name):
     preview = (f'<iframe class="paper-pdf" src="/paper/{name}/main.pdf?v={fs["main.pdf"]}" loading="lazy" title="PDF of {E(name)}"></iframe>'
                if available else "")
     head = f"No folder {source}/{E(name)} yet." if not folder else (f"main.pdf of {E(eu_when(fs['main.pdf']))}" + (" " + sv.pill_raw("warn", f"older than {st[0]}, changed {eu_when(st[1])}") if st else "") + "."
-            + (f' <a href="/paper/{name}/main.pdf" target="_blank">Open the PDF</a>' if available else " A linked PDF is not served." if os.path.islink(os.path.join(folder, "main.pdf")) else "") if "main.pdf" in fs else "main.pdf is a link. A linked PDF is not served." if os.path.islink(os.path.join(folder, "main.pdf")) else f"No main.pdf in {source}/{E(name)} yet.")
+            + (f' <a href="/paper/{name}/main.pdf" target="_blank">Open the PDF</a>' if available else " A linked PDF is not served.") if "main.pdf" in fs else "main.pdf is a link. A linked PDF is not served." if os.path.islink(os.path.join(folder, "main.pdf")) else f"No main.pdf in {source}/{E(name)} yet.")
     li = "".join(f"<li>{E(r)} <span class=\"muted\">{E(eu_when(t))}</span></li>" for r, t in sorted(fs.items()))
     lf = log_facts(folder) if folder else None
     det = f'<details><summary>{len(fs)} files in {source}/{E(name)}{f" (only the first {LIMIT} entries were looked at)" if cut else ""}</summary><ul>{li}</ul></details>' if folder else ""
@@ -540,7 +540,11 @@ def pdf(name):
         return None
     p = next((p for p in papers() if p[0] == name), None) if NAME.fullmatch(name) else None
     full = p and p[1] and os.path.join(p[1], "main.pdf")   # a paper with no folder yet has no PDF
-    return full if full and sv.project.inside(full, b) and os.path.isfile(full) and not os.path.islink(full) else None   # the folder or main.pdf may be a link out; read() refuses a linked main.pdf
+    try:   # the folder or main.pdf may be a link out; read() refuses a main.pdf that is a link or has a second name
+        st = os.lstat(full) if full and sv.project.inside(full, b) else None
+    except OSError:
+        return None
+    return full if st and stat.S_ISREG(st.st_mode) and st.st_nlink == 1 else None
 
 
 def read(full, tail=0):

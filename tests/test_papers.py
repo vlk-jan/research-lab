@@ -600,6 +600,12 @@ class PaperPage(unittest.TestCase):
         c = self.get("/paper/c")[1]   # the page offers no link that would answer 404, and says why
         self.assertNotIn("/paper/c/main.pdf", c)
         self.assertIn("A linked PDF is not served.", c)
+        os.remove(os.path.join(self.base, "c", "main.pdf"))
+        os.link(os.path.join(self.out, "main.pdf"), os.path.join(self.base, "c", "main.pdf"))   # a second name of a file outside
+        self.assertEqual(self.get("/paper/c/main.pdf")[0], 404)
+        c = self.get("/paper/c")[1]
+        self.assertNotIn("/paper/c/main.pdf", c)
+        self.assertIn("A linked PDF is not served.", c)
         self.assertEqual(papers_web.read(os.path.join(self.a, "main.pdf")), b"%PDF")
         # a main.pdf swapped for a link after pdf() looked at it is not read, wherever the link leads
         for to in (os.path.join(self.out, "main.pdf"), os.path.join(self.a, "main.pdf")):
