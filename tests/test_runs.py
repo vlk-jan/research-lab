@@ -425,6 +425,82 @@ class Stop(unittest.TestCase):
                 self.assertRaises(OSError, os.killpg, got["pid"], 0)
 
 
+class WorkList(unittest.TestCase):
+    """The writers of state/work.json in the server and in tools/library.py, beside a work.py of another process."""
+    def writers(self):
+        """(what, the entry it finds in the list, the call, whether the call itself tells the failure to its caller)"""
+        item = dict(Stop.reviewer(self, "referee"), status="running", started=time.time(), no_retry=True)
+        job = dict(id="j00000a1", kind="job", who="worker", name="A job", status="running", queued=time.time(), started=time.time())
+        rules.change(lambda items: items.__setitem__(slice(None), [item, job]))
+        for p in (mock.patch.object(server.joblib, "DIR", os.path.dirname(work.PATH)), mock.patch.object(server, "arch_wake")):
+            p.start(); self.addCleanup(p.stop)
+        out = os.path.join(server.RULE_DIR, "run.jsonl")
+        os.makedirs(server.RULE_DIR)
+        c = server.castlib.registry()["referee"]
+
+        def close():   # he opened his record of the run and did not close it
+            cast.log_put(cast.record(run="r1", who="referee", rule_run=item["id"], name="Mine", status="running", started=time.time()))
+            server.rule_close(item, c, out, False, "crashed")
+
+        def found():
+            import runpy
+            with mock.patch.object(sys, "argv", ["library.py", "found", "A work, 2020", "--does", "the same"]), mock.patch("runlog.send"), mock.patch("builtins.print"):
+                runpy.run_path(os.path.join(APP, "tools", "library.py"), run_name="__main__")
+        mine = dict(name="Mine", status="running", started=1, ended=None)
+        yield "work_put", dict(mine, run="r1"), lambda: server.work_put(dict(run="r1", status="done", ended=2)), False
+        yield "job_close", dict(mine, job=job["id"]), lambda: server.job_close(job, out, False, "crashed"), False
+        yield "rule_close", dict(mine, run="r1"), close, False
+        yield "discard_review", dict(mine, rule_run=item["id"]), lambda: server.discard_review(item, c, {}, 2, "stopped", "stopped by the owner"), False
+        yield "library.py", dict(mine, ended=2), found, True
+
+    def test_an_update_of_another_writer_between_the_read_and_the_save_is_kept(self):
+        read, me = cast.read_state, threading.get_ident()
+        for what, entry, call, _ in self.writers():
+            others = []
+
+            def other(name):
+                with work.updating() as items:
+                    items.append(dict(name=name, status="running", started=1, ended=None))
+                    work.save(items)
+
+            def read_state(path, kind):
+                got = read(path, kind)
+                if path == work.PATH and threading.get_ident() == me:   # the other writer comes now: it is done at once, or waits for the lock
+                    others.append(threading.Thread(target=other, args=(f"other {len(others)}",), daemon=True))
+                    others[-1].start(); others[-1].join(0.5)
+                return got
+            with self.subTest(what):
+                work.save([entry])
+                with mock.patch.object(cast, "read_state", read_state):
+                    call()
+                    for t in others:
+                        t.join(10)
+                items = work.load()
+                self.assertTrue(others)
+                self.assertEqual({w["name"] for w in items if w["name"].startswith("other")}, {f"other {n}" for n in range(len(others))})
+                self.assertIsNotNone(items[0]["ended"])
+                self.assertEqual(len(items), 1 + len(others) + (what == "library.py"))
+
+    def test_a_damaged_list_is_left_as_it_is_and_said(self):
+        for what, _, call, raises in self.writers():
+            for damaged in ('[{"name": "Kept", "sta', '{"name": "Kept"}'):
+                with self.subTest(what, damaged=damaged):
+                    with open(work.PATH, "w") as f:
+                        f.write(damaged)
+                    with mock.patch("builtins.print") as said:
+                        try:
+                            call()
+                        except ValueError:
+                            self.assertTrue(raises)
+                        else:
+                            self.assertFalse(raises)
+                    with open(work.PATH) as f:
+                        self.assertEqual(f.read(), damaged)
+                    if not raises:
+                        self.assertIn("state/work.json was not changed", str(said.mock_calls))
+        self.assertEqual([i["status"] for i in rules.load()], ["failed", "failed"])   # the runs are closed all the same
+
+
 class Archmage(unittest.TestCase):
     def setUp(self):
         old = open(server.ARCH_FILE, encoding="utf-8").read() if os.path.exists(server.ARCH_FILE) else None

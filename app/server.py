@@ -2923,17 +2923,27 @@ class Trace:
         return sum(1 for r in self.items if r.get("k") == "refused" and not (r.get("agent") and str(r.get("why") or "").startswith("git: ")))
 
 
+def work_change(fn):
+    """Apply fn(items) to the list of background work, under the lock of the file that tools/work.py takes too, always after
+    WORK_LOCK. A list that cannot be read is left as it is and said here; the run that reports goes on, as in work_tool."""
+    import work as worklib   # tools/work.py
+    try:
+        with WORK_LOCK, worklib.updating() as items:
+            fn(items)
+            worklib.save(items)
+    except Exception as e:  # noqa: BLE001
+        print(f"work: state/work.json was not changed: {e!r}", flush=True)
+
+
 def work_put(entry):
     """Add an entry to the list of background work, or change the one of the same run."""
-    import work as worklib   # tools/work.py
-    with WORK_LOCK:
-        items = worklib.load()
+    def put(items):
         old = next((w for w in items if w.get("run") == entry.get("run")), None)
         if old is not None:
             old.update(entry)
         else:
             items.append(entry)
-        worklib.save(items)
+    work_change(put)
 
 
 def searcher_start(row, turn):
@@ -6477,7 +6487,6 @@ def usage_unpause(family):
 def job_close(item, out, timeout, err):
     """Write down how a job ended and mark it for the Archmage's wake-up."""
     import jobkeep
-    import work as worklib
     jid, now, got = item["id"], time.time(), rule_output(out)
     stopped = JOB_STOP.pop(jid, None) or item.get("stop")
     if stopped:
@@ -6542,12 +6551,9 @@ def job_close(item, out, timeout, err):
     __import__("jobwake").closed(dict(item, status=status, ended=now, seconds=secs, note=why, **wt_meta), report)
     emit_event("job_closed", id=jid, ended=now, name=item.get("name"), status=status, seconds=secs, page=item.get("page"), **wt_meta)
     jobkeep.keep(joblib.find(jid))   # the queue drops old entries; send.py finds the ended one here
-    with WORK_LOCK:   # an entry the Hand opened in the list of work and could not close (stopped, out of time, crashed)
-        items = worklib.load()
-        for w in items:
-            if w.get("job") == jid and w.get("ended") is None:
-                w.update(ended=now, status="failed" if status != "done" else "done", note=why or "ended with its job")
-        worklib.save(items)
+    # an entry the Hand opened in the list of work and could not close (stopped, out of time, crashed)
+    work_change(lambda items: [w.update(ended=now, status="failed" if status != "done" else "done", note=why or "ended with its job")
+                               for w in items if w.get("job") == jid and w.get("ended") is None])
     if not os.environ.get("LAB_RULE_KEEP") and status == "done":
         try:
             os.remove(out + ".err")
@@ -7008,7 +7014,6 @@ def rule_retry(item, why):
 def discard_review(item, c, use, now, status, why):
     """Keep the cost but no ruling, even when a late result raced Stop or loss of supervision."""
     import logbook
-    import work as worklib
     rid, who = item["id"], item["who"]
     if not re.fullmatch(r"[a-z]+", who or ""):
         return
@@ -7021,18 +7026,13 @@ def discard_review(item, c, use, now, status, why):
     for row in rows:
         metered = use if row is rows[-1] else {}
         castlib.log_change(who, row["run"], lambda old: castlib.record(**dict(old, **reset, **metered, seconds=None)))
-    with WORK_LOCK:
-        items = worklib.load()
-        for w in items:
-            if w.get("rule_run") == rid or any(w.get("run") == r["run"] for r in rows):
-                w.update(reset, note=reset["result"], say=None, link=None)
-        worklib.save(items)
+    work_change(lambda items: [w.update(reset, note=reset["result"], say=None, link=None)
+                               for w in items if w.get("rule_run") == rid or any(w.get("run") == r["run"] for r in rows)])
 
 
 def rule_close(item, c, out, timeout, err):
     """Write down how a rule run ended: its tokens and cost on the reviewer's own record of the run, a record of its
     own when the reviewer wrote none, and the end in the queue."""
-    import work as worklib   # the list of background work (tools/work.py)
     rid, who, now, got = item["id"], item["who"], time.time(), rule_output(out)
     if item.get("because") == experiment.RULE_PARTIAL:
         import owner
@@ -7092,12 +7092,7 @@ def rule_close(item, c, out, timeout, err):
     elif rec:   # it opened its entry and did not close it
         why = why or "ended without closing its entry, so no ruling was given"
         castlib.log_change(who, rec["run"], lambda old: castlib.record(**dict(old, **use, ended=now, seconds=None, status=status, result=why)))
-        with WORK_LOCK:
-            items = worklib.load()
-            for w in items:
-                if w.get("run") == rec["run"] and w.get("ended") is None:
-                    w.update(ended=now, status="failed", note=why)
-            worklib.save(items)
+        work_change(lambda items: [w.update(ended=now, status="failed", note=why) for w in items if w.get("run") == rec["run"] and w.get("ended") is None])
     elif re.fullmatch(r"[a-z]+", who or "") and c:
         why = why or "ended without reporting into the Lab, so no ruling was given"
         castlib.log_put(castlib.record(run=castlib.new_run(), who=who, name=(c.get("label") or who).capitalize(), asked=item.get("request"), started=item.get("started"), ended=now,

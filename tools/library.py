@@ -98,7 +98,9 @@ if __name__ == "__main__":
            + (f" It concerns our page {a.page}." if a.page else ""))
     item = dict(name="Prior work found", kind="agent", where="local", who="citations", status="done", started=now, ended=now, run=cast.new_run(), say=say, urgent=True,
                 note=" ".join(a.work.split())[:120], **(dict(link=f"/library/{note}") if note else {}), **(dict(page=a.page) if a.page else {}))
+    worklib.read_items()   # a damaged list stops here, before the log has the report
     runlog.send(row=dict(run=item["run"], who="citations", name=item["name"], asked=item["note"], started=now, status="done", result=say, link=item.get("link")))
-    items = worklib.load(); items.append(item); worklib.save(items)
+    with worklib.updating() as items:
+        items.append(item); worklib.save(items)
     print("Reported. The Herald tells the owner at once" + ("" if ((cast.registry().get("citations") or {}).get("settings") or {}).get("may_interrupt", True)
                                                              else " as soon as the Librarian may interrupt; until then it is kept, marked as needing the owner") + ".")
