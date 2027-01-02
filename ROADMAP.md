@@ -104,6 +104,17 @@ Owner-postponed work includes phone notifications and the external T3 bridge. In
 - **Papers.** Show a PDF inline with a per-route content policy.
 - **Verification.** 2,714 tests passed on macOS with local Chrome and real loopback sockets, 6 skipped. Live providers, Linux, the service unit and the cluster remain unverified.
 
+### Trial tip105
+
+- **Typed tools.** The guard refuses a tool call that does not name its server, and the server serves only the caller whose secret the run holds. With `lab_is_project`, the guard, the tool server, the page hooks and the reader guard run from a private copy. A run whose tools did not start is stopped and a ruling it recorded is voided. Still off by default and untried with the real CLI.
+- **Providers.** `lab verify` keeps the owner's provider checks in one protected per-machine record in place of source constants. One Gemini reviewer runner remains, gated by that record. Advisor chats on Claude start a new session after a brief or lesson edit.
+- **RCI.** Unbound Slurm launches are marked also behind wrapper scripts. A home-quota hold and the limits of a declared probe are enforced at launch, with `promote` for the full run. Probes the Lab starts are counted from protected state. Both stay inactive until configured. The real quota command is unconfirmed.
+- **Sustained work.** Optional stall and overall limits for chat turns, off by default. A reviewer's run moves once to its fallback on a usage limit.
+- **Deployment.** `lab devices` lists and signs out browsers. Sign-ins survive a restart on a protected Linux host. After a run without the sandbox, stored sign-ins cannot be trusted and must be deleted by hand.
+- **Hand checkouts.** A finished Hand's edits come back to the project all or nothing through the guard's checks, only with `hand_worktrees` on. Page checks see pages written in a checkout.
+- **Housekeeping.** A test serves a project written by the first trial tip. Backup notes, and a doctor hint for a private folder whose project is gone.
+- **Verification.** 2,830 tests ran on macOS: 2,814 passed, 6 were skipped and ten Chromium tests failed. Those fail at random on this machine, also on an export of tip104, and each passed in at least one rerun. Live providers, Linux, the service unit and the cluster remain unverified.
+
 ### Next implementation batch
 
 1. **RCI rollout.** Verify launcher support on each submitting host. Implement the home-quota preflight against the host’s actual quota interface. Resource summaries are advisory. Enforce probe limits and promotion before enabling autonomous probes. Exercise interrupted submission and accounting on an approved small cluster trial. Decide how to handle changing Lab pages without excluding runnable inputs from snapshot verification.
