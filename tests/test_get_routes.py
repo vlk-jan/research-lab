@@ -16,6 +16,7 @@ from test_run_log import server
 OPEN, OWNER = "open", "owner only"   # open: whoever reaches the address of the Lab on this computer is answered
 ROUTES = {
     "/owner/": OPEN,   # spends a one-time address: the way in
+    "/pair": OPEN,   # the same with a code of `lab pair`: a form, no data of the Lab
     "/": OPEN,
     r"/briefing(?:/(\d{4}-\d\d-\d\d))?/?": OPEN,
     "/open-items.md": OPEN, "/open-items": OPEN, "/open-items/": OPEN, "/open-items/old": OPEN,
@@ -68,7 +69,7 @@ def routes():
 
 
 def get(path):
-    """The status of a GET that carries no session."""
+    """The status and the body of a GET that carries no session."""
     h = object.__new__(server.H)
     h.rfile, h.wfile = io.BytesIO(), io.BytesIO()
     h.headers = email.parser.Parser().parsestr("Host: 127.0.0.1:8000\r\n\r\n")
@@ -76,7 +77,8 @@ def get(path):
     h.client_address, h.server = ("127.0.0.1", 50000), types.SimpleNamespace(server_address=("127.0.0.1", 8000))
     h._headers_buffer, h.close_connection = [], True
     h.do_GET()
-    return int(h.wfile.getvalue().split(b" ", 2)[1])
+    head, body = h.wfile.getvalue().split(b"\r\n\r\n", 1)
+    return int(head.split(b" ", 2)[1]), body.decode("utf-8")
 
 
 class GetRoutes(unittest.TestCase):
@@ -87,8 +89,14 @@ class GetRoutes(unittest.TestCase):
     def test_the_owners_routes_refuse_a_request_without_a_session(self):
         self.assertEqual(set(ASKED), {r for r, who in ROUTES.items() if who == OWNER})
         for route, path in ASKED.items():
-            self.assertEqual(get(path), 403, route)
-        self.assertEqual(get("/api/cast"), 200)
+            self.assertEqual(get(path)[0], 403, route)
+        self.assertEqual(get("/api/cast")[0], 200)
+
+    def test_the_pairing_page_is_open_without_a_session(self):
+        status, body = get("/pair")
+        self.assertEqual(status, 200)
+        self.assertIn("Pairing code", body)
+        self.assertIn('fetch("/api/pair/redeem"', body)
 
 
 if __name__ == "__main__":

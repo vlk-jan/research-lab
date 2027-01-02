@@ -633,7 +633,7 @@ class Seal(J.Base):
         for i, put in enumerate((lambda r: r.update(withdrawn="yes"), lambda r: r.update(ended="BAD", launch=dict(t=1, minutes=3)), lambda r: r.update(scored="BAD"),
                                  lambda r: r.update(fixer={"stuck": "BAD"}), lambda r: r.update(launch={"t": 1, "minutes": "BAD"}), lambda r: r.update(launch={"t": "x", "minutes": 3}),
                                  lambda r: r.update(estimate="BAD", launch=dict(t=1)), lambda r: r.update(estimate={"t": "x", "ends": 5}, launch=dict(t=1)),
-                                 lambda r: r.update(launch=dict(t=1, minutes=float("inf"))), lambda r: r.update(surprises=[{"t": 1e12}, {"text": ["x"], "t": 1e12}], scored=J.time.time()),
+                                 lambda r: r.update(launch=dict(t=1, minutes=1e300)), lambda r: r.update(surprises=[{"t": 1e12}, {"text": ["x"], "t": 1e12}], scored=J.time.time()),
                                  lambda r: r.update(returns=[{"run": ["x"], "action": {}}], launch=dict(t=1, minutes=3)))):
             with self.subTest(i):
                 t = J.time.time() + i
