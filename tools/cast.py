@@ -168,8 +168,8 @@ def write_atomic(path, text):
     path = os.path.join(os.path.realpath(os.path.dirname(os.path.abspath(path))), os.path.basename(path))   # the folder writable() judged
     os.makedirs(os.path.dirname(path), exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path))
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        f.write(text)
+    with os.fdopen(fd, "wb") as f:
+        f.write(text if isinstance(text, bytes) else text.encode("utf-8"))
     os.replace(tmp, path)
 
 
@@ -263,20 +263,35 @@ def log_put(rec):
 
 
 def log_change(cid, run, fn, add=False):
-    """Apply fn to the record of a run and write the log back. Returns the new record, or None if there is no such run."""
+    """Apply fn to the record of a run and write the log back. Returns the new record, or None if there is no such run.
+    Nothing damaged is lost by it, since automatic work waits for the owner to see it (app/budget.py): a line that is no
+    record stays as it is, and a log that cannot be read is left alone (OSError)."""
     path = log_path(cid)
     os.makedirs(LOG_DIR, exist_ok=True)
     with state_lock(path + ".lock"):
-        recs, new = log_read(cid), None
-        for i, r in enumerate(recs):
-            if r.get("run") == run:
-                new = recs[i] = fn(r)
+        new, line = None, lambda r: json.dumps(r, ensure_ascii=False).encode("utf-8")
+        try:
+            with open(path, "rb") as f:
+                lines = [ln.rstrip(b"\n") for ln in f]
+        except FileNotFoundError:
+            lines = []
+        except OSError as e:   # said here: some callers go on without their row
+            print(f"The log {cid}.jsonl cannot be read, so the run {run} was not written to it: {e!r}", file=sys.stderr, flush=True)
+            raise
+        for i, ln in enumerate(lines):
+            try:
+                r = json.loads(ln)
+            except (ValueError, RecursionError):
+                continue
+            if isinstance(r, dict) and r.get("run") == run:
+                new = fn(r)
+                lines[i] = line(new)
         if new is None:
             if not add:
                 return None
             new = fn(None)
-            recs.append(new)
-        write_atomic(path, "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in recs))
+            lines.append(line(new))
+        write_atomic(path, b"".join(ln + b"\n" for ln in lines))
     return new
 
 

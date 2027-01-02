@@ -209,6 +209,42 @@ class BudgetServerIntegrationTests(unittest.TestCase):
                 server.job_close(item, out, False, None)
             self.assertEqual(budget.today_cost(folder), 5)
 
+    def test_a_log_change_keeps_the_damage_that_pauses_automatic_work(self):
+        now, cast = time.time(), server.castlib
+        cfg = {"daily_budget": 10}
+        with tempfile.TemporaryDirectory(dir=project.ROOT) as folder, mock.patch.object(cast, "LOG_DIR", os.path.join(folder, "log")):
+            good = json.dumps(dict(run="old", who="main", ended=now, cost_usd=1)).encode() + b"\n"
+            path = os.path.join(folder, "log", "main.jsonl")
+            os.makedirs(os.path.dirname(path))
+            for bad in (b"{broken", b"[]", b"\xff\r{", b"[" * 100000):
+                with self.subTest(bad=bad[:10]):
+                    with open(path, "wb") as f:
+                        f.write(good + bad)   # cut off in the middle of its last line
+                    cast.log_put(dict(run="new", who="main", ended=now, cost_usd=2))
+                    cast.log_change("main", "old", lambda r: dict(r, cost_usd=3))
+                    with open(path, "rb") as f:
+                        self.assertEqual(f.read().split(b"\n")[1], bad)
+                    self.assertEqual([r["cost_usd"] for r in map(json.loads, open(path, "rb").read().split(b"\n")[::2])], [3, 2])
+                    self.assertIn("Line 2", budget.status(cfg, folder)["problem"])
+            with open(path, "wb") as f:
+                f.write(good)
+            real = open
+
+            def unreadable(name, *a, **kw):   # not by its mode, which root passes over
+                if name == path:
+                    raise PermissionError(13, "Permission denied", name)
+                return real(name, *a, **kw)
+            with mock.patch("builtins.open", unreadable), mock.patch.object(sys, "stderr", io.StringIO()) as said:
+                with self.assertRaises(OSError):
+                    cast.log_put(dict(run="new", who="main", ended=now))
+                self.assertIn("main.jsonl", said.getvalue())
+                self.assertTrue(budget.status(cfg, folder)["reached"])
+            with open(path, "rb") as f:
+                self.assertEqual(f.read(), good)
+            os.remove(path)
+            cast.log_put(dict(run="new", who="main", ended=now))   # no log yet
+            self.assertNotIn("problem", budget.status(cfg, folder))
+
     def test_rules_tick_pauses_automatic_runs_when_budget_reached_but_owner_chats_unblocked(self):
         reached = {"limit": 5.0, "spent": 5.5, "ratio": 1.1, "warn": True, "reached": True}
         with mock.patch.object(budget, "status", return_value=reached):
