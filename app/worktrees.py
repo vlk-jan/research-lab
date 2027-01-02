@@ -580,8 +580,11 @@ def merge_back(root, job_id, refuse, hold=None):
         try:
             for p in todo:
                 src = os.path.join(new, p) if p in want else None
-                if src and seen[p] and was[p].split()[0] == want[p].split()[0]:
-                    os.chmod(src, stat.S_IMODE(seen[p][0]))   # a private file stays private
+                if src and seen[p]:   # a private file stays private
+                    mode = stat.S_IMODE(seen[p][0])
+                    if was[p].split()[0] != want[p].split()[0]:   # who may read it may now run it, or nobody may
+                        mode = mode | (mode & 0o444) >> 2 if want[p].startswith("100755") else mode & ~0o111
+                    os.chmod(src, mode)
                 _put(src, top, p, seen[p])
                 done.append(p)
         except OSError as e:

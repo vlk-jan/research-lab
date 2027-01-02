@@ -186,6 +186,20 @@ class Merging(MergeBack):
         self.assertEqual(read(self.root, "long.txt"), LONG.replace("line 5\n", "line five\n").replace("line 25\n", "the owner's\n"))
         self.assertEqual(os.stat(os.path.join(self.root, "long.txt")).st_mode & 0o777, 0o600)
 
+    def test_a_change_of_the_executable_bit_opens_a_file_to_nobody(self):
+        full = os.path.join(self.root, "code.py")
+        for n, (old, hand, new) in enumerate(((0o600, 0o755, 0o700), (0o640, 0o755, 0o750), (0o664, 0o755, 0o775), (0o700, 0o644, 0o600), (0o750, 0o644, 0o640), (0o711, 0o644, 0o600))):
+            with self.subTest(old=oct(old)):
+                write("x = 1\n", self.root, "code.py")
+                os.chmod(full, 0o755 if old & 0o100 else 0o644)
+                tw._git(self.root, "add", "code.py"); tw._git(self.root, "commit", "-q", "--allow-empty", "-m", "mode")
+                os.chmod(full, old)
+                path = worktrees.create(self.root, f"mode-{n}")["path"]
+                write("x = 2\n", path, "code.py")
+                os.chmod(os.path.join(path, "code.py"), hand)
+                self.assertTrue(worktrees.merge_back(self.root, f"mode-{n}", server.hand_edit_refusal)["merged"])
+                self.assertEqual((read(full), oct(os.stat(full).st_mode & 0o777)), ("x = 2\n", oct(new)))
+
     def test_a_new_file_never_replaces_one_that_git_does_not_track(self):
         for name in ("notes.txt", "kept.out"):   # untracked and ignored in the project
             write("the owner's\n", self.root, name)
