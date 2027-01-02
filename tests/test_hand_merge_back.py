@@ -283,11 +283,56 @@ class Merging(MergeBack):
         self.assertIn("taken out of Git", self.merge()["why"])
         self.assertEqual(read(self.root, "code.py"), "x = 1\n")
 
-    def test_an_edit_hidden_from_git_status_is_seen(self):
-        tw._git(self.path, "update-index", "--assume-unchanged", "code.py")
+    def hide(self, flag):
+        """The only edit of the checkout, one that its own index hides."""
+        tw._git(self.path, "update-index", flag, "code.py")
         write("x = 2\n", self.path, "code.py")
+        self.assertEqual(tw._git(self.path, "status", "--porcelain"), "")
+
+    def test_an_edit_hidden_from_git_status_is_seen(self, flag="--assume-unchanged"):
+        self.hide(flag)
+        rec, report = self.close()
+        self.assertEqual(read(self.root, "code.py"), "x = 2\n")
+        self.assertEqual((rec["worktree_diff"]["changed_paths"], rec["worktree_merge"]["paths"]), (["code.py"], ["code.py"]))
+        self.assertIn("code.py", rec["worktree_diff"]["stat"])
+        self.assertIn("They are not committed: code.py.", report)
+        self.assertTrue(rec["worktree_removed"])
+
+    def test_an_edit_hidden_as_outside_the_checkout_is_seen(self):
+        self.test_an_edit_hidden_from_git_status_is_seen("--skip-worktree")
+
+    def test_a_hidden_edit_that_is_not_brought_back_keeps_the_checkout(self):
+        self._write_cfg({"project": "WTTest"})
+        for flag in ("--assume-unchanged", "--skip-worktree"):
+            with self.subTest(flag=flag):
+                self.hide(flag)
+                self.assertTrue(worktrees.list_active(self.root)[0]["dirty"])
+                with self.assertRaises(RuntimeError):
+                    worktrees.remove(self.root, self.item["id"])
+                self.assertEqual(worktrees.cleanup_stale(self.root, ())["kept_dirty"], [self.item["id"]])
+                rec, report = self.close()
+                self.assertIn("hand_worktrees is off", report)
+                self.assertEqual((read(self.path, "code.py"), read(self.root, "code.py")), ("x = 2\n", "x = 1\n"))
+                tw._git(self.path, "update-index", flag.replace("--", "--no-"), "code.py"); tw._git(self.path, "checkout", "-q", "--", "code.py")
+
+    def test_what_only_the_index_of_the_checkout_holds_keeps_it(self):
+        write("x = 2\n", self.path, "code.py")
+        tw._git(self.path, "add", "code.py")
+        write("x = 1\n", self.path, "code.py")
+        self.assertTrue(worktrees.diff_summary(self.path)["dirty"])
+        write("numbers\n", self.path, "run.out")   # ignored, and staged by force: no status calls it ignored
+        tw._git(self.path, "add", "-f", "run.out")
         write("more\n", self.path, "README.md")
-        self.assertEqual(self.merge()["paths"], ["README.md", "code.py"])
+        rec, report = self.close()
+        self.assertEqual(read(self.root, "README.md"), "more\n")
+        self.assertEqual(read(self.path, "run.out"), "numbers\n")
+        self.assertIn("were not brought over: run.out", report)
+
+    def test_a_sparse_checkout_without_edits_is_clean(self):
+        tw._git(self.path, "sparse-checkout", "set", "lab")
+        self.assertFalse(os.path.exists(os.path.join(self.path, "docs")))
+        self.assertFalse(worktrees.diff_summary(self.path)["dirty"])
+        self.assertFalse(worktrees.list_active(self.root)[0]["dirty"])
 
     def interrupt(self, n):
         """A merge-back that is stopped before it puts the n-th file in its place."""

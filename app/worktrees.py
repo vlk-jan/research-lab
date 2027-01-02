@@ -3,7 +3,7 @@
     base_dir(root)                      <root>/.lab-work, validated inside root (no symlinks)
     create(root, job_id, base_ref=...)  create an isolated detached worktree for a Hand job
     list_active(root)                   list active Lab-managed worktrees with HEAD/branch and dirty state
-    diff_summary(wt_path)               read-only changed files and `git diff --stat` inside a worktree
+    diff_summary(wt_path)               changed files and `git diff --stat` inside a worktree, its own index not trusted
     remove(root, job_id, force=False)   safely remove one managed worktree
     cleanup_stale(root, active_ids)     remove clean orphaned worktrees not in active_ids (never dirty ones)
     merge_back(root, job_id, refuse)    bring a Hand's edits to the project's files, all of them or none
@@ -241,8 +241,10 @@ def list_active(root, *, only=None, legacy=False):
         code, start, _ = _git(wt_real, "rev-parse", "--verify", "-q", START + "^{commit}")
         if code:
             continue  # Other tools also create checkouts in .claude/worktrees.
-        scode, sout, _ = _git(wt_real, "status", "--porcelain=v1", "--untracked-files=all", "--ignored=matching")
-        dirty = scode != 0 or bool(sout.strip()) or start.strip() != st.get("head")
+        try:
+            dirty = bool(_changes(wt_real)[0]) or start.strip() != st.get("head")
+        except (OSError, RuntimeError):
+            dirty = True
         branch = st.get("branch")
         active.append(dict(
             job_id=job_id,
@@ -256,6 +258,24 @@ def list_active(root, *, only=None, legacy=False):
         ))
     active.sort(key=lambda item: item["job_id"])
     return active
+
+
+def _status(path, index=None):
+    """{path: status} of git status, with the checkout's own index or another one."""
+    rows = _must(path, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames", "--ignored=matching", index=index).split(b"\0")
+    return {r[3:].decode("utf-8", "replace"): r[:2].decode("ascii", "replace") for r in rows if len(r) >= 4}   # only shown, and saved as UTF-8
+
+
+def _changes(path):
+    """({path: status}, `git diff --stat` since the start) of a checkout, with the edits that a flag in its own index hides."""
+    own = _status(path)   # what is only staged shows here alone
+    with tempfile.TemporaryDirectory(dir=_git_dir(path)) as tmp:
+        index = _fresh_index(path, tmp)
+        _git_bytes(path, "add", "-u", "--", ".", index=index)   # what it cannot read stays " M" below
+        # a file still missing after that lies outside a sparse checkout, where _snapshot keeps it too
+        fresh = {p: xy for p, xy in _status(path, index).items() if xy != " D"}
+        code, out, _ = _git_bytes(path, "diff", "--cached", "--stat", _ref(path, START) or "HEAD", index=index)
+    return {**own, **fresh}, "" if code else out.decode("utf-8", "replace").strip()
 
 
 def diff_summary(wt_path):
@@ -273,24 +293,9 @@ def diff_summary(wt_path):
     if not _linked_checkout(wt_real):
         raise RuntimeError("The Hand checkout no longer matches its Git registration.")
 
-    code, raw_status, err = _git_bytes(wt_real, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames", "--ignored=matching")
-    if code != 0:
-        msg = err.decode("utf-8", "replace").strip() or f"exit status {code}"
-        raise RuntimeError(f"git status failed: {msg}")
-    files = []
-    for entry in raw_status.split(b"\0"):
-        if len(entry) < 4:
-            continue
-        xy = entry[:2].decode("ascii", "replace")
-        rel = entry[3:].decode("utf-8", "replace")   # only shown, and saved as UTF-8
-        files.append(dict(path=rel, status=xy.strip() or xy))
-
-    hcode, hout, _ = _git(wt_real, "rev-parse", "-q", "--verify", "HEAD")
-    head = hout.strip() if hcode == 0 else ""
-    start = _git(wt_real, "rev-parse", "-q", "--verify", START)[1].strip()
-    dargs = ("diff", "--stat", start or "HEAD") if head else ("diff", "--stat")
-    dcode, dout, _ = _git(wt_real, *dargs)
-    stat_text = dout.strip() if dcode == 0 else ""
+    changes, stat_text = _changes(wt_real)
+    files = [dict(path=p, status=xy.strip()) for p, xy in changes.items()]
+    head, start = _ref(wt_real, "HEAD"), _ref(wt_real, START)
     return dict(
         path=wt_real,
         head=head,
@@ -369,10 +374,16 @@ def _entries(cwd, tree):
     return out
 
 
+def _fresh_index(path, tmp):
+    """A new index of the checkout's commit: not the checkout's own, where a flag can hide an edit."""
+    index = os.path.join(tmp, "hand")
+    _must(path, "read-tree", "HEAD", index=index)
+    return index
+
+
 def _snapshot(path, tmp):
     """The checkout as a tree: what was committed there, edited, deleted and newly written, without what Git ignores."""
-    index = os.path.join(tmp, "hand")   # not the checkout's own index, where a flag can hide an edit
-    _must(path, "read-tree", "HEAD", index=index)
+    index = _fresh_index(path, tmp)
     _must(path, "add", "-A", "--", ".", index=index)
     return _must(path, "write-tree", index=index).decode().strip()
 
