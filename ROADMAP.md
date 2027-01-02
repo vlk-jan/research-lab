@@ -92,6 +92,18 @@ Owner-postponed work includes phone notifications and the external T3 bridge. In
 - **Provider trials.** Added an owner-run scratch check for file and shell denials. Stand-ins covered ignored denials and missing hooks. Live trust, web, MCP, helper and failure checks remain open. Writing gates stay closed.
 - **Verification.** 201 focused tests passed from a clean archive using a local HTTP relay. Three Chromium checks skipped. Real sockets and live provider behavior remain unverified.
 
+### Trial tip104
+
+- **Owner boundary.** Print the login address only on a terminal, with `lab open` for a running Lab. Schedules and usage-limit state are standing files. Agents cannot run `lab pair` or `lab open`. Every GET route is classified by a test.
+- **Providers.** Detect usage limits from error channels only, with one detector and one pause per model family, a cap on waits and a "Resume now" button. Real captured limit messages are still needed.
+- **RCI.** Refuse a damaged binding history, record unbound Slurm launches, alert on a failed dependency. An end-to-end test runs a fake cluster from the owner's click.
+- **Sustained work.** Admit reading checks, check steps and the Writer broker against the budget, and fail closed on an unreadable cost log. Record a scheduled occurrence before its work starts. Retry report delivery at most three times across restarts.
+- **Deployment.** A systemd user unit that keeps agents' children alive, a kept Python for the service, a `/pair` page, `lab doctor` service checks, hash-verified KaTeX files and a CI workflow for Ubuntu and macOS. Not yet run on a real host.
+- **State.** Read a state file again when it is replaced during the read. Change `work.json` only under its file lock and leave a damaged list untouched.
+- **Experiments.** A planned page whose Results and Scored say only "Not run yet." is no longer shown as scored.
+- **Papers.** Show a PDF inline with a per-route content policy.
+- **Verification.** 2,714 tests passed on macOS with local Chrome and real loopback sockets, 6 skipped. Live providers, Linux, the service unit and the cluster remain unverified.
+
 ### Next implementation batch
 
 1. **RCI rollout.** Verify launcher support on each submitting host. Implement the home-quota preflight against the host’s actual quota interface. Resource summaries are advisory. Enforce probe limits and promotion before enabling autonomous probes. Exercise interrupted submission and accounting on an approved small cluster trial. Decide how to handle changing Lab pages without excluding runnable inputs from snapshot verification.
