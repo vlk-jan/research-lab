@@ -2679,13 +2679,13 @@ def trapped(args):   # the line trap keeps for later
     return next((a for a in args if a[:1] != "-"), "")
 
 
-SIGN_IN = "it runs `lab pair`, `lab open` or `lab verify`, which act as the owner"
+SIGN_IN = "it runs `lab pair`, `lab open`, `lab devices` or `lab verify`, which act as the owner"
 
 
 def signs_in(prog, args):
-    """Whether this runs the Lab's own command to sign the owner in, or to record his check of a provider. By the words of the line; code that builds the call gets
-    past this, and lab.py itself refuses a run that carries LAB_SENT_BY."""
-    return os.path.basename(prog.lstrip("\\")).lower() in ("lab", "lab.py") and next((a for a in args if a[:1] != "-"), "") in ("pair", "open", "verify")
+    """Whether this runs the Lab's own command to sign the owner in, to list and sign out his browsers, or to record his check of a provider. By the words of the line;
+    code that builds the call gets past this, and lab.py itself refuses a run that carries LAB_SENT_BY."""
+    return os.path.basename(prog.lstrip("\\")).lower() in ("lab", "lab.py") and next((a for a in args if a[:1] != "-"), "") in ("pair", "open", "devices", "verify")
 
 
 def words_refusal(words, cwd, raw, depth):

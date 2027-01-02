@@ -100,11 +100,11 @@ class Standing(unittest.TestCase):
     def test_no_agent_signs_a_browser_in_as_the_owner(self):
         runs = [(p, {}) for p in ("open", "archmage", "librarian", "librarian-check", "arithmancer", "duelist", "steward", "reader")] + [("archmage", dict(agent_id="a1", agent_type="hand"))]
         for profile, extra in runs:
-            for line in ("lab/lab pair", "lab/lab open"):
+            for line in ("lab/lab pair", "lab/lab open", "lab/lab devices", "lab/lab devices revoke 1a2b3c4d"):
                 self.assertIn("as the owner", self.refused("Bash", {"command": line}, profile, **extra))
         for line in ("bash lab/lab pair --ttl 60", "/opt/research-lab/lab pair lab", "$HOME/app/lab open lab", "python3 /opt/app/lab.py pair lab", "uv run --no-project python /opt/app/lab.py open lab",
                      "cd lab && ./lab pair", "env -u LAB_SENT_BY lab/lab pair", "LAB_SENT_BY= lab/lab 'pair'", "timeout 9 lab/lab pair", "C=pair; lab/lab $C", "bash -c 'lab/lab pair'", "echo $(lab/lab pair)",
-                     "true; lab/lab pair > out.txt", "python3 -m lab pair"):
+                     "true; lab/lab pair > out.txt", "python3 -m lab pair", "env -u LAB_SENT_BY lab/lab devices", "python3 /opt/app/lab.py devices lab revoke 1a2b3c4d"):
             self.assertIn("as the owner", self.refused("Bash", {"command": line}))
         for line in ("lab/lab check", "lab/lab figure x/fig.py", "grep -rn 'lab pair' README.md", "ls lab open", "echo lab open", "python3 lab/tools/work.py note 'run lab pair'"):
             self.assertNotIn("as the owner", run_guard("Bash", {"command": line})[1], line)

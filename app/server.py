@@ -14014,7 +14014,7 @@ class H(BaseHTTPRequestHandler):
                 return self.send(json.dumps(dict(error="Invalid, expired, or already used pairing code.")), "application/json", code=403)
             pair.record_attempt(client_key, ok=True)
             try:
-                secret = owner.new_session()
+                secret = owner.new_session(self.headers.get("User-Agent"))
             except OSError:
                 return self.send(json.dumps(dict(error="The Lab could not save this sign-in.")), "application/json", code=503)
             return self.send(json.dumps(dict(ok=True, owner=secret)), "application/json", headers=[("Set-Cookie", owner.cookie_header(secret))])
@@ -14034,7 +14034,7 @@ class H(BaseHTTPRequestHandler):
             result = settings_store.request(raw, save)
             if not save and "error" not in result:
                 import settings_ui
-                result["editor"] = settings_ui.editor()
+                result["editor"] = settings_ui.editor(owner.browsers(), REQ.owner)
             return self.send(json.dumps(result), "application/json")
         if path == "/api/refresh":
             poll_once()
@@ -14050,6 +14050,8 @@ class H(BaseHTTPRequestHandler):
             res = owner.logout(self)
             hdrs = [("Set-Cookie", owner.clear_cookie_header())] if res.get("ok") else None
             return self.send(json.dumps(res), "application/json", headers=hdrs)
+        if path == "/api/devices/revoke":
+            return self.send(json.dumps(owner.revoke_post(raw)), "application/json")
         if path == "/api/owner/cookie":
             secret = self.headers.get("X-Lab-Owner") or ""
             return self.send(json.dumps(dict(ok=True)), "application/json", headers=[("Set-Cookie", owner.cookie_header(secret))])

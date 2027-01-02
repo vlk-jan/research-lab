@@ -24,7 +24,19 @@ def dialog():
 </dialog><noscript>Enable JavaScript to edit settings.</noscript>"""
 
 
-def editor():
+def devices_box(devices, here):
+    """The signed-in browsers (owner.browsers), without a button for the one that asks: the foot of the dialog signs it out."""
+    import time
+    day = lambda t: time.strftime("%Y-%m-%d %H:%M", time.localtime(t))  # noqa: E731
+    rows = "".join(f'<li>{d["label"]} <span class="muted small">{d["id"]} · signed in {day(d["paired"])} · last seen {day(d["seen"])}</span> '
+                   + ("<b>this browser</b>" if (here or "").startswith(d["id"]) else f'<button type="button" class="quiet" data-device="{d["id"]}" aria-label="Sign out {d["label"]} {d["id"]}">Sign out</button>') + "</li>"
+                   for d in devices or ())
+    return ('<fieldset id="prefs-devices" class="prefs-row" data-local><legend>Signed-in browsers</legend>'
+            + (f'<span class="muted small">Sign out ends that browser’s session at once. In a terminal: <code>lab devices</code>.</span><ul>{rows}</ul>' if devices is not None else
+               '<span class="muted small">This Lab cannot list them, because its private folder is not safe or cannot be written. Every sign-in ends when it restarts.</span>') + "</fieldset>")
+
+
+def editor(devices=None, here=None):
     sections = ("General", "Agents", "Machines", "Schedule", "Privacy", "Appearance", "Advanced")
     nav = "".join(f'<a href="#prefs-{name.lower()}">{name}</a>' for name in sections)
     bar = """<div id="lab-appearance" class="prefs-row" data-local></div><fieldset class="prefs-row" data-local>
@@ -42,7 +54,7 @@ def editor():
       <span role="status" class="small"></span>
     </fieldset>"""
     groups = "".join(f'<section aria-labelledby="prefs-{name.lower()}"><h2 id="prefs-{name.lower()}">{name}</h2>'
-                     f'<div data-group="{name}"></div>{bar if name == "Appearance" else ""}</section>' for name in sections)
+                     f'<div data-group="{name}"></div>{bar if name == "Appearance" else devices_box(devices, here) if name == "Privacy" else ""}</section>' for name in sections)
     return f"""
 <div class="prefs-layout">
   <div class="prefs-index">

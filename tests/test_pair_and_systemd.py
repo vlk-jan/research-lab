@@ -365,6 +365,90 @@ Object.defineProperty(globalThis, "localStorage", {value: {setItem(k, v) { if (f
 """], check=True, timeout=60)
 
 
+class DeviceTests(unittest.TestCase):
+    """`lab serve`, `lab pair` and `lab devices` as processes of their own, and a browser's requests over real connections."""
+    def setUp(self):
+        self.tmp = os.path.realpath(self.enterContext(tempfile.TemporaryDirectory()))
+        self.root = os.path.join(self.tmp, "project")
+        for d in ("project", "home", "bin"):
+            os.mkdir(os.path.join(self.tmp, d))
+        self.env = dict(HOME=os.path.join(self.tmp, "home"), XDG_STATE_HOME=os.path.join(self.tmp, "state"), PATH="/usr/bin:/bin", LANG="en_US.UTF-8")   # no real claude on the PATH
+        subprocess.run(["git", "init", "-q", self.root], check=True)
+        self.lab("init", self.root, "--name", "Test")
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            self.port = s.getsockname()[1]
+        self.folder = os.path.join(self.root, "lab")
+
+    def lab(self, *args, code=0, **env):
+        r = subprocess.run([sys.executable, os.path.join(APP, "lab.py"), *args], capture_output=True, text=True, timeout=120, env=dict(self.env, **env))
+        self.assertEqual(r.returncode, code, r.stdout + r.stderr)
+        return r.stdout + r.stderr
+
+    def serve(self):
+        mark = os.path.join(self.folder, "state", "server.json")
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(mark)
+        log = os.path.join(self.tmp, "serve.log")
+        with open(log, "w", encoding="utf-8") as f:
+            p = subprocess.Popen([sys.executable, os.path.join(APP, "lab.py"), "serve", self.folder, "--port", str(self.port)], env=self.env, cwd=self.root, stdin=subprocess.DEVNULL, stdout=f, stderr=f, start_new_session=True)
+        self.addCleanup(p.wait)
+        self.addCleanup(subprocess.run, ["/bin/kill", "-9", f"-{p.pid}"], capture_output=True)
+        for _ in range(600):
+            if os.path.exists(mark) or p.poll() is not None:
+                break
+            time.sleep(0.1)
+        with open(log, encoding="utf-8") as f:
+            self.assertIsNone(p.poll(), f.read())
+        return p
+
+    def post(self, path, body, secret=None):
+        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
+        self.addCleanup(c.close)
+        headers = {"Content-Type": "application/json", "Sec-Fetch-Site": "same-origin", "Origin": f"http://127.0.0.1:{self.port}", "User-Agent": "Mozilla/5.0 (Macintosh) AppleWebKit/537.36 Chrome/140.0 Safari/537.36"}
+        c.request("POST", path, json.dumps(body), dict(headers, **({"X-Lab-Owner": secret} if secret else {})))
+        r = c.getresponse()
+        return r.status, json.loads(r.read())
+
+    def pair(self):
+        code = re.search(r"(?:[0-9A-F]{4}-){3}[0-9A-F]{4}", self.lab("pair", self.folder)).group()
+        status, d = self.post("/api/pair/redeem", {"code": code})
+        self.assertEqual(status, 200, d)
+        return d["owner"]
+
+    def signed_in(self, secret):
+        return self.post("/api/owner/cookie", {}, secret)[0] == 200
+
+    @unittest.skipIf(sys.platform != "darwin" and server.sandbox_missing("bwrap", "socat"), "no sandbox starts here, so no sign-in outlasts the server")
+    def test_pair_restart_and_revoke(self):
+        p = self.serve()
+        first, second, third = (self.pair() for _ in range(3))
+        p.terminate()
+        p.wait(60)
+        self.serve()
+        self.assertTrue(all(self.signed_in(s) for s in (first, second, third)))
+        said = self.lab("devices", self.folder)
+        ids = [hashlib.sha256(s.encode()).hexdigest()[:8] for s in (first, second, third)]
+        for i in ids:
+            self.assertRegex(said, rf"{i}  Chrome on Mac +signed in \d{{4}}-\d\d-\d\d \d\d:\d\d, last seen \d{{4}}-")
+        self.assertNotIn(first, said)
+
+        self.assertIn("Signed out: Chrome on Mac", self.lab("devices", self.folder, "revoke", ids[0]))
+        self.assertEqual([self.signed_in(s) for s in (first, second, third)], [False, True, True])   # at once, by the server that runs
+        self.assertIn("No signed-in browser", self.lab("devices", self.folder, "revoke", ids[0], code=1))
+        self.assertIn("Usage", self.lab("devices", self.folder, "revoke", code=1))
+        self.assertIn("Only the owner", self.lab("devices", self.folder, "revoke", ids[1], code=1, LAB_SENT_BY="worker"))
+
+        self.assertEqual(self.post("/api/devices/revoke", {"device": ids[1]})[0], 403)
+        self.assertEqual(self.post("/api/devices/revoke", {"device": ids[1]}, first)[0], 403)
+        page = self.post("/api/settings/read", {}, third)[1]["editor"]
+        self.assertIn(f'data-device="{ids[1]}"', page)
+        self.assertNotIn(f'data-device="{ids[2]}"', page)   # this browser has "Sign out"
+        self.assertEqual(self.post("/api/devices/revoke", {"device": ids[1]}, third), (200, {"ok": True}))
+        self.assertIn("error", self.post("/api/devices/revoke", {"device": ""}, third)[1])   # every digest begins with it
+        self.assertEqual([self.signed_in(s) for s in (first, second, third)], [False, False, True])
+
+
 class SystemdUnitTests(unittest.TestCase):
     ENV = {"PATH": "/home/me/.local/bin:/usr/bin:/bin"}
 

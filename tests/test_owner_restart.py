@@ -122,6 +122,73 @@ class Restart(unittest.TestCase):
         self.assertTrue(owner.restore())
         self.assertTrue(owner.refusal(h, "/api/commit"))
 
+    def test_revoked_by_another_process_while_the_lab_runs(self):
+        first, second = self.sign_in(), self.sign_in()
+        gone = hashlib.sha256(first.headers["X-Lab-Owner"].encode()).hexdigest()
+        with mock.patch.object(owner, "SAVED", {}), mock.patch.object(owner, "SESSION_FILE", None):   # `lab devices` has none of the server's memory
+            path = owner.session_file()
+            self.assertEqual(len(owner.devices(path)), 2)
+            self.assertEqual(owner.revoke(path, "00000000"), [])
+            self.assertEqual(owner.revoke(path, gone[:8]), [gone])
+        self.assertTrue(owner.refusal(first, "/api/commit"))
+        self.assertIsNone(owner.refusal(second, "/api/commit"))
+        self.sign_in()   # written from the server's memory, which must not bring the browser back
+        owner.restore()
+        self.assertTrue(owner.refusal(first, "/api/commit"))
+        self.assertEqual(len(owner.devices(owner.session_file())), 2)
+
+    def test_what_is_kept_of_a_browser(self):
+        h = mock.Mock(headers={"User-Agent": "Mozilla/5.0 (X11; Linux x86_64; <b>\x1b[2J) Gecko/20100101 Firefox/140.0"})
+        owner.login(h, owner.login_url(8000).split("/")[-1])
+        secret = h.send_header.call_args_list[0].args[1].split("=")[1]
+        now = time.time()
+        d, = owner.devices(owner.session_file())
+        self.assertEqual((d["label"], d["id"]), ("Firefox on Linux", hashlib.sha256(secret.encode()).hexdigest()[:8]))
+        self.assertAlmostEqual(d["paired"], now, delta=5)
+        self.assertEqual(d["seen"], d["paired"])
+        with mock.patch.object(time, "time", return_value=now + 2 * 86400):
+            self.assertTrue(owner.secret_digest(secret))
+            self.assertEqual(owner.devices(owner.session_file())[0]["seen"], now + 2 * 86400)
+        self.assertNotIn(secret, self.path.read_text())
+        self.assertEqual(owner.browser_name(None), "Browser on an unknown system")
+
+    def test_sign_ins_of_an_older_version_stay(self):
+        secret, now = "older", time.time()
+        self.path.write_text(json.dumps({hashlib.sha256(b"older").hexdigest(): now + 86400}))
+        self.path.chmod(0o600)
+        self.assertIsNone(owner.restore())
+        self.assertTrue(owner.secret_digest(secret))
+        self.assertEqual(owner.devices(owner.session_file())[0]["label"], "Browser")
+
+    def test_without_the_sandbox_browsers_are_listed_and_revoked_until_the_restart(self):
+        kept = self.sign_in()
+        with mock.patch.object(server, "sandbox_profile", return_value={}):
+            self.assertTrue(owner.restore())
+            self.assertFalse(self.path.exists())   # agents could write it from now on: what a later start finds there is not trusted
+            first, second = self.sign_in(), self.sign_in()
+            (one, _), path = owner.devices(owner.session_file()), owner.session_file()
+            self.assertNotEqual(path, str(self.path))
+            self.assertNotIn("Max-Age", owner.cookie_header("x"))
+            owner.revoke(path, one["id"])
+            self.assertTrue(owner.refusal(first, "/api/commit"))
+            self.assertIsNone(owner.refusal(second, "/api/commit"))
+            with mock.patch.object(time, "time", return_value=time.time() + 100 * 86400):
+                self.assertIsNone(owner.refusal(second, "/api/commit"))   # as before: until the restart
+            self.path.write_text(json.dumps({hashlib.sha256(second.headers["X-Lab-Owner"].encode()).hexdigest(): time.time() + 86400}))   # as an agent could
+            self.path.chmod(0o600)
+        self.assertIsNone(owner.restore())
+        for h in (kept, first, second):
+            self.assertTrue(owner.refusal(h, "/api/commit"))
+        self.assertEqual(owner.session_file(), str(self.path))
+
+    def test_a_file_that_is_gone_or_broken_signs_nobody_in(self):
+        h = self.sign_in()
+        self.path.write_text("broken")
+        self.assertTrue(owner.refusal(h, "/api/commit"))
+        self.path.unlink()
+        self.assertTrue(owner.refusal(h, "/api/commit"))
+        self.assertIsNone(owner.refusal(self.sign_in(), "/api/commit"))
+
     def test_linux_keeps_sign_ins_only_where_the_sandbox_starts(self):
         for works in (True, False):
             with mock.patch.object(sys, "platform", "linux"), mock.patch.dict(server.SANDBOX_WORKED, ok=works), mock.patch.object(server, "sandbox_missing", return_value="bwrap is not installed here"):

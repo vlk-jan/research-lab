@@ -73,7 +73,7 @@ class Settings(unittest.TestCase):
         h.headers = {"Content-Length": str(len(data)), "X-Lab-Owner": token, "Sec-Fetch-Site": site}
         h.rfile = io.BytesIO(data)
         with mock.patch.object(owner, "SESSIONS", ["correct"]), mock.patch.object(owner, "SAVED", {}), \
-                mock.patch.object(server, "peer_pid", return_value=None), mock.patch.dict(sys.modules, {"settings_ui": mock.Mock(editor=lambda: "editor")}):
+                mock.patch.object(server, "peer_pid", return_value=None), mock.patch.dict(sys.modules, {"settings_ui": mock.Mock(editor=lambda *a: "editor")}):
             server.H.do_POST(h)
         args, kw = h.send.call_args
         return kw.get("code", 200), json.loads(args[0])

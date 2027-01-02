@@ -194,7 +194,7 @@ for (const ignore_gpus of ["bad", "1, 64", "-1", "1.5"])
             self.skipTest("set LAB_CHROMIUM to a chromium or chrome-headless-shell")
         with mock.patch.object(server, "shell", side_effect=lambda title, path, body: body):
             page = settings_ui.page()
-        mock_data = json.dumps(dict(DATA, editor=settings_ui.editor()))
+        mock_data = json.dumps(dict(DATA, editor=settings_ui.editor([dict(id="1a2b3c4d", label="Chrome on Mac", paired=1e9, seen=1e9), dict(id="5e6f7a8b", label="Firefox on Linux", paired=1e9, seen=1e9)], "1a2b3c4d" + "0" * 56)))
         keys = JS[JS.index("const SHORTCUTS ="):JS.index("if (marks) marks.addEventListener")]
         setup = """
 const pressed = () => false, own = () => null, sideMarks = () => {}, applySize = () => {};
@@ -292,6 +292,16 @@ discard = false;
 added.querySelector("[data-remove]").click();
 assert(added.isConnected, "confirm removal after autosave");
 discard = true;
+input(q, "signed-in browsers");
+const out = document.querySelectorAll("[data-device]");
+assert(page() === "Privacy" && out.length === 1 && out[0].dataset.device === "5e6f7a8b", "the other browser can be signed out");
+reply = async () => ({ok:true, json:async () => ({error:"try again"})});
+out[0].click(); await tick();
+assert(out[0].isConnected && !out[0].disabled && $("prefs-error").textContent === "try again", "a refusal keeps the browser");
+reply = async () => ({ok:true, json:async () => ({ok:true})});
+out[0].click(); await tick();
+assert(calls.at(-1)[0] === "/api/devices/revoke" && calls.at(-1)[1].device === "5e6f7a8b" && !out[0].isConnected && $("prefs-error").hidden, "signed out");
+input(q, "");
 reply = () => new Promise(resolve => release = () => resolve({ok:true,json:async () => data}));
 $("prefs-reload").click();
 dispatchEvent(new StorageEvent("storage", {key:"lab-owner"}));

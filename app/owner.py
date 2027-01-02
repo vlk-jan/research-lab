@@ -12,6 +12,7 @@
     fix_round(h, name, q)  the owner's click in that box: queues the round, once, or says why not; with the tick and a note the round may change the Bars, the cost or the machine
 
 The secret travels in the fragment, which no browser sends to a server or in a Referer, and it is never printed.
+`lab devices` and the settings page list the signed-in browsers and sign one out (devices, revoke).
 One-time codes are kept in memory. Where the agents' sandbox protects the private folder (a Mac, or a Linux on which
 bwrap and socat work), session digests are kept there for up to 30 days.
 """
@@ -28,11 +29,15 @@ import tempfile
 import threading
 import time
 
+import pair
+
 CODES = {}      # one-time code: time made
 SESSIONS = []   # the secrets of the browsers that logged in, oldest first
 SESSION_FILE = None
-SAVED = {}   # digest: expiration, oldest first
+SAVED = {}   # digest: dict(exp, label, paired, seen) of a browser, oldest first; what SESSION_FILE has no more is signed out
 LIFETIME = 30 * 86400
+KEPT, LIVE = "sessions.json", "sessions_until_restart.json"   # in the private folder; the second where agents may be able to write there
+UNVERIFIED = "Sign-in lasts until restart because the Lab could not verify a private session file and its sandbox protection."
 COOKIE = "lab_owner"
 LOCK = threading.Lock()   # requests run in threads of their own
 # What the agents' tools call: open to anything that may reach the Lab's address. A question to an advisor (tools/ask.py), and a launch by hand
@@ -57,12 +62,9 @@ def private_home():
     return home
 
 
-def restore():
-    """Called before serving. Only where the sandbox is enforced (server.sandbox_profile) may browser sessions be restored."""
-    global SESSION_FILE
+def unprotected():
+    """Why agents may be able to write the file of sign-ins, in words, or None: the settings and the sandbox say they cannot."""
     import server
-    SESSION_FILE = None
-    SAVED.clear(); SESSIONS.clear(); CODES.clear()
     try:
         user = server.castlib.USER_SETTINGS
         for path in (user, user.removesuffix(".json") + ".local.json", os.path.join(server.ROOT, ".claude", "settings.json"),
@@ -70,37 +72,176 @@ def restore():
             sb = server.settings_file(path).get("sandbox", {})
             if not isinstance(sb, dict) or sb.get("excludedCommands") or sb.get("filesystem", {}).get("allowWrite"):
                 return "Sign-in lasts until restart because sandbox settings may let agents write the private session file (excludedCommands or filesystem.allowWrite)."
-        home, top = private_home(), server.guard_root()
         sb = server.sandbox_profile("hand", server.ROOT, server.LABREL, server.APP).get("sandbox", {})
-        if not (sb.get("enabled") is True and sb.get("failIfUnavailable") is True and sb.get("allowUnsandboxedCommands") is False
-                and top in sb["filesystem"]["denyWrite"] and sb["filesystem"]["disabled"] is False):
-            raise ValueError
-        path = os.path.join(home, "sessions.json")
-        if os.path.lexists(path):
-            with open(path, encoding="utf-8", opener=lambda p, flags: os.open(p, flags | os.O_NOFOLLOW | os.O_NONBLOCK)) as f:
-                st = os.fstat(f.fileno())
-                if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o077 or st.st_nlink != 1 or st.st_size > 2048:
-                    raise ValueError
-                data = json.load(f)
-            now = time.time()
-            if not isinstance(data, dict) or len(data) > 10:
-                raise ValueError
-            SAVED.update({k: t for k, t in data.items() if re.fullmatch("[0-9a-f]{64}", k) and isinstance(t, (float, int)) and now < t <= now + LIFETIME})
-        SESSION_FILE = path
+        if sb.get("enabled") is True and sb.get("failIfUnavailable") is True and sb.get("allowUnsandboxedCommands") is False \
+                and server.guard_root() in sb["filesystem"]["denyWrite"] and sb["filesystem"]["disabled"] is False:
+            return None
     except (OSError, ValueError, RecursionError, AttributeError, KeyError, TypeError):
-        return "Sign-in lasts until restart because the Lab could not verify a private session file and its sandbox protection."
+        pass
+    return UNVERIFIED
 
 
-def save(sessions):
-    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(SESSION_FILE))
+def restore():
+    """Called before serving. Only where the sandbox is enforced (server.sandbox_profile) may browser sessions be restored.
+    Elsewhere a file of this run alone lists them for `lab devices`, and the next start trusts neither file."""
+    global SESSION_FILE
+    SESSION_FILE = None
+    SAVED.clear(); SESSIONS.clear(); CODES.clear()
+    try:
+        home = private_home()
+        kept, live = os.path.join(home, KEPT), os.path.join(home, LIVE)
+        why = unprotected()
+        with pair._locked(home):
+            if why:
+                if os.path.lexists(kept):
+                    os.remove(kept)
+            else:
+                try:
+                    found, now = read_sessions(kept), time.time()
+                    if os.path.lexists(live):   # the run before this one was not protected
+                        found = {}
+                        write_sessions(kept, found)
+                        os.remove(live)
+                    SAVED.update({k: r for k, r in found.items() if r["exp"] and now < r["exp"] <= now + LIFETIME})
+                    SESSION_FILE = kept
+                    return None
+                except (OSError, ValueError):
+                    why = UNVERIFIED
+            write_sessions(live, {})
+            SESSION_FILE = live
+            return why
+    except (OSError, ValueError):
+        return UNVERIFIED
+
+
+def read_sessions(path):
+    """{digest: record} of a file of sign-ins, {} when there is none; ValueError when it is not the owner's alone or not such a file."""
+    if not os.path.lexists(path):
+        return {}
+    with open(path, encoding="utf-8", opener=lambda p, flags: os.open(p, flags | os.O_NOFOLLOW | os.O_NONBLOCK)) as f:
+        st = os.fstat(f.fileno())
+        # no link at all: another process replaced the file since it was opened
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o077 or st.st_nlink > 1 or st.st_size > 8192:
+            raise ValueError
+        try:
+            data = json.load(f)
+        except RecursionError:
+            raise ValueError from None
+    if not isinstance(data, dict) or len(data) > 10:
+        raise ValueError
+    num = lambda t: isinstance(t, (float, int)) and not isinstance(t, bool) and 0 <= t < 1e11  # noqa: E731
+    out = {}
+    for k, r in data.items():
+        if num(r):   # written before the browsers had names
+            r = dict(exp=r, label="Browser", paired=max(0, r - LIFETIME), seen=max(0, r - LIFETIME))
+        if re.fullmatch("[0-9a-f]{64}", k) and isinstance(r, dict) and (r.get("exp") is None or num(r["exp"])) and num(r.get("paired")) and num(r.get("seen")) \
+                and isinstance(r.get("label"), str) and re.fullmatch("[A-Za-z ]{1,40}", r["label"]):
+            out[k] = {n: r.get(n) for n in ("exp", "label", "paired", "seen")}
+    return out
+
+
+def write_sessions(path, sessions):
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path))
     try:
         with os.fdopen(fd, "w") as f:
             json.dump(sessions, f)
-        os.replace(tmp, SESSION_FILE)
+        os.replace(tmp, path)
     finally:
         if os.path.exists(tmp):
             os.remove(tmp)
-    SAVED.clear(); SAVED.update(sessions)
+
+
+def alive(rec):
+    return rec["exp"] is None or rec["exp"] > time.time()   # None: until the restart
+
+
+def save(more=None):
+    """Write SAVED, and more, to the file, without the browsers that were signed out of the file meanwhile. Called with LOCK held."""
+    with pair._locked(os.path.dirname(SESSION_FILE)):
+        try:
+            there = read_sessions(SESSION_FILE)
+        except ValueError:
+            there = {}
+        keep = {k: r for k, r in SAVED.items() if k in there and alive(r)}
+        keep = dict([*keep.items(), *(more or {}).items()][-10:])
+        write_sessions(SESSION_FILE, keep)
+    SAVED.clear(); SAVED.update(keep)
+
+
+def signed_in(digest):
+    """Whether this browser is signed in. The file is asked each time: `lab devices revoke` is another process. Called with LOCK held."""
+    rec = SAVED.get(digest)
+    if not rec or not alive(rec):
+        return False
+    try:
+        there = digest in read_sessions(SESSION_FILE)
+    except (OSError, ValueError):
+        return False
+    if not there:
+        SAVED.pop(digest)
+        return False
+    now = time.time()
+    if now - rec["seen"] > 3600:   # to the hour: not a write for every request
+        rec["seen"] = now
+        try:
+            save()
+        except OSError:   # only shown to the owner
+            pass
+    return digest in SAVED
+
+
+def session_file():
+    """The file of sign-ins of the running Lab, for a process beside it; ValueError or OSError as private_home."""
+    home = private_home()
+    live = os.path.join(home, LIVE)
+    return live if os.path.lexists(live) else os.path.join(home, KEPT)
+
+
+def devices(path):
+    """The signed-in browsers, oldest first. The id is the start of the digest and opens nothing."""
+    return [dict(r, id=k[:8]) for k, r in read_sessions(path).items() if alive(r)]
+
+
+def browsers():
+    """devices() for the settings page; None when this run keeps no file of them."""
+    try:
+        return devices(SESSION_FILE) if SESSION_FILE else None
+    except (OSError, ValueError):
+        return None
+
+
+def revoke(path, device):
+    """Sign out the browsers whose digest begins with device; the digests of those that were signed in."""
+    with pair._locked(os.path.dirname(path)):
+        left = read_sessions(path)
+        gone = [k for k in left if k.startswith(device)]
+        if gone:
+            write_sessions(path, {k: r for k, r in left.items() if k not in gone})
+    return gone
+
+
+def revoke_post(raw):
+    """POST /api/devices/revoke, after refusal(): the list on the settings page."""
+    import server
+    try:
+        q = json.loads(raw)
+        device = q.get("device") if isinstance(q, dict) else None
+        if not SESSION_FILE or not isinstance(device, str) or not re.fullmatch("[0-9a-f]{8}", device):
+            return dict(error="No signed-in browser has this id.")
+        gone = revoke(SESSION_FILE, device)
+    except (OSError, ValueError, RecursionError):
+        return dict(error="Could not sign this browser out. Please try again.")
+    for k in gone:
+        server.token_clear_owner(k)
+    return dict(ok=True) if gone else dict(error="This browser is signed out already.")
+
+
+def browser_name(agent):
+    """A name such as "Firefox on Linux", made of these words only: the header is whatever the browser sends."""
+    agent = agent if isinstance(agent, str) else ""
+    first = lambda names, other: next((name for mark, name in names if mark in agent), other)  # noqa: E731
+    return (first((("Edg", "Edge"), ("OPR/", "Opera"), ("Firefox", "Firefox"), ("FxiOS", "Firefox"), ("Chrom", "Chrome"), ("CriOS", "Chrome"), ("Safari", "Safari")), "Browser") + " on "
+            + first((("Android", "Android"), ("iPhone", "iPhone"), ("iPad", "iPad"), ("Windows", "Windows"), ("Macintosh", "Mac"), ("CrOS", "ChromeOS"), ("Linux", "Linux")), "an unknown system"))
 
 
 def secret_digest(secret):
@@ -110,7 +251,7 @@ def secret_digest(secret):
     got = secret.encode("utf-8", "replace")
     digest = hashlib.sha256(got).hexdigest()
     with LOCK:
-        valid = SAVED.get(digest, 0) > time.time() or any(hmac.compare_digest(s.encode(), got) for s in SESSIONS)
+        valid = signed_in(digest) or any(hmac.compare_digest(s.encode(), got) for s in SESSIONS)
     return digest if valid else None
 
 
@@ -140,7 +281,7 @@ def session_digest(h, *, allow_cookie=True):
 def cookie_header(secret):
     """Set-Cookie value for the owner's HttpOnly SameSite=Strict session cookie."""
     attrs = f"{COOKIE}={secret}; Path=/; HttpOnly; SameSite=Strict"
-    if SESSION_FILE:
+    if SESSION_FILE and os.path.basename(SESSION_FILE) == KEPT:
         attrs += f"; Max-Age={LIFETIME}"
     return attrs
 
@@ -155,9 +296,10 @@ def logout(h):
     with LOCK:
         if key in SAVED:
             try:
-                save({k: t for k, t in SAVED.items() if k != key})
-            except OSError:
+                revoke(SESSION_FILE, key)
+            except (OSError, ValueError):
                 return dict(error="Could not remove the saved sign-in. Please try signing out again.")
+            SAVED.pop(key)
         if secret in SESSIONS:
             SESSIONS.remove(secret)
     import server
@@ -206,15 +348,13 @@ def install(port):
         signal.signal(signal.SIGUSR1, wake)
 
 
-def new_session():
-    """Issue a fresh owner session secret, persisting only its SHA-256 digest when SESSION_FILE is active."""
+def new_session(agent=None):
+    """Issue a fresh owner session secret, writing only its SHA-256 digest and the browser's name when SESSION_FILE is active."""
     s = secrets.token_urlsafe(24)
     with LOCK:
         if SESSION_FILE:
             now = time.time()
-            current = {k: t for k, t in SAVED.items() if t > now}
-            current[hashlib.sha256(s.encode()).hexdigest()] = now + LIFETIME
-            save(dict(list(current.items())[-10:]))
+            save({hashlib.sha256(s.encode()).hexdigest(): dict(exp=now + LIFETIME if os.path.basename(SESSION_FILE) == KEPT else None, label=browser_name(agent), paired=now, seen=now)})
         else:
             SESSIONS.append(s)
             del SESSIONS[:-10]
@@ -228,7 +368,7 @@ def login(h, code):
     if t is None or time.monotonic() - t > 600:
         return h.send(json.dumps(dict(error="This address was used already or is too old. Run `lab/lab open` in the project folder for a new one (`lab/lab pair` for a Lab without a terminal), or start `lab serve` again.")), "application/json", code=403)
     try:
-        s = new_session()
+        s = new_session(h.headers.get("User-Agent"))
     except OSError:
         return h.send(json.dumps(dict(error="The Lab could not save this sign-in.")), "application/json", code=503)
     h.send_response(302); h.send_header("Location", "/#owner=" + s); h.send_header("Set-Cookie", cookie_header(s)); h.send_header("Content-Length", "0"); h.send_header("Cache-Control", "no-store"); h.end_headers()

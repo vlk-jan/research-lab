@@ -2233,6 +2233,12 @@ function prefsPatch(rows, marks, read) {
       }
     }
   }
+  async function signOutDevice(b) {
+    b.disabled = true; warn("");
+    const r = await fetch("/api/devices/revoke", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({device: b.dataset.device})}).then(r => r.json()).catch(() => ({error: "The Lab did not confirm it. Please try again."}));
+    if (r.ok) b.closest("li").remove();
+    else { b.disabled = false; warn(r.error); }
+  }
   function switchLimits(toggle) {
     const leaving = rows.flatMap((r, i) => r.separate === !toggle.checked && JSON.stringify(read(r, i)) !== r.saved ? [i] : []);
     if (leaving.length && !confirm("Discard unsaved limits for the previous mode?")) toggle.checked = !toggle.checked;
@@ -2268,6 +2274,8 @@ function prefsPatch(rows, marks, read) {
       if (!dirty || confirm("Discard unsaved changes and read the settings from disk?")) request();
     } else if (b.hasAttribute("data-clear")) {
       $("prefs-query").value = ""; filter(); $("prefs-query").focus();
+    } else if (b.hasAttribute("data-device")) {
+      signOutDevice(b);
     } else if (b.hasAttribute("data-bar-reset")) {
       editor.querySelector('[name=bar-mode][value=pics]').click();
     } else if (b.hasAttribute("data-reset")) {

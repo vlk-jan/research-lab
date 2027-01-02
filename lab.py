@@ -9,6 +9,8 @@
     lab serve <Lab folder> [--port N] [--dev]    the web app, on this computer only (--dev: the app's files are read at each request)
     lab open <Lab folder>                the running server prints a fresh owner address in its own terminal
     lab pair <Lab folder> [--ttl N]      mint a one-time pairing code for the page /pair: the way to sign in to a Lab without a terminal (a service)
+    lab devices <Lab folder> [revoke <id>]
+                                         list the browsers that are signed in as the owner, or sign one out at once
     lab systemd <Lab folder> [--out FILE] [--name UNIT] [--port N]
                                          render a systemd --user .service unit for `lab serve`
     lab check <Lab folder>               render every page, report broken links and missing pictures
@@ -405,6 +407,35 @@ def cmd_verify(a):
         print(f"  {name:14s}" + (f"verified {time.strftime('%d.%m.%Y', time.localtime(e['t']))} with {e['version']}" if e else "not verified"))
 
 
+def cmd_devices(a):
+    if os.environ.get("LAB_SENT_BY"):
+        sys.exit("Only the owner can list or sign out browsers.")
+    at = a.words.index("revoke") if "revoke" in a.words else len(a.words)
+    folder, ids = a.words[:at], a.words[at + 1:]
+    if len(folder) > 1 or at < len(a.words) and not (len(ids) == 1 and re.fullmatch("[0-9a-f]{8}", ids[0])):
+        sys.exit("Usage: lab devices [<Lab folder>]    or    lab devices [<Lab folder>] revoke <id>, with an id of the list")
+    use_lab(folder[0] if folder else None)
+    import owner
+    import server
+    try:
+        path = owner.session_file()
+        found = owner.devices(path)
+        if ids:
+            gone = owner.revoke(path, ids[0])
+            names = [d["label"] for d in found if d["id"] == ids[0]]
+            if not gone or not names:
+                sys.exit(f"No signed-in browser has the id {ids[0]}.")
+            return print(f"Signed out: {names[0]} ({ids[0]}).")
+    except ValueError:
+        sys.exit(f"The sign-ins cannot be read: the Lab's private folder ({server.guard_root()}) or its file of sign-ins is not your own alone, lies in the project, or has a link on its path. A restart of the Lab then ends every sign-in.")
+    except OSError as e:
+        sys.exit(f"The sign-ins cannot be read or changed: {e}")
+    when = lambda t: time.strftime("%Y-%m-%d %H:%M", time.localtime(t))  # noqa: E731
+    for d in found:
+        print(f"{d['id']}  {d['label']:24s}signed in {when(d['paired'])}, last seen {when(d['seen'])}")
+    print(("Sign one out at once with  lab devices revoke <id>. " + ("All end when the Lab restarts." if os.path.basename(path) == owner.LIVE else "Each ends 30 days after it signed in.")) if found else "No browser is signed in.")
+
+
 def cmd_systemd(a):
     use_lab(a.lab)
     import deploy
@@ -694,6 +725,8 @@ if __name__ == "__main__":
         p.add_argument("lab", nargs="?", help="the Lab folder of the project (or set LAB_DIR)")
     sub.choices["serve"].add_argument("--port", type=int, default=None, help="instead of the port in lab.json")
     sub.choices["serve"].add_argument("--dev", action="store_true", help="for work on the app: serve app.js and app.css as they are on disk at each request (by default they are read once, at the start)")
+    p = sub.add_parser("devices", help="list the browsers that are signed in as the owner, or sign one out"); p.set_defaults(fn=cmd_devices)
+    p.add_argument("words", nargs="*", metavar="[<Lab folder>] [revoke <id>]", help="the Lab folder of the project (or set LAB_DIR); with revoke, the id of the browser to sign out")
     sub.choices["pair"].add_argument("--ttl", type=int, default=300, help="pairing code lifetime in seconds (default: 300)")
     sub.choices["systemd"].add_argument("--out", metavar="FILE", default=None, help="write the rendered .service unit to FILE")
     sub.choices["systemd"].add_argument("--name", metavar="UNIT", default=None, help="unit label for Description=")
