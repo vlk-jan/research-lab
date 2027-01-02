@@ -539,6 +539,75 @@ class WakeReport(unittest.TestCase):
         self.assertEqual(self.wake("j0000a11"), "told")
         self.assertEqual(jobwake.HOLD, {})
 
+    def restart(self):
+        """What a new server knows: nothing of the old one's memory."""
+        jobwake.OWED.clear(); jobwake.HELD.clear(); jobwake.HOLD.clear(); jobwake.FIRST[0] = True
+
+    def test_a_restart_gives_a_failed_delivery_no_new_attempts(self):
+        self.job("j0000a14")
+        self.answer = BAD
+        server.arch_inbox()
+        self.assertEqual(self.turns(), 1)
+        self.restart()
+        server.arch_inbox()
+        self.assertEqual(self.turns(), 0)   # the cooldown goes on
+        for n in range(1, jobwake.RETRIES + 1):
+            self.restart()
+            clock = self.later(n * (jobwake.COOLDOWN + 60))
+            server.arch_inbox()
+            self.assertEqual(self.turns(), 1, n)
+            clock.stop()
+        self.restart()
+        clock = self.later(10 * 86400)
+        server.arch_inbox()
+        self.assertEqual(self.turns(), 0)
+        self.assertEqual(self.wake("j0000a14"), "pending")
+        clock.stop()
+        self.restart()
+        self.answer = GOOD
+        self.assertIsNone(server.arch_start("hello"))   # his message still brings it, and clears the count for good
+        self.assertEqual(self.turns(), 2)
+        self.assertEqual(self.wake("j0000a14"), "told")
+        self.restart()
+        self.job("j0000a15")
+        server.arch_inbox()
+        self.assertEqual(self.turns(), 1)
+
+    def test_a_count_that_could_not_be_written_holds_and_is_written_later(self):
+        import chat_pick
+        self.job("j0000a16")
+        self.answer = BAD
+        publish = chat_pick.put_many
+
+        def full(changes):
+            if any(k.startswith("wake/") for k in changes):
+                raise OSError("disk full")
+            publish(changes)
+        with mock.patch.object(chat_pick, "put_many", full):
+            server.arch_inbox()
+            self.assertEqual(self.turns(), 1)
+            server.arch_inbox()
+            self.assertEqual(self.turns(), 0)
+        self.assertEqual(self.wake("j0000a16"), "pending")
+        server.arch_inbox()
+        self.restart()
+        server.arch_inbox()
+        self.assertEqual(self.turns(), 0)
+
+    def test_a_first_delivery_waits_for_a_paused_provider(self):
+        import usage_resume
+        paths = [os.path.join(server.STATE, f) for f in (usage_resume.STATE_FILE, usage_resume.LOCK_FILE)]
+        self.addCleanup(lambda: [os.remove(p) for p in paths if os.path.exists(p)])
+        usage_resume.record(server.STATE, "claude", time.time() + 3600, reason="usage limit")
+        self.job("j0000a17")
+        server.arch_inbox()
+        self.assertEqual(self.turns(), 0)
+        self.assertEqual(self.wake("j0000a17"), "pending")
+        self.later(3700)
+        server.arch_inbox()
+        self.assertEqual(self.turns(), 1)
+        self.assertEqual(self.wake("j0000a17"), "told")
+
     def test_a_clock_retry_that_works_is_told_once(self):
         self.job("j0000a12")
         self.answer = BAD
@@ -754,7 +823,8 @@ class WakeReport(unittest.TestCase):
             self.assertEqual(self.turns(), 1)
         self.broken = 0
         self.assertEqual([self.wake(jid) for jid in ids], ["telling", "telling"])
-        jobwake.OWED.clear(); jobwake.HELD.clear(); jobwake.HOLD.clear(); jobwake.FIRST[0] = True
+        self.restart()
+        self.later(jobwake.COOLDOWN + 60)   # the failed delivery counts over the restart
         server.arch_inbox()
         self.assertEqual(self.turns(), 1)
         for jid in ids:
@@ -775,7 +845,8 @@ class WakeReport(unittest.TestCase):
         self.assertEqual(self.turns(), 1)
         self.assertNotIn("replacement", self.texts[0])
         self.assertIn("closed", chat_pick.mine("report/" + jid))
-        jobwake.HOLD.clear(); jobwake.FIRST[0] = True
+        self.restart()
+        self.later(jobwake.COOLDOWN + 60)
         server.arch_inbox()
         self.assertEqual(self.turns(), 1)
         self.assertIn("replacement", self.texts[-1])

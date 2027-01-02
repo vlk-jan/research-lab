@@ -11,8 +11,9 @@
 
 A report set back to "pending" would be sent again within seconds by the rules loop, and a turn that fails every
 time (no login, a usage limit) would be started over and over. After a failed delivery only that thread waits: the clock
-tries again after COOLDOWN seconds and after any pause of the provider, at most RETRIES times, and then the reports wait for a
-successful turn in the same conversation or a server restart. Other conversations can still receive reports.
+tries again after COOLDOWN seconds, at most RETRIES times, and then the reports wait for a successful turn in the same
+conversation. The count is kept with the protected receipts, so a server restart gives no new attempts. Other conversations
+can still receive reports. While the provider is paused none is sent, also not for the first time.
 A "telling" entry found at the first look after the server started was left behind by a server that stopped: it is
 set back to "pending" and sent again. One written later by something else is never sent: only this server's own
 "telling" entries (HELD) are settled.
@@ -27,7 +28,7 @@ import rules
 import send
 
 HELD = {}        # job id -> end time of the report the running turn carries
-HOLD = {}        # thread whose last delivery failed -> (failed deliveries in a row, time of the last)
+HOLD = {}        # thread -> [failed deliveries in a row, time of the last], None after a good turn: what chats.json ("wake/<thread>") does not hold yet
 COOLDOWN, RETRIES = 300, 3
 FIRST = [True]   # no look yet since the server started
 OWED = []        # (ids, ok, when) of ended turns whose outcome is not yet written to the queue
@@ -108,23 +109,28 @@ def matches(item, held):
     return item.get("kind") == "job" and isinstance(jid, str) and jid in held and item.get("ended") == held[jid]
 
 
-def held(tid):
-    """Must the reports of this thread still wait after a failed delivery?"""
-    if tid not in HOLD:
-        return False
+def failures(tid, saved):
+    return HOLD[tid] if tid in HOLD else saved.get("wake/" + tid, {}).get("failed")
+
+
+def held(tid, saved):
+    """Must the reports of this thread still wait, for the provider or after a failed delivery?"""
     import usage_resume
-    n, t = HOLD[tid]
     now = time.time()
-    return n > RETRIES or now < t + COOLDOWN or usage_resume.blocked_until(rules.STATE, "claude", now=now) is not None   # the Archmage runs on Claude only
+    if usage_resume.blocked_until(rules.STATE, "claude", now=now) is not None:   # the Archmage runs on Claude only
+        return True
+    n, t = failures(tid, saved) or (0, 0)
+    return n > RETRIES or n > 0 and now < t + COOLDOWN
 
 
 def settle(ok, tid):
     """The turn ended; ok: it was recorded (a turn the owner stopped counts: he saw it). Only its own ids change."""
+    import chat_pick
     ids = dict(HELD); HELD.clear()
     if ok:
-        HOLD.pop(tid, None)
+        HOLD[tid] = None
     elif ids:
-        HOLD[tid] = (HOLD.get(tid, (0,))[0] + 1, time.time())
+        HOLD[tid] = [(failures(tid, chat_pick.read()) or (0,))[0] + 1, time.time()]
     if ids:
         OWED.append((ids, ok, time.time()))
     try:
@@ -135,6 +141,14 @@ def settle(ok, tid):
 
 
 def write():
+    try:
+        import chat_pick
+        for tid, failed in list(HOLD.items()):
+            if failed or "wake/" + tid in chat_pick.read(writing=True):
+                chat_pick.put("wake/" + tid, failed=failed)
+            del HOLD[tid]
+    except Exception as e:  # noqa: BLE001  kept in HOLD: the next look writes it, and the queue is written all the same
+        print(f"jobwake: write: {e!r}", flush=True)
     done = list(OWED)
     if done:
         rules.change(lambda items: [i.update(wake="told", told_t=now) if ok else i.update(wake="pending") for ids, ok, now in done for i in items if matches(i, ids) and i.get("wake") == "telling"])
@@ -168,7 +182,7 @@ def due():
             jid = i.get("id")
             if isinstance(jid, str) and rules.ID.fullmatch(jid) and i.get("wake") == "pending":
                 record = saved.get("report/" + jid, {}).get("closed")
-                if record and record.get("_thread") and not held(record["_thread"]) and record["ended"] == i.get("ended"):
+                if record and record.get("_thread") and not held(record["_thread"], saved) and record["ended"] == i.get("ended"):
                     due.append(record)
                     del saved["report/" + jid]   # only a matching row consumes the report
         return due
