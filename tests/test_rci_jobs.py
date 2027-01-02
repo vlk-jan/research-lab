@@ -742,10 +742,10 @@ echo 4711
         os.environ.pop("RCI_EXPECT_TREE", None)
         return os.path.join(bin_dir, "seen")
 
-    def approve_and_launch(self, argv):
+    def approve_and_launch(self, argv, where="rci"):
         """The owner's click and the start it makes, until the command has ended; (the approval page, the launch recorded)."""
         J, X, server = self.J, self.X, self.server
-        J.ready("rci", argv=argv)
+        J.ready(where, argv=argv)
         J.judge("may launch")
         X.settle(J.NAME)
         page = server.exp_header(J.NAME)[0]
@@ -818,6 +818,78 @@ echo 4711
             server.lab_launch(J.NAME, (X.cost_mark(rd["argv"]), X.force_mark(rd)))
         self.assertEqual(X.load()[J.NAME]["launch"]["record"]["tree_unbound"], "the launch was forced")
 
+    def test_a_launch_by_hand_with_its_command_is_recorded_as_not_bound(self):
+        J, X, server = self.J, self.X, self.server
+        self.cluster()
+        J.ready("rci", argv=["rci", "submit", "train.sh"])   # bound only when the Lab starts it
+        J.judge("may launch")
+        X.settle(J.NAME)
+        self.assertEqual(self.call_approve(), (200, {"ok": True}))
+        self.assertTrue(server.lab_launch(J.NAME, hand=dict(job="812", argv=["rci", "submit", "train.sh"])))
+        self.assertEqual(X.load()[J.NAME]["launch"]["record"]["tree_unbound"], "the launch was made by hand")
+        self.assertIn("not bound to an approved Git tree", server.exp_header(J.NAME)[1])
+
+        self.setUp()   # `experiment.py launch --force "<reason>" -- <command>`: recorded without the running Lab
+        with mock.patch.object(sys, "argv", ["experiment.py", "launch", J.NAME, "--force", "deadline", "--job", "813", "--", "bash", "wrap.sh"]), \
+                mock.patch.object(X, "machine_names", return_value=["rci"]), contextlib.redirect_stdout(io.StringIO()):
+            J.write_page(setup=J.SETUP.replace("ws-alpha", "rci"))   # the machine is named in the Setup alone
+            X.main()
+        self.assertEqual(X.load()[J.NAME]["launch"]["record"]["tree_unbound"], "the launch was forced")
+
+    def test_a_forced_shell_string_or_wrapper_is_shown_and_recorded(self):
+        J, X, server = self.J, self.X, self.server
+        self.cluster()
+        for argv in (["rci submit train.sh"], ["bash", "wrap.sh"]):
+            with self.subTest(argv=argv):
+                self.setUp()
+                J.ready("rci", argv=argv)
+                X.change(lambda d: d[J.NAME]["ready"].update(force=dict(reason="deadline", t=time.time())))
+                self.assertIn("not bound to a Git tree", server.exp_header(J.NAME)[0])
+                rd = X.load()[J.NAME]["ready"]
+                with mock.patch.object(server, "subprocess", wraps=subprocess) as proc:
+                    proc.Popen.side_effect = OSError("offline")
+                    server.lab_launch(J.NAME, (X.cost_mark(rd["argv"]), X.force_mark(rd)))
+                self.assertEqual(X.load()[J.NAME]["launch"]["record"]["tree_unbound"], "the launch was forced")
+
+    def test_a_wrapper_started_without_naming_the_cluster_is_shown_and_recorded(self):
+        J, X, server = self.J, self.X, self.server
+        seen = self.cluster()
+        for name, text in (("wrap.sh", "#!/bin/bash\nrci submit train.sh\n"), ("wrap.py", 'import subprocess\nsubprocess.run(["rci", "submit", "train.sh"], check=True)\n')):
+            path = os.path.join(J.PROJECT, name)
+            with open(path, "w") as f:
+                f.write(text)
+            self.addCleanup(os.remove, path)
+        for argv in (["bash", "wrap.sh"], ["bash wrap.sh"], [sys.executable, "wrap.py"]):
+            with self.subTest(argv=argv):
+                self.setUp()
+                page, ln = self.approve_and_launch(argv, where="local")
+                with open(seen) as f:
+                    self.assertEqual(f.read().splitlines(), ["", "submit", "train.sh"])
+                self.assertIn("not bound to a Git tree", page)
+                self.assertIn("not a direct rci submit", ln["record"]["tree_unbound"])
+
+    def test_a_submit_hidden_from_the_command_is_recorded_when_its_log_names_the_job(self):
+        J, X, server = self.J, self.X, self.server
+        self.cluster()
+        for name, text in (("outer.sh", "bash inner.sh\n"), ("inner.sh", "rci submit train.sh\n")):
+            path = os.path.join(J.PROJECT, name)
+            with open(path, "w") as f:
+                f.write(text)
+            self.addCleanup(os.remove, path)
+        page, ln = self.approve_and_launch(["bash", "outer.sh"], where="local")
+        self.assertNotIn("not bound", page)   # nothing says so before it ran
+        self.assertIn("submitted a job to Slurm", ln["record"]["tree_unbound"])
+        self.assertIn("not bound to an approved Git tree", server.exp_header(J.NAME)[1])
+
+        self.setUp()   # also while the start command still runs
+        J.ready("local")
+        X.change(lambda d: d[J.NAME].update(launch=dict(t=5, by="lab", where="local", record={})))
+        os.makedirs(X.state_dir(J.NAME), exist_ok=True)
+        with open(X.run_log(J.NAME), "w") as f:
+            f.write("# 2027-01-02 10:00:00 the Lab starts: bash outer.sh\nSubmitted batch job 77\n")
+        server.exp_job_seen(J.NAME, 5)
+        self.assertIn("submitted a job to Slurm", X.load()[J.NAME]["launch"]["record"]["tree_unbound"])
+
     def test_a_dependency_without_cancel_on_failure_is_warned_of(self):
         cli = ["rci", "submit", "--dependency=afterok:41"]
         for command, script, want in ((" ".join(cli), "", True), ("rci submit -d afterok:41 a.sh", "", True), ("sbatch -dsingleton a.sh", "", True),
@@ -839,8 +911,25 @@ echo 4711
     def test_only_launches_aimed_at_slurm_are_marked(self):
         self.cluster()
         for where, command, want in (("rci", "python x.py", True), ("CLUSTER", "", True), ("dasenka", "python x.py", False), ("local", "sbatch -p gpu a.sh", True),
-                                     ("local", "cd x && /opt/bin/rci  submit a.sh", True), ("local", "python make_sbatch.py run.sbatch", False), (None, None, False)):
+                                     ("local", "cd x && /opt/bin/rci  submit a.sh", True), ("local", "python make_sbatch.py run.sbatch", False), (None, None, False),
+                                     ("local", "srun -p gpu python x.py", True), ("local", "salloc -N1 bash x.sh", True), ("local", "rci -v submit a.sh", True), ("local", "python rci.py submit", False)):
             self.assertEqual(self.X.slurm_target(where, command), want, (where, command))
+        setup = dict(request=dict(machines=["rci"]))   # the machine is named in the Setup alone
+        self.assertTrue(self.X.slurm_target(None, "python x.py", setup))
+        self.assertFalse(self.X.slurm_target("local", "python x.py", setup))
+
+    def test_only_a_script_that_submits_marks_its_start(self):
+        self.cluster()
+        for name, text, want in (("a.sh", "# sbatch is not used here\npython x.py\n", False), ("a.sh", "set -e\nid=$(sbatch --parsable j.batch)\n", True), ("a", "#!/bin/sh\nssh login sbatch j.batch\n", True),
+                                 ("a.py", '"""Usage: sbatch train.sh"""\nprint(1)\n', False), ("a.py", "run(['/usr/bin/sbatch', 'j.batch'])\n", True), ("a.py", 'os.system("rci submit j.batch")\n', True),
+                                 ("a.batch", "#SBATCH -p gpu\nsrun python x.py\n", True), ("a.bin", "\0sbatch\n", False)):
+            path = os.path.join(self.J.PROJECT, name)
+            with open(path, "w") as f:
+                f.write(text)
+            try:
+                self.assertEqual(self.X.slurm_target("local", f"./{name} --fast"), want, (name, text))
+            finally:
+                os.remove(path)
 
     def test_submit_receives_only_the_approved_tree(self):
         J, X, server = self.J, self.X, self.server

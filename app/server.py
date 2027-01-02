@@ -7851,6 +7851,7 @@ def exp_exited(name, code, t=None, over=False):
         if code is None and not over and not ids and not (rec.get("scored") or rec.get("stopped") or rec.get("withdrawn")) and exp_uncertain_start(name, ln, raw):
             return dict(ln, uncertain=True)
         ln.update(exit=code, exit_t=now)
+        labjobs.unbound(ln, complete)
         labjobs.add(ln, ids, machines)   # the Herald then follows those jobs, also of a command that failed after it submitted them
         record = ln.get("record") or {}
         if snapshot and record.get("approved_tree") and experiment.job_ids(ln) == [snapshot["job"]]:
@@ -8010,6 +8011,7 @@ def exp_job_seen(name, t, tail=65536):
     def put(d):
         ln = (d.get(name) or {}).get("launch") or {}
         if ln.get("t") == t and not ln.get("exit_t"):
+            labjobs.unbound(ln, raw.decode("utf-8", "replace"))
             labjobs.add(ln, ids, machines)
             import seal
             seal.observe(name, ln, submitted=ids)
@@ -8954,7 +8956,7 @@ def exp_header(name, out=None):
     # ---- what a person acts on, in full, between the badge and the block
     unbound = ('<p class="exp-note warn">Warning! This launch on Slurm is not bound to a Git tree. The Lab cannot check that the job runs the code as it is now. '
                'Only a start command given as separate words, <code>rci submit …</code>, that the Lab starts after your approval is bound.</p>'
-               if pending and any(experiment.slurm_target(w, st["command"]) for w in (rd.get("where"), (rd.get("force") or {}).get("where"))) else "")
+               if pending and any(experiment.slurm_target(w, st["command"], st["cost"]) for w in (rd.get("where"), (rd.get("force") or {}).get("where"))) else "")
     chain = ""
     if pending and st["command"] and (issue := bound.dependency_problem(st["command"], _batch_text(rd["argv"][0] if len(rd["argv"]) == 1 else rd["argv"]))):
         chain = f'<p class="exp-note warn">Warning! {E(issue)}</p>'

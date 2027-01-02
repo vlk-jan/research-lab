@@ -22,6 +22,7 @@ Only these are news; every job of the owner still counts for capacity and is lis
     ended(p, c, h) one sentence per launch or mark present at the last check (p) and gone now (c), and per launch in h["acct"]:
                    [(the launch's key, or None for a mark's, sentence)]
     job_in_log(t, bare) the job ids the Lab's start command printed in its run log; a number alone only with bare
+    unbound(ln, t) records that a launch submitted a job to Slurm without an approved Git tree, when only its run log (t) shows it
     add(ln, ids, ms) records the ids a start command printed on its launch: the run then waits for each of them; and, in the same write,
                    that lab.json (ms) names its machine
     load(ms, raw)  the last check before a restart, {machine: snapshot}, from state/herald_jobs.json (raw, its bytes); fills ANNOUNCED and HELD
@@ -265,6 +266,16 @@ def job_in_log(text, bare=True):
     found = [m for m in map(JOB.fullmatch, lines) if m]
     ids = [next(g for g in m.groups() if g) for m in found if not m.group(0).isdigit()]
     return list(dict.fromkeys(ids)) or [m.group(0) for m in found if bare][:1]
+
+
+SUBMITTED = re.compile(r"^\s*(?:Submitted batch job|(?:rci|srun|salloc): job) \d", re.M)
+
+
+def unbound(ln, text):
+    """The log of a start command shows that it submitted a job to Slurm, and nothing told so at its launch: recorded as the others are."""
+    record = ln.get("record") or {}
+    if SUBMITTED.search(launch_output(text)) and not (record.get("approved_tree") or record.get("tree_unbound")):
+        ln["record"] = dict(record, tree_unbound="its start command submitted a job to Slurm by itself")
 
 
 def add(ln, ids, machines):

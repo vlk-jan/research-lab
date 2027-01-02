@@ -1463,12 +1463,36 @@ def on_machine(where):
     return str(where or "").lower() in {str(m[k]).lower() for m in project.config()["machines"] for k in ("name", "label")}
 
 
-def slurm_target(where, command):
-    """Whether a launch is aimed at Slurm: its machine is a cluster of lab.json, or its command line submits a job itself."""
-    # ponytail: a wrapper script that submits a job from a machine lab.json does not call a cluster is not seen; reading the scripts would tell
+SUBMITS = re.compile(r"(?<![\w.-])(?:sbatch|srun|salloc|rci\s(?:[^;&|\n]*\s)?submit)(?![\w./-])")   # in a command line, or a line of a shell script
+SUBMITS_QUOTED = re.compile(r"""["'](?:[^\s"']*/)?(?:(?:sbatch|srun|salloc)\b|rci(?:\s+|["']\s*,\s*["'])submit\b)""")   # in any other program: only where a string starts with it
+
+
+def launch_machines(where, cost=None):
+    """The names, in small letters, of the machine of a launch: the one it was given, else those the Setup asks for (cost, see cost_of)."""
+    return {str(where).lower()} if where else {str(m).lower() for m in ((cost or {}).get("request") or {}).get("machines") or []}
+
+
+def slurm_target(where, command, cost=None):
+    """Whether a launch is aimed at Slurm: its machine is a cluster of lab.json, or its command line, or a script of the project
+    named in it, submits a job itself."""
+    # ponytail: only the scripts the command names are read, not those they start; what such a one submits is marked from its log (app/labjobs.py unbound)
     import project
-    return (str(where or "").lower() in {str(m[k]).lower() for m in project.config()["machines"] if m.get("kind") == "slurm" for k in ("name", "label")}
-            or bool(re.search(r"(?<![\w.-])(?:sbatch|rci\s+submit)(?![\w./-])", str(command or ""))))
+    return (bool(launch_machines(where, cost) & {str(m[k]).lower() for m in project.config()["machines"] if m.get("kind") == "slurm" for k in ("name", "label")})
+            or bool(SUBMITS.search(str(command or ""))) or any(path and script_submits(path) for _, path in command_paths([str(command or "")])))
+
+
+def script_submits(path):
+    try:
+        with open(path, "rb") as f:
+            raw = f.read(65536)
+    except OSError:
+        return False
+    if b"\0" in raw:
+        return False
+    text = raw.decode("utf-8", "replace")
+    if path.endswith((".sh", ".bash", ".sbatch", ".batch", ".slurm")) or re.match(r"#!.*\b(?:ba|da|k|z)?sh\b", text):
+        return any(SUBMITS.search(ln) for ln in text.splitlines() if not ln.lstrip().startswith("#"))
+    return bool(SUBMITS_QUOTED.search(text))
 
 
 def job_ids(ln):
@@ -1798,7 +1822,7 @@ def launch_record(name, st, where=None, job=None, minutes=None, force=None, miss
         prov = dict(t=now, error=repr(e)[:300])
     if approved_tree:
         prov["approved_tree"] = approved_tree
-    elif slurm_target(where or rd.get("where"), st["command"] if by == "lab" else command):
+    elif slurm_target(where or rd.get("where"), st["command"] if by == "lab" else command, st.get("cost")):
         prov["tree_unbound"] = "the launch was forced" if force else "the launch was made by hand" if by != "lab" else "the start command is not a direct rci submit"
     note = "relaunch of the same page, with the same bars and setup" if rd.get("relaunch") and not rd.get("done") else \
         f"repeat of {s['of']}, same bars and setup as approved on {day(s['t'])}" if s and not s["own"] else None
