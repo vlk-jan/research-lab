@@ -20,14 +20,14 @@ import urllib.request
 
 APP = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OLD = os.path.join(APP, "tests", "fixtures", "old_project")
-# address -> words the answer must hold: what was written by the old app is still shown
+# address -> words the answer must hold: what was written by the old app is still shown, or the heading or key that only this page has
 VIEWS = {
     "/": "Older", "/api/status": "Sweep of ramps", "/api/archmage": "Where do we stand?", "/api/advisor/citations": "Ramp sources",
     "/line": "Ramp shape", "/line/ramp-shape": "Which ramp shape holds", "/findings": "Linear ramps hold", "/finding/ramp": "Linear ramps hold",
     "/experiments/2026-12-01-ramp/": "Ramp form", "/experiments/2026-12-02-edge/": "Edge form", "/paper/ramp": "Ramp paper", "/papers/ramp.md": "Ramp paper",
-    "/proposals": "Does a steeper ramp hold?", "/open-items": "Decide on the ramp shape", "/commit": "Add the ramp finding", "/machines": "", "/manual": "",
-    "/settings": "", "/briefing": "", "/cast": "The Archmage", "/api/cast": "The Archmage", "/search?q=ramp": "Ramp", "/notation": "", "/api/choices/citations": "",
-    "/chat/archmage": "", "/chat/citations": "",
+    "/proposals": "Does a steeper ramp hold?", "/open-items": "Decide on the ramp shape", "/commit": "Add the ramp finding", "/machines": "<h1>Machines</h1>", "/manual": "<h1>Manual</h1>",
+    "/settings": "<title>Settings ·", "/briefing": "<h1>Briefing</h1>", "/cast": "The Archmage", "/api/cast": "The Archmage", "/search?q=ramp": "Ramp", "/notation": "<h1>Changes to the notation page</h1>", "/api/choices/citations": '"families": [{',
+    "/chat/archmage": "<title>The Archmage ·", "/chat/citations": "<title>The Librarian ·",
     "/text/6c44a3e26c": "Edit review",
 }
 
@@ -96,7 +96,7 @@ class OlderProject(unittest.TestCase):
             secret = json.load(r)["owner"]
         with open(os.path.join(self.lab, "state", "advisors", "citations.json")) as f:
             thread = json.load(f)["threads"][0]["id"]
-        for path, words in (("/api/events", ""), ("/api/run/j0a1b2c3", "Run the sweep."), (f"/api/advisor/citations/thread/{thread}", "Who used a ramp first?")):
+        for path, words in (("/api/events", '"events": ['), ("/api/run/j0a1b2c3", "Run the sweep."), (f"/api/advisor/citations/thread/{thread}", "Who used a ramp first?")):
             with self.subTest(path=path):
                 code, body = self.get(path, {"X-Lab-Owner": secret, "Sec-Fetch-Site": "same-origin"})
                 self.assertEqual(code, 200, self.said()[-2000:])
