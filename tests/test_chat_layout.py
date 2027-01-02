@@ -25,6 +25,7 @@ class ChatLayout(unittest.TestCase):
 <dialog id="prefs-page">Settings</dialog>
 <aside id="drawer" class="drawer"><header>Chat</header><div id="drawer-b"></div></aside>
 <script>
+function check() {
 const drawer = document.querySelector("#drawer"), body = document.querySelector("#drawer-b");
 const prefs = document.querySelector("#prefs-page");
 prefs.showModal();
@@ -70,8 +71,11 @@ body.style.width = "560px";
 back.parentElement.className = "adv-none";
 if (list.offsetWidth !== 560 || back.offsetWidth) throw Error(document.title = "Thread picker");
 document.title = "Fits";
+}
+// headless Chrome may give the page its focus only after load, and :focus matches nothing until then
+(function wait() { document.hasFocus() ? check() : setTimeout(wait, 20); })();
 </script>""")
             result = subprocess.run([os.environ["LAB_CHROMIUM"], "--headless", "--disable-gpu",
                                      f"--user-data-dir={d}/profile", "--window-size=1440,800",
-                                     "--dump-dom", page.as_uri()], capture_output=True, text=True, timeout=30)
+                                     "--virtual-time-budget=10000", "--dump-dom", page.as_uri()], capture_output=True, text=True, timeout=30)
             self.assertIn("<title>Fits</title>", result.stdout, result.stderr[-500:])
