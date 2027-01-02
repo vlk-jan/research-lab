@@ -290,6 +290,14 @@ def check_config(raw):
                 or not all(isinstance(p, str) and NAME.fullmatch(p) for p in probes)):
             problems.append(f"machine {name}: probe_partitions must list partition names on a Slurm cluster; probes disabled")
             probes = []
+        quota = m.get("home_quota")
+        if quota is not None:
+            q = dict(percent=90) | quota if isinstance(quota, dict) else {}
+            if (kind != "slurm" or set(q) != {"command", "percent"} or not isinstance(q["command"], str) or not q["command"].strip() or not q["command"].isprintable()
+                    or type(q["percent"]) is not int or not 1 <= q["percent"] <= 100):
+                problems.append(f"machine {name}: home_quota must be {{\"command\": a command of one line, \"percent\": 1 to 100}} on a Slurm cluster; its home is not checked")
+                q = None
+            quota = q
         cap = m.get("gpu_cap")
         if cap is not None and (not isinstance(cap, int) or cap < 1):
             problems.append(f"machine {name}: gpu_cap must be a whole number above zero, or left out"); cap = None
@@ -301,7 +309,7 @@ def check_config(raw):
             problems.append(f"machine {name}: pools must map GRES models or partition names to short labels (letters, digits, spaces, . _ ( ) -)"); pools = {}
         seen.add(name)
         machines.append(dict(name=name, label=str(m.get("label") or name)[:24], kind=kind, ssh=aliases, partitions=parts,
-                             probe_partitions=probes, gpu_cap=cap, ignore_gpus=ign, pools=pools, skills=skills(m, f"machine {name}: ")))
+                             probe_partitions=probes, home_quota=quota, gpu_cap=cap, ignore_gpus=ign, pools=pools, skills=skills(m, f"machine {name}: ")))
     words = raw.get("private_words", [])   # only a missing key means no words: false, null or "" may be a list gone wrong
     if not isinstance(words, list) or not all(isinstance(w, str) and w.strip() for w in words):
         problems.append("private_words must be a list of words; until it is, no web search and no commit message is let through"); words = []

@@ -67,7 +67,7 @@ that the Archmage sent with `send.py hand --page <folder>` (or that names the fo
 
 `status` prints first the one line of state that the page and the front page show (state_line()): being prepared,
 waiting for the Judge, the Hand is answering the Judge (round n of 3), waiting for your approval, starting, running
-until HH:MM, ended, being scored, scored, partial result, or stuck: <sentence>. The owner gets an item only for: ready for your
+until HH:MM, ended, being scored, scored, partial result, held: <why an approved launch waits>, or stuck: <sentence>. The owner gets an item only for: ready for your
 approval, stuck, and an approval cancelled because a bar or the cost changed (with what changed).
 
 `withdraw <page folder> "<reason>"` takes a page that was declared ready (and is not running and not scored) out of the
@@ -573,7 +573,7 @@ LAUNCH = {"bars_hash": str, "setup_hash": str, "cost_hash": str, "bars": str, "s
           "missing_tasks": {"*": {"*": [str]}}, "job_ended": NUMBER, "job_states": {"*": int}, "owner_stop": {"t": NUMBER, "label": str, "n": NUMBER}}
 RUN = {"launch": LAUNCH, "partial": str, "ended": NUMBER, "scored": NUMBER, "estimate": {"t": TIME, "ends": NUMBER, "by": str, "_need": ("ends",)}, "returns": [{"run": str, "who": str, "t": NUMBER, "action": str}], "stopped": str}
 WITHDRAWAL = {"t": NUMBER, "reason": str, "by": str, "ready": READY, "approval": APPROVAL, "until": NUMBER, "how": str}
-SHAPE = dict(RUN, history=[RUN], ready=READY, approval=APPROVAL, withdrawn=WITHDRAWAL, withdrawals=[WITHDRAWAL], family=str, approval_cut=NUMBER, offered=str,
+SHAPE = dict(RUN, history=[RUN], ready=READY, approval=APPROVAL, withdrawn=WITHDRAWAL, withdrawals=[WITHDRAWAL], family=str, approval_cut=NUMBER, offered=str, held=str,
              judge_asked=str, judge_notes=[NOTE], surprises=[{"text": str, "t": NUMBER, "_need": ("text",)}], attempts={"open": bool, "t": NUMBER, "closed": NUMBER, "_need": ("t",)},
              fixer={"rounds": [{"day": str, "t": NUMBER, "n": NUMBER, "ruling": str, "bars_hash": str, "cost_hash": str, "cost": COST, "run": str, "checked": NUMBER, "lowered": [str],
                                 "by": str, "note": str, "allow": bool, "bars": str}],
@@ -811,7 +811,7 @@ def status(name, d=None):
                 judge_queued=jq, fixer_live=fx, outside=outside, rounds_today=len(rounds_today), stuck=stuck,
                 judge_notes=(launch or {}).get("judge_notes") if launch and not pending else judge_notes_since(revs, t0),
                 blocking=(judge or {}).get("blocking") or [] if judge_here and (judge or {}).get("ruling") == "not yet" else [],
-                withdrawn=wd)
+                withdrawn=wd, held=rec.get("held") if pending else None)   # held: why the running Lab does not start an approved launch yet
 
 
 def withdrawn_since(rec):
@@ -865,7 +865,7 @@ def state_line(st):
         return "waiting for your approval"
     if missing(st)[0]:
         return "being prepared"
-    return "starting"
+    return "held: " + st["held"] if st["held"] else "starting"
 
 
 def differs_words(st):
@@ -1662,6 +1662,7 @@ def make_ready(name, argv, where=None, minutes=None, until_exit=False, sync=Fals
     def put(d):
         r = d.setdefault(name, {})
         unwithdraw(r, now, "declared ready again")
+        r.pop("held", None)
         r["ready"] = rd
     change(put)
     stuck_clear(name, "declared ready again")

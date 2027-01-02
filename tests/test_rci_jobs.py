@@ -742,6 +742,97 @@ echo 4711
         os.environ.pop("RCI_EXPECT_TREE", None)
         return os.path.join(bin_dir, "seen")
 
+    def quota_cluster(self):
+        """cluster(), asked over a fake ssh that runs the command here; the home quota command of its machine prints the file returned."""
+        import project
+        server = self.server
+        bin_dir = os.path.dirname(self.cluster())
+        _make_executable(bin_dir, "ssh", '#!/bin/bash\nexec bash -c "${@: -1}"\n')
+        _make_executable(bin_dir, "timeout", '#!/bin/bash\nshift; exec "$@"\n')   # coreutils, which a cluster has and this computer may not
+        quota = os.path.join(bin_dir, "quota")
+        cfg, problems = project.check_config(dict(machines=[dict(name="rci", label="Cluster", kind="slurm", home_quota=dict(command=f"cat '{quota}'"))]))
+        self.assertEqual(problems, [])
+        project.config.return_value["machines"] = cfg["machines"]
+        for p in (mock.patch.dict(server.STATUS, hosts={}), mock.patch.dict(server.PREV, clear=True)):
+            p.start()
+            self.addCleanup(p.stop)
+
+        def say(text):
+            with open(quota, "w") as f:
+                f.write(text)
+            server.poll_once()
+        return say
+
+    def test_a_full_home_holds_the_launch_and_an_unreadable_quota_only_warns(self):
+        J, X, server = self.J, self.X, self.server
+        quota = self.quota_cluster()
+        quota("95 100\n")
+        for argv in (["rci", "submit", "train.sh"], ["rci submit train.sh"]):
+            with self.subTest(argv=argv):
+                self.setUp()
+                quota("95 100\n")
+                J.ready("rci", argv=argv)
+                J.judge("may launch")
+                X.settle(J.NAME)
+                self.assertEqual(self.call_approve(launch=None), (200, {"ok": True}))
+                self.assertIsNone(X.load()[J.NAME].get("launch"))
+                self.assertEqual(self.seal.CLICKS[J.NAME]["left"], 4)   # the click is kept
+                self.assertRegex(X.state_line(X.status(J.NAME)), r"^held: the home folder on Cluster is 95% full")
+                self.assertIn("the home folder on Cluster is 95% full", server.exp_header(J.NAME)[0])
+                told = [c.args[1] for c in server.news_add.call_args_list if "95% full" in c.args[1]]
+                self.assertFalse(server.lab_launch(J.NAME))   # the next look
+                self.assertEqual(len(told), len([c for c in server.news_add.call_args_list if "95% full" in c.args[1]]))   # told once
+                quota("50 100\n")
+                self.assertTrue(server.lab_launch(J.NAME))
+                self.wait_for_exit()
+                self.assertNotIn("held", X.load()[J.NAME])
+                with open(X.run_log(J.NAME)) as f:
+                    self.assertNotIn("home quota", f.read())
+                server.news_add.reset_mock()
+        for text in ("", "quota: cannot reach the server\n", "12 0\n", "nan 100\n"):
+            with self.subTest(text=text):
+                self.setUp()
+                quota(text)
+                self.approve_and_launch(["rci", "submit", "train.sh"])
+                with open(X.run_log(J.NAME)) as f:
+                    self.assertIn("# note: the home quota on Cluster could not be read before this start", f.read())
+                self.assertTrue(any("the home quota on Cluster could not be read" in c.args[1] for c in server.news_add.call_args_list))
+                server.news_add.reset_mock()
+
+    def test_a_full_home_holds_a_forced_launch_and_says_so(self):
+        import owner
+        J, X, server = self.J, self.X, self.server
+        self.quota_cluster()("99.6 100\n")
+        J.ready("rci", argv=["rci", "submit", "train.sh"])
+        X.change(lambda d: d[J.NAME]["ready"].update(force=dict(reason="deadline", t=time.time())))
+        with mock.patch.object(server, "approve_refusal", return_value=None):
+            r = owner.force_allow(None, J.NAME, dict(cmd=X.force_mark(X.load()[J.NAME]["ready"])))
+        self.assertIn("the home folder on Cluster is 99% full", r["error"])
+        self.assertIsNone(X.load()[J.NAME].get("launch"))
+
+    def test_the_home_quota_is_checked_only_for_its_cluster_and_while_recent(self):
+        server = self.server
+        quota = self.quota_cluster()
+        quota("95 100\n")
+        st = dict(command="python x.py", cost=dict(request=dict(machines=["cluster"])))
+        self.assertIn("95% full", server.home_quota("RCI", st)[0])
+        self.assertIn("95% full", server.home_quota(None, st)[0])   # named in the Setup alone
+        self.assertIn("95% full", server.home_quota("local", dict(st, command="sbatch a.sh"))[0])
+        self.assertEqual(server.home_quota("local", st), ("", ""))
+        server.STATUS["hosts"]["rci"]["checked"] -= 3 * server.POLL_S
+        self.assertEqual(server.home_quota("rci", st)[0], "")
+        self.assertIn("could not be read", server.home_quota("rci", st)[1])
+        server.machines_cfg()[0]["home_quota"] = None
+        self.assertEqual(server.home_quota("rci", st), ("", ""))
+        self.assertNotIn("#home", server.probe_cmd(server.machines_cfg()[0]))
+
+    def wait_for_exit(self):
+        for _ in range(200):
+            if self.J.NAME not in self.server.EXP_PROCS:
+                break
+            time.sleep(0.05)
+        self.assertNotIn(self.J.NAME, self.server.EXP_PROCS)
+
     def approve_and_launch(self, argv, where="rci"):
         """The owner's click and the start it makes, until the command has ended; (the approval page, the launch recorded)."""
         J, X, server = self.J, self.X, self.server
@@ -750,11 +841,7 @@ echo 4711
         X.settle(J.NAME)
         page = server.exp_header(J.NAME)[0]
         self.assertEqual(self.call_approve(launch=None), (200, {"ok": True}))
-        for _ in range(200):
-            if J.NAME not in server.EXP_PROCS:
-                break
-            time.sleep(0.05)
-        self.assertNotIn(J.NAME, server.EXP_PROCS)
+        self.wait_for_exit()
         self.assertIsNotNone(X.load()[J.NAME].get("launch"), "the click started nothing")
         return page, X.load()[J.NAME]["launch"]
 

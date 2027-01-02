@@ -338,6 +338,8 @@ def force_allow(h, name, q):
         return dict(error=f"The Lab could not start the command; {os.path.relpath(X.run_log(name), server.ROOT)} says why.")
     if X.force_mark(rec.get("ready") or {}) != cmd:
         return dict(error=server.CMD_CHANGED)
+    if rec.get("held"):
+        return dict(error=f"The Lab did not start it: {rec['held']}. Press the button again then.")
     return dict(error="The Lab did not start it: a run of this page has not ended yet, or the request was withdrawn or changed. Load the page again.")
 
 

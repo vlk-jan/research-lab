@@ -187,6 +187,8 @@ def probe_cmd(m, jobs=()):
     if m["kind"] == "box":
         return BOX_CMD
     cmd = SLURM_CMD.replace("PARTS", ("-p " + ",".join(m["partitions"])) if m["partitions"] else "")
+    if m.get("home_quota"):   # the owner's command of lab.json, in a shell of its own: one that hangs or prints a mark costs the check nothing else
+        cmd = cmd.replace('echo "#nodes"', f'echo "#home"; timeout 5 bash -c {shlex.quote(m["home_quota"]["command"])} 2>/dev/null </dev/null | head -n 1 | tr -d "#"; echo\necho "#nodes"', 1)
     ids = ",".join(dict.fromkeys(b for b in map(labjobs.base, jobs) if b))   # digits only: the ids are written by agents and reach a shell
     return cmd.replace('echo "#end"', 'echo "#follow"; sacct -X -u "$USER" -j ' + ids + " -n -P -o " + re.search(r"sacct .* -o (\S+)", cmd).group(1) + ' && echo "#follow-ok"\necho "#end"') if ids else cmd
 
@@ -450,7 +452,9 @@ def probe_slurm(out, names=None):
         state = "incomplete queue"
         if jobs:
             say = say + " (incomplete queue)" if say else state
-    return dict(ok=True, jobs=jobs, pools=pools, done=done, follow=f["done"], unread=f["unread"] | lost, queue_complete=complete, answered=answered, skipped=skipped, dot=dot, say=say, state=state, gpus_in_use=in_use)
+    used = re.fullmatch(r"\s*([0-9]{1,18}(?:\.[0-9]{1,9})?)\s+([0-9]{1,18}(?:\.[0-9]{1,9})?)\s*", "".join(b.get("home", [])))   # home_quota's command prints what is used and the limit, in one unit
+    home = 100 * float(used[1]) / float(used[2]) if used and float(used[2]) else None
+    return dict(ok=True, home=home, jobs=jobs, pools=pools, done=done, follow=f["done"], unread=f["unread"] | lost, queue_complete=complete, answered=answered, skipped=skipped, dot=dot, say=say, state=state, gpus_in_use=in_use)
 
 
 NUM, TEXT = (int, float), (str, type(None))
@@ -7659,6 +7663,46 @@ def _batch_text(cmd, *, limit=65536):
     return (raw or b"").decode("utf-8", errors="replace")
 
 
+def _recent(m, h):
+    """Was h, what the last check of the machine m answered, an answer of this machine, and a recent one?"""
+    return bool(h.get("ok") and _same_machine(m, h) and h.get("checked") and 0 <= time.time() - h["checked"] <= 2 * POLL_S)
+
+
+def home_quota(where, st):
+    """(why a launch to a cluster waits, or what is not known about its home), each "" when there is nothing to say. The snapshot of a run
+    lands in the home folder there. Only for a cluster with home_quota in lab.json; read from its last check, so nothing is asked here."""
+    clusters = [m for m in machines_cfg() if m["kind"] == "slurm"]
+    names = experiment.launch_machines(where, st["cost"])
+    m = next((m for m in clusters if {m["name"].lower(), m["label"].lower()} & names), None)
+    if not m and len(clusters) == 1 and experiment.slurm_target(where, st["command"], st["cost"]):   # the command submits by itself: to the one cluster there is
+        m = clusters[0]
+    if not m or not m.get("home_quota"):
+        return "", ""
+    with LOCK:
+        h = STATUS["hosts"].get(m["name"]) or {}
+    if not _recent(m, h) or h.get("home") is None:
+        return "", f"the home quota on {m['label']} could not be read before this start"
+    limit = m["home_quota"]["percent"]
+    if h["home"] < limit:
+        return "", ""
+    return f"the home folder on {m['label']} is {int(h['home'])}% full, and a launch waits until it is below {limit}%. Free some space there; the Lab looks again every {POLL_S} seconds", ""
+
+
+def launch_held(name, why, where):
+    """Keep why an approved launch waits (None: it does not) where the page and `status` read it, and say it once in News."""
+    was = (experiment.load().get(name) or {}).get("held")
+    if why == was:
+        return
+
+    def put(d):
+        d[name].pop("held", None)
+        if why:
+            d[name]["held"] = why
+    experiment.change(put)
+    if why and not was:
+        news_add(where or "local", f"The launch of {name} waits: {why}.")
+
+
 def _probe_assessment(rd, tree=None):
     """Only compare one proposed request. No launch or concurrent resource reservation."""
     argv = rd.get("argv")
@@ -7674,7 +7718,7 @@ def _probe_assessment(rd, tree=None):
     h = STATUS["hosts"].get(m["name"]) or {}
     limits = {}
     remaining = None if m.get("gpu_cap") else 1  # At most one GPU per probe even without a cluster cap.
-    if h.get("ok") and _same_machine(m, h) and h.get("checked") and 0 <= time.time() - h["checked"] <= 2 * POLL_S:
+    if _recent(m, h):
         if m.get("gpu_cap") and h.get("queue_complete") and h.get("gpus_in_use") is not None:
             remaining = m["gpu_cap"] - h["gpus_in_use"]
         for pool in h.get("pools", {}).values():
@@ -7750,6 +7794,13 @@ def lab_launch(name, click=None, hand=None):
             good = how == "click" and seal.same_ready((seal.CLICKS.get(on) or {}).get("rd"), {k: v for k, v in hand.items() if k != "job"})
         if not good or (miss and not released) or (rec.get("launch") and not rec.get("ended") and not rd.get("relaunch")) or not released and seal.KEY and how != "click":   # a relaunch ends the run it replaces when it is recorded
             return False
+        where = (force.get("where") if released else None) or rd.get("where")
+        unread = ""
+        if hand is None:   # a launch by hand is only recorded: nothing is submitted here
+            why, unread = home_quota(where, st)
+            launch_held(name, why or None, where)
+            if why:   # the click is kept: the next look tries again
+                return False
         # EXP_LOCK serializes starts. Consume only after the record was written.
         c = seal.CLICKS.get(on) if how == "click" and seal.KEY else None
         if not released and _rci_submit(argv) and not bound_check(name, argv, rd.get("where") or ""):
@@ -7767,6 +7818,8 @@ def lab_launch(name, click=None, hand=None):
         os.makedirs(experiment.state_dir(name), exist_ok=True)
         log = open(experiment.run_log(name), "ab")
         log.write(b"\n" * bool(log.tell()) + f"# {time.strftime('%Y-%m-%d %H:%M:%S')} the Lab starts{' (launched without approval: ' + asked + ')' if released and miss else ''}: {st['command']}\n".encode()); log.flush()
+        if unread:
+            log.write(f"# note: {unread}\n".encode()); log.flush()
         if not released and not _rci_submit(argv) and not bound_check(name, argv, rd.get("where") or ""):
             log.write(b"# note: code tree or launch parameters changed since approval\n"); log.flush()
         if released:
@@ -7803,6 +7856,8 @@ def lab_launch(name, click=None, hand=None):
             if not log.closed:
                 log.close()
         EXP_PROCS[name], began = proc, time.time()
+        if unread:
+            news_add(where or "local", f"{name} was started, but {unread}.")
 
         def pid(d):
             d[name]["launch"].update(pid=proc.pid, pid_t=began)   # not the launch's t, which is taken before its record is made
@@ -8931,7 +8986,7 @@ def exp_header(name, out=None):
     elif sline.startswith("stuck: "):
         badge = ("stuck", "Stuck", "")
         act.append(f'<p class="exp-note warn"><b>{E(sline[len("stuck: "):])}</b> No Hand answers the Judge any more; this needs you.</p>')
-    elif sline.startswith(("withdrawn: ", "ended: ")):   # the reason is free text: a short pill, the reason beside it
+    elif sline.startswith(("withdrawn: ", "ended: ", "held: ")):   # the reason is free text: a short pill, the reason beside it
         k, _, reason = sline.partition(": ")
         badge = ("todo", cap(k), "")
         act.append(f'<p class="exp-note"><b>{cap(k)}:</b> {E(reason)}</p>')

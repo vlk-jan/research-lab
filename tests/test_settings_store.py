@@ -92,6 +92,18 @@ class Settings(unittest.TestCase):
             self.assertEqual(saved["partitions"], ["gpu"])
             self.assertEqual(saved["probe_partitions"], expected)
 
+    def test_a_home_quota_needs_a_command_on_a_cluster(self):
+        check = lambda kind, q: project.check_config(dict(machines=[dict(name="alpha", kind=kind, home_quota=q)]))  # noqa: E731
+        cfg, problems = check("slurm", dict(command="quota-of-home", percent=80))
+        self.assertEqual((cfg["machines"][0]["home_quota"], problems), (dict(command="quota-of-home", percent=80), []))
+        self.assertEqual(check("slurm", dict(command="q"))[0]["machines"][0]["home_quota"]["percent"], 90)
+        for kind, q in (("box", dict(command="q")), ("slurm", "q"), ("slurm", dict(command="")), ("slurm", dict(command="a\nb")), ("slurm", dict(command="q", percent=0)),
+                        ("slurm", dict(command="q", percent=True)), ("slurm", dict(command="q", percent=101)), ("slurm", dict(command="q", other=1))):
+            with self.subTest(kind=kind, q=q):
+                cfg, problems = check(kind, q)
+                self.assertIsNone(cfg["machines"][0]["home_quota"])
+                self.assertTrue(any("home_quota" in p for p in problems))
+
     def test_bad_probe_partitions_disable_probes_and_refuse_save(self):
         before = self.pair()
         for kind, probes in (("box", ["gpu"]), ("slurm", None), ("slurm", "gpu"), ("slurm", ["gpu", "--all"]), ("slurm", [1])):
