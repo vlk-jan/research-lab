@@ -429,8 +429,8 @@ def cmd_devices(a):
             if not gone or not names:
                 sys.exit(f"No signed-in browser has the id {ids[0]}.")
             return print(f"Signed out: {names[0]} ({ids[0]}).")
-    except ValueError:
-        sys.exit(f"The sign-ins cannot be read: the Lab's private folder ({server.guard_root()}) or its file of sign-ins is not your own alone, lies in the project, or has a link on its path. A restart of the Lab then ends every sign-in.")
+    except ValueError as e:
+        sys.exit("The sign-ins cannot be read: " + (str(e) or f"the Lab's private folder ({server.guard_root()}) is not your own alone, lies in the project, or has a link on its path. A restart of the Lab then ends every sign-in."))
     except OSError as e:
         sys.exit(f"The sign-ins cannot be read or changed: {e}")
     when = lambda t: time.strftime("%Y-%m-%d %H:%M", time.localtime(t))  # noqa: E731
@@ -554,9 +554,10 @@ def doctor_devices(row):
     """How many browsers are signed in as the owner, and those not seen for 90 days."""
     import owner
     try:
+        owner.read_sessions(os.path.join(owner.private_home(), owner.KEPT))   # also where the running Lab keeps its sign-ins in the other file, because it could not read this one
         found = owner.devices(owner.session_file())
-    except (OSError, ValueError, SystemExit):
-        return row(None, "signed-in browsers", "the private file of sign-ins cannot be read; `lab devices` says why")
+    except (OSError, ValueError, SystemExit) as e:
+        return row(None, "signed-in browsers", "cannot be read: " + (str(e) or "the Lab's private folder is not your own alone, lies in the project, or has a link on its path"))
     # a kept sign-in ends after 30 days (owner.LIFETIME), so only one that lasts until the restart gets this old
     stale = [f"{d['label']} ({d['id']})" for d in found if time.time() - d["seen"] > 90 * 86400]
     row(None, "signed-in browsers", str(len(found)) + (f"; not seen for 90 days: {', '.join(stale)}. Sign it out with  lab devices revoke <id>" if stale else ""))

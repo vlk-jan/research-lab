@@ -94,25 +94,64 @@ class Restart(unittest.TestCase):
         self.assertTrue(owner.refusal(first, "/api/commit"))
         self.assertTrue(all(owner.refusal(h, "/api/commit") is None for h in rest))
 
-    def test_loose_linked_or_invalid_file_is_ignored(self):
+    def damage(self):
+        """Each way the kept file can be bad, with the words that name it. What was there before lies beside it meanwhile."""
+        good = self.path.with_suffix(".old")
+        for how, said in ((lambda: (self.path.write_bytes(good.read_bytes()), self.path.chmod(0o644)), "open to other accounts"),
+                          (lambda: self.path.symlink_to(good), "is a link"),
+                          (lambda: self.path.hardlink_to(good), "more than one name"),
+                          (lambda: (self.path.write_text("invalid"), self.path.chmod(0o600)), "damaged"),
+                          (lambda: (self.path.write_bytes(b"\xff"), self.path.chmod(0o600)), "damaged"),
+                          (lambda: (self.path.write_text("[" * 8000), self.path.chmod(0o600)), "damaged"),
+                          (lambda: (self.path.write_text("[]"), self.path.chmod(0o600)), "damaged")):
+            self.path.rename(good)
+            how()
+            yield said
+            self.path.unlink(missing_ok=True)
+            good.rename(self.path)
+
+    def test_a_bad_file_is_named_at_the_start_and_in_doctor_and_replaced_at_the_next(self):
+        import lab
         h = self.sign_in()
-        self.path.chmod(0o644)
-        self.assertTrue(owner.restore())
-        self.assertTrue(owner.refusal(h, "/api/commit"))
-        self.path.chmod(0o600)
-        moved = self.path.rename(self.path.with_suffix(".old"))
-        self.path.symlink_to(moved)
-        self.assertTrue(owner.restore())
-        self.assertTrue(owner.refusal(h, "/api/commit"))
-        self.path.unlink()
-        self.path.hardlink_to(moved)
-        self.assertTrue(owner.restore())
-        self.assertTrue(owner.refusal(h, "/api/commit"))
-        self.path.unlink()
-        moved.rename(self.path)
-        self.path.write_text("invalid")
-        self.assertTrue(owner.restore())
-        self.assertTrue(owner.refusal(h, "/api/commit"))
+        for said in self.damage():
+            warning = owner.restore()
+            self.assertIn(str(self.path), warning); self.assertIn(said, warning)
+            self.assertTrue(owner.refusal(h, "/api/commit"))
+            for run in ("the Lab runs on the other file", "no Lab runs"):
+                rows = []
+                lab.doctor_devices(lambda *a: rows.append(a))
+                self.assertIn(str(self.path), rows[0][2], run); self.assertIn(said, rows[0][2], run)
+                self.path.with_name(owner.LIVE).unlink(missing_ok=True)
+            self.assertTrue(owner.restore())
+            new = self.sign_in()
+            self.assertIsNone(owner.restore())   # not "until restart" for ever
+            for x in (h, new):
+                self.assertTrue(owner.refusal(x, "/api/commit"))
+            self.assertIsNone(owner.refusal(self.sign_in(), "/api/commit"))
+            self.assertEqual(owner.session_file(), str(self.path))
+
+    def test_a_bad_file_left_by_a_run_without_the_sandbox_is_cleared(self):
+        h = self.sign_in()
+        for _ in self.damage():
+            with mock.patch.object(server, "sandbox_profile", return_value={}):
+                kept = self.path.rename(self.path.with_suffix(".bad"))
+                self.assertTrue(owner.restore())
+                kept.rename(self.path)   # written during that run
+            self.assertIsNone(owner.restore())
+            self.assertEqual(self.path.read_text(), "{}")
+            self.assertTrue(owner.refusal(h, "/api/commit"))
+
+    def test_no_sign_in_overwrites_a_file_that_cannot_be_read(self):
+        h = self.sign_in()
+        for said in self.damage():
+            raw = self.path.read_bytes()
+            new = mock.Mock(headers={})
+            owner.login(new, owner.login_url(8000).split("/")[-1])
+            self.assertEqual(new.send.call_args.kwargs["code"], 503)
+            self.assertIn(said, json.loads(new.send.call_args.args[0])["error"])
+            new.send_response.assert_not_called()
+            self.assertEqual(self.path.read_bytes(), raw)
+        self.assertIsNone(owner.refusal(h, "/api/commit"))   # the good file is back, and nobody was signed out
 
     def test_no_sandbox_or_linked_parent_cannot_restore(self):
         h = self.sign_in()

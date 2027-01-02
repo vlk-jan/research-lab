@@ -14072,8 +14072,8 @@ class H(BaseHTTPRequestHandler):
             pair.record_attempt(client_key, ok=True)
             try:
                 secret = owner.new_session(self.headers.get("User-Agent"))
-            except OSError:
-                return self.send(json.dumps(dict(error="The Lab could not save this sign-in.")), "application/json", code=503)
+            except (OSError, ValueError) as e:
+                return self.send(json.dumps(dict(error=owner.NOT_SAVED + str(e))), "application/json", code=503)
             return self.send(json.dumps(dict(ok=True, owner=secret)), "application/json", headers=[("Set-Cookie", owner.cookie_header(secret))])
         if path == "/api/chat-file":   # owner session verified above, no file expansion in chat requests
             import chat_files

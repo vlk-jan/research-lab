@@ -318,6 +318,18 @@ class PairHttpTests(unittest.TestCase):
             self.assertIsNone(owner.restore())
         self.assertIsNotNone(owner.secret_digest(devices[1]))
 
+    def test_pairing_does_not_overwrite_a_damaged_file_of_sign_ins(self):
+        self.enterContext(mock.patch.multiple(owner, SAVED={}, SESSIONS=[], CODES={}, SESSION_FILE=os.path.join(server.guard_home(), owner.KEPT)))
+        with open(owner.SESSION_FILE, "w", encoding="utf-8") as f:
+            f.write("damaged")
+        os.chmod(owner.SESSION_FILE, 0o600)
+        status, headers, body = self.post("/api/pair/redeem", {"code": pair.create_code(server.guard_home())})
+        self.assertEqual(status, 503, body)
+        self.assertIn(owner.SESSION_FILE, json.loads(body)["error"])
+        self.assertNotIn("Set-Cookie", headers)
+        with open(owner.SESSION_FILE, encoding="utf-8") as f:
+            self.assertEqual(f.read(), "damaged")
+
     def test_wrong_code_rejected_and_rate_limited(self):
         valid = pair.create_code(server.guard_home(), ttl_s=300)
         # Cross-site request is rejected before consuming the code

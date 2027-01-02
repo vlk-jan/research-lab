@@ -38,6 +38,7 @@ SAVED = {}   # digest: dict(exp, label, paired, seen) of a browser, oldest first
 LIFETIME = 30 * 86400
 KEPT, LIVE = "sessions.json", "sessions_until_restart.json"   # in the private folder; the second where agents may be able to write there
 UNVERIFIED = "Sign-in lasts until restart because the Lab could not verify a private session file and its sandbox protection."
+NOT_SAVED = "The Lab could not save this sign-in. The next try needs a new address or code. Reason: "
 COOKIE = "lab_owner"
 LOCK = threading.Lock()   # requests run in threads of their own
 # What the agents' tools call: open to anything that may reach the Lab's address. A question to an advisor (tools/ask.py), and a launch by hand
@@ -97,38 +98,43 @@ def restore():
                     os.remove(kept)
             else:
                 try:
-                    found, now = read_sessions(kept), time.time()
-                    if os.path.lexists(live):   # the run before this one was not protected
-                        found = {}
-                        write_sessions(kept, found)
+                    if os.path.lexists(live):   # the run before this one was not protected, or could not read the file: whatever it is now, it is replaced unread
+                        write_sessions(kept, {})
                         os.remove(live)
+                    found, now = read_sessions(kept), time.time()
                     SAVED.update({k: r for k, r in found.items() if r["exp"] and now < r["exp"] <= now + LIFETIME})
                     SESSION_FILE = kept
                     return None
-                except (OSError, ValueError):
-                    why = UNVERIFIED
+                except (OSError, ValueError) as e:
+                    why = f"Sign-in lasts until restart: {e}"
             write_sessions(live, {})
             SESSION_FILE = live
             return why
-    except (OSError, ValueError):
-        return UNVERIFIED
+    except (OSError, ValueError) as e:
+        return f"Sign-in lasts until restart: {e}" if str(e) else UNVERIFIED
 
 
 def read_sessions(path):
-    """{digest: record} of a file of sign-ins, {} when there is none; ValueError when it is not the owner's alone or not such a file."""
+    """{digest: record} of a file of sign-ins, {} when there is none; ValueError, in words for the owner, when it is not the owner's alone or not such a file."""
+    def bad(what):
+        return ValueError(f"the file of sign-ins {path} {what}. Remove it and sign in again in every browser.")
     if not os.path.lexists(path):
         return {}
+    if os.path.islink(path):
+        raise bad("is a link")
     with open(path, encoding="utf-8", opener=lambda p, flags: os.open(p, flags | os.O_NOFOLLOW | os.O_NONBLOCK)) as f:
         st = os.fstat(f.fileno())
         # no link at all: another process replaced the file since it was opened
-        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o077 or st.st_nlink > 1 or st.st_size > 8192:
-            raise ValueError
+        for wrong, what in ((not stat.S_ISREG(st.st_mode), "is not a regular file"), (st.st_uid != os.getuid(), "belongs to another account"), (st.st_mode & 0o077, "is open to other accounts"),
+                            (st.st_nlink > 1, "has more than one name (a hard link)"), (st.st_size > 8192, "is too large")):
+            if wrong:
+                raise bad(what)
         try:
             data = json.load(f)
-        except RecursionError:
-            raise ValueError from None
+        except (ValueError, RecursionError):
+            raise bad("is damaged") from None
     if not isinstance(data, dict) or len(data) > 10:
-        raise ValueError
+        raise bad("is damaged")
     num = lambda t: isinstance(t, (float, int)) and not isinstance(t, bool) and 0 <= t < 1e11  # noqa: E731
     out = {}
     for k, r in data.items():
@@ -156,12 +162,10 @@ def alive(rec):
 
 
 def save(more=None):
-    """Write SAVED, and more, to the file, without the browsers that were signed out of the file meanwhile. Called with the lock of its folder held,
+    """Write SAVED, and more, to the file, without the browsers that were signed out of the file meanwhile.
+    ValueError, and nothing is written, when the file cannot be trusted (read_sessions). Called with the lock of its folder held,
     and LOCK inside it: whoever waits for the first must not hold up every request with the second."""
-    try:
-        there = read_sessions(SESSION_FILE)
-    except ValueError:
-        there = {}
+    there = read_sessions(SESSION_FILE)
     keep = {k: r for k, r in SAVED.items() if k in there and alive(r)}
     keep = dict([*keep.items(), *(more or {}).items()][-10:])
     write_sessions(SESSION_FILE, keep)
@@ -186,7 +190,7 @@ def signed_in(digest):
         try:
             with pair._locked(os.path.dirname(SESSION_FILE), wait=0):   # never a wait here: LOCK is held
                 save()
-        except OSError:   # only shown to the owner
+        except (OSError, ValueError):   # only shown to the owner
             pass
     return digest in SAVED
 
@@ -371,8 +375,8 @@ def login(h, code):
         return h.send(json.dumps(dict(error="This address was used already or is too old. Run `lab/lab open` in the project folder for a new one (`lab/lab pair` for a Lab without a terminal), or start `lab serve` again.")), "application/json", code=403)
     try:
         s = new_session(h.headers.get("User-Agent"))
-    except OSError:
-        return h.send(json.dumps(dict(error="The Lab could not save this sign-in.")), "application/json", code=503)
+    except (OSError, ValueError) as e:
+        return h.send(json.dumps(dict(error=NOT_SAVED + str(e))), "application/json", code=503)
     h.send_response(302); h.send_header("Location", "/#owner=" + s); h.send_header("Set-Cookie", cookie_header(s)); h.send_header("Content-Length", "0"); h.send_header("Cache-Control", "no-store"); h.end_headers()
 
 
