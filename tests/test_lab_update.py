@@ -1,5 +1,6 @@
 """lab.py update: the project's own CLAUDE block, when it has one, replaces the template's."""
 import json, os, subprocess, sys, tempfile, unittest
+from unittest import mock
 
 APP = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, APP)
@@ -20,6 +21,18 @@ class ProjectBlock(unittest.TestCase):
 
     def tearDown(self):
         self.tmp.cleanup()
+
+    def test_read_errors_are_not_missing_files(self):
+        with mock.patch("builtins.open", side_effect=PermissionError("unreadable")), mock.patch.object(lab, "write") as write:
+            with self.assertRaises(PermissionError):
+                lab.gitignore(self.root, "lab")
+            write.assert_not_called()
+
+    def test_name_is_escaped_only_in_json(self):
+        name = 'Robot "A" \\ ČVUT'
+        run("init", self.root, "--force", "--name", name)
+        self.assertEqual(lab.project_name(os.path.join(self.root, "lab"), ""), name)
+        self.assertIn(name, lab.read(os.path.join(self.root, "lab", "pages", "index.md")))
 
     def test_project_block_is_used(self):
         text = open(self.md, encoding="utf-8").read()

@@ -320,6 +320,13 @@ class Merging(MergeBack):
         tw._git(self.path, "add", "code.py")
         write("x = 1\n", self.path, "code.py")
         self.assertTrue(worktrees.diff_summary(self.path)["dirty"])
+        write("more\n", self.path, "README.md")
+        rec, report = self.close()
+        self.assertEqual(read(self.root, "README.md"), "more\n")
+        self.assertFalse(rec["worktree_removed"])
+        self.assertEqual(tw._git(self.path, "show", ":code.py"), "x = 2")
+
+    def test_force_staged_ignored_file_keeps_the_checkout(self):
         write("numbers\n", self.path, "run.out")   # ignored, and staged by force: no status calls it ignored
         tw._git(self.path, "add", "-f", "run.out")
         write("more\n", self.path, "README.md")

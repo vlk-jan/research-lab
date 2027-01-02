@@ -98,6 +98,25 @@ class BudgetCalculationTests(unittest.TestCase):
 
         self.assertAlmostEqual(budget.today_cost(self.state, today=today), 5.0, places=6)
 
+    def test_cached_cost_tracks_replacements_day_and_damage(self):
+        now = time.time()
+        cfg = {"daily_budget": 5}
+        _write_log(self.state, "main", [dict(ended=now, cost_usd=1)])
+        with mock.patch.object(budget, "_log_total", wraps=budget._log_total) as scan:
+            for _ in range(2):
+                self.assertEqual(budget.status(cfg, self.state)["spent"], 1)
+            self.assertEqual(scan.call_count, 1)
+            self.assertEqual(budget.today_cost(self.state, today="2001-01-01"), 0)
+            self.assertEqual(budget.today_cost(self.state), 1)
+            _write_log(self.state, "new", [dict(ended=now, cost_usd=6)])
+            folder = os.path.join(self.state, "log")
+            os.replace(os.path.join(folder, "new.jsonl"), os.path.join(folder, "main.jsonl"))
+            self.assertTrue(budget.status(cfg, self.state)["reached"])
+            _write_log(self.state, "main", [dict(ended=now, cost_usd="bad")])
+            for _ in range(2):
+                self.assertIn("problem", budget.status(cfg, self.state))
+            self.assertEqual(scan.call_count, 5)
+
     def test_invalid_bytes_and_oversized_numbers_do_not_hide_later_costs(self):
         now = time.time()
         _write_log(self.state, "main", [{"ended": now, "cost_usd": 10**400}])
@@ -208,6 +227,35 @@ class BudgetServerIntegrationTests(unittest.TestCase):
             with mock.patch.object(server.joblib, "find", return_value=dict(session="same", cost_usd=1)):
                 server.job_close(item, out, False, None)
             self.assertEqual(budget.today_cost(folder), 5)
+
+    def test_unlogged_attempts_pause_until_reconciled(self):
+        cfg = {"daily_budget": 5}
+        with tempfile.TemporaryDirectory(dir=project.ROOT) as folder, mock.patch.object(server, "STATE", folder), \
+                mock.patch.object(server.castlib, "LOG_DIR", os.path.join(folder, "log")), \
+                mock.patch.object(server.castlib, "log_put", side_effect=OSError("cannot write log")), \
+                mock.patch.object(server.usage_resume, "record"), mock.patch.object(server.subprocess, "run"):
+            out = os.path.join(folder, "result.jsonl")
+            with open(out, "w") as f:
+                f.write(json.dumps(dict(type="result", is_error=True, result="429 Too Many Requests", total_cost_usd=2)) + "\n")
+            reviewer, job = rules.load()
+            server.job_close(job, out, False, "429 Too Many Requests")
+            server.rule_close(reviewer, {}, out, False, "429 Too Many Requests")
+            self.assertFalse(budget._PENDING)
+            self.assertIn("unlogged", budget.status(cfg, folder)["problem"])
+            errors = os.path.join(folder, "unlogged")
+            self.assertEqual(len(os.listdir(errors)), 2)
+            for name in os.listdir(errors):
+                self.assertTrue(budget.status(cfg, folder)["reached"])
+                os.unlink(os.path.join(errors, name))
+            self.assertFalse(budget.status(cfg, folder)["reached"])
+
+    def test_unlogged_charge_survives_temporary_state_write_failure(self):
+        with tempfile.TemporaryDirectory(dir=project.ROOT) as folder:
+            with mock.patch.object(server.castlib, "write_atomic", side_effect=OSError("disk full")):
+                budget.unlogged(folder, dict(id="j1", who="worker"), 1, time.time())
+                self.assertTrue(budget.status({"daily_budget": 5}, folder)["reached"])
+            self.assertTrue(budget.status({"daily_budget": 5}, folder)["reached"])
+            self.assertFalse(budget._PENDING)
 
     def test_a_log_change_keeps_the_damage_that_pauses_automatic_work(self):
         now, cast = time.time(), server.castlib
@@ -708,6 +756,14 @@ class SchedulesTests(unittest.TestCase):
                     server.schedules_tick()
         self.assertEqual(len(told), 3)
         self.assertIn("disk full", told[2])
+
+    def test_different_schedules_with_the_same_reviewer_and_reason_both_queue(self):
+        self._write_sched([dict(id=sid, kind="rule", every_hours=1, who="audit", because="weekly", request=sid)
+                           for sid in ("first", "second")])
+        with tempfile.TemporaryDirectory(dir=project.ROOT) as folder, mock.patch.object(rules, "FILE", os.path.join(folder, "rules.json")):
+            result = schedules.tick(self.root, self.state, cfg={}, now=1000)
+            self.assertEqual(result["triggered"], ["first", "second"])
+            self.assertEqual([i["request"] for i in rules.load()], ["first", "second"])
 
     def test_failed_rule_enqueue_remains_due(self):
         self._write_sched([dict(id="audit", kind="rule", every_hours=1, who="audit", request="Check")])

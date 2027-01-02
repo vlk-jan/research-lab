@@ -54,8 +54,9 @@ def sha(text):
 
 def read(path):
     try:
-        return open(path, encoding="utf-8").read()
-    except OSError:
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+    except FileNotFoundError:
         return None
 
 
@@ -79,7 +80,8 @@ def template_files(labrel, name, root, lab):
             src = os.path.join(d, f); rel = os.path.relpath(src, TEMPLATE).replace(os.sep, "/")
             if rel in SPECIAL or "__pycache__" in rel:
                 continue
-            text = fill(open(src, encoding="utf-8").read(), labrel, name)
+            value = json.dumps(name, ensure_ascii=False)[1:-1] if rel == "lab.json" else name
+            text = fill(open(src, encoding="utf-8").read(), labrel, value)
             if rel.startswith(("agents/", "skills/")):    # a skill is installed, marked and refreshed as an agent definition is
                 out.append(("agent", ".claude/" + rel, os.path.join(root, ".claude", rel), text, False))
             else:
@@ -650,8 +652,12 @@ def cmd_doctor(a):
             continue
         if was and not os.path.isdir(was):
             row(None, "old private folder", f"{os.path.join(notes, name)} was kept for {was}, which is not there. If that project was moved or renamed to this one, its saved chat choices and sign-ins are still there, not in {server.guard_home()}")
-    home = read(os.path.join(lab, "state", "lab_home"))
-    row(bool(home) and os.path.realpath(home.strip()) == os.path.realpath(APP), "state/lab_home", (home or "not written").strip() + ("" if home and os.path.realpath(home.strip()) == os.path.realpath(APP) else f"   (this app is {APP}; `lab serve` writes it)"))
+    try:
+        home = read(os.path.join(lab, "state", "lab_home"))
+    except OSError as e:
+        row(False, "state/lab_home", str(e))
+    else:
+        row(bool(home) and os.path.realpath(home.strip()) == os.path.realpath(APP), "state/lab_home", (home or "not written").strip() + ("" if home and os.path.realpath(home.strip()) == os.path.realpath(APP) else f"   (this app is {APP}; `lab serve` writes it)"))
     reg, missing = cast.registry(), []
     for cid, c in reg.items():
         for k in ("instruction", "lessons", "agent"):

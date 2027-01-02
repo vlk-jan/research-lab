@@ -35,6 +35,36 @@ if "project" not in sys.modules:   # the tools read LAB_DIR once: with the other
 import server  # noqa: E402
 
 
+class StatusPolling(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("node"), "needs Node")
+    def test_failed_poll_retries_and_clears_the_warning_after_recovery(self):
+        with open(os.path.join(APP, "app", "assets", "app.js")) as f:
+            js = f.read()
+        load = js[js.index("let LOAD_T"):js.index('all(".bar [data-open]', js.index("let LOAD_T"))]
+        script = """
+const assert = require("node:assert/strict"), stale = {hidden:true}, $ = () => stale, pressed = () => null;
+let S, retry, calls = 0;
+const setTimeout = fn => retry = fn, clearTimeout = () => { retry = null; };
+async function fetch() {
+  if (++calls === 1) throw Error("offline");
+  if (calls === 2) return {ok:false};
+  return {ok:true, json:async () => ({now:1})};
+}
+function render() { assert.equal(S.now, 1); }
+""" + load + """
+(async () => {
+  await load(false);
+  assert.equal(stale.hidden, false);
+  await retry();
+  assert.equal(stale.hidden, false);
+  await retry();
+  assert.equal(stale.hidden, true);
+  assert.equal(calls, 3);
+})();
+"""
+        subprocess.run(["node", "-e", script], check=True)
+
+
 class ClosedConnection(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

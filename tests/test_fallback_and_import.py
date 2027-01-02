@@ -244,6 +244,32 @@ class SafePageImportTests(unittest.TestCase):
         res2 = page_import.import_page(src2, "notes/imported.md", root=self.root, labrel="lab", overwrite=True)
         self.assertEqual(open(res2["dest"], encoding="utf-8").read(), "# Replaced\n")
 
+    def test_concurrent_creation_preserves_the_other_page(self):
+        src = self._make_src("new.md", "incoming")
+        dest = os.path.join(self.pages, "new.md")
+
+        def create(*args):
+            with open(dest, "w") as f:
+                f.write("other writer")
+
+        with mock.patch.object(page_import, "_check_links", side_effect=create), self.assertRaises(FileExistsError):
+            page_import.import_page(src, "new.md", root=self.root, labrel="lab")
+        with open(dest) as f:
+            self.assertEqual(f.read(), "other writer")
+
+    def test_strict_import_checks_encoded_words_and_requires_valid_settings(self):
+        src = self._make_src("new.md", "Dvo%C5%99%C3%A1k")
+        cfg = os.path.join(self.lab, "lab.json")
+        for raw in (json.dumps({"private_words": ["Dvořák"]}), '{"private_words":["x"],"private_words":[]}', "[]", None):
+            if raw is None:
+                os.unlink(cfg)
+            else:
+                with open(cfg, "w") as f:
+                    f.write(raw)
+            with self.subTest(raw=raw), self.assertRaises(ValueError):
+                page_import.import_page(src, "new.md", root=self.root, labrel="lab", strict_private=True)
+            self.assertFalse(os.path.exists(os.path.join(self.pages, "new.md")))
+
     def test_refuses_traversal_absolute_standing_and_bad_extensions(self):
         src = self._make_src("ok.md", "# Hello\n")
         bad_dests = [

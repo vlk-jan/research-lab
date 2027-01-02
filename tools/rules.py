@@ -79,6 +79,7 @@ def put(who, because, page, request, delay=0, limit_s=None, file=None, model=Non
     with each, only when he waits with the same request; with launch, when an entry for that launch is in the queue at all,
     except one refused before it started. With retry_failed an explicit request may also replace a failed or timed-out run.
     With if_idle, a direct summons yields to any waiting or running review by this reviewer on this page.
+    A scheduled run is deduplicated by its schedule slot alone, so independent schedules can share a reviewer and reason.
     A waiting entry queued without a launch (by an earlier version) is bound to it (bind).
     model: the model for this run instead of the one on the character's page; profile: the guard's profile instead of "open"."""
     now = time.time()
@@ -107,7 +108,7 @@ def put(who, because, page, request, delay=0, limit_s=None, file=None, model=Non
                 if retry_failed and i.get("status") in ("failed", "ran out of time"):
                     continue
                 return None
-        elif any(i.get("status") == "waiting" and (not each or i.get("request") == request) for i in mine):
+        elif schedule_slot is None and any(i.get("status") == "waiting" and (not each or i.get("request") == request) for i in mine):
             return None
         items.append(item)
         return item

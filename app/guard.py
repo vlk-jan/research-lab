@@ -305,7 +305,15 @@ def once(pairs):
 def private_word(inp, root, labrel):
     """The first entry of private_words (lab.json) that a web call, or the message of a commit, contains, or None. Raises when lab.json cannot be
     read or the list is not a list of words: the caller then refuses the call."""
-    words = json.load(open(os.path.join(root, labrel, "lab.json"), encoding="utf-8"), object_pairs_hook=once).get("private_words", [])   # as tools/project.py: only a missing key means no words
+    return next(private_matches(inp, os.path.join(root, labrel, "lab.json")), None)
+
+
+def private_matches(inp, path):
+    with open(path, encoding="utf-8") as f:
+        cfg = json.load(f, object_pairs_hook=once)
+    if not isinstance(cfg, dict):
+        raise ValueError("lab.json must contain an object")
+    words = cfg.get("private_words", [])
     if not isinstance(words, list) or not all(isinstance(w, str) and w.strip() for w in words):
         raise ValueError("private_words is not a list of words")
     raw = " ".join(strings(inp))
@@ -313,8 +321,7 @@ def private_word(inp, root, labrel):
     for w in words:
         parts = [re.escape(p) for p in plainer(w).split()]
         if parts and re.search(r"(?<![a-z0-9])" + SEP.join(parts) + r"(?![a-z0-9])", text):
-            return w.strip()
-    return None
+            yield w.strip()
 
 
 def web(inp, root, labrel):

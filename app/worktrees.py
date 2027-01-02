@@ -393,6 +393,13 @@ def _brought_back(path, summary):
     mark = _ref(path, MERGED)
     if not mark or summary["start"] != summary["head"] or any(f["status"] == "!!" for f in summary["files"]):
         return False
+    # The snapshot uses a fresh index. A staged version may exist only in the checkout's own index.
+    def staged_changes(tree):
+        return set(_must(path, "diff", "--cached", "--name-only", "--no-renames", "-z", tree, "--").split(b"\0")[:-1])
+
+    staged = staged_changes("HEAD")
+    if staged and staged & staged_changes(mark):
+        return False
     with tempfile.TemporaryDirectory(dir=_git_dir(path)) as tmp:
         return _snapshot(path, tmp) == mark
 

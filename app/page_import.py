@@ -9,13 +9,13 @@ dangerous raw HTML tags (<script>, <iframe>, <object>, <embed>, <style>, etc.), 
 Markdown links/images for escaping or missing targets, checks `private_words` from lab.json, and
 writes atomically.
 """
-import json
 import os
 import re
 import stat
 import tempfile
-import unicodedata
 import urllib.parse
+
+import guard
 
 MAX_BYTES = 2 * 1024 * 1024  # 2 MiB
 ALLOWED_SRC_EXTS = (".md", ".txt")
@@ -38,11 +38,6 @@ DANGEROUS_TAG_RX = re.compile(
 
 # Markdown links and images: [text](target "optional title") or ![alt](target)
 MD_LINK_RX = re.compile(r"(!?\[[^\]]*\])\(([^)\n]+)\)")
-WORD_SEP = r"(?:\s|[+_.\-/]|%20)+"
-
-
-def _plainer(text):
-    return "".join(ch for ch in unicodedata.normalize("NFKD", str(text)) if not unicodedata.combining(ch)).casefold()
 
 
 def _inside(path, base):
@@ -216,32 +211,16 @@ def _check_links(text, dest, pages_dir, labrel, warnings):
 
 def _check_private_words(text, lab_dir, strict_private, warnings):
     cfg_path = os.path.join(lab_dir, "lab.json")
-    if not os.path.isfile(cfg_path) or os.path.islink(cfg_path):
-        return
     try:
-        with open(cfg_path, encoding="utf-8") as f:
-            raw = json.load(f)
-    except (OSError, ValueError) as e:
+        if not os.path.isfile(cfg_path) or os.path.islink(cfg_path):
+            raise ValueError("expected a regular lab.json file")
+        hits = list(guard.private_matches(text, cfg_path))
+    except (OSError, ValueError, RecursionError) as e:
         msg = f"could not read lab.json to check private_words: {e}"
         if strict_private:
             raise ValueError(msg) from None
         warnings.append(msg)
         return
-    words = raw.get("private_words", []) if isinstance(raw, dict) else []
-    if not isinstance(words, list) or not all(isinstance(w, str) and w.strip() for w in words):
-        msg = "private_words in lab.json is not a valid list of words"
-        if strict_private:
-            raise ValueError(msg)
-        warnings.append(msg)
-        return
-    if not words:
-        return
-    plain = _plainer(text)
-    hits = []
-    for w in words:
-        parts = [re.escape(p) for p in _plainer(w).split()]
-        if parts and re.search(r"(?<![a-z0-9])" + WORD_SEP.join(parts) + r"(?![a-z0-9])", plain):
-            hits.append(w.strip())
     if hits:
         for h in hits:
             warnings.append(f"contains private_word {h!r} from lab.json")
@@ -286,7 +265,11 @@ def import_page(src_path, dest_rel, *, root=None, labrel=None, overwrite=False, 
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(encoded)
-        os.replace(tmp, dest)
+        if overwrite:
+            os.replace(tmp, dest)
+        else:
+            os.link(tmp, dest)
+            os.unlink(tmp)
     except BaseException:
         try:
             os.unlink(tmp)

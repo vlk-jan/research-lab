@@ -1833,7 +1833,7 @@ def shell(title, cur, body, toc=(), extra="", chat=None, page_marks=()):
 {nc(READ_JS)}
 </head>
 <body{f' class="chat-page" data-chat="{E(chat)}"' if chat else ""}><header class="bar"><button type="button" class="side-tog" data-side-tog title="Hide the panel ([)" aria-label="Hide the panel" aria-expanded="true" aria-controls="side">{mark("pane-l")}</button><a class="brand" href="/">Research <span>Lab</span></a>{'<span class="proj">' + html.escape(pname) + "</span>" if pname else ""}
-<span class="grow"></span><span id="need"></span>
+<span class="grow"></span><span id="status-stale" class="pill bad" role="status" hidden></span><span id="need"></span>
 <button class="pb" id="working" data-open="work" type="button" title="Background work"></button><i class="sep"></i>
 <button class="pp round" data-open="news" type="button" style="--c:#7cc4ee" title="News and messages">{pic(face_of("herald", "herald"), 44)}<span class="badge" id="news-n" hidden></span><span class="pp-t">Herald<small id="news-s">no news</small></span></button>
 <button class="pp" id="pp-arch" data-open="archmage" type="button" style="--c:#8fb4ff" title="Talk with the Archmage, the main agent">{pic(face_of("main", "archmage"), 44)}<span class="shield" id="arch-shield" hidden></span><span class="pp-t">Archmage<small id="arch-s">talk</small></span></button>
@@ -6696,6 +6696,7 @@ def job_close(item, out, timeout, err):
             parent = joblib.find(item["parent"]) if item.get("resume") and item.get("parent") and rule_family(item) == "claude" else None
             budget.record_job(item, got, status, now, parent)
         except (OSError, ValueError) as e:
+            budget.unlogged(STATE, item, got["cost_usd"], now)
             print(f"jobs: cost not logged for {jid}: {e!r}", flush=True)
     if status == "failed" and not stopped and not timeout:
         limit_text = limit_words(err, got.get("error"), read_text(out + ".err"))
@@ -7296,6 +7297,7 @@ def rule_close(item, c, out, timeout, err):
                         castlib.log_put(castlib.record(run=f"rule-{rid}-{usage_resume.attempt(item)}", who=who, name=(c.get("label") or who).capitalize(), asked=item.get("request"), started=item.get("started"), ended=now,
                                                        status="failed", result=note, sent_by="rule", because=item.get("because"), **use))
                     except (OSError, ValueError) as e:
+                        budget.unlogged(STATE, item, use.get("cost_usd"), now)
                         print(f"rules: usage not logged for {rid}: {e!r}", flush=True)
                 rules.change(lambda items: [i.update(status="waiting", started=None, ended=None, pid=None, note=note, error=None, **hold, **count) for i in items if i.get("id") == rid])
                 JOB_LIVE.pop(rid, None)

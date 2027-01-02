@@ -1936,7 +1936,25 @@ function render() {
   clearTimeout(LOAD_T); LOAD_T = setTimeout(() => load(false), (A.busy || ag.length || Object.values(S.advisors || {}).some(v => v.busy)) ? 4000 : 20000);
 }
 let LOAD_T = null;
-async function load(force, agent = pressed()) { try { if (force) { const r = await fetch("/api/refresh", {method: "POST", agent, body: "{}"}); if (!r.ok) alert((await r.json()).error); } const r = await fetch("/api/status"); S = await r.json(); render(); } catch (e) {} }
+async function load(force, agent = pressed()) {
+  const stale = $("status-stale");
+  try {
+    if (force) {
+      const r = await fetch("/api/refresh", {method: "POST", agent, body: "{}"});
+      if (!r.ok) alert((await r.json()).error);
+    }
+    const r = await fetch("/api/status");
+    if (!r.ok) throw new Error(r.status);
+    S = await r.json();
+    render();
+    stale.hidden = true;
+  } catch {
+    clearTimeout(LOAD_T);
+    LOAD_T = setTimeout(() => load(false), 4000);
+    if (stale.hidden) stale.textContent = "Status unavailable since " + new Date().toLocaleTimeString() + ". Retrying…";
+    stale.hidden = false;
+  }
+}
 all(".bar [data-open], .briefing > .brief-actions [data-open]").forEach(b => b.addEventListener("click", () => openDrawer(b.dataset.open)));
 async function signOut(onSuccess) {
   try {
