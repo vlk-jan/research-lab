@@ -453,12 +453,12 @@ def doctor_service(row, clis):
         found = shutil.which(tool, path=path)
         row(bool(found), tool, found or "not on the PATH the unit gets")
     if shutil.which("uv", path=path):
-        try:   # the unit's own command and environment: uv must find or make the Python with the Markdown reader
-            r = subprocess.run(["/bin/bash", os.path.join(APP, "lab"), "--help"], capture_output=True, text=True, errors="replace", timeout=120, stdin=subprocess.DEVNULL, env=dict(HOME=os.path.expanduser("~"), PATH=path))
+        try:   # the unit's own launcher and environment: this makes the service's Python, or uses the one that is there
+            r = subprocess.run(["/bin/bash", os.path.join(APP, "lab"), "--help"], capture_output=True, text=True, errors="replace", timeout=120, stdin=subprocess.DEVNULL, env=dict(HOME=os.path.expanduser("~"), PATH=path, LAB_SERVICE="1"))
             why = "" if r.returncode == 0 else (r.stderr.strip().splitlines() or ["it says no reason"])[-1][:200]
         except (OSError, subprocess.TimeoutExpired) as e:
             why = str(e)[:200]
-        row(not why, "launcher", why or "starts with this PATH alone, with the Markdown reader")
+        row(not why, "launcher", why or "starts with this PATH alone, in the service's own Python (~/.cache/research-lab)")
     try:   # a lock too: on some network file systems it fails, and pairing then refuses every code
         home = server.guard_home()
         with pair._locked(home), tempfile.TemporaryFile(dir=home):

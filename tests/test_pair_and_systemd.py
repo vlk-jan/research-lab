@@ -14,11 +14,13 @@ import os
 import re
 import shlex
 import shutil
+import socket
 import stat
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import types
 import unittest
 import warnings
@@ -49,6 +51,7 @@ import lab  # noqa: E402
 import owner  # noqa: E402
 import pair  # noqa: E402
 import server  # noqa: E402
+import worktrees  # noqa: E402
 
 
 class PairUnitTests(unittest.TestCase):
@@ -411,6 +414,41 @@ class SystemdUnitTests(unittest.TestCase):
         args[2] = "check"   # imports the server and its packages, and starts nothing
         r = subprocess.run(args, env=dict(env, HOME=os.path.expanduser("~")), cwd="/", capture_output=True, text=True, timeout=300)
         self.assertIn("pages checked", r.stdout, r.stderr)
+
+    @unittest.skipUnless(shutil.which("uv"), "the launcher needs uv")
+    def test_the_process_of_the_unit_is_the_server(self):
+        tmp = os.path.realpath(self.enterContext(tempfile.TemporaryDirectory()))
+        uv, root, home = shutil.which("uv"), os.path.join(tmp, "project"), os.path.join(tmp, "home")
+        for d in ("project", "home", "bin"):
+            os.mkdir(os.path.join(tmp, d))
+        os.symlink(uv, os.path.join(tmp, "bin", "uv"))   # uv alone: no real claude on the PATH
+        subprocess.run([sys.executable, os.path.join(APP, "lab.py"), "init", root, "--name", "Test"], check=True, capture_output=True, env=dict(os.environ, HOME=home))
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        lines = deploy.systemd_unit(root, env={"PATH": os.path.join(tmp, "bin") + ":/usr/bin:/bin", "XDG_STATE_HOME": os.path.join(tmp, "state")}, port=port).splitlines()
+        env = dict(shlex.split(ln.partition("=")[2])[0].split("=", 1) for ln in lines if ln.startswith("Environment="))
+        for name, words in (("UV_CACHE_DIR", ["cache", "dir"]), ("UV_PYTHON_INSTALL_DIR", ["python", "dir"])):   # what uv has already, for the empty home
+            env[name] = subprocess.run([uv, *words], check=True, capture_output=True, text=True).stdout.strip()
+        args = shlex.split(next(ln for ln in lines if ln.startswith("ExecStart=")).partition("=")[2])
+        state, log = os.path.join(root, "lab", "state"), os.path.join(tmp, "serve.log")
+        with open(log, "w", encoding="utf-8") as f:
+            p = subprocess.Popen(args, env=dict(env, HOME=home), cwd=root, stdin=subprocess.DEVNULL, stdout=f, stderr=f, start_new_session=True)
+        self.addCleanup(p.wait)
+        self.addCleanup(subprocess.run, ["/bin/kill", "-9", f"-{p.pid}"], capture_output=True)   # whatever is left of it, when the test fails
+        for _ in range(1200):
+            if os.path.exists(os.path.join(state, "server.json")) or p.poll() is not None:
+                break
+            time.sleep(0.1)
+        with open(log, encoding="utf-8") as f:
+            self.assertIsNone(p.poll(), f.read())
+        with open(os.path.join(state, "server.json"), encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["pid"], p.pid)   # the server itself, with no uv or bash above it
+        p.terminate()   # as KillMode=process does: this one process and no other
+        p.wait(60)
+        worktrees.probe_serve_lock(state)   # raises while a server left behind still holds it
+        with socket.socket() as s:
+            self.assertNotEqual(s.connect_ex(("127.0.0.1", port)), 0)
 
     def test_lab_systemd_cli_stdout_and_out_file(self):
         out = io.StringIO()

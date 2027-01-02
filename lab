@@ -5,4 +5,16 @@ here="$(cd "$(dirname "$0")" && pwd)"
 [ "$1" = check ] && [ -n "$LAB_SENT_BY" ] && LAB_DIR="$2" exec python3 "$here/tools/pagecheck.py"   # an agent, whose sandbox may not run uv: the running Lab checks
 [ "$1" = figure ] && LAB_DIR="$2" exec python3 "$here/tools/figure.py" "$3"   # the running Lab runs the page's fig.py in a sandbox
 command -v uv >/dev/null || { echo "The Research Lab needs uv: https://docs.astral.sh/uv/" >&2; exit 1; }
-exec uv run --no-project --python '>=3.12' --with markdown==3.7 python "$here/lab.py" "$@"
+md=markdown==3.7
+if [ -n "$LAB_SERVICE" ]; then   # the systemd unit (app/deploy.py) signals one process, which must be the server and not a uv above it: a Python kept for it, made when it is missing or broken
+  unset LAB_SERVICE
+  env="${XDG_CACHE_HOME:-$HOME/.cache}/research-lab/$md"
+  works() { "$env/bin/python" -c 'import markdown' 2>/dev/null; }
+  if ! works; then
+    uv venv --quiet --no-project --python '>=3.12' "$env.$$" && uv pip install --quiet --python "$env.$$/bin/python" "$md" || { rm -rf "$env.$$"; exit 1; }
+    works || { rm -rf "$env"; mv "$env.$$" "$env"; }   # another service may have made it meanwhile
+    rm -rf "$env.$$"
+  fi
+  exec "$env/bin/python" "$here/lab.py" "$@"
+fi
+exec uv run --no-project --python '>=3.12' --with "$md" python "$here/lab.py" "$@"

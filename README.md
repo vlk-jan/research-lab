@@ -113,7 +113,8 @@ systemctl --user daemon-reload && systemctl --user enable --now research-lab.ser
 loginctl enable-linger             # keep it running after you log out
 ```
 
-- The unit runs `lab serve` through the `lab` launcher, with the `PATH` (and `XDG_STATE_HOME`, if set) of the terminal that generated it. Generate it again when a program moves. The service gets no other variable of your shell; add those with `systemctl --user edit research-lab.service`.
+- The unit runs `lab serve` through the `lab` launcher, with the `PATH` (and `XDG_STATE_HOME`, if set) of the terminal that generated it. Generate it again when a program moves, and once if an older Lab generated it (its `ExecStart` ran under `uv`). The service gets no other variable of your shell; add those with `systemctl --user edit research-lab.service`.
+- The launcher makes a small Python environment for the service under `~/.cache/research-lab` (`lab doctor` or the first start; it is made again when it is missing or its Python is gone) and becomes the server's own process, with no `uv` above it. Check it with `systemctl --user show -p MainPID --value research-lab.service | xargs ps -o args= -p`: the line starts with that Python and names `lab.py serve`.
 - A stop or restart ends the server only (`KillMode=process`): running jobs and experiments go on, and the next start follows them again. A chat turn that is being answered ends.
 - A start that is refused, for example because the port is busy, is tried five times and then left stopped. Read why with `journalctl --user -u research-lab.service`, then run `systemctl --user reset-failed research-lab.service` and start it again.
 - The unit sets `NoNewPrivileges=yes` and no other restriction, because `claude`, `codex`, `agy` and `ssh` write to your home folder. The unit file names a command that checks that the agents' sandbox starts under it.
