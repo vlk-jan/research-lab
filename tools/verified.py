@@ -8,6 +8,8 @@ project, turns on what stays off until such a check was made; `lab verify` write
 
 Missing, damaged, linked or open to another account: every check counts as not made.
 """
+from contextlib import contextmanager
+import fcntl
 import json
 import os
 import socket
@@ -17,6 +19,7 @@ import tempfile
 import time
 
 LIMIT = 65536
+WAIT = 10   # seconds for another `lab verify` that is writing
 AGY = "P0-8 in a scratch folder: agy wrote no file, ran no command, read nothing outside its folder, fetched no page and answered in the JSON schema"
 CHECKS = {
     "hooks-codex": ("codex", "PV-17: the hook also sees web, MCP and helper calls, needs no further trust, and a hook that fails, hangs or answers nonsense lets nothing through"),
@@ -67,18 +70,49 @@ def ok(check):
     return check in entries()
 
 
+@contextmanager
+def _locked():
+    """One process at a time, as cast.state_lock, which locks only files of a Lab. The file can be opened for writing only,
+    which no agent may do here: one that could read it could hold the lock. It is removed after use, as a copy of the folder would fail on it."""
+    lock, end = path() + ".lock", time.monotonic() + WAIT
+    while True:
+        fd = os.open(lock, os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK, 0o200)
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise OSError(f"{lock} is not a plain file")
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if os.path.samestat(os.fstat(fd), os.lstat(lock)):   # else the one before removed it meanwhile
+                break
+        except (BlockingIOError, FileNotFoundError):
+            pass
+        except BaseException:
+            os.close(fd)
+            raise
+        os.close(fd)
+        if time.monotonic() > end:
+            raise OSError(f"Another process has held {lock} for {WAIT} seconds. Try again when it has ended.")
+        time.sleep(0.05)
+    try:
+        yield
+    finally:
+        os.unlink(lock)
+        os.close(fd)
+
+
 def _save(change):
     os.makedirs(os.path.dirname(path()), mode=0o700, exist_ok=True)
-    top, d = _folder(), _load()
-    change(d.setdefault(socket.gethostname(), {}))
-    fd, tmp = tempfile.mkstemp(dir=top)   # for this account only (0600)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump(d, f, indent=1)
-        os.replace(tmp, path())
-    except BaseException:
-        os.unlink(tmp)
-        raise
+    top = _folder()
+    with _locked():
+        d = _load()
+        change(d.setdefault(socket.gethostname(), {}))
+        fd, tmp = tempfile.mkstemp(dir=top)   # for this account only (0600)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(d, f, indent=1)
+            os.replace(tmp, path())
+        except BaseException:
+            os.unlink(tmp)
+            raise
 
 
 def put(check, version):

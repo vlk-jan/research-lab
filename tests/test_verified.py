@@ -11,6 +11,7 @@ import pty
 import subprocess
 import sys
 import tempfile
+import threading
 import types
 import unittest
 from unittest import mock
@@ -61,6 +62,51 @@ class Record(Case):
             self.assertTrue(verified.ok("agy-picture"))
         self.assertTrue(verified.ok("agy-reviewer"))
         self.assertFalse(verified.ok("agy-picture"))
+
+    def other(self, code):
+        """Another process of the owner that runs this."""
+        p = subprocess.Popen([sys.executable, "-c", f"import sys; sys.path.insert(0, {os.path.join(APP, 'tools')!r})\nimport verified\n{code}"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        self.addCleanup(p.communicate)
+        return p
+
+    def test_a_clear_beside_a_save_of_another_process_stands(self):
+        verified.put("agy-reviewer", "agy 1")
+        # it has read the record and waits just before it writes it back
+        p = self.other("real = verified.os.replace\ndef late(*a):\n    print('read', flush=True); sys.stdin.readline(); real(*a)\nverified.os.replace = late\nverified.put('agy-picture', 'agy 1')")
+        self.assertEqual(p.stdout.readline(), "read\n")
+        clear = threading.Thread(target=verified.clear, args=("agy-reviewer",))
+        clear.start()
+        clear.join(0.5)
+        p.stdin.write("\n"); p.stdin.flush()
+        self.assertEqual(p.wait(20), 0)
+        clear.join(20)
+        self.assertEqual(list(verified.entries()), ["agy-picture"])
+
+    def test_many_saves_at_once_lose_nothing(self):
+        for p in [self.other(f"for _ in range(20): verified.clear({c!r}); verified.put({c!r}, '1')") for c in verified.CHECKS]:
+            self.assertEqual(p.wait(30), 0)
+        self.assertEqual(set(verified.entries()), set(verified.CHECKS))
+
+    def test_the_wait_for_the_lock_ends(self):
+        verified.put("agy-reviewer", "agy 1")
+        p = self.other("with verified._locked():\n    print('held', flush=True); sys.stdin.readline()")
+        self.assertEqual(p.stdout.readline(), "held\n")
+        lock = Path(str(self.file) + ".lock")
+        if os.getuid():   # an agent, which may only read here, cannot open it and so cannot hold it
+            with self.assertRaises(PermissionError):
+                os.open(lock, os.O_RDONLY)
+        with mock.patch.object(verified, "WAIT", 0.2), self.assertRaises(OSError):
+            verified.clear("agy-reviewer")
+        self.assertTrue(verified.ok("agy-reviewer"))
+        p.stdin.write("\n"); p.stdin.flush(); p.wait(20)
+        verified.clear("agy-reviewer")
+        self.off()
+        self.assertEqual(os.listdir(self.file.parent), [self.file.name])   # no lock file is left: a copy of the folder would fail on it
+        lock.write_text("left by a crash"); lock.chmod(0o200)
+        verified.put("agy-reviewer", "agy 1")
+        lock.symlink_to("elsewhere")
+        with self.assertRaises(OSError):
+            verified.put("agy-picture", "agy 1")
 
     def test_a_damaged_record_turns_everything_off(self):
         verified.put("agy-reviewer", "agy 1")
