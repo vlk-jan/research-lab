@@ -21,8 +21,8 @@ def notes(guard, own, areas):
     code, common, _ = commit.git("rev-parse", "--git-common-dir")   # in a linked worktree the repository lies elsewhere
     git = os.path.join(root, os.fsdecode(common).rstrip("\n") if code == 0 else ".git")
     # the owner's and the guarded files first: a look that stops early has seen them
-    kept = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "research-lab", "guard")   # as server.guard_home, which would make it: runs still going use older copies
-    starts = [own, kept, *guard.STANDING_HOME, *(os.path.join(git, p) for p in ("config", "hooks"))]
+    top = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "research-lab")   # as server.guard_home, which would make it
+    starts = [own, os.path.join(top, "labmcp"), os.path.join(top, "guard"), *guard.STANDING_HOME, *(os.path.join(git, p) for p in ("config", "hooks"))]
     starts += [p for p in [os.path.join(lab, p) for p in (*guard.STANDING, "lab", "tools", os.path.join("state", "lab_home"))] + [os.path.join(root, p) for p in guard.STANDING_ROOT] if project.inside(p, root)]
     if not (guard.same(app, root) and project.config().get("lab_is_project") is True):   # as guard.program_refusal
         starts.append(app)

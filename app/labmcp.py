@@ -31,12 +31,9 @@ import sys
 import threading
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
-_IN_TREE_TOOLS = os.path.join(os.path.dirname(APP_DIR), "tools")
-COMMANDS = _IN_TREE_TOOLS if os.path.isdir(_IN_TREE_TOOLS) else (
-    os.environ.get("LAB_TOOLS_DIR") or os.path.join(os.path.abspath(os.environ.get("LAB_DIR", "")), "tools")
-)
+COMMANDS = os.path.join(os.path.dirname(APP_DIR), "tools")   # beside this app/, also in the copy of server.labmcp_install
 for _path in (COMMANDS, APP_DIR):
-    if _path and _path not in sys.path:
+    if _path not in sys.path:
         sys.path.insert(0, _path)
 
 import project  # noqa: E402
@@ -51,7 +48,6 @@ STRIP_PREFIXES = ("PYTHON", "LAB_WRITE", "CLAUDE")
 STRIP_KEYS = frozenset({
     "METACENTRUM_API_KEY", "UV_RUN_RECURSION_DEPTH", "LAB_RULE_STUB",
     "LAB_RULE_KEEP", "LAB_DEV", "LAB_RULE_MODEL", "LAB_HAND_SCRATCH",
-    "LAB_TOOLS_DIR",
 })
 
 TOOLS = tool_schema.TOOLS

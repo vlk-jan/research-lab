@@ -531,7 +531,11 @@ def typed_names(*profiles):   # for a refusal: the typed tools that every one of
 
 
 def _load_typed_modules(root, labrel, app):
-    """Load app/labmcp.py and app/tool_schema.py lazily when checking an mcp__* call."""
+    """Load app/labmcp.py and app/tool_schema.py lazily when checking an mcp__* call. The copy of this guard that a run is
+    given loads those that were copied with it, never the app's, which agents may edit where lab_is_project is true."""
+    mine = os.path.abspath(__file__)
+    if os.path.basename(mine) == "guard_run.py":
+        app = os.path.dirname(mine)
     if not app:
         return None, None
     os.environ.setdefault("LAB_DIR", os.path.join(root, labrel))

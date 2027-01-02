@@ -3343,7 +3343,7 @@ def subagent_tokens(sub_type, since, total):
 
 GUARD_HOOK = dict(path=GUARD)   # the copy of guard.py that hooks run; serve() makes it
 LABMCP_SRC = os.path.join(APP, "app", "labmcp.py")
-LABMCP_HOOK = dict(path=LABMCP_SRC)   # immutable copy of labmcp.py and its app dependencies in guard_home
+LABMCP_HOOK = dict(path=LABMCP_SRC)   # the copy of labmcp.py in guard_home, with all it loads and runs beside it
 
 
 def stable_python():
@@ -3394,20 +3394,27 @@ def _lab_is_project():
 
 
 def labmcp_install():
-    """Copy labmcp.py and its app dependencies atomically into guard_home outside the project so edits to
-    app/labmcp.py or app/algebra.py (including when lab_is_project is true) cannot subvert a running MCP server."""
+    """Copy labmcp.py, the modules of app/ it loads and all of tools/, which it loads and runs, into one folder of guard_home,
+    each file at once. The server and the guard run outside the sandbox of a run, and where lab_is_project is true the
+    agents may edit app/ and tools/: an edit made while the Lab runs reaches neither. The folder is named by the content."""
     import hashlib
     import tempfile
     if dev_mode() and not _lab_is_project():
         LABMCP_HOOK["path"] = LABMCP_SRC
         return LABMCP_HOOK["path"]
     # The isolated schema imports remote_read for machine_log and machine_fetch validation.
-    names = ("labmcp.py", "tool_schema.py", "algebra.py", "remote_read.py", "remote_launch.py", "guard.py", "logbook.py", "seal.py")
-    contents = {n: open(os.path.join(APP, "app", n), encoding="utf-8").read() for n in names}
+    names = [os.path.join("app", n) for n in ("labmcp.py", "tool_schema.py", "algebra.py", "remote_read.py", "remote_launch.py", "guard.py", "logbook.py", "seal.py")]
+    names += sorted(os.path.join("tools", n) for n in os.listdir(os.path.join(APP, "tools")) if n.endswith(".py"))
+    contents = {}
+    for n in names:
+        with open(os.path.join(APP, n), encoding="utf-8") as f:
+            contents[n] = f.read()
     h = hashlib.sha256()
     for n in names:
         h.update(n.encode()); h.update(b"\0"); h.update(contents[n].encode()); h.update(b"\0")
     dst_dir = guard_home("labmcp", h.hexdigest())
+    for sub in ("app", "tools"):
+        os.makedirs(os.path.join(dst_dir, sub), mode=0o700, exist_ok=True)
     for n, text in contents.items():
         dst = os.path.join(dst_dir, n)
         if not os.path.isfile(dst) or open(dst, encoding="utf-8").read() != text:
@@ -3415,17 +3422,16 @@ def labmcp_install():
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 f.write(text)
             os.replace(tmp, dst)
-    LABMCP_HOOK["path"] = os.path.join(dst_dir, "labmcp.py")
+    LABMCP_HOOK["path"] = os.path.join(dst_dir, "app", "labmcp.py")
     return LABMCP_HOOK["path"]
 
 
 def guard_install():
     """Copy guard.py, whole and at once, into a folder of its own outside the project that only this account can open: a
     hook then never reads a half-edited guard.py while the app is being changed, and the project's agents do not find the
-    check of their own runs among the files they work in. The folder is named by the content of guard.py: a restart of
-    the same version hands out the same path, and a run keeps the copy it was started under. In --dev mode the hook
-    runs app/guard.py itself."""
-    import hashlib
+    check of their own runs among the files they work in. It stands in the folder of labmcp_install, whose app/ and tools/ it
+    loads for a typed tool. That folder is named by its content: a restart of the same version hands out the same path, and
+    a run keeps the copy it was started under. In --dev mode the hook runs app/guard.py itself."""
     try:   # where an earlier version kept the copy, inside the project: never run again
         os.remove(os.path.join(STATE, "guard_run.py"))
     except OSError:
@@ -3433,10 +3439,12 @@ def guard_install():
     if dev_mode():
         GUARD_HOOK["path"] = GUARD
         labmcp_install()
+        if _lab_is_project():
+            print("NOTE With --dev the check before each step is app/guard.py itself, which the agents of this project may change (lab_is_project). Start the Lab without --dev to run a copy.", flush=True)
         return
-    # ponytail: copies of older versions are never removed (a few kilobytes each); remove them when no run names them
+    # ponytail: copies of older versions are never removed (about a megabyte each); remove them when no run names them
     text = open(GUARD, encoding="utf-8").read()
-    dst = os.path.join(guard_home("guard", hashlib.sha256(text.encode()).hexdigest()), "guard_run.py")
+    dst = os.path.join(os.path.dirname(os.path.dirname(labmcp_install())), "guard_run.py")
     if not os.path.isfile(dst) or open(dst, encoding="utf-8").read() != text:
         import tempfile
         # not by castlib.write_atomic, which writes only inside the project and the Lab folder: no path from a state
@@ -3446,7 +3454,6 @@ def guard_install():
             f.write(text)
         os.replace(tmp, dst)
     GUARD_HOOK["path"] = dst
-    labmcp_install()
 
 
 def output_areas(profile):
@@ -3631,13 +3638,10 @@ def arch_guard(sid, profile="archmage", role=None, text="", *, checkout=None):
             if os.path.islink(mcp_path) or not os.path.isfile(mcp_path) or not project.inside(mcp_path, labmcp_dir) or project.inside(mcp_path, ROOT):
                 raise ValueError("LAB_ENABLE_TYPED_TOOLS=1 is refused when lab_is_project is true unless labmcp.py is served from guard_home")
         names = sorted(labmcp.allowed_tools(profile=profile))
-        mcp_env = {}
-        if os.path.realpath(mcp_path) != os.path.realpath(LABMCP_SRC):
-            mcp_env["LAB_TOOLS_DIR"] = os.path.join(APP, "tools")
         mcp_port = SERVER.get("port")
         mcp_servers = labmcp.config(
             stable_python(), names, profile=profile,
-            env=mcp_env or None, port=mcp_port, server_path=mcp_path,
+            port=mcp_port, server_path=mcp_path,
         )["mcpServers"] if names else {}
         cfg = project.config()
         if not cfg["private"] and not cfg["private_images"]:

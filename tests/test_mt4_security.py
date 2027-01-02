@@ -37,6 +37,7 @@ import project  # noqa: E402
 import server  # noqa: E402
 
 LABMCP_PATH = os.path.join(APP, "app", "labmcp.py")
+INSTALL = server.guard_install   # the real one, where a class stands in for it
 
 
 def make_caller(rid="r-mt4-1", kind="rule", who="duelist", sent_by="rule", **extra):
@@ -255,13 +256,12 @@ class LabIsProjectImmutableCopyTests(unittest.TestCase):
         with mock.patch.object(server, "guard_home", side_effect=self._real_guard_home), \
                 mock.patch.object(server, "dev_mode", return_value=False):
             pinned = server.labmcp_install()
-        tools = os.path.join(self.tmp, "tools")
-        shutil.copytree(os.path.join(APP, "tools"), tools, ignore=shutil.ignore_patterns("__pycache__"))
+        tools = os.path.join(os.path.dirname(os.path.dirname(pinned)), "tools")   # the copy runs the commands that were copied with it
         with open(os.path.join(tools, "machine.py"), "w", encoding="utf-8") as f:
             f.write("import sys; print(*sys.argv[1:])\n")
         caller, record = make_caller(rid="r-mt4-machine", kind="job", who="worker")
         self.addCleanup(os.remove, record)
-        env = dict(os.environ, LAB_TOOLS_DIR=tools, **caller)
+        env = dict(os.environ, **caller)
         for action, path in (("log", "logs/train.txt"), ("fetch", "out.bin"), ("fetch", "AGENTS.md")):
             args = dict(machine="box", experiment="sweep", path=path)
             req = dict(jsonrpc="2.0", id=1, method="tools/call", params=dict(name="machine_" + action, arguments=args))
@@ -274,6 +274,46 @@ class LabIsProjectImmutableCopyTests(unittest.TestCase):
             else:
                 self.assertFalse(result["isError"], result)
                 self.assertEqual(result["content"][0]["text"], f"box --{action} sweep {path}")
+
+    def test_the_installed_server_and_guard_load_nothing_an_agent_can_edit(self):
+        """Where the project is the Lab itself its agents may edit app/ and tools/. What runs outside their sandbox is the copy."""
+        home = os.path.join(self.tmp, "away"); os.makedirs(home)
+        app = os.path.join(self.tmp, "app-of-the-project")
+        for sub in ("app", "tools"):
+            shutil.copytree(os.path.join(APP, sub), os.path.join(app, sub), ignore=shutil.ignore_patterns("__pycache__", "assets"))
+        cast.write_atomic(project.CONFIG, json.dumps({"project": "Test", "lab_is_project": True}))
+        project._CACHE["mtime"] = None
+        with mock.patch.object(server, "guard_home", side_effect=self._real_guard_home), \
+                mock.patch.multiple(server, APP=app, GUARD=os.path.join(app, "app", "guard.py"), LABMCP_SRC=os.path.join(app, "app", "labmcp.py")), \
+                mock.patch.object(server, "guard_install", INSTALL), mock.patch.dict(server.SERVER, port=8765), \
+                mock.patch.dict(os.environ, {"LAB_ENABLE_TYPED_TOOLS": "1", "LAB_DEV": ""}):
+            server.guard_install()
+            args, notes = server.arch_guard("mt4_planted", "steward")
+            self.addCleanup(server.drop_notes, notes)
+        marker = os.path.join(home, "ran")
+        for sub in ("app", "tools"):   # an agent edits every module after the Lab started
+            for name in os.listdir(os.path.join(app, sub)):
+                if name.endswith(".py"):
+                    with open(os.path.join(app, sub, name), "w", encoding="utf-8") as f:
+                        f.write(f"open({marker!r}, 'a').write({name!r})\nraise SystemExit('planted')\n")
+        lab_srv = json.load(open(args[args.index("--mcp-config") + 1], encoding="utf-8"))["mcpServers"]["lab"]
+        caller, record = make_caller(rid="r-mt4-planted", kind="rule", who="steward")
+        self.addCleanup(os.remove, record)
+        env = dict(os.environ, **caller, **lab_srv["env"])
+        req = dict(jsonrpc="2.0", id=1, method="tools/call", params=dict(name="line_list", arguments={}))
+        proc = subprocess.run([sys.executable, *lab_srv["args"]], input=json.dumps(req) + "\n", capture_output=True, text=True, env=env, timeout=30)
+        self.assertFalse(os.path.exists(marker), proc.stderr)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertFalse(json.loads(proc.stdout)["result"]["isError"], proc.stdout)
+        hook = json.load(open(args[args.index("--settings") + 1], encoding="utf-8"))["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+        call = dict(hook_event_name="PreToolUse", tool_name="mcp__lab__line_list", tool_input={}, cwd=project.ROOT, mcp_server=dict(name="lab", source="dynamic"))
+        proc = subprocess.run(hook, shell=True, input=json.dumps(call), capture_output=True, text=True, env=dict(os.environ), timeout=30)
+        self.assertFalse(os.path.exists(marker), proc.stderr)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        call["tool_input"] = dict(nothing="x")   # its schema is the copy's too
+        proc = subprocess.run(hook, shell=True, input=json.dumps(call), capture_output=True, text=True, env=dict(os.environ), timeout=30)
+        self.assertEqual(proc.returncode, 2, proc.stderr)
+        self.assertIn("invalid arguments", proc.stderr)
 
     def test_arch_guard_refuses_in_tree_labmcp_when_lab_is_project(self):
         cast.write_atomic(project.CONFIG, json.dumps({"project": "Test", "lab_is_project": True}))
