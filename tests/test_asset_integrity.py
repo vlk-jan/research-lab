@@ -169,6 +169,14 @@ class AssetIntegrityTests(unittest.TestCase):
         os.symlink(real_target, js_path)
         self.assertFalse(websec.local_katex(tmp_assets))
 
+        # A file that also has a name elsewhere -> False: the server does not send it
+        os.remove(js_path)
+        with open(js_path, "wb") as f:
+            f.write(FAKE["katex.min.js"])
+        self.assertTrue(websec.local_katex(tmp_assets))
+        os.link(js_path, os.path.join(tmp_assets, "elsewhere.js"))
+        self.assertIn("katex.min.js has another name", websec.katex_problem(tmp_assets))
+
         # Symlinked vendor/katex directory -> False
         real_dir = tempfile.mkdtemp(prefix="lab-real-katex-dir-")
         self.addCleanup(shutil.rmtree, real_dir, True)
@@ -207,6 +215,28 @@ class AssetIntegrityTests(unittest.TestCase):
             self.assertEqual(self.get("/assets/vendor/katex/katex.min.js")[0], 404)
             self.assertEqual(self.get("/assets/vendor/KaTeX/katex.min.js")[0], 404)   # where case is ignored too
             self.assertNotIn("/assets/vendor/katex/", self.get("/")[2])
+
+    @fake_pins
+    def test_a_page_file_is_never_served_as_katex(self):
+        tmp_assets = tempfile.mkdtemp(prefix="lab-page-katex-")
+        self.addCleanup(shutil.rmtree, tmp_assets, True)
+        self.addCleanup(shutil.rmtree, os.path.join(server.PAGES, "assets"), True)
+        names = ("katex/katex.min.js", "katex/extra.js", "katex/index.md", "KaTeX/auto-render.min.js")
+        for name in names:
+            p = os.path.join(server.PAGES, "assets", "vendor", name)
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, "w", encoding="utf-8") as f:
+                f.write("// an agent wrote this\n")
+        server.asset_v()
+        with mock.patch.object(server, "ASSETS", tmp_assets):
+            for installed in (False, True):
+                if installed:
+                    _make_vendor_katex(tmp_assets)
+                for name in (*names, "katex/", "katex"):
+                    status, _, body = self.get("/assets/vendor/" + name)
+                    self.assertNotIn("an agent wrote this", body, name)
+                    if not (installed and name == names[3]):   # the installed file by another case, where case is ignored
+                        self.assertEqual(status, 200 if installed and name == names[0] else 404, name)
 
     @fake_pins
     def test_install_keeps_nothing_when_a_download_differs(self):

@@ -86,6 +86,8 @@ def katex_problem(assets_dir=None):
             st = os.lstat(p)
             if not stat.S_ISREG(st.st_mode):
                 return f"{name} is not a regular file"
+            if st.st_nlink != 1:   # server.read_inside does not send such a file
+                return f"{name} has another name elsewhere (a hard link)"
             key = (st.st_mtime_ns, st.st_size, st.st_ctime_ns, st.st_ino)
             if CHECKED.get(p, (None,))[0] != key:
                 with open(p, "rb") as f:

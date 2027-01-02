@@ -14376,9 +14376,9 @@ class H(BaseHTTPRequestHandler):
                 own = os.path.join(ASSETS, rel[7:])
                 is_vendor = rel.lower().startswith(os.path.join("assets", "vendor") + os.sep)
                 kx = os.path.join("assets", "vendor", "katex", "")
-                if rel.lower().startswith(kx) and os.path.isfile(own):   # a downloaded script, style or font: only a pinned one, unchanged
+                if (rel.lower() + os.sep).startswith(kx):   # a downloaded script, style or font: only a pinned one, unchanged, and never a file of the pages
                     import websec
-                    if rel[len(kx):].replace(os.sep, "/") not in websec.KATEX_SRI or not websec.local_katex(ASSETS):
+                    if rel[len(kx):].replace(os.sep, "/") not in websec.KATEX_SRI or not websec.local_katex(ASSETS) or not os.path.isfile(own):
                         return self.send("not found", code=404)
                 if os.path.isfile(own) and inside(own, ASSETS) and (rel in APP_ONLY or is_vendor or not os.path.isfile(full)):
                     full = own
