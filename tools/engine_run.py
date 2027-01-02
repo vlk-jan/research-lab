@@ -374,7 +374,7 @@ def main(argv):
         why = f"the family {family!r} cannot run a reviewer here"
     if not why and not (item and path):
         why = "the reviewer's agent file is not in .claude/agents, or the rule run is not in the queue"
-    tin = tout = None
+    tin = tout = said = None   # said: the error of the provider itself, whole; why may be the Lab's own and quote the answer
     if not why:
         body = reviewer_body(path)
         prompt = "\n\n".join([body, item["request"], NO_TOOLS])
@@ -392,9 +392,7 @@ def main(argv):
             verify = review_guard(files, verify)
             result = agy.agy_json(prompt, REVIEW_SCHEMA, s.get("model") or None, files=files, effort=s.get("effort"), strict=True, verify_bundle=verify, notice_for=cid)
             tin, tout = result["tokens_in"], result["tokens_out"]
-            why = result["error"]
-            if why:   # whole: the server cuts the result line, and a usage limit may stand at its end
-                print(why, file=sys.stderr)
+            why = said = result["error"]
             if not why and not verify():
                 why = "The review inputs or privacy settings changed during review. Nothing was recorded."
             if not why:
@@ -413,14 +411,14 @@ def main(argv):
             try:
                 got = engines.codex_output(r, out)
             except (OSError, ValueError, subprocess.CalledProcessError):
-                why = cast.codex_error(r.stdout, r.stderr)
+                why = said = cast.codex_error(r.stdout, r.stderr)
             else:
                 why = record(cid, item, got)
         except cast.ProviderBlocked as e:
             why = str(e)
         finally:
             shutil.rmtree(d, ignore_errors=True)
-    print(json.dumps(dict(type="result", is_error=bool(why), result=why or "recorded", usage=dict(input_tokens=tin or 0, output_tokens=tout or 0) if tin is not None else None)), flush=True)
+    print(json.dumps(dict(type="result", is_error=bool(why), result=why or "recorded", provider_error=said, usage=dict(input_tokens=tin or 0, output_tokens=tout or 0) if tin is not None else None)), flush=True)
     sys.exit(1 if why else 0)
 
 

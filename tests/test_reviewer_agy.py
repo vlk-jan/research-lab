@@ -365,8 +365,7 @@ if sys.argv[1:] != ["--version"]:
     sys.exit("details " * 50 + "RESOURCE_EXHAUSTED: Quota exceeded for quota metric")
 print("1.6.3")
 """)
-        with open(self.out + ".err", "w") as side, mock.patch.object(sys, "stderr", side):
-            self.invoke(1)
+        self.invoke(1)
         sm.server.rule_close(self.item, self.c, self.out, False, None)
         held, = rules.load()
         self.assertEqual((held["status"], held["usage_family"]), ("waiting", "gemini"))

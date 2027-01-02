@@ -6280,7 +6280,7 @@ def claude_usage(ev):
 
 def rule_output(path):
     """What the file with the events of a rule run says: model, tokens in and out, cost, the last message, an error."""
-    out = dict(model=None, tokens_in=None, tokens_out=None, cost_usd=None, answer="", error=None)
+    out = dict(model=None, tokens_in=None, tokens_out=None, cost_usd=None, answer="", error=None, provider_error=None)
     for ln in read_text(path).splitlines():
         try:
             ev = json.loads(ln)
@@ -6291,7 +6291,7 @@ def rule_output(path):
         if ev.get("type") == "system" and ev.get("subtype") == "init":
             out["model"] = ev.get("model") or out["model"]
         elif ev.get("type") == "result":
-            out.update(has_result=True, cost_usd=event_cost(ev), answer=str(ev.get("result") or ""))
+            out.update(has_result=True, cost_usd=event_cost(ev), answer=str(ev.get("result") or ""), provider_error=ev.get("provider_error"))   # the last from tools/engine_run.py only
             if ev.get("is_error"):
                 out["error"] = (out["answer"] or str(ev.get("subtype") or "ended with an error"))[:300]
             try:
@@ -7047,14 +7047,15 @@ def rule_close(item, c, out, timeout, err):
     if stopped:
         status, why, err = "stopped", "stopped by the owner", None
     elif not item.get("review_unverified") and not timeout and not (rec and rec.get("ended")):   # it ended without a ruling: say why in words, and try it once more
+        import engines
         if not why:
-            import engines
             program = "Claude Code"
             if engines.off_claude(item, c):
                 family = model_now(c)["family"]
                 program = "Codex" if family in castlib.CODEX_FAMILIES else "Gemini" if family == "gemini" else str(family)
             why = failure_words(out, out + ".err", got, use.get("blocked"), program)
-        limit_text = limit_words(err, got.get("error"), read_text(out + ".err"))
+        # engine_run.py reports its own refusal of an answer as an error too, and that quotes the answer
+        limit_text = limit_words(got["provider_error"]) if engines.off_claude(item, c) else limit_words(err, got.get("error"), read_text(out + ".err"))
         if usage_resume.is_usage_limit(limit_text):
             family = rule_family(item, c)
             reset_at, dated = usage_pause(family, limit_text, now)

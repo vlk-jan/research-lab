@@ -288,6 +288,23 @@ open(path, "w").write('{"ruling":"not yet",' + text[1:])
         self.assertEqual([c["name"] for c in calls], ["codex"])
         self.assertEqual([i["retry_of"] for i in rules.load() if i.get("retry_of")], [it["id"]])
 
+    def test_only_the_error_of_the_provider_is_read_for_a_usage_limit(self):
+        U = server.usage_resume
+        self.addCleanup(lambda: [os.path.exists(p) and os.remove(p) for p in (os.path.join(server.STATE, f) for f in (U.STATE_FILE, U.LOCK_FILE))])
+        self.family("referee", "chatgpt")
+        old = os.path.join(project.PAGES, "reviews", "rate-limit.md")
+        with open(old, "w", encoding="utf-8") as f:
+            f.write("old\n")
+        self.addCleanup(os.remove, old)
+        it, _ = self.run_rule("referee", answer(blocking=["x"], report_file="reviews/rate-limit.md"))   # a name the model chose, refused by the Lab
+        self.assertIn("rate-limit.md", it["note"])
+        self.assertEqual((it["status"], U.reported(server.STATE)), ("failed", {}))
+        self.assertEqual([i["retry_of"] for i in rules.load() if i.get("retry_of")], [it["id"]])
+        with open(os.path.join(BIN, "codex"), "a") as f:
+            f.write('print(json.dumps(dict(type="turn.failed", error=dict(message="You\'ve hit your usage limit. Try again in 2 hours."))))\nsys.exit(1)\n')
+        it, _ = self.run_rule("referee", answer())
+        self.assertEqual((it["status"], it["usage_family"], list(U.active(server.STATE))), ("waiting", "chatgpt", ["chatgpt"]))
+
     def test_private_project_never_runs_codex(self):
         self.family("referee", "chatgpt")
         raw = json.load(open(project.CONFIG, encoding="utf-8")); raw["private"] = True
