@@ -2262,7 +2262,8 @@ def main():
         sys.exit(f"Not ready: {name} was withdrawn at {when(rec['withdrawn'].get('t'))} ({rec['withdrawn'].get('reason')}). Answer nothing more; finish.")
     if a.verb in ("launch", "relaunch") and rec.get("withdrawn") and not (a.verb == "launch" and a.force):
         sys.exit(f"Not {a.verb}ed: {name} was withdrawn at {when(rec['withdrawn'].get('t'))} ({rec['withdrawn'].get('reason')}). Declare it ready again first:  {tool} ready {name} -- <command>")
-    if a.verb == "promote":   # an ordinary `ready`: after a probe the ruling and the approval start anew (status)
+    promoted = a.verb == "promote"
+    if promoted:   # an ordinary `ready`: after a probe the ruling and the approval start anew (status)
         ln = rec.get("launch") or {}
         if not ln.get("probe"):
             sys.exit(f"Not promoted: the last run of {name} was not a probe. Declare a run with:  {tool} ready {name} -- <command>")
@@ -2271,7 +2272,6 @@ def main():
         a.verb = "ready"
         if rec.get("ended"):
             print(f"The probe ran {(rec['ended'] - ln['t']) / 60:.0f} min" + (f" on {ln['where']}" if ln.get("where") else "") + ", with the time in the queue. What it showed stays a pilot result.")
-            item_close(item_name(name, "Probe"), "the full run is declared")
     if a.verb == "ready":
         if rec.get("withdrawn"):
             print(f"{name} was withdrawn at {when(rec['withdrawn'].get('t'))} ({rec['withdrawn'].get('reason')}); declaring it ready brings it back. "
@@ -2303,6 +2303,8 @@ def main():
         if a.attempts:
             attempts_open(name)
         st = make_ready(name, cmd, a.where, a.minutes, not a.detaches and (a.until_exit if a.again else True), probe=a.probe)
+        if promoted:   # only now: a refused promote leaves the item open
+            item_close(item_name(name, "Probe"), "the full run is declared")
         miss, need_owner = missing(st)
         if need_owner:
             item_raise(st)

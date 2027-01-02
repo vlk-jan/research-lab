@@ -946,6 +946,32 @@ echo 4711
         self.assertNotIn("gates", X.marks_of(J.PAGE))
         self.assertTrue(X.status(J.NAME)["judge_ok"])
 
+    def test_a_refused_promote_leaves_its_open_item(self):
+        J, X = self.J, self.X
+
+        def tool(*args):
+            with mock.patch.object(sys, "argv", ["experiment.py", *args]), contextlib.redirect_stdout(io.StringIO()):
+                X.main()
+        probe = dict(launch=dict(t=time.time() - 60, by="lab", where="rci", probe=True), ended=time.time())
+        X.change(lambda d: d.update({J.NAME: dict(probe, ready=dict(t=1, done=True, probe=True, argv=["rci", "submit", "probe.batch"]))}))
+        X.queue_scoring(J.NAME, 0, probe["launch"]["t"])
+        waits = lambda: [w for w in J.open_items() if w["name"] == f"Probe: {J.NAME}"]  # noqa: E731
+        self.assertTrue(waits())
+        full = ("--", "rci", "submit", "long.batch")
+        with self.assertRaisesRegex(SystemExit, "no command after"):
+            tool("promote", J.NAME, "--again", *full)
+        self.assertTrue(waits())
+        J.write_page(setup="- script: run.py")
+        with self.assertRaisesRegex(SystemExit, "Complete the page first"):
+            tool("promote", J.NAME, *full)
+        self.assertTrue(waits())
+        J.write_page()
+        with mock.patch.object(X, "make_ready", side_effect=OSError("disk full")), self.assertRaises(OSError):
+            tool("promote", J.NAME, *full)
+        self.assertTrue(waits())
+        tool("promote", J.NAME, *full)
+        self.assertFalse(waits())
+
     def test_at_most_three_probes_run_at_once(self):
         J, X, server = self.J, self.X, self.server
         queue = self.probe_cluster()
