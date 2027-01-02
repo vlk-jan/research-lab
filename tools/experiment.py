@@ -1508,27 +1508,57 @@ def launch_machines(where, cost=None):
     return {str(where).lower()} if where else {str(m).lower() for m in ((cost or {}).get("request") or {}).get("machines") or []}
 
 
-def slurm_target(where, command, cost=None):
+SCRIPT_BYTES, SCRIPT_LEVELS, SCRIPTS_MAX = 65536, 4, 50   # what is read of one script, how deep scripts that start scripts are followed, and how many are read in all
+
+
+def slurm_target(where, command, cost=None, levels=1):
     """Whether a launch is aimed at Slurm: its machine is a cluster of lab.json, or its command line, or a script of the project
-    named in it, submits a job itself."""
-    # ponytail: only the scripts the command names are read, not those they start; what such a one submits is marked from its log (app/labjobs.py unbound)
+    named in it, submits a job itself. levels: how deep the scripts that those name are followed too (SCRIPT_LEVELS)."""
+    # ponytail: the mark of an unbound launch reads only the scripts the command names; what a deeper one submits is marked from its log (app/labjobs.py unbound)
     import project
     return (bool(launch_machines(where, cost) & {str(m[k]).lower() for m in project.config()["machines"] if m.get("kind") == "slurm" for k in ("name", "label")})
-            or bool(SUBMITS.search(str(command or ""))) or any(path and script_submits(path) for _, path in command_paths([str(command or "")])))
+            or bool(SUBMITS.search(str(command or ""))) or any(map(script_submits, scripts_of(str(command or ""), levels))))
+
+
+def scripts_of(command, levels):
+    """The files of the project that a command line names and, with more than one level, those that they name in turn."""
+    # ponytail: names as they are written, looked for from the top of the project and beside the script; one put together from variables, or an imported module, is not seen
+    found = [path for _, path in command_paths([command]) if path]
+    if levels > 1:
+        found += files_named(command, ROOT)
+    seen = set()
+    for _ in range(levels):
+        found = [p for p in dict.fromkeys(found) if os.path.realpath(p) not in seen][:max(0, SCRIPTS_MAX - len(seen))]
+        yield from found
+        seen.update(map(os.path.realpath, found))
+        found = [q for p in found for q in files_named(script_text(p)[0], os.path.dirname(p))]
+
+
+def files_named(text, folder):
+    for word in dict.fromkeys(re.findall(r"/?[\w.@+-]+(?:/[\w.@+-]+)*", text)):
+        for path in dict.fromkeys((os.path.join(ROOT, word), os.path.join(folder, word), os.path.join(folder, os.path.basename(word)))):
+            if os.path.isfile(path) and inside(path, ROOT):
+                yield path
+
+
+def script_text(path):
+    """(the beginning of a script, whether it is one of a shell, whose comment lines are then left out); "" when it cannot be read as text."""
+    try:
+        with open(path, "rb") as f:
+            raw = f.read(SCRIPT_BYTES)
+    except OSError:
+        return "", False
+    if b"\0" in raw:
+        return "", False
+    text = raw.decode("utf-8", "replace")
+    if path.endswith((".sh", ".bash", ".sbatch", ".batch", ".slurm")) or re.match(r"#!.*\b(?:ba|da|k|z)?sh\b", text):
+        return "\n".join(ln for ln in text.splitlines() if not ln.lstrip().startswith("#")), True
+    return text, False
 
 
 def script_submits(path):
-    try:
-        with open(path, "rb") as f:
-            raw = f.read(65536)
-    except OSError:
-        return False
-    if b"\0" in raw:
-        return False
-    text = raw.decode("utf-8", "replace")
-    if path.endswith((".sh", ".bash", ".sbatch", ".batch", ".slurm")) or re.match(r"#!.*\b(?:ba|da|k|z)?sh\b", text):
-        return any(SUBMITS.search(ln) for ln in text.splitlines() if not ln.lstrip().startswith("#"))
-    return bool(SUBMITS_QUOTED.search(text))
+    text, shell = script_text(path)
+    return bool((SUBMITS if shell else SUBMITS_QUOTED).search(text))
 
 
 def job_ids(ln):

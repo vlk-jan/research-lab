@@ -818,13 +818,53 @@ echo 4711
         self.assertIn("95% full", server.home_quota("RCI", st)[0])
         self.assertIn("95% full", server.home_quota(None, st)[0])   # named in the Setup alone
         self.assertIn("95% full", server.home_quota("local", dict(st, command="sbatch a.sh"))[0])
-        self.assertEqual(server.home_quota("local", st), ("", ""))
+        self.assertIn("95% full", server.home_quota("local", st)[0])   # the Setup asks for it all the same
         server.STATUS["hosts"]["rci"]["checked"] -= 3 * server.POLL_S
         self.assertEqual(server.home_quota("rci", st)[0], "")
         self.assertIn("could not be read", server.home_quota("rci", st)[1])
         server.machines_cfg()[0]["home_quota"] = None
         self.assertEqual(server.home_quota("rci", st), ("", ""))
         self.assertNotIn("#home", server.probe_cmd(server.machines_cfg()[0]))
+
+    def test_a_submit_that_names_no_cluster_waits_for_the_home_it_lands_in(self):
+        import project
+        J, X, server = self.J, self.X, self.server
+        quota = self.quota_cluster()
+        quota("99 100\n")
+        first = server.machines_cfg()[0]
+        two = [first, dict(first, name="meta", label="Meta", ssh=["meta"], home_quota=dict(first["home_quota"], command="echo 10 100"))]
+        box = dict(name="dasenka", label="Dasenka", kind="box", ssh=[])
+        for name, text in (("outer.sh", '#!/bin/bash\nbash "$(dirname "$0")/inner.sh"\n'), ("inner.sh", "rci submit train.sh\n"), ("top.py", 'run(["bash", "outer.sh"])\n'),
+                           ("plain.sh", "# bash inner.sh\npython x.py\n"), ("loop.sh", "bash loop.sh\n")):
+            path = os.path.join(J.PROJECT, name)
+            with open(path, "w") as f:
+                f.write(text)
+            self.addCleanup(os.remove, path)
+        on = lambda *names: dict(request=dict(machines=list(names)))  # noqa: E731
+        project.config.return_value["machines"] = [*two, box]
+        with mock.patch.object(server, "ssh", side_effect=lambda alias, cmd: subprocess.run(["bash", "-c", cmd], capture_output=True, text=True).stdout):
+            server.poll_once()
+        for where, command, cost, want in (("local", "rci submit a.sh", {}, True), ("dasenka", "sbatch a.sh", {}, True), (None, "sbatch a.sh", {}, True),
+                                           ("local", "sbatch a.sh", on("cluster"), True), ("local", "sbatch a.sh", on("meta"), False), ("local", "sbatch a.sh", on("meta", "rci"), True),
+                                           ("local", "python x.py", on("rci"), True), ("elsewhere", "python x.py", on("rci"), True), ("dasenka", "python x.py", on("dasenka", "rci"), False),
+                                           ("local", "bash inner.sh", {}, True), ("local", "bash outer.sh", {}, True), ("local", "python top.py", {}, True), ("local", "bash -c 'bash outer.sh'", {}, True),
+                                           ("local", "bash plain.sh", {}, False), ("local", "bash loop.sh", {}, False), ("local", "python x.py", {}, False), ("Meta", "rci submit a.sh", {}, False), ("rci", "x", {}, True)):
+            with self.subTest(where=where, command=command, cost=cost):
+                self.assertEqual("the home folder on Cluster is 99% full" in server.home_quota(where, dict(command=command, cost=cost))[0], want)
+        server.STATUS["hosts"]["rci"]["home"] = None
+        self.assertEqual(server.home_quota("local", dict(command="bash outer.sh", cost={})), ("", "the home quota on Cluster could not be read before this start"))
+        project.config.return_value["machines"] = [first]   # one cluster, two levels of wrappers, through the click
+        quota("99 100\n")
+        J.ready("local", argv=["bash", "outer.sh"])
+        J.judge("may launch")
+        X.settle(J.NAME)
+        self.assertEqual(self.call_approve(launch=None), (200, {"ok": True}))
+        self.assertIsNone(X.load()[J.NAME].get("launch"))
+        self.assertRegex(X.state_line(X.status(J.NAME)), "^held: the home folder on Cluster is 99% full")
+        first["home_quota"] = None
+        with mock.patch.object(X, "slurm_target") as look:   # nothing is even looked at
+            self.assertEqual(server.home_quota("local", dict(command="bash outer.sh", cost={})), ("", ""))
+            look.assert_not_called()
 
     def probe_cluster(self, **machine):
         """quota_cluster() with probes allowed on its partition cpu, and a fake squeue; queue(*rows) makes its rows the last answer."""

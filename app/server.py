@@ -7780,22 +7780,32 @@ def _recent(m, h):
 
 def home_quota(where, st):
     """(why a launch to a cluster waits, or what is not known about its home), each "" when there is nothing to say. The snapshot of a run
-    lands in the home folder there. Only for a cluster with home_quota in lab.json; read from its last check, so nothing is asked here."""
+    lands in the home folder there. Only for a cluster with home_quota in lab.json; read from its last check, so nothing is asked here.
+    A launch given no cluster that submits to Slurm all the same goes to the Setup's, or to any of them when the Setup names none."""
     clusters = [m for m in machines_cfg() if m["kind"] == "slurm"]
-    names = experiment.launch_machines(where, st["cost"])
-    m = next((m for m in clusters if {m["name"].lower(), m["label"].lower()} & names), None)
-    if not m and len(clusters) == 1 and experiment.slurm_target(where, st["command"], st["cost"]):   # the command submits by itself: to the one cluster there is
-        m = clusters[0]
-    if not m or not m.get("home_quota"):
+    if not any(m.get("home_quota") for m in clusters):
         return "", ""
-    with LOCK:
-        h = STATUS["hosts"].get(m["name"]) or {}
-    if not _recent(m, h) or h.get("home") is None:
-        return "", f"the home quota on {m['label']} could not be read before this start"
-    limit = m["home_quota"]["percent"]
-    if h["home"] < limit:
-        return "", ""
-    return f"the home folder on {m['label']} is {int(h['home'])}% full, and a launch waits until it is below {limit}%. Free some space there; the Lab looks again every {POLL_S} seconds", ""
+
+    def named(where):
+        names = experiment.launch_machines(where, st["cost"])
+        return [m for m in clusters if {m["name"].lower(), m["label"].lower()} & names]
+    held = named(where)
+    if not held:
+        setup = named(None)   # a run given another machine of lab.json only mentions the cluster there, unless it submits
+        if setup and not experiment.on_machine(where) or experiment.slurm_target(where, st["command"], st["cost"], experiment.SCRIPT_LEVELS):
+            held = setup or clusters
+    unread = ""
+    for m in held:
+        if not m.get("home_quota"):
+            continue
+        with LOCK:
+            h = STATUS["hosts"].get(m["name"]) or {}
+        limit = m["home_quota"]["percent"]
+        if not _recent(m, h) or h.get("home") is None:
+            unread = unread or f"the home quota on {m['label']} could not be read before this start"
+        elif h["home"] >= limit:
+            return f"the home folder on {m['label']} is {int(h['home'])}% full, and a launch waits until it is below {limit}%. Free some space there; the Lab looks again every {POLL_S} seconds", ""
+    return "", unread
 
 
 def launch_held(name, why, where):
