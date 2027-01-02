@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import types
 import unittest
 from unittest import mock
@@ -120,6 +121,18 @@ class Record(Case):
         self.file.write_bytes(good)
         self.assertTrue(verified.ok("agy-reviewer"))
 
+    BAD_TIMES = (float("nan"), float("inf"), float("-inf"), -1, 0, 1e300, 10 ** 400, time.time() + 30 * 86400)
+
+    def test_an_entry_with_an_impossible_time_counts_as_not_made(self):
+        verified.put("agy-reviewer", "agy 1")
+        host = verified.socket.gethostname()
+        for t in self.BAD_TIMES:
+            with self.subTest(t=str(t)[:20]):
+                self.file.write_text(json.dumps({host: {"agy-reviewer": dict(t=t, version="1"), "agy-picture": dict(t=time.time(), version="1")}}))
+                self.assertEqual(list(verified.entries()), ["agy-picture"])
+                verified.clear("agy-reviewer")   # also one that would count when its time has come
+                self.assertEqual(list(json.loads(self.file.read_text())[host]), ["agy-picture"])
+
     def test_a_record_others_could_write_is_not_read(self):
         verified.put("agy-reviewer", "agy 1")
         kept, top = self.file.with_name("kept.json"), self.file.parent
@@ -171,6 +184,14 @@ class Command(Case):
         self.assertRegex(self.lab().stdout, r"agy-reviewer +verified .*fake 1")
         self.assertNotEqual(self.lab("--check", "agy-reviewer", answer="no").returncode, 0)
         self.assertFalse(verified.ok("agy-reviewer"), "a check that is made again and not confirmed is off")
+
+    def test_the_list_survives_an_impossible_time(self):
+        verified.put("agy-picture", "agy 1")
+        for t in Record.BAD_TIMES:
+            self.file.write_text(json.dumps({verified.socket.gethostname(): {"agy-reviewer": dict(t=t, version="1")}}))
+            got = self.lab()
+            self.assertEqual(got.returncode, 0, got.stderr)
+            self.assertRegex(got.stdout, r"agy-reviewer +not verified")
 
     def test_a_provider_that_is_not_installed_cannot_be_recorded(self):
         self.assertNotEqual(self.lab("--check", "agy-picture", answer="yes").returncode, 0)

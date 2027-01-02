@@ -45,8 +45,13 @@ def _folder():
     return top
 
 
+def _sound(e):
+    return isinstance(e, dict) and isinstance(e.get("version"), str) and e["version"] \
+        and type(e.get("t")) in (int, float) and 0 < e["t"] < time.time() + 86400   # also no NaN; a day for a clock that was set back
+
+
 def _load():
-    """{machine: {check: entry}} as it stands in the file, or {}."""
+    """{machine: {check: entry}} as it stands in the file, without the entries that cannot be true, or {}."""
     try:
         _folder()
         fd = os.open(path(), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -55,15 +60,14 @@ def _load():
             if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o077 or st.st_nlink != 1 or st.st_size > LIMIT:
                 return {}
             d = json.loads(f.read(LIMIT))
-        return {k: v for k, v in d.items() if isinstance(v, dict)} if isinstance(d, dict) else {}
+        return {k: {c: e for c, e in v.items() if _sound(e)} for k, v in d.items() if isinstance(v, dict)} if isinstance(d, dict) else {}
     except (OSError, ValueError, RecursionError):
         return {}
 
 
 def entries():
     # by machine: a home folder that several machines share says nothing of the command installed on each
-    return {k: e for k, e in _load().get(socket.gethostname(), {}).items()
-            if k in CHECKS and isinstance(e, dict) and type(e.get("t")) in (int, float) and isinstance(e.get("version"), str) and e["version"]}
+    return {k: e for k, e in _load().get(socket.gethostname(), {}).items() if k in CHECKS}
 
 
 def ok(check):
@@ -122,5 +126,5 @@ def put(check, version):
 
 
 def clear(check):
-    if ok(check):
+    if os.path.lexists(path()):   # also an entry that does not count now, as one of a later date
         _save(lambda mine: mine.pop(check, None))
