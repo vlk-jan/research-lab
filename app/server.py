@@ -7455,14 +7455,12 @@ def schedules_tick():
     def run_briefing(_entry):
         if CHAT_BUSY["briefing"]:
             return False
-        CHAT_BUSY["briefing"] = True
-        threading.Thread(target=chat_briefing, daemon=True).start()
+        chat_thread("briefing", chat_briefing)
 
     def run_check(_entry):
         if CHAT_BUSY["check"]:
             return False
-        CHAT_BUSY["check"] = True
-        threading.Thread(target=schedule_check, name="scheduled check", daemon=True).start()
+        chat_thread("check", schedule_check)
 
     try:
         res = schedules.tick(
@@ -11234,6 +11232,16 @@ def briefing_page(day=None):
 CHAT_BUSY = dict(briefing=False, log=False, check=False)
 
 
+def chat_thread(key, target, *args):
+    """Run target in a thread of its own, marked busy under key. The target frees the key at its end; a thread that cannot start frees it here."""
+    CHAT_BUSY[key] = True
+    try:
+        threading.Thread(target=target, args=args, name="scheduled " + key, daemon=True).start()
+    except BaseException:
+        CHAT_BUSY[key] = False
+        raise
+
+
 def chat_tick():
     """The Chatelaine's day: her look in the morning (a rule run), then the briefing and the batch of old items; the
     daily log in the evening. Each once a day; a Lab started after the hour does it at the start."""
@@ -11249,11 +11257,9 @@ def chat_tick():
     if mo.get("day") == day and (d.get("briefing") or {}).get("day") != day and not CHAT_BUSY["briefing"]:
         ended, run = run_ended(mo.get("run"))
         if ended and not (run and (run.get("stop") or run.get("review_unverified") or run.get("status") == "stopped")):
-            CHAT_BUSY["briefing"] = True
-            threading.Thread(target=chat_briefing, daemon=True).start()
+            chat_thread("briefing", chat_briefing)
     if (now.tm_hour, now.tm_min) >= (eh, em) and (d.get("evening") or {}).get("day") != day and not CHAT_BUSY["log"]:
-        CHAT_BUSY["log"] = True
-        threading.Thread(target=chat_log, args=(day,), daemon=True).start()
+        chat_thread("log", chat_log, day)
     if project.config().get("archmage_bypass", True):
         chat_requests()
 

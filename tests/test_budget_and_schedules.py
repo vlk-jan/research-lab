@@ -626,6 +626,29 @@ class SchedulesTests(unittest.TestCase):
             self.assertIn("broken", told[1])
             self.assertFalse(server.CHAT_BUSY["check"])
 
+    def test_a_thread_that_cannot_start_frees_its_place(self):
+        self._write_sched([dict(id=i, kind=k, every_hours=1) for i, k in (("brief", "briefing"), ("check", "check"))])
+        told = self._server()
+        with mock.patch.dict(server.CHAT_BUSY), mock.patch.object(server.threading.Thread, "start", side_effect=[RuntimeError("no thread"), RuntimeError("no thread"), None, None]) as start:
+            server.schedules_tick()
+            self.assertEqual(schedules.load_state(self.state), {})
+            self.assertIn("no thread", told[0])
+            self.assertEqual((server.CHAT_BUSY["briefing"], server.CHAT_BUSY["check"]), (False, False))
+            server.schedules_tick()
+            self.assertEqual(start.call_count, 4)
+            self.assertEqual(sorted(schedules.load_state(self.state)), ["brief", "check"])
+
+    def test_a_daily_thread_that_cannot_start_frees_its_place(self):   # the same flag, set by the Chatelaine's day
+        day = dict(morning=dict(day="d", run=None), evening=None, briefing=None)
+        with mock.patch.dict(server.CHAT_BUSY), mock.patch.object(project, "config", return_value={}), mock.patch.object(server.chat, "times", return_value=((0, 0), (0, 0))), \
+                mock.patch.object(server.chat, "today", return_value="d"), mock.patch.object(server.chat, "load", side_effect=lambda: dict(day)), mock.patch.object(server, "run_ended", return_value=(True, None)), \
+                mock.patch.object(server.threading.Thread, "start", side_effect=RuntimeError("no thread")):
+            for key in ("briefing", "log"):
+                with self.assertRaises(RuntimeError):
+                    server.chat_tick()
+                self.assertFalse(server.CHAT_BUSY[key], key)
+                day["briefing"] = dict(day="d")   # the next look is at the evening log
+
     def test_a_problem_of_the_schedules_is_told_once_until_it_changes(self):
         told = self._server()
         with open(self.path, "w") as f:
