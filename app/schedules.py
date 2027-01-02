@@ -26,6 +26,7 @@ AT_RX = re.compile(r"([01]?\d|2[0-3]):([0-5]\d)")
 WHO_RX = re.compile(r"[a-z]+")
 KNOWN_KEYS = {"id", "kind", "every_hours", "at", "who", "request", "page", "because", "enabled"}
 STATE_FILE = "schedules_state.json"
+NOT_TAKEN = {}   # (state folder, id) -> the history of an entry from before work that did not start, until it is written back
 
 
 def schedules_file(root):
@@ -172,6 +173,20 @@ def save_state(state_dir, state):
         raise
 
 
+def _put_back(state_dir, state):
+    """Work that did not start is due again: its history of before, also after a write of it that failed."""
+    mine = {k: old for k, old in NOT_TAKEN.items() if k[0] == state_dir}
+    if not mine:
+        return
+    for (_, sid), old in mine.items():
+        state.pop(sid, None)
+        if old is not None:
+            state[sid] = old
+    save_state(state_dir, state)
+    for k in mine:
+        del NOT_TAKEN[k]
+
+
 def _last_run(state, sid):
     if not isinstance(state, dict):
         return None
@@ -233,6 +248,7 @@ def tick(root, state_dir, *, cfg=None, now=None, handlers=None, schedules_path=N
         state = load_state(state_dir)
     except ValueError as e:
         return dict(triggered=[], paused_by_budget=False, problems=[*problems, str(e)])
+    _put_back(state_dir, state)
     ready = due(entries, state, now)
     if not ready:
         return dict(triggered=[], paused_by_budget=False, problems=problems)
@@ -252,12 +268,17 @@ def tick(root, state_dir, *, cfg=None, now=None, handlers=None, schedules_path=N
                 print(f"schedules: {sid} ({kind}): {e!r}", flush=True)
                 problems.append(f"schedule {sid!r} could not be queued: {e}")
                 continue
+            state[sid] = dict(last_run=now, kind=kind)
+            save_state(state_dir, state)
         else:
-            save_state(state_dir, state)   # a history that cannot be written would start the same paid work at every look
+            # Counted as run before it starts: a write that fails, or a Lab that stops, after the start must not start paid work again.
+            before = state.get(sid)
+            state[sid] = dict(last_run=now, kind=kind)
+            save_state(state_dir, state)
+            taken = True
             try:
                 if kind in handlers:
-                    if handlers[kind](entry) is False:
-                        continue
+                    taken = handlers[kind](entry) is not False
                 elif kind == "briefing":
                     import chatelaine
                     chatelaine.write_briefing(direct=True)
@@ -267,9 +288,11 @@ def tick(root, state_dir, *, cfg=None, now=None, handlers=None, schedules_path=N
             except Exception as e:  # noqa: BLE001
                 print(f"schedules: {sid} ({kind}): {e!r}", flush=True)
                 problems.append(f"schedule {sid!r} could not start: {e}")
+                taken = False
+            if not taken:
+                NOT_TAKEN[state_dir, sid] = before
+                _put_back(state_dir, state)
                 continue
-        state[sid] = dict(last_run=now, kind=kind)
-        save_state(state_dir, state)
         if queued:
             triggered.append(sid)
 

@@ -14,7 +14,7 @@ import threading
 import time
 import unittest
 import warnings
-from contextlib import redirect_stdout
+from contextlib import redirect_stdout, suppress
 from unittest import mock
 
 warnings.simplefilter("ignore", ResourceWarning)
@@ -581,6 +581,43 @@ class SchedulesTests(unittest.TestCase):
             with self.assertRaises(OSError):
                 schedules.tick(self.root, self.state, cfg={}, now=1000, handlers=dict(briefing=handler))
         handler.assert_not_called()   # started again at every look otherwise
+
+    def _saves(self, *fail):
+        """save_state with the given calls (1 is the first) failing."""
+        calls, real = [], schedules.save_state
+
+        def save(*args):
+            calls.append(args)
+            if len(calls) in fail:
+                raise OSError("disk full")
+            real(*args)
+        return mock.patch.object(schedules, "save_state", side_effect=save)
+
+    def test_started_work_is_not_repeated_when_the_second_save_fails(self):
+        self._write_sched([dict(id="brief", kind="briefing", every_hours=1)])
+        called = []
+
+        def tick(now):
+            return schedules.tick(self.root, self.state, cfg={}, now=now, handlers={"briefing": called.append})
+        with self._saves(2):
+            with suppress(OSError):
+                tick(1000)
+        tick(1030)   # the thread has ended by now, or the Lab started again
+        self.assertEqual(len(called), 1)
+        self.assertEqual(tick(1000 + 3600)["triggered"], ["brief"])
+        self.assertEqual(len(called), 2)
+
+    def test_work_that_was_not_taken_stays_due_when_the_second_save_fails(self):
+        self._write_sched([dict(id="brief", kind="briefing", every_hours=1)])
+        for refusal in (dict(return_value=False), dict(side_effect=RuntimeError("no thread"))):
+            schedules.save_state(self.state, {"brief": dict(last_run=100, kind="briefing")})
+            with self._saves(2):
+                with suppress(OSError):
+                    schedules.tick(self.root, self.state, cfg={}, now=5000, handlers=dict(briefing=mock.Mock(**refusal)))
+            handler = mock.Mock()
+            self.assertEqual(schedules.tick(self.root, self.state, cfg={}, now=5030, handlers=dict(briefing=handler))["triggered"], ["brief"])
+            handler.assert_called_once()
+            self.assertEqual(schedules.load_state(self.state)["brief"]["last_run"], 5030)
 
     def _server(self):
         """The server's own look at this schedule, with its News kept in a list."""
