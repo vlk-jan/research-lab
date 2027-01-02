@@ -443,7 +443,7 @@ class TestRciGuardAndDoctor(unittest.TestCase):
             "machines": [{"name": "rci", "kind": "slurm", "ssh": []}],
         }
         with (
-            mock.patch.object(lab_cli, "use_lab", return_value=self.lab),
+            mock.patch.object(lab_cli, "use_lab", return_value=self.lab), mock.patch.object(lab_cli, "doctor_devices"),
             mock.patch.dict(sys.modules, {
                 "cast": mock.Mock(
                     CODEX_FAMILIES=("chatgpt", "metacentrum"),

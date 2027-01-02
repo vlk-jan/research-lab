@@ -547,6 +547,18 @@ def doctor_service(row, clis):
         row(False, "state folder", str(e)[:200])
 
 
+def doctor_devices(row):
+    """How many browsers are signed in as the owner, and those not seen for 90 days."""
+    import owner
+    try:
+        found = owner.devices(owner.session_file())
+    except (OSError, ValueError, SystemExit):
+        return row(None, "signed-in browsers", "the private file of sign-ins cannot be read; `lab devices` says why")
+    # a kept sign-in ends after 30 days (owner.LIFETIME), so only one that lasts until the restart gets this old
+    stale = [f"{d['label']} ({d['id']})" for d in found if time.time() - d["seen"] > 90 * 86400]
+    row(None, "signed-in browsers", str(len(found)) + (f"; not seen for 90 days: {', '.join(stale)}. Sign it out with  lab devices revoke <id>" if stale else ""))
+
+
 def cmd_doctor(a):
     row = lambda ok, what, note: print(f"  {'ok     ' if ok else 'missing' if ok is False else 'note   '}  {what:22s}{note}")  # noqa: E731
     print("Needed:")
@@ -622,6 +634,7 @@ def cmd_doctor(a):
         row(None, "typed tools", "off (LAB_ENABLE_TYPED_TOOLS=1 turns them on)")
     print(f"Project: {cfg['project'] or '(no name in lab.json)'}")
     row(None, "Lab folder", f"{project.LAB}   (top of the project: {project.ROOT}; port {cfg['port']})")
+    doctor_devices(row)
     for p in cfg["problems"]:
         row(False, "lab.json", p)
     notes = os.path.join(server.guard_root(), "notes")

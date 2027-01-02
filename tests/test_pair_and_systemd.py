@@ -632,6 +632,20 @@ class DoctorServiceTests(unittest.TestCase):
         self.assertTrue(got["guard folder"][0])
         self.assertEqual(got["state folder"], (False, "no locks available"))
 
+    def test_signed_in_browsers_and_a_stale_one(self):
+        def said():
+            out = []
+            lab.doctor_devices(lambda *a: out.append(a))
+            (ok, what, note), = out
+            self.assertEqual((ok, what), (None, "signed-in browsers"))
+            return note
+        self.assertEqual(said(), "0")
+        now, path = time.time(), owner.session_file()
+        owner.write_sessions(path, {c * 64: dict(exp=None, label="Firefox on Linux", paired=now - 200 * 86400, seen=now - days * 86400) for c, days in (("a", 89), ("b", 91))})
+        self.assertEqual(said(), "2; not seen for 90 days: Firefox on Linux (bbbbbbbb). Sign it out with  lab devices revoke <id>")
+        os.chmod(path, 0o644)
+        self.assertIn("cannot be read", said())
+
     def test_rci_is_found_in_the_local_bin(self):
         home = self.enterContext(tempfile.TemporaryDirectory())
         os.makedirs(os.path.join(home, ".local", "bin"))
