@@ -305,6 +305,31 @@ open(path, "w").write('{"ruling":"not yet",' + text[1:])
         it, _ = self.run_rule("referee", answer())
         self.assertEqual((it["status"], it["usage_family"], list(U.active(server.STATE))), ("waiting", "chatgpt", ["chatgpt"]))
 
+    def test_a_limit_pauses_the_family_the_run_started_on(self):
+        """The family is paused, or its pause ends, while the run goes on: a family worked out at its end would be the other one."""
+        U = server.usage_resume
+        clear = lambda: [os.path.exists(p) and os.remove(p) for p in (os.path.join(server.STATE, f) for f in (U.STATE_FILE, U.LOCK_FILE))]  # noqa: E731
+        self.addCleanup(clear)
+        os.environ["METACENTRUM_API_KEY"] = "k"
+        data = json.load(open(cast.REGISTRY, encoding="utf-8"))
+        next(c for c in data["cast"] if c["id"] == "referee").update(family="chatgpt", fallback="metacentrum")
+        cast.write_atomic(cast.REGISTRY, json.dumps(data))
+        with open(os.path.join(BIN, "codex"), "a") as f:
+            f.write('print(json.dumps(dict(type="turn.failed", error=dict(message="You\'ve hit your usage limit. Try again in 2 hours."))))\nsys.exit(1)\n')
+        close = server.rule_close
+        for ran, before, meanwhile in (("chatgpt", clear, lambda: U.record(server.STATE, "chatgpt", time.time() + 60)),
+                                       ("metacentrum", lambda: U.record(server.STATE, "chatgpt", time.time() + 60), clear)):
+            def closing(*a):
+                meanwhile()
+                self.assertNotEqual(cast.family_now(cast.registry()["referee"])[0], ran)
+                close(*a)
+            with self.subTest(ran=ran), mock.patch.object(server, "rule_close", closing):
+                before()
+                it, _ = self.run_rule("referee", answer())
+                self.assertEqual((it["status"], it["usage_family"], list(U.active(server.STATE))), ("waiting", ran, [ran]))
+                self.assertGreater(it["not_before"], time.time() + 3600)
+                self.assertEqual(it["run_family"], ran)   # in the queue too, for a server that takes the run up after a restart
+
     def test_private_project_never_runs_codex(self):
         self.family("referee", "chatgpt")
         raw = json.load(open(project.CONFIG, encoding="utf-8")); raw["private"] = True

@@ -6865,6 +6865,9 @@ def rule_follow(item, adopt=False):
                     launch["launch_model"] = cmd[cmd.index("--model") + 1] if "--model" in cmd else "inherit"
                 if wt_path and cwd == wt_path:
                     launch["worktree"] = wt_path
+                if not job:   # a pause that begins or ends during the run changes what rule_family says
+                    launch["run_family"] = family
+                    item = dict(item, run_family=family)
                 rules.change(lambda items: [i.update(pid=pid, **launch) for i in items if i.get("id") == rid])
                 if job and JOB_STOP.get(rid):   # a Stop that came before there was a pid to signal
                     stop_group(pid)
@@ -6990,7 +6993,7 @@ def rule_retry(item, why):
     if item.get("because") == experiment.RULE_ENDED and "launch" not in item:   # a scoring that names no launch (an earlier version's) would be taken for the newest
         return None
     new = dict(item, id=castlib.new_run(), status="waiting", queued=time.time(), not_before=time.time() + 30, started=None, ended=None, pid=None, retry_of=item["id"], note=None, error=None)
-    for k in ("tokens_in", "tokens_out", "cost_usd", "model_used", "retried", "reason"):
+    for k in ("tokens_in", "tokens_out", "cost_usd", "model_used", "retried", "reason", "run_family"):
         new.pop(k, None)
 
     def add(items):
@@ -7050,16 +7053,15 @@ def rule_close(item, c, out, timeout, err):
         status, why, err = "stopped", "stopped by the owner", None
     elif not item.get("review_unverified") and not timeout and not (rec and rec.get("ended")):   # it ended without a ruling: say why in words, and try it once more
         import engines
+        family = item["run_family"] if item.get("run_family") in castlib.FAMILIES else rule_family(item, c)   # none: started by an earlier version
         if not why:
             program = "Claude Code"
             if engines.off_claude(item, c):
-                family = model_now(c)["family"]
                 program = "Codex" if family in castlib.CODEX_FAMILIES else "Gemini" if family == "gemini" else str(family)
             why = failure_words(out, out + ".err", got, use.get("blocked"), program)
         # engine_run.py reports its own refusal of an answer as an error too, and that quotes the answer
         limit_text = limit_words(got["provider_error"]) if engines.off_claude(item, c) else limit_words(err, got.get("error"), read_text(out + ".err"))
         if usage_resume.is_usage_limit(limit_text):
-            family = rule_family(item, c)
             reset_at, dated = usage_pause(family, limit_text, now)
             count, problem = usage_resume.next_hold(item, dated, any(got.get(k) for k in ("tokens_in", "tokens_out", "cost_usd")))
             if problem:
