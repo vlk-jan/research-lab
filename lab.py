@@ -547,6 +547,11 @@ def cmd_doctor(a):
         row(not w, "sandbox", (w + "; without it: the shell commands of the agents are held by the Lab's guard only, and `lab figure` needs bwrap") if w else "bwrap and socat work; the shell commands of the agents run in Claude Code's sandbox")
         clis = ["claude"] + ["codex"] * bool(on and not cfg["private"]) + ["agy"] * bool(uses and not cast.forbidden("gemini")) + ["rci"] * any(m.get("kind") == "slurm" for m in cfg["machines"])
         doctor_service(row, clis)
+    if os.environ.get("LAB_ENABLE_TYPED_TOOLS") == "1":
+        w = server.typed_tools_problem()
+        row(not w, "typed tools", w or "app/labmcp.py starts; each guarded run gets the tools of its profile")
+    else:
+        row(None, "typed tools", "off (LAB_ENABLE_TYPED_TOOLS=1 turns them on)")
     print(f"Project: {cfg['project'] or '(no name in lab.json)'}")
     row(None, "Lab folder", f"{project.LAB}   (top of the project: {project.ROOT}; port {cfg['port']})")
     for p in cfg["problems"]:

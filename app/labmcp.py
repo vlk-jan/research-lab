@@ -16,6 +16,7 @@
                               newline-delimited JSON-RPC 2.0 loop over binary streams
     config(python_exe, tools, *, profile, env)
                               build a Claude Code --mcp-config dict (offline until wired in server.py)
+    not_started(text)         why a run has no typed tools, from the lines of its events, or None
 
 Every tool call is checked against the configured allowlist and validated by app/tool_schema.py before
 executing tools/<script> directly with subprocess.run(..., shell=False). Caller identity comes only from
@@ -396,6 +397,22 @@ def config(python_exe, tools=None, *, profile=None, env=None, port=None, server_
     if merged_env:
         entry["env"] = merged_env
     return dict(mcpServers=dict(lab=entry))
+
+
+def not_started(text):
+    """The sentence for a run whose events (lines of JSON) say that this server did not start, or None."""
+    for ln in text.splitlines():
+        if '"mcp_servers"' not in ln:
+            continue
+        try:
+            ev = json.loads(ln)
+        except (ValueError, RecursionError):   # a line still being written
+            continue
+        rows = ev.get("mcp_servers") if isinstance(ev, dict) and (ev.get("type"), ev.get("subtype")) == ("system", "init") else None
+        # ponytail: "pending" is no failure, it may still connect; one that fails after this event is not noticed. A server whose entry Claude Code did not accept is not in the list
+        if isinstance(rows, list) and not any(isinstance(r, dict) and r.get("name") == "lab" and r.get("status") in ("connected", "pending") for r in rows):
+            return "the Lab's typed tools did not start (Claude Code could not start app/labmcp.py; `lab check` tries it), so the run was stopped and what it did does not count"
+    return None
 
 
 def _parse_tools(values):

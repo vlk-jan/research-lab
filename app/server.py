@@ -3174,7 +3174,9 @@ def claude_follow(cmd, env, run, trace, notes, unarmed):
     when the turn runs without it; `unarmed` is what to say when Claude Code did not load the guard, in which case the
     turn is stopped before its first step. Returns dict(answer, err, model, tin, tout, cost, compactions)
     with fill when the main assistant reported context usage."""
-    answer, err, checked = "", None, False
+    import labmcp
+    answer, err, checked, lacks = "", None, False, None
+    typed = bool(notes) and gives_typed_tools(notes)
     dump = None
     model, tin, tout, cost, tasks = None, None, None, None, {}
     compactions, context_window, peak_tokens, fill = [], None, 0, None
@@ -3218,11 +3220,13 @@ def claude_follow(cmd, env, run, trace, notes, unarmed):
                 run.update(trace=trace.rows(), refused=trace.refused())
             except Exception:  # noqa: BLE001
                 pass
+            lacks = lacks or (labmcp.not_started(ln) if typed else None)
             if notes and not checked and ev.get("type") in ("assistant", "user"):
                 # the first step: by now the session has started, so the guard must have written its line
                 checked = True
-                if not guard_notes(notes)[0]:
-                    err = unarmed
+                halt = lacks if guard_notes(notes)[0] else unarmed   # not at the init line: the next message resumes this session, so it must have begun
+                if halt:
+                    err = halt
                     try:   # the whole group: a program it started would hold the pipe; the wait below collects it
                         os.killpg(proc.pid, signal.SIGKILL)
                     except OSError:
@@ -3664,6 +3668,46 @@ def arch_guard(sid, profile="archmage", role=None, text="", *, checkout=None):
 
 def mcp_file(notes):
     return notes.removesuffix(".jsonl") + ".mcp.json"
+
+
+def gives_typed_tools(notes):
+    """Whether the run of these notes was given the Lab's server of typed tools."""
+    try:
+        return "lab" in json.loads(read_inside(mcp_file(notes), guard_home()) or b"{}")["mcpServers"]
+    except (ValueError, KeyError, TypeError):
+        return False
+
+
+def typed_tools_problem():
+    """Why the server of typed tools cannot start here, or None, also where no run is given it: it is started as Claude Code
+    starts it, only to print its help, which loads what it needs."""
+    if os.environ.get("LAB_ENABLE_TYPED_TOOLS") != "1":
+        return None
+    try:
+        r = subprocess.run([stable_python(), "-I", LABMCP_HOOK["path"], "--help"], capture_output=True, text=True, errors="replace", timeout=30, stdin=subprocess.DEVNULL, env=dict(child_env(), LAB_DIR=project.LAB))
+        why = "" if r.returncode == 0 else (r.stderr.strip().splitlines() or ["it says no reason"])[-1]
+    except (OSError, subprocess.TimeoutExpired) as e:
+        why = str(e)
+    return f"app/labmcp.py cannot start, so every run with typed tools is stopped: {why[:200]}" if why else None
+
+
+TYPED_GONE = re.compile(r"MCP error -32000|MCP server .{0,80}not connected|(No such tool available)", re.I)   # how Claude Code answers a call whose server has ended
+TYPED_LOST = "the Lab's typed tools stopped during the run (app/labmcp.py ended), so its last calls to them did nothing"
+
+
+def typed_lost(ev, calls, lost):
+    """Whether the server of typed tools is gone after this event of a run, by the answer to the last call of one; `calls` is
+    kept between the events. A tool that never answered may be one the run does not have: that it is unknown says nothing."""
+    for b in joblib.blocks(ev):
+        if ev.get("type") == "assistant" and b.get("type") == "tool_use" and str(b.get("name")).startswith("mcp__lab__"):
+            calls[str(b.get("id"))] = b["name"]
+        elif ev.get("type") == "user" and b.get("type") == "tool_result" and str(b.get("tool_use_id")) in calls:
+            name = calls[str(b["tool_use_id"])]
+            gone = TYPED_GONE.search(result_text(b)) if b.get("is_error") else None
+            lost = bool(gone and (not gone.group(1) or name in calls))
+            if not gone:
+                calls[name] = name
+    return lost
 
 
 def drop_notes(notes):
@@ -6300,7 +6344,8 @@ def claude_usage(ev):
 
 def rule_output(path):
     """What the file with the events of a rule run says: model, tokens in and out, cost, the last message, an error."""
-    out = dict(model=None, tokens_in=None, tokens_out=None, cost_usd=None, answer="", error=None, provider_error=None)
+    out = dict(model=None, tokens_in=None, tokens_out=None, cost_usd=None, answer="", error=None, provider_error=None, typed_lost=False)
+    calls = {}
     for ln in read_text(path).splitlines():
         try:
             ev = json.loads(ln)
@@ -6308,6 +6353,7 @@ def rule_output(path):
             continue
         if not isinstance(ev, dict):
             continue
+        out["typed_lost"] = typed_lost(ev, calls, out["typed_lost"])
         if ev.get("type") == "system" and ev.get("subtype") == "init":
             out["model"] = ev.get("model") or out["model"]
         elif ev.get("type") == "result":
@@ -6508,6 +6554,8 @@ def job_close(item, out, timeout, err):
         why = err or (f"Claude Code ended with an error: {got['error'][:200]}" if got.get("error") else failure_words(out, out + ".err", got, None))
     else:
         status, why = "done", None
+    if got.get("typed_lost") and not stopped:
+        why = f"{why.rstrip('.')}; {TYPED_LOST}" if why else TYPED_LOST
     if got.get("cost_usd"):
         try:
             parent = joblib.find(item["parent"]) if item.get("resume") and item.get("parent") and rule_family(item) == "claude" else None
@@ -6822,6 +6870,7 @@ def hand_scratch(marker=None):
 def rule_follow(item, adopt=False):
     """Start one rule run (or take up one that a server before this one started) and follow it to its end."""
     import engines
+    import labmcp
     import logbook
     rid, c = item["id"], castlib.registry().get(item["who"]) or {}
     job = item.get("kind") == "job"
@@ -6889,15 +6938,25 @@ def rule_follow(item, adopt=False):
                     stop_group(pid)
         deadline = (rules.num(item.get("started")) or time.time()) + (rules.num(item.get("limit_s")) or 1200)
         notes, armed = rule_notes(item, c), False
+        typed = bool(notes) and gives_typed_tools(notes)
         while err is None:
             ours = proc.poll() is None if proc else pid_state(pid, ("LAB_JOB=" if job else "LAB_RULE_RUN=") + rid, item.get("started"))
             if proc and ours and not job and JOB_STOP.get(rid):
                 logbook.drop(rid)
                 signalled = stop_group(proc.pid)
                 break
+            text = read_text(out) if notes and not armed and ours is not None else ""   # read once: both checks see the same lines
+            if typed and text:   # also of a run that has ended
+                err = labmcp.not_started(text)
+                if err:
+                    if ours and not adopted_review:
+                        stop_group(pid)
+                    elif ours:
+                        err = "The typed tools did not start. The reviewer process cannot be verified after a restart, so no signal was sent."
+                    break
             if ours is False:   # None, it cannot be told: not ended, so nothing is started in its place, and not signalled; asked again
                 break
-            if ours and notes and not armed and '"type":"assistant"' in read_text(out).replace('": "', '":"'):   # its first step: the guard must have written its line by now
+            if ours and notes and not armed and '"type":"assistant"' in text.replace('": "', '":"'):   # its first step: the guard must have written its line by now
                 armed = guard_notes(notes)[0]
                 if not armed:
                     err = "the Lab's check of the steps of this run could not be switched on (Claude Code did not load it), so the run was stopped before its first step"
@@ -7091,13 +7150,15 @@ def rule_close(item, c, out, timeout, err):
             again = rule_retry(item, why)
             if again:
                 why = why.rstrip(".") + ". It was started again once (entry " + again + ")."
+    if got.get("typed_lost") and why and not stopped:
+        why = f"{why.rstrip('.')}; {TYPED_LOST}"
     if stopped or item.get("review_unverified"):
         if item.get("adopted_review") and timeout:
             why += ". The reviewer process cannot be verified after a restart, so no signal was sent."
         discard_review(item, c, use, now, status, why)
     elif rec and rec.get("ended"):
         status = rec.get("status") or "done"
-        why = why or (None if status == "done" else (rec.get("result") or rec.get("note") or "it ended its entry as failed")[:400])
+        why = why or (TYPED_LOST if got.get("typed_lost") else None if status == "done" else (rec.get("result") or rec.get("note") or "it ended its entry as failed")[:400])
         castlib.log_change(who, rec["run"], lambda old: dict(old, **use))
     elif rec:   # it opened its entry and did not close it
         why = why or "ended without closing its entry, so no ruling was given"
@@ -14556,6 +14617,8 @@ def check():
     import labmcp
     for p in labmcp.coverage_problems(guard_mod):
         print(f"TYPED TOOLS: {p}"); bad += 1
+    if p := typed_tools_problem():
+        print(f"TYPED TOOLS: {p}"); bad += 1
     if os.environ.get("LAB_TYPED_TOOLS_ONLY") == "1" and os.environ.get("LAB_ENABLE_TYPED_TOOLS") != "1":
         print("NOTE LAB_TYPED_TOOLS_ONLY=1 is set without LAB_ENABLE_TYPED_TOOLS=1; guarded runs will refuse covered shell tool calls without exposing mcp__lab__* tools")
     if w := sandbox_unavailable():   # noticed, not counted: the machine, not the project
@@ -14679,6 +14742,8 @@ def serve(port=None):
         print(f"Left out of PATH, because agents can write in the project: {', '.join(map(repr, dict.fromkeys(out)))}. A start command still finds a healthy .venv of the project; "
               "one that needs another environment names its Python by path, such as envs/dev/bin/python.")
     if w := sandbox_unavailable():
+        print(w)
+    if w := typed_tools_problem():
         print(w)
     if w := offline_katex_problem(project.config()):
         print(w)

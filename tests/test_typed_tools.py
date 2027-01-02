@@ -10,6 +10,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -32,8 +33,11 @@ import cast  # noqa: E402
 import guard  # noqa: E402
 import labmcp  # noqa: E402
 import project  # noqa: E402
+import rules  # noqa: E402
+import send  # noqa: E402
 import server  # noqa: E402
 import tool_schema  # noqa: E402
+import work  # noqa: E402
 from test_tool_schema import SAMPLES  # noqa: E402
 
 PROFILES = ("archmage", "open", "steward", "librarian", "librarian-check",
@@ -440,6 +444,143 @@ class TypedToolsOnlyMode(unittest.TestCase):
             with contextlib.redirect_stdout(buf):
                 server.check()
             self.assertIn("LAB_TYPED_TOOLS_ONLY=1 is set without LAB_ENABLE_TYPED_TOOLS=1", buf.getvalue())
+
+
+NOT_STARTED, STOPPED = "typed tools did not start", "typed tools stopped during the run"
+# a Claude Code that loads the check, says how the servers of the run stand, calls one typed tool and then works for a while
+FAKE = f"""#!{sys.executable}
+import json, os, subprocess, sys, time
+args = sys.argv[1:]
+cmd = json.load(open(args[args.index("--settings") + 1]))["hooks"]["SessionStart"][0]["hooks"][0]["command"]
+subprocess.run(cmd, shell=True, input=json.dumps(dict(hook_event_name="SessionStart")), text=True)
+say = lambda **ev: print(json.dumps(ev), flush=True)
+say(type="system", subtype="init", model="claude-fake-1", mcp_servers=json.loads(os.environ["FAKE_SERVERS"]))
+for n, answer in enumerate(json.loads(os.environ["FAKE_ANSWERS"])):
+    say(type="assistant", message=dict(content=[dict(type="tool_use", id=f"t{{n}}", name="mcp__lab__work", input={{}})]))
+    say(type="user", message=dict(content=[dict(type="tool_result", tool_use_id=f"t{{n}}", is_error=answer != "ok", content=answer)]))
+say(type="assistant", message=dict(content=[]))
+time.sleep(float(os.environ["FAKE_SLEEP"]))
+say(type="result", is_error=False, result="done")
+"""
+
+
+class TypedToolsServerThatFails(unittest.TestCase):
+    """A run whose server of typed tools did not start, or ended, says so where the run is recorded."""
+
+    def setUp(self):
+        self.bin = self.enterContext(tempfile.TemporaryDirectory(prefix="lab-typed-bin-"))
+        with open(os.path.join(self.bin, "claude"), "w", encoding="utf-8") as f:
+            f.write(FAKE)
+        os.chmod(f.name, 0o755)
+        self.enterContext(mock.patch.object(server.castlib, "USER_SETTINGS", os.path.join(self.bin, "no-user-settings.json")))
+        self.enterContext(mock.patch.dict(os.environ, {"PATH": self.bin + ":/usr/bin:/bin", "LAB_ENABLE_TYPED_TOOLS": "1"}))   # no real claude
+        os.environ.pop("LAB_RULE_STUB", None)
+
+    def servers(self, *rows, sleep="0", answers=()):
+        os.environ.update(FAKE_SERVERS=json.dumps([dict(name=n, status=s) for n, s in rows]), FAKE_SLEEP=sleep, FAKE_ANSWERS=json.dumps(answers))
+
+    def turn(self):
+        args, notes = server.arch_guard("typed-turn", "archmage")
+        self.addCleanup(server.drop_notes, notes)
+        return server.claude_follow(["claude", "-p", "hi", *args], dict(os.environ), dict(partial=""), server.Trace("t", time.time()), notes, "UNARMED")
+
+    def test_a_turn_without_its_server_ends_with_a_sentence(self):
+        for rows in ([("lab", "failed")], [], [("other", "connected")]):
+            self.servers(*rows, sleep="30")
+            t0 = time.time()
+            got = self.turn()
+            self.assertIn(NOT_STARTED, got["err"] or "", rows)
+            self.assertEqual(got["model"], "claude-fake-1")   # the session began: the next message resumes it
+            self.assertLess(time.time() - t0, 20)
+        for status in ("connected", "pending"):   # pending: it may still come
+            self.servers(("lab", status))
+            got = self.turn()
+            self.assertEqual((got["err"], got["answer"]), (None, "done"))
+
+    def test_a_run_that_was_given_no_typed_tools_is_not_stopped(self):
+        os.environ.pop("LAB_ENABLE_TYPED_TOOLS")
+        self.servers()
+        self.assertIsNone(self.turn()["err"])
+
+    def rule(self):
+        item = dict(id=cast.new_run(), who="maintainability", request="Review x.", because="a test", page=None, limit_s=120, no_retry=True)
+        kept = {}
+        for path in (rules.FILE, work.PATH, cast.log_path("maintainability")):
+            kept[path] = None
+            if os.path.exists(path):
+                with open(path, encoding="utf-8") as f:
+                    kept[path] = f.read()
+
+        def put_back():   # the Lab is shared with other modules
+            for path, text in kept.items():
+                if text is not None:
+                    cast.write_atomic(path, text)
+                elif os.path.exists(path):
+                    os.remove(path)
+            for name in os.listdir(server.RULE_DIR):
+                if name.startswith(item["id"] + "."):
+                    os.remove(os.path.join(server.RULE_DIR, name))
+        self.addCleanup(put_back)
+        server.rule_follow(item)
+        self.assertEqual([n for n in os.listdir(server.guard_home()) if item["id"] in n], [])
+        return next(r for r in cast.log_read("maintainability") if r.get("rule_run") == item["id"])
+
+    def test_a_review_without_its_server_is_not_counted(self):
+        for sleep in ("30", "0"):   # stopped as soon as it is seen; and one that ended before it was looked at
+            self.servers(("lab", "failed"), sleep=sleep)
+            t0 = time.time()
+            rec = self.rule()
+            self.assertLess(time.time() - t0, 20)
+            self.assertEqual((rec["status"], rec.get("ruling")), ("failed", None))
+            self.assertIn(NOT_STARTED, rec["result"])
+        self.servers(("lab", "connected"))
+        self.assertNotIn("typed tools", self.rule()["result"])
+
+    def test_a_server_that_ends_during_the_run_is_named(self):
+        gone = "MCP error -32000: Connection closed"
+        self.servers(("lab", "connected"), answers=["ok", gone])
+        self.assertIn(STOPPED, self.rule()["result"])
+        for answers in ([gone, "ok"], ["ok", "ssh: Connection closed by 10.0.0.1"]):   # it came back; the error of a command
+            self.servers(("lab", "connected"), answers=answers)
+            self.assertNotIn("typed tools", self.rule()["result"])
+
+    def test_a_job_says_so_beside_its_report(self):
+        gone = "<tool_use_error>Error: No such tool available: mcp__lab__work</tool_use_error>"
+        os.makedirs(send.DIR, exist_ok=True)
+        before = rules.load()
+        self.addCleanup(rules.change, lambda items: items.__setitem__(slice(None), before))
+        for jid, answers, lost in (("jtypedgone1", ["ok", gone], True), ("jtypednone1", [gone], False)):   # never there: a tool its list does not have
+            path = os.path.join(send.DIR, jid + ".jsonl")
+            with open(path, "w", encoding="utf-8") as f:
+                for n, answer in enumerate(answers):
+                    print(json.dumps(dict(type="assistant", message=dict(content=[dict(type="tool_use", id=f"t{n}", name="mcp__lab__work", input={})]))), file=f)
+                    print(json.dumps(dict(type="user", message=dict(content=[dict(type="tool_result", tool_use_id=f"t{n}", is_error=answer != "ok", content=answer)]))), file=f)
+                print(json.dumps(dict(type="result", is_error=False, result="The work is done.")), file=f)
+            self.addCleanup(lambda p: os.path.exists(p) and os.remove(p), path)
+            self.addCleanup(lambda p: os.path.exists(p) and os.remove(p), send.report_file(jid))
+            item = dict(id=jid, kind="job", who="worker", name="A job", request="Do x.", status="running", started=time.time())
+            rules.change(lambda items: items.append(dict(item)))
+            server.job_close(item, path, False, None)
+            got = next(i for i in rules.load() if i["id"] == jid)
+            self.assertEqual((got["status"], STOPPED in str(got["note"])), ("done", lost))
+
+    def test_check_names_a_server_that_cannot_start(self):
+        def said():
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                self.bad = server.check()
+            return [ln for ln in out.getvalue().splitlines() if ln.startswith("TYPED TOOLS")]
+        self.assertEqual(said(), [])
+        good = self.bad
+        broken = os.path.join(self.bin, "labmcp.py")
+        with open(broken, "w", encoding="utf-8") as f:
+            f.write("import no_such_module_of_the_lab\n")
+        with mock.patch.dict(server.LABMCP_HOOK, path=broken):
+            line, = said()
+            self.assertIn("cannot start", line)
+            self.assertIn("no_such_module_of_the_lab", line)
+            self.assertEqual(self.bad, good + 1)
+            os.environ.pop("LAB_ENABLE_TYPED_TOOLS")   # off: no run is given the server
+            self.assertEqual(said(), [])
 
 
 if __name__ == "__main__":
