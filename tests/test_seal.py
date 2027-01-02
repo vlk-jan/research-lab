@@ -804,7 +804,8 @@ class Seal(J.Base):
                 self.assertNotEqual(r.returncode, 0, r.stdout)
                 self.assertIn("--minutes needs a number of minutes above 0", r.stderr)
                 self.assertEqual(self.files(), before)
-        for args in (["launch", NAME, "--force", "x", "--minutes", "nan"], ["relaunch", NAME, "--force", "x", "--minutes", "inf"], ["launch", NAME, "--minutes", "-1"]):
+        for args in (["launch", NAME, "--force", "x", "--minutes", "nan"], ["relaunch", NAME, "--force", "x", "--minutes", "inf"], ["launch", NAME, "--minutes", "-1"],
+                     *(["estimate", NAME, "--minutes", m] for m in ("nan", "inf", "1e300", "-1"))):   # Infinity in the state file would make every later update refuse it
             with self.subTest(args):
                 self.assertNotEqual(self.tool(*args).returncode, 0)
                 self.assertEqual(self.files(), before)

@@ -2135,7 +2135,7 @@ def main():
               + ("\n\n## Setup (as launched, ruled \"may launch\" by the Judge)\n\n" + lsetup if lsetup is not None else "\n\n## Setup (as on the page when approved)\n\n" + (apv.get("setup") or "")))
         return
     if a.verb == "estimate":
-        if a.minutes is None or a.minutes < 0:
+        if a.minutes is None or not (0 <= a.minutes and time.time() + a.minutes * 60 < 1e11):   # also nan and inf, as above: the state file could not be read again
             sys.exit("Give the minutes from now until the run ends:  estimate <page> --minutes N")
         now = time.time()
 
