@@ -1037,7 +1037,7 @@ def exp_index():
         elif scored:
             opened = open_points(revs)
             state = "problems" if opened else "audited" if audit else "scored"
-        elif (not rec and (experiment.section(text, "Scored") or experiment.section(text, "Results"))) or (not ln and not rd and experiment.section(text, "Scored")):
+        elif (not rec and (experiment.reported(text, "Scored") or experiment.reported(text, "Results"))) or (not ln and not rd and experiment.reported(text, "Scored")):
             state, older = "older", True
         elif ln:
             state = "ran"
@@ -8319,7 +8319,7 @@ SR_TOO_LATE = {"before": "This check can no longer be made: the run has started.
 
 def sr_past(st, moment, text):
     """Has the experiment gone past the step that this kind of check belongs to?"""
-    ran = bool(st["launch"] and not st["pending"]) or bool(st["older"] and (experiment.section(text, "Results") or experiment.section(text, "Scored")))
+    ran = bool(st["launch"] and not st["pending"]) or bool(st["older"] and (experiment.reported(text, "Results") or experiment.reported(text, "Scored")))
     scored = bool(st["scored"] or st["scored_on_page"])
     return {"before": ran or bool(st["older"]), "running": bool(st["ended"]) or scored or (bool(st["older"]) and ran), "after": scored}[moment]
 
@@ -8775,7 +8775,7 @@ def exp_header(name, out=None):
     if holds:   # the owner asked for a flag of these scripts to be fixed before the next run
         S["plan"] = ("warn", "Waits for a fix you asked for", "You asked for " + "; ".join(flag_plain(f).rstrip(".…") for f in holds) + " to be fixed before the next run of these scripts.")
     if older:
-        S["run"] = ("na", "Ran before the records" if scored or experiment.section(text, "Results") else "Older than the records", na)
+        S["run"] = ("na", "Ran before the records" if scored or experiment.reported(text, "Results") else "Older than the records", na)
     elif live:
         S["run"] = ("now", f"Running, ends about {exp_time(end)}" if end else "Running", f"Running since {eu_when(ln['t'])}" + (f" on {ln['where']}" if ln.get("where") else "") + ".")
     elif ln and not pending:

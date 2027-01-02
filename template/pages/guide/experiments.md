@@ -141,7 +141,8 @@ Each experiment has a folder `experiments/<date>-<short-name>/` with:
 
 - `index.md`: the full record, with these sections in this order: **Question**, **What was known**, **What was compared**,
   **Setup**, **Bars**, **Results**, **Scored**, **Reading**, **Limits**, **Record** (where the code, the logs and the
-  full numbers are).
+  full numbers are). On a planned page, **Results** and **Scored** say only `Not run yet.`: the Lab reads any other
+  text there as a result.
 - The **Setup** section is a short list in a fixed form, one `key: value` per line, with at least these keys:
   `script`, `machine request`, `plans` or `cases` (how many), `seeds`, `training length`, `precision`. Other keys are
   allowed.

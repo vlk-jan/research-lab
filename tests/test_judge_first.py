@@ -692,6 +692,18 @@ class Withdraw(Base):
         self.assertFalse(st["older"])
         self.assertEqual(X.state_line(st), "withdrawn: the investigation was concluded")
 
+    def test_planned_page_is_not_scored(self):
+        """A planned page says "Not run yet." under Results and Scored: it was not scored, before the record or after."""
+        path = os.path.join(LAB, "pages", PAGE)
+        with open(path, "a", encoding="utf-8") as f:
+            f.write("\n## Results\n\nNot run yet.\n\n## Scored\n\nNot run yet.\n")
+        st = X.status(NAME)
+        self.assertFalse(st["older"] or st["scored_on_page"])
+        self.assertEqual(X.state_line(st), "being prepared")
+        with open(path, "a", encoding="utf-8") as f:
+            f.write("- **B1**: holds.\n")   # a section that reports something still counts
+        self.assertEqual(X.state_line(X.status(NAME)), "scored")
+
     def test_refuses_a_running_or_scored_page(self):
         self.ruled_may_launch()
         X.approve(NAME)

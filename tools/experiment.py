@@ -200,6 +200,16 @@ def section(text, head):
     return m.group(1).strip() if m else ""
 
 
+UNRUN = re.compile(r"not\s+(?:yet\s+)?(?:run|scored|started|launched)(?:\s+yet)?\s*\.?", re.I)
+# ponytail: the words agents write on a planned page; a marker of the template if those words start to vary
+
+
+def reported(text, head):
+    """The text of a section that reports a run; "" also when all it says is that there was none yet ("Not run yet.")."""
+    s = section(text, head)
+    return "" if UNRUN.fullmatch(s) else s
+
+
 def mark(text):
     """A mark of a section's text (spaces and line breaks do not count); None when there is no text."""
     flat = " ".join((text or "").split())
@@ -767,11 +777,11 @@ def status(name, d=None):
     else:
         differs = None   # nothing was ever seen
     audit = next((r for r in reversed(ruled) if r["who"] == "audit" and r["ruling"] not in BEFORE and scored and r["ended"] >= num(scored)), None)
-    on_page = bool(section(text, "Scored"))   # a page written before this record existed says so itself
+    on_page = bool(reported(text, "Scored"))   # a page written before this record existed says so itself
     # A page that was scored before the Lab kept runs (a Scored section with text, and no launch and no `ready` in the
     # record) is finished: it never asks for approval and raises no item, whatever reviews were logged on it since.
     scored_before = on_page and not launch and not rd and not scored and not wd   # a withdrawn page is not one scored before the record
-    older = scored_before or (not rec and all(r.get("thread") for r in revs) and (on_page or bool(section(text, "Results"))))   # a consultation (it has a thread) is not a review of the run
+    older = scored_before or (not rec and all(r.get("thread") for r in revs) and (on_page or bool(reported(text, "Results"))))   # a consultation (it has a thread) is not a review of the run
     returned = []
     if launch:
         for who in ("speed", "resources"):
