@@ -7199,8 +7199,8 @@ def rule_close(item, c, out, timeout, err):
         why = why or "ended without reporting into the Lab, so no ruling was given"
         castlib.log_put(castlib.record(run=castlib.new_run(), who=who, name=(c.get("label") or who).capitalize(), asked=item.get("request"), started=item.get("started"), ended=now,
                                        status=status, result=why, sent_by="rule", because=item.get("because"), page=item.get("page"), rule_run=rid, **use))
-        subprocess.run([sys.executable, WORK_TOOL, "fail", f"{c['name']}: {item.get('because')}", "--who", who, "--no-log", "--sent-by", "rule", "--because", str(item.get("because") or ""),
-                        "--note", why] + (["--page", item["page"]] if item.get("page") else []), capture_output=True)
+        work_tool("fail", f"{c['name']}: {item.get('because')}", "--who", who, "--no-log", "--sent-by", "rule", "--because", str(item.get("because") or ""),
+                  "--note", why, *(["--page", item["page"]] if item.get("page") else []))
     tail = read_text(out + ".err").strip().splitlines()[-1:] if status not in ("done", "stopped") else []
     if item.get("review_unverified"):
         use["review_unverified"] = True

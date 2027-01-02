@@ -500,6 +500,26 @@ class WorkList(unittest.TestCase):
                         self.assertIn("state/work.json was not changed", str(said.mock_calls))
         self.assertEqual([i["status"] for i in rules.load()], ["failed", "failed"])   # the runs are closed all the same
 
+    def test_a_review_never_opened_is_put_into_the_list_or_the_failure_is_said(self):
+        item = dict(Stop.reviewer(self, "referee"), status="running", started=time.time(), no_retry=True)
+        os.makedirs(server.RULE_DIR)
+        out, c = os.path.join(server.RULE_DIR, "run.jsonl"), server.castlib.registry()["referee"]
+        for damaged in (None, '[{"name": "Kept", "sta'):
+            item["id"] = cast.new_run()
+            rules.change(lambda items: items.__setitem__(slice(None), [item]))
+            with self.subTest(damaged=damaged), mock.patch("builtins.print") as said:
+                if damaged:
+                    with open(work.PATH, "w") as f:
+                        f.write(damaged)
+                server.rule_close(item, c, out, False, "crashed")
+                self.assertEqual(rules.load()[0]["status"], "failed")
+                if damaged:
+                    with open(work.PATH) as f:
+                        self.assertEqual(f.read(), damaged)
+                    self.assertIn("work: ", str(said.mock_calls))
+                else:
+                    self.assertEqual([(w["who"], w["status"], w["note"]) for w in work.load()], [("referee", "failed", "did not finish: crashed")])
+
 
 class Archmage(unittest.TestCase):
     def setUp(self):
