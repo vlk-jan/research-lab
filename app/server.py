@@ -3374,6 +3374,12 @@ def guard_home(*sub):
     # the notes of one project's runs: two projects of this account may have a run of the same id
     d = os.path.join(top, *sub) if sub else os.path.join(top, "notes", hashlib.sha256(os.path.realpath(ROOT).encode()).hexdigest()[:16])
     os.makedirs(d, mode=0o700, exist_ok=True)
+    if not sub:
+        try:   # whose notes these are: the folder's name is a hash of the path, and `lab doctor` says when that path is gone
+            with open(os.path.join(d, "project"), "xb") as f:
+                f.write(os.fsencode(os.path.realpath(ROOT)))
+        except OSError:
+            pass
     return d
 
 

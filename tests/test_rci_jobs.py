@@ -455,7 +455,7 @@ class TestRciGuardAndDoctor(unittest.TestCase):
                 "agy": mock.Mock(problem=lambda: None, version=lambda: ""),
                 "engines": mock.Mock(families=lambda c: ()),
                 "project": mock.Mock(config=lambda: fake_cfg, LAB=self.lab, ROOT=self.tmp, PAGES=os.path.join(self.lab, "pages")),
-                "server": mock.Mock(sandbox_missing=lambda *a: None, portraits=lambda: ({}, {})),
+                "server": mock.Mock(sandbox_missing=lambda *a: None, portraits=lambda: ({}, {}), guard_root=lambda: os.path.join(self.tmp, "no-private-folder")),
             }),
             mock.patch.object(lab_cli.shutil, "which", side_effect=lambda name: "/usr/local/bin/rci" if name == "rci" else None),
             mock.patch.object(lab_cli, "doctor_service"),

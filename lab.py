@@ -551,6 +551,15 @@ def cmd_doctor(a):
     row(None, "Lab folder", f"{project.LAB}   (top of the project: {project.ROOT}; port {cfg['port']})")
     for p in cfg["problems"]:
         row(False, "lab.json", p)
+    notes = os.path.join(server.guard_root(), "notes")
+    for name in sorted(os.listdir(notes)) if os.path.isdir(notes) else []:
+        try:
+            with open(os.path.join(notes, name, "project"), "rb") as f:
+                was = f.read(4096).decode("utf-8", "replace")
+        except OSError:
+            continue
+        if was and not os.path.isdir(was):
+            row(None, "old private folder", f"{os.path.join(notes, name)} was kept for {was}, which is not there. If that project was moved or renamed to this one, its saved chat choices and sign-ins are still there, not in {server.guard_home()}")
     home = read(os.path.join(lab, "state", "lab_home"))
     row(bool(home) and os.path.realpath(home.strip()) == os.path.realpath(APP), "state/lab_home", (home or "not written").strip() + ("" if home and os.path.realpath(home.strip()) == os.path.realpath(APP) else f"   (this app is {APP}; `lab serve` writes it)"))
     reg, missing = cast.registry(), []

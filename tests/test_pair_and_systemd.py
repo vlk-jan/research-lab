@@ -562,6 +562,19 @@ class DoctorServiceTests(unittest.TestCase):
             lab.cmd_doctor(argparse.Namespace(lab=server.project.LAB))
         self.assertIn(path + " — RCI_EXPECT_TREE detected in launcher source; not on PATH", out.getvalue())
 
+    def test_names_the_private_folder_of_a_project_that_moved(self):
+        here = server.guard_home()   # this project's, with its path written in it
+        gone = os.path.join(self.tmp, "research-lab", "notes", "0" * 16)
+        os.makedirs(gone)
+        with open(os.path.join(gone, "project"), "w", encoding="utf-8") as f:
+            f.write(os.path.join(self.tmp, "old-name"))
+        out = io.StringIO()
+        with mock.patch.object(lab, "doctor_service"), contextlib.redirect_stdout(out):
+            lab.cmd_doctor(argparse.Namespace(lab=server.project.LAB))
+        lines = [x for x in out.getvalue().splitlines() if "old private folder" in x]
+        self.assertEqual(len(lines), 1, out.getvalue())
+        self.assertIn(gone, lines[0]); self.assertIn(os.path.join(self.tmp, "old-name"), lines[0]); self.assertIn(here, lines[0])
+
 
 if __name__ == "__main__":
     unittest.main()
