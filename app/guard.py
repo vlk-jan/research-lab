@@ -55,7 +55,7 @@ that choose which copy of it runs, the log of the runs (<Lab>/state/log), or the
 refuses a shell line that writes any of these or a standing instruction. The owner changes them.
 
 Of the tools of an MCP server (mcp__...) a run may use only those of the Lab's own (app/labmcp.py) whose command its profile
-may run too (TYPED), from the Lab's dynamic MCP server (mcp_server.source == "dynamic" when present); every other one is refused,
+may run too (TYPED), from the Lab's dynamic MCP server (mcp_server.source == "dynamic"; a call that does not say so is refused); every other one is refused,
 in every profile and for helpers as well. Valid calls are checked against app/tool_schema.py and then judged as the shell command
 they stand for (command_form), by every rule here for a shell line.
 
@@ -464,10 +464,9 @@ MCP_CMD_BAD = set(";&|<>()$`\\{}\n\r\0")
 
 
 def _valid_dynamic_mcp_server(d, expected_name):
-    """When hook input carries mcp_server, require an exact dynamic server descriptor with no extra fields."""
-    if "mcp_server" not in d:
-        return True
-    srv = d["mcp_server"]
+    """Require an exact dynamic server descriptor with no extra fields. A call without one names no server: Claude Code before
+    2.1.274 leaves it out, and the name in the tool alone can be copied."""
+    srv = d.get("mcp_server")
     if not isinstance(srv, dict) or set(srv) != {"name", "source"}:
         return False
     return type(srv["source"]) is str and srv["source"] == "dynamic" and type(srv["name"]) is str and srv["name"] == expected_name

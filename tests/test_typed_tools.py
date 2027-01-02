@@ -38,6 +38,7 @@ from test_tool_schema import SAMPLES  # noqa: E402
 
 PROFILES = ("archmage", "open", "steward", "librarian", "librarian-check",
             "arithmancer", "arithmancer-check", "duelist", "duelist-check", "reader")
+ABSENT = object()   # a call whose server is not named at all
 
 
 class TypedToolsGuard(unittest.TestCase):
@@ -51,6 +52,10 @@ class TypedToolsGuard(unittest.TestCase):
     def judged(self, tool_name, tool_input, profile="archmage", **extra):
         self._n += 1
         notes = os.path.join(self.tmp, f"notes_{self._n}.jsonl")
+        if tool_name.startswith("mcp__"):   # as Claude Code names a server of --mcp-config; ABSENT leaves the field out
+            extra.setdefault("mcp_server", dict(name=tool_name.split("__")[1], source="dynamic"))
+            if extra["mcp_server"] is ABSENT:
+                del extra["mcp_server"]
         payload = dict(hook_event_name="PreToolUse", tool_name=tool_name, tool_input=tool_input, cwd=project.ROOT, **extra)
         with mock.patch.object(sys, "argv", ["guard.py", project.ROOT, project.LABREL, notes, profile, APP]), \
                 mock.patch.object(sys, "stdin", io.StringIO(json.dumps(payload))), \
@@ -96,12 +101,14 @@ class TypedToolsGuard(unittest.TestCase):
                 bad, _, _ = self.judged("mcp__lab__work_list", {}, profile, mcp_server=dict(name="lab"), **extra)
                 self.assertTrue(bad, (profile, extra))
 
-    def test_dynamic_source_or_absent_source_allowed_when_tool_permitted(self):
-        for extra in ({}, dict(mcp_server=dict(name="lab", source="dynamic"))):
-            bad, err, _ = self.judged("mcp__lab__work", dict(status="start", name="x"), "open", **extra)
-            self.assertFalse(bad, (extra, err))
-            bad, err, _ = self.judged("mcp__lab__work", dict(status="start", name="x"), "archmage", **extra)
-            self.assertFalse(bad, (extra, err))
+    def test_a_call_that_does_not_name_its_server_is_refused(self):
+        for profile in ("open", "archmage"):
+            bad, err, _ = self.judged("mcp__lab__work", dict(status="start", name="x"), profile)
+            self.assertFalse(bad, (profile, err))
+            bad, err, notes = self.judged("mcp__lab__work", dict(status="start", name="x"), profile, mcp_server=ABSENT)
+            self.assertTrue(bad, profile)
+            self.assertIn("dynamic", err)
+            self.assertEqual([n["blocked"] for n in notes], ["mcp__lab__work"])
 
     def test_profile_allowlists_and_helpers_enforced(self):
         # Tools outside each profile's allowlist are refused
@@ -305,6 +312,10 @@ class TypedToolsOnlyMode(unittest.TestCase):
     def judged(self, tool_name, tool_input, profile="archmage", app_arg=APP, **extra):
         self._n += 1
         notes = os.path.join(self.tmp, f"notes_{self._n}.jsonl")
+        if tool_name.startswith("mcp__"):   # as Claude Code names a server of --mcp-config; ABSENT leaves the field out
+            extra.setdefault("mcp_server", dict(name=tool_name.split("__")[1], source="dynamic"))
+            if extra["mcp_server"] is ABSENT:
+                del extra["mcp_server"]
         payload = dict(hook_event_name="PreToolUse", tool_name=tool_name, tool_input=tool_input, cwd=project.ROOT, **extra)
         argv = ["guard.py", project.ROOT, project.LABREL, notes, profile]
         if app_arg is not None:

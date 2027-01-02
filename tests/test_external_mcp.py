@@ -43,6 +43,7 @@ VALID_URL_SERVER = {
     "profiles": ["archmage", "open"],
     "tools": ["lookup", "fetch.summary"],
 }
+ABSENT = object()   # a call whose server is not named at all
 
 
 class ExternalMcpConfigValidation(unittest.TestCase):
@@ -140,6 +141,10 @@ class ExternalMcpGuardAndServer(unittest.TestCase):
     def judged(self, tool_name, tool_input, profile="librarian", **extra):
         self._n += 1
         notes = os.path.join(self.tmp, f"notes_{self._n}.jsonl")
+        if tool_name.startswith("mcp__"):   # as Claude Code names a server of --mcp-config; ABSENT leaves the field out
+            extra.setdefault("mcp_server", dict(name=tool_name.split("__")[1], source="dynamic"))
+            if extra["mcp_server"] is ABSENT:
+                del extra["mcp_server"]
         payload = dict(hook_event_name="PreToolUse", tool_name=tool_name, tool_input=tool_input, cwd=project.ROOT, **extra)
         with mock.patch.object(sys, "argv", ["guard.py", project.ROOT, project.LABREL, notes, profile, APP]), \
                 mock.patch.object(sys, "stdin", io.StringIO(json.dumps(payload))), \
@@ -255,16 +260,14 @@ class ExternalMcpGuardAndServer(unittest.TestCase):
             "private_words": ["secret"],
             "mcp_servers": {"zotero": VALID_CMD_SERVER, "arxiv": VALID_URL_SERVER},
         })
-        # Guard allows clean calls in allowed profiles (both absent and dynamic mcp_server)
-        for extra in ({}, {"mcp_server": {"name": "zotero", "source": "dynamic"}}):
-            bad, err, notes = self.judged(
-                "mcp__zotero__search_items",
-                {"query": "transformer attention", "filters": [{"year": 2024}]},
-                "librarian",
-                **extra,
-            )
-            self.assertFalse(bad, (extra, err))
-            self.assertEqual(notes, [])
+        # Guard allows clean calls in allowed profiles, and only when the call names its dynamic server
+        clean = {"query": "transformer attention", "filters": [{"year": 2024}]}
+        bad, err, notes = self.judged("mcp__zotero__search_items", clean, "librarian")
+        self.assertFalse(bad, err)
+        self.assertEqual(notes, [])
+        bad, err, _ = self.judged("mcp__zotero__search_items", clean, "librarian", mcp_server=ABSENT)
+        self.assertTrue(bad)
+        self.assertIn("dynamic", err)
 
         # arch_guard stays off without LAB_ENABLE_TYPED_TOOLS=1
         with mock.patch.dict(os.environ, {}, clear=False):
