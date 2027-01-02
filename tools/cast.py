@@ -670,6 +670,17 @@ def family_now(c, *, gemini_ok=False):
     return family, c.get("settings") or {}
 
 
+def reader_guard():
+    """The guard.py a read-only call of Claude runs under: the app's own, or where the project is the Lab itself (lab_is_project),
+    whose agents may edit that, the copy that server.guard_install made and named in LAB_GUARD_COPY (none with --dev)."""
+    try:   # not config(), which leaves the key out
+        with open(project.CONFIG, encoding="utf-8") as f:
+            own = json.load(f).get("lab_is_project") is True
+    except (OSError, ValueError, AttributeError):
+        own = False
+    return own and os.environ.get("LAB_GUARD_COPY") or os.path.join(project.APP, "app", "guard.py")
+
+
 def claude_json(prompt, schema=None, model=None, effort=None, read=False, timeout=300, deny=(), *, before_start=None):
     """One call of `claude -p` that changes nothing and keeps no session. Returns a dict: answer (an object of the form of
     the schema, or the text when no schema is given; None when there is none), error (in words, or None), model (the one
@@ -694,7 +705,7 @@ def claude_json(prompt, schema=None, model=None, effort=None, read=False, timeou
     notes = os.path.join(empty, "guard.jsonl")
     try:   # the prompt goes in on standard input: one argument of a command may hold 128 KB only
         if read:   # as server.arch_guard builds it: a hook that fails blocks the call
-            hook = dict(type="command", command=" ".join(shlex.quote(x) for x in (sys.executable, os.path.join(project.APP, "app", "guard.py"), ROOT, project.LABREL, notes, "reader")) + " || exit 2", timeout=30)
+            hook = dict(type="command", command=" ".join(shlex.quote(x) for x in (sys.executable, reader_guard(), ROOT, project.LABREL, notes, "reader")) + " || exit 2", timeout=30)
             settings = os.path.join(empty, "settings.json")   # in the folder of the owner's own: every account sees a command line (ps)
             with os.fdopen(os.open(settings, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600), "w", encoding="utf-8") as f:
                 json.dump(dict(autoMemoryEnabled=False, disableSkillShellExecution=True, hooks=dict(PreToolUse=[dict(matcher="*", hooks=[dict(hook, onFailure="block")])], SessionStart=[dict(hooks=[hook])]), **(dict(permissions=dict(deny=list(deny))) if deny else {})), f)

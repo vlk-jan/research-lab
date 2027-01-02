@@ -3454,16 +3454,16 @@ def _lab_is_project():
 
 
 def labmcp_install():
-    """Copy labmcp.py, the modules of app/ it loads and all of tools/, which it loads and runs, into one folder of guard_home,
-    each file at once. The server and the guard run outside the sandbox of a run, and where lab_is_project is true the
-    agents may edit app/ and tools/: an edit made while the Lab runs reaches neither. The folder is named by the content."""
+    """Copy labmcp.py, the modules of app/ it loads, stop_check.py and all of tools/, which they load and run, into one folder of
+    guard_home, each file at once. The server, the guard and the other hooks run outside the sandbox of a run, and where lab_is_project is true the
+    agents may edit app/ and tools/: an edit made while the Lab runs reaches none of them. The folder is named by the content."""
     import hashlib
     import tempfile
     if dev_mode() and not _lab_is_project():
         LABMCP_HOOK["path"] = LABMCP_SRC
         return LABMCP_HOOK["path"]
     # The isolated schema imports remote_read for machine_log and machine_fetch validation.
-    names = [os.path.join("app", n) for n in ("labmcp.py", "tool_schema.py", "algebra.py", "remote_read.py", "remote_launch.py", "guard.py", "logbook.py", "seal.py")]
+    names = [os.path.join("app", n) for n in ("labmcp.py", "tool_schema.py", "algebra.py", "remote_read.py", "remote_launch.py", "guard.py", "stop_check.py", "logbook.py", "seal.py")]
     names += sorted(os.path.join("tools", n) for n in os.listdir(os.path.join(APP, "tools")) if n.endswith(".py"))
     contents = {}
     for n in names:
@@ -3498,6 +3498,7 @@ def guard_install():
         pass
     if dev_mode():
         GUARD_HOOK["path"] = GUARD
+        os.environ.pop("LAB_GUARD_COPY", None)
         labmcp_install()
         if _lab_is_project():
             print("NOTE With --dev the check before each step is app/guard.py itself, which the agents of this project may change (lab_is_project). Start the Lab without --dev to run a copy.", flush=True)
@@ -3513,7 +3514,12 @@ def guard_install():
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(text)
         os.replace(tmp, dst)
-    GUARD_HOOK["path"] = dst
+    GUARD_HOOK["path"] = os.environ["LAB_GUARD_COPY"] = dst   # the name in the environment is for cast.reader_guard, also in a tool the Lab starts
+
+
+def stop_hook():
+    """The stop_check.py that hooks run: the copy beside the copy of the guard, or the app's own where the guard is that too (--dev)."""
+    return os.path.join(APP if GUARD_HOOK["path"] == GUARD else os.path.dirname(GUARD_HOOK["path"]), "app", "stop_check.py")
 
 
 def output_areas(profile):
@@ -3633,7 +3639,7 @@ def arch_guard(sid, profile="archmage", role=None, text="", *, checkout=None):
     drop_notes(notes)
     # a check that fails blocks: Claude Code lets a call through when a hook ends with any code other than 2, unless the
     # hook says onFailure "block" (checked with Claude Code 2.1.332); the "|| exit 2" holds the same if that field is ever dropped
-    if not os.path.isfile(GUARD_HOOK["path"]):   # the owner removed it while the server ran
+    if not (os.path.isfile(GUARD_HOOK["path"]) and os.path.isfile(stop_hook())):   # the owner removed it while the server ran
         guard_install()
     own, held = own_settings(), sandbox_profile(role, ROOT, LABREL, APP, output_areas(profile))
     if checkout:
@@ -3679,7 +3685,7 @@ def arch_guard(sid, profile="archmage", role=None, text="", *, checkout=None):
     if os.path.lexists(path):
         os.remove(path)
     hooks = dict(PreToolUse=[dict(matcher="*", hooks=[dict(hook, onFailure="block")])], SessionStart=[dict(hooks=[hook])])
-    end = " ".join(shlex.quote(x) for x in (stable_python(), "-I", os.path.join(APP, "app", "stop_check.py"), ROOT, LABREL, notes, *([checkout] if checkout else []))) + " || exit 0"
+    end = " ".join(shlex.quote(x) for x in (stable_python(), "-I", stop_hook(), ROOT, LABREL, notes, APP, *([checkout] if checkout else []))) + " || exit 0"
     if profile in ("archmage", "open", "steward") or profile.endswith("-check"):   # not a chat: an advisor or the Writer owes no ruling
         # advice only, so it fails open: "|| exit 0", since a hook that ends with 2 would hold the agent
         hooks["Stop"] = hooks["SubagentStop"] = [dict(hooks=[dict(type="command", command=end, timeout=120)])]

@@ -114,7 +114,7 @@ class GuardCopy(unittest.TestCase):
         cmd = seen[0]["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
         path = shlex.split(cmd.replace(" || exit 2", ""))[1]
         self.assertEqual(os.path.realpath(path), os.path.realpath(server.GUARD))   # the app's own file
-        self.assertNotEqual(os.path.realpath(path), os.path.realpath(self.old))
+        self.assertNotEqual(os.path.realpath(path), os.path.realpath(self.old))   # where the Lab is its own project it runs the copy: test_mt4_security
 
     def test_the_folder_of_the_copy_is_closed_to_others(self):
         path = self.hook()[1]

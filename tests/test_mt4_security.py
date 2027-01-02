@@ -281,6 +281,8 @@ class LabIsProjectImmutableCopyTests(unittest.TestCase):
         app = os.path.join(self.tmp, "app-of-the-project")
         for sub in ("app", "tools"):
             shutil.copytree(os.path.join(APP, sub), os.path.join(app, sub), ignore=shutil.ignore_patterns("__pycache__", "assets"))
+        os.makedirs(os.path.join(app, "app", "assets"))
+        open(os.path.join(app, "app", "assets", "mt4.png"), "w").close()
         cast.write_atomic(project.CONFIG, json.dumps({"project": "Test", "lab_is_project": True}))
         project._CACHE["mtime"] = None
         with mock.patch.object(server, "guard_home", side_effect=self._real_guard_home), \
@@ -290,6 +292,11 @@ class LabIsProjectImmutableCopyTests(unittest.TestCase):
             server.guard_install()
             args, notes = server.arch_guard("mt4_planted", "steward")
             self.addCleanup(server.drop_notes, notes)
+            os.environ["LAB_ENABLE_TYPED_TOOLS"] = ""   # the hooks are the same without typed tools
+            plain, notes = server.arch_guard("mt4_plain", "steward")
+            self.addCleanup(server.drop_notes, notes)
+            self.assertNotIn("--mcp-config", plain)
+            reader = self.reader_hooks(app)   # the Owl, the Herald and the Writer
         marker = os.path.join(home, "ran")
         for sub in ("app", "tools"):   # an agent edits every module after the Lab started
             for name in os.listdir(os.path.join(app, sub)):
@@ -314,6 +321,51 @@ class LabIsProjectImmutableCopyTests(unittest.TestCase):
         proc = subprocess.run(hook, shell=True, input=json.dumps(call), capture_output=True, text=True, env=dict(os.environ), timeout=30)
         self.assertEqual(proc.returncode, 2, proc.stderr)
         self.assertIn("invalid arguments", proc.stderr)
+        page = os.path.join(project.PAGES, "mt4-planted.md")
+        with open(page, "w", encoding="utf-8") as f:
+            f.write("[gone](no-such-page.md) ![x](/assets/mt4.png)\n")
+        self.addCleanup(os.remove, page)
+        says = dict(PreToolUse=(dict(tool_name="Write", tool_input=dict(file_path=os.path.join(project.ROOT, "x.py"), content="x")), 2, "Refused by the Lab"),
+                    SessionStart=({}, 0, ""), Stop=(dict(agent_type="review-steward"), 0, "No ruling is recorded"), SubagentStop=(dict(agent_type="review-steward"), 0, "No ruling is recorded"),
+                    PostToolUse=(dict(tool_name="Write", tool_input=dict(file_path=page)), 0, "BROKEN LINK in mt4-planted.md: no-such-page.md"))
+        runs = [json.load(open(a[a.index("--settings") + 1], encoding="utf-8"))["hooks"] for a in (args, plain)]
+        self.assertEqual([set(h) for h in runs], [set(says)] * 2)
+        for name, hooks in [(n, h[n]) for h in (*runs, reader) for n in h]:
+            more, code, words = says[name]
+            for cmd in [h["command"] for group in hooks for h in group["hooks"]]:
+                with self.subTest(event=name, command=cmd):
+                    self.assertNotIn(os.path.join(app, "app", ""), cmd)
+                    proc = subprocess.run(cmd, shell=True, input=json.dumps(dict(more, hook_event_name=name, cwd=project.ROOT)), capture_output=True, text=True, env=env, timeout=30)
+                    self.assertFalse(os.path.exists(marker), proc.stderr)
+                    self.assertEqual(proc.returncode, code, proc.stderr)
+                    self.assertIn(words, proc.stdout + proc.stderr)
+                    self.assertNotIn("mt4.png", proc.stdout)   # the app's own pictures still count as there
+
+    def reader_hooks(self, app):
+        """The hooks of a read-only call of Claude (cast.claude_json), which is not made."""
+        seen = []
+
+        def call(cmd, **kw):
+            seen.append(json.load(open(cmd[cmd.index("--settings") + 1], encoding="utf-8"))["hooks"]); raise FileNotFoundError
+        with mock.patch.object(server.castlib, "provider_text", call), mock.patch.object(project, "APP", app):
+            server.castlib.claude_json("x", read=True)
+        return seen[0]
+
+    def test_in_dev_mode_the_hooks_run_the_source_and_the_start_says_so(self):
+        cast.write_atomic(project.CONFIG, json.dumps({"project": "Test", "lab_is_project": True}))
+        project._CACHE["mtime"] = None
+        with mock.patch.object(server, "guard_home", side_effect=self._real_guard_home), mock.patch.object(server, "guard_install", INSTALL), \
+                mock.patch.dict(os.environ, {"LAB_DEV": ""}), contextlib.redirect_stdout(io.StringIO()) as out:
+            server.guard_install()   # a Lab started without --dev before
+            os.environ["LAB_DEV"] = "1"
+            server.guard_install()
+            args, notes = server.arch_guard("mt4_dev", "steward")
+            self.addCleanup(server.drop_notes, notes)
+            hooks = json.load(open(args[args.index("--settings") + 1], encoding="utf-8"))["hooks"]
+            commands = {n: h[0]["hooks"][0]["command"] for n, h in (*hooks.items(), *(("reader " + n, h) for n, h in self.reader_hooks(APP).items()))}
+        self.assertIn("NOTE With --dev", out.getvalue())
+        for name, cmd in commands.items():
+            self.assertIn(os.path.join(APP, "app", "stop_check.py" if "Stop" in name or name == "PostToolUse" else "guard.py"), cmd, name)
 
     def test_arch_guard_refuses_in_tree_labmcp_when_lab_is_project(self):
         cast.write_atomic(project.CONFIG, json.dumps({"project": "Test", "lab_is_project": True}))

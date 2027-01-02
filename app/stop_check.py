@@ -3,7 +3,9 @@ told once what it is, and goes on; after Write or Edit on a page of the Lab, bro
 hygiene problems are named at once. It only advises, so it fails open: whatever goes wrong, the run goes on or ends as
 before. The gates are the server's.
 
-    python3 app/stop_check.py <top of the project> <Lab folder from there> <the guard's notes file> [<the Hand's checkout>]
+    python3 app/stop_check.py <top of the project> <Lab folder from there> <the guard's notes file> <the app's folder> [<the Hand's checkout>]
+
+The app's folder is given for its pictures (ASSETS): a run is handed a copy of this file that stands without them.
 
 A Hand with a checkout of its own writes its pages there: they are the ones checked, and a page or picture that only the
 project's own pages folder has (SHARED) counts as there, since the checkout starts without the uncommitted ones.
@@ -21,6 +23,7 @@ import stat
 import sys
 import urllib.parse
 
+ASSETS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets")   # the app's own pictures, only looked up
 SHARED = []   # the project's pages folder, when the run works in a checkout
 MAX_PAGE = 1024 * 1024   # 1 MB: skip large files so the PostToolUse hook stays fast
 SVG_LIMIT = 512 * 1024   # same limit as app/figembed.py
@@ -141,7 +144,6 @@ def page_problems(path):
         return []
     rel = os.path.relpath(real, pages_dir).replace(os.sep, "/")
     folder = os.path.dirname(real)
-    assets_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets")
     tops = [pages_dir, *SHARED]
     at = lambda top, p: os.path.join(top, os.path.relpath(p, pages_dir))  # noqa: E731
     clean = _strip_code(text)
@@ -158,7 +160,7 @@ def page_problems(path):
                 target = os.path.normpath(os.path.join(pages_dir, urllib.parse.unquote(dest.lstrip("/"))))
             else:
                 target = os.path.normpath(os.path.join(folder, urllib.parse.unquote(dest)))
-            found = next((t for t in tops if _link_exists(at(t, target), t, assets_dir)), None)
+            found = next((t for t in tops if _link_exists(at(t, target), t, ASSETS)), None)
             if found is None:
                 out.append(f"{'MISSING PICTURE' if bang else 'BROKEN LINK'} in {rel}: {dest}")
             elif bang and dest.lower().endswith(".svg") and not dest.startswith("/assets/") and not _svg_embeddable(line, dest, at(found, target), at(found, folder)):
@@ -189,13 +191,15 @@ def page_problems(path):
 
 
 def main():
-    root, labrel, notes = sys.argv[1:4]
+    global ASSETS
+    root, labrel, notes, app = sys.argv[1:5]
+    ASSETS = os.path.join(app, "app", "assets")
     os.environ["LAB_DIR"] = os.path.join(root, labrel)
     sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools"))
-    if len(sys.argv) > 4:   # before library.py takes the folder from there
+    if len(sys.argv) > 5:   # before library.py takes the folder from there
         import project
         SHARED[:] = [os.path.realpath(project.PAGES)]
-        project.PAGES = os.path.join(sys.argv[4], labrel, "pages")
+        project.PAGES = os.path.join(sys.argv[5], labrel, "pages")
     d = json.load(sys.stdin)
     event = d.get("hook_event_name")
     if event == "PostToolUse":
