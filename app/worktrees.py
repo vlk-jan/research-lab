@@ -11,6 +11,7 @@
 """
 import errno
 import fcntl
+import hashlib
 import os
 import re
 import shlex
@@ -420,6 +421,76 @@ def _unreachable(top, paths, tmp):
     return None
 
 
+def _folder(top, p, make=False):
+    """An open handle of the folder of p in the project, reached through no link. make: make the folders that are missing."""
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    fd = os.open(top, flags)
+    try:
+        for part in p.split("/")[:-1]:
+            if make:
+                try:
+                    os.mkdir(part, dir_fd=fd)
+                except FileExistsError:
+                    pass
+            inner = os.open(part, flags, dir_fd=fd)
+            os.close(fd)
+            fd = inner
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def _look(folder, name):
+    """What a file is now, to tell whether it changed since: (mode, inode, size, time, hash), or None when there is none."""
+    try:
+        if not stat.S_ISREG(os.stat(name, dir_fd=folder, follow_symlinks=False).st_mode):
+            raise OSError(errno.EINVAL, "not a plain file", name)
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
+    except FileNotFoundError:
+        return None
+    with open(fd, "rb") as f:
+        digest = hashlib.file_digest(f, "sha256").digest()
+    st = os.stat(name, dir_fd=folder, follow_symlinks=False)   # after the reading, which takes long for a large file
+    return st.st_mode, st.st_ino, st.st_size, st.st_mtime_ns, digest
+
+
+def _seen(top, p):
+    """_look at a path of the project."""
+    try:
+        folder = _folder(top, p)
+    except FileNotFoundError:
+        return None
+    try:
+        return _look(folder, os.path.basename(p))
+    finally:
+        os.close(folder)
+
+
+def _put(new, top, p, seen):
+    """Put the file `new` in the place of p, or delete p when new is None, if p is still what _look saw."""
+    folder, name = _folder(top, p, make=new is not None), os.path.basename(p)
+    changed = f"{p} changed in the project while the merge-back was at work"
+    try:
+        if _look(folder, name) != seen:
+            raise OSError(changed)
+        # ponytail: a save between that look and the next call is lost, some microseconds; so is one that a program still writes to
+        # the file it opened before. No call of the standard library replaces a file only if it is unchanged. A new file has no such gap.
+        if new is None:
+            os.unlink(name, dir_fd=folder)
+        elif seen is None:
+            try:
+                os.link(new, name, dst_dir_fd=folder)   # never replaces a file
+            except FileExistsError:
+                raise OSError(changed) from None
+            except OSError:   # ponytail: a disk without hard links has the gap for new files too
+                os.replace(new, name, dst_dir_fd=folder)
+        else:
+            os.replace(new, name, dst_dir_fd=folder)
+    finally:
+        os.close(folder)
+
+
 def merge_back(root, job_id, refuse, hold=None):
     """Bring what a Hand left in its checkout, committed or not, to the project's files: all of it or nothing.
 
@@ -429,8 +500,8 @@ def merge_back(root, job_id, refuse, hold=None):
     the files that an interrupted merge-back had already changed, and command applies the rest by hand.
 
     The trees before and after are kept in the checkout's refs before the first file is changed, so a merge-back that was
-    interrupted goes on from there. ponytail: a file saved by another program in the instant between the last look at it
-    and its replacement is lost; the other Hands' merge-backs wait for the lock."""
+    interrupted goes on from there. A file that changes in the project meanwhile stops it (see _put for what is left of that
+    gap); the other Hands' merge-backs wait for the lock."""
     top = _root_real(root)
     path = existing(top, job_id)
     if not path:
@@ -467,8 +538,9 @@ def merge_back(root, job_id, refuse, hold=None):
         if why := _unreachable(top, paths, tmp):
             return stays(why)
         try:
+            seen = {p: _seen(top, p) for p in paths}   # before git reads them: a later save differs from it
             tree, now = _now(top, tmp, paths)
-        except RuntimeError as e:   # a folder stands where the file goes
+        except (OSError, RuntimeError) as e:   # a folder stands where the file goes
             return stays(f"it does not fit the project's files as they are now ({e})")
         if not after:
             # a file that the project already has as the Hand left it counts as unchanged there
@@ -488,22 +560,28 @@ def merge_back(root, job_id, refuse, hold=None):
         todo = [p for p in paths if now.get(p) != want.get(p)]
         new = os.path.join(tmp, "new")
         _must(top, "checkout-index", "-a", f"--prefix={new}/", index=_index(top, tmp, {p: want.get(p) for p in todo}))
+
+        def halted(why):
+            if not done:   # the project is as it was: the next merge-back begins anew
+                _git(path, "update-ref", "-d", AFTER)
+            return stays(why, done)
+
+        def changed(p):
+            try:
+                return _seen(top, p) != seen[p]
+            except OSError:
+                return True
+        if late := [p for p in todo if changed(p)]:   # all of them before the first is replaced
+            return halted(f"{', '.join(late[:5])} changed in the project while the merge-back was at work")
         try:
             for p in todo:
-                full, old = os.path.join(top, p), was.get(p)
-                if p in want:
-                    os.makedirs(os.path.dirname(full), exist_ok=True)
-                    if old and old.split()[0] == want[p].split()[0]:
-                        os.chmod(os.path.join(new, p), stat.S_IMODE(os.lstat(full).st_mode))   # a private file stays private
-                if os.path.realpath(os.path.dirname(full)) != os.path.dirname(full):
-                    raise OSError(f"the folder of {p} became a link")
-                if p in want:
-                    os.replace(os.path.join(new, p), full)
-                else:
-                    os.unlink(full)
+                src = os.path.join(new, p) if p in want else None
+                if src and seen[p] and was[p].split()[0] == want[p].split()[0]:
+                    os.chmod(src, stat.S_IMODE(seen[p][0]))   # a private file stays private
+                _put(src, top, p, seen[p])
                 done.append(p)
         except OSError as e:
-            return stays(f"the merge-back was interrupted ({e})", done)
+            return halted(f"the merge-back was interrupted ({e})")
         _must(path, "update-ref", MERGED, left)
         return dict(out, merged=True)
 

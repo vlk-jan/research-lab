@@ -260,15 +260,14 @@ class Merging(MergeBack):
 
     def interrupt(self, n):
         """A merge-back that is stopped before it puts the n-th file in its place."""
-        real, left = os.replace, [n]
+        real, left = worktrees._put, [n]
 
-        def replace(a, b):
-            if os.path.sep + "lab-merge-" in a:
-                left[0] -= 1
-                if left[0] == 0:
-                    raise Stop()
-            return real(a, b)
-        with mock.patch.object(worktrees.os, "replace", replace), self.assertRaises(Stop):
+        def put(*args):
+            left[0] -= 1
+            if left[0] == 0:
+                raise Stop()
+            return real(*args)
+        with mock.patch.object(worktrees, "_put", put), self.assertRaises(Stop):
             self.merge()
 
     def edits(self):
@@ -306,6 +305,63 @@ class Merging(MergeBack):
         self.assertIn("already changed: code.py", report)
         self.assertNotIn(":(literal)code.py", rec["worktree_merge"]["command"])
         self.assertTrue(os.path.isdir(self.path))
+
+    def while_it_works(self, act):
+        """A merge-back with `act` done after it read the project's files and before it changes the first one."""
+        real = worktrees._git_bytes
+
+        def git(cwd, *args, **kw):
+            if args[0] == "checkout-index":
+                act()
+            return real(cwd, *args, **kw)
+        with mock.patch.object(worktrees, "_git_bytes", git):
+            return self.merge()
+
+    def test_a_save_of_the_owner_while_it_works_is_kept(self):
+        write("x = 2\n", self.path, "code.py")
+        write("new\n", self.path, "new.md")
+        write("more\n", self.path, "README.md")
+        os.remove(os.path.join(self.path, "docs", "gone.md"))
+        before = self.tree()
+        for name in ("code.py", "new.md", "docs/gone.md"):   # one the Hand edited, wrote and deleted
+            with self.subTest(name=name):
+                got = self.while_it_works(lambda: write("x = 9\n", self.root, name))
+                self.assertFalse(got["merged"])
+                self.assertIn(name + " changed in the project", got["why"])
+                self.assertEqual((got["done"], self.tree()), ([], dict(before, **{name: b"x = 9\n"})))
+                if name in before:
+                    write(before[name].decode(), self.root, name)
+                else:
+                    os.remove(os.path.join(self.root, name))
+        self.assertTrue(self.merge()["merged"])   # nothing was changed, so it can begin anew
+
+    def test_a_save_of_the_owner_after_the_first_file_stops_the_rest(self):
+        self.edits()
+        real = os.replace
+
+        def replace(a, b, **kw):
+            real(a, b, **kw)
+            if "lab-merge-" in a:
+                write("the owner's own\n", self.root, "long.txt")
+        with mock.patch.object(worktrees.os, "replace", replace):
+            got = self.merge()
+        self.assertEqual((got["merged"], got["done"]), (False, ["code.py"]))
+        self.assertIn("long.txt changed in the project", got["why"])
+        self.assertEqual(read(self.root, "long.txt"), "the owner's own\n")
+        self.assertFalse(os.path.exists(os.path.join(self.root, "new.md")))
+
+    def test_a_folder_that_becomes_a_link_while_it_works(self):
+        write("x = 2\n", self.path, "code.py")
+        write("new\n", self.path, "docs", "new.md")
+        outside = os.path.join(self.tmp.name, "outside")
+
+        def act():
+            os.rename(os.path.join(self.root, "docs"), outside)
+            os.symlink(outside, os.path.join(self.root, "docs"))
+        got = self.while_it_works(act)
+        self.assertIn("docs/new.md", got["why"])
+        self.assertEqual((got["merged"], got["done"], os.listdir(outside)), (False, [], ["gone.md"]))
+        self.assertEqual(read(self.root, "code.py"), "x = 1\n")
 
     def test_an_edit_after_the_merge_back_keeps_the_checkout(self):
         write("x = 2\n", self.path, "code.py")
