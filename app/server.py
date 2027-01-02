@@ -4586,6 +4586,16 @@ def writer_codex(system, prompt, family, s, run, turn, *, resume_id=None):
     return got
 
 
+def claude_afresh(t, mark):
+    """(the thread t, whether its Claude session is replaced). Claude Code keeps the system prompt a session began with and
+    uses it at every --resume, so an edited brief, lesson or writing guide (mark, their sum) needs a new session, which is
+    told the conversation as text, as with Codex. A session of before the sum was kept goes on."""
+    if not t.get("started") or t.get("claude_brief") in (None, mark):
+        return t, False
+    import uuid
+    return dict(t, session=str(uuid.uuid4()), started=False, usage=None, seen=0), True
+
+
 def adv_run(cid, tid, text, by, depth=None):
     """One run: Claude Code without a terminal, in the session of the thread, under the advisor's profile of the guard.
     The Writer's runs on the provider picked in the thread, else on that of his entry in cast.json; an advisor's on the
@@ -4597,6 +4607,10 @@ def adv_run(cid, tid, text, by, depth=None):
     run["turn"] = run["log"] = turn   # the row in the log that this run writes; "turn" is cleared when the command line has ended
     family, why, handoff, notes = "claude", None, None, None
     codex_resume, resume_failed = None, False
+    claude_brief, renewed = None, False   # the sum of the instructions a Claude session gets; whether it replaces the thread's session
+    import hashlib
+
+    asked_depth = "\n\nDepth asked for this message: " + ADV_DEPTH[depth] if depth else ""
 
     def begin(d):
         t = adv_thread(d, tid)
@@ -4616,19 +4630,17 @@ def adv_run(cid, tid, text, by, depth=None):
             prompt = f"Finding for discussion:\n<<<\n{t['quote']}\n>>>\n\nOwner’s message:\n{text}"
         else:
             prompt = adv_prompt(cid, t, text)
-        if depth:
-            prompt += "\n\nDepth asked for this message: " + ADV_DEPTH[depth]
+        prompt += asked_depth
         t["chat"].append({k: v for k, v in dict(role="you", text=text, t=t0, by=None if by == "you" else by, depth=depth, **adv_selection(t)).items() if v})
         t["updated"] = t0
         if hand:
             # A draft gets neither the reviewer's conversation nor its cumulative usage.
             import uuid
             return dict(t, session=str(uuid.uuid4()), started=False, usage=None, seen=None), prompt
-        return dict(t, seen=seen, codex_sessions=codex_sessions, codex_seen=codex_seen, writer_brief=mine.get("writer_brief")), prompt
+        return dict(t, seen=seen, codex_sessions=codex_sessions, codex_seen=codex_seen, writer_brief=mine.get("writer_brief"), claude_brief=mine.get("claude_brief")), prompt
     t, prompt = adv_change(cid, begin)
     if cid == WRITER:   # the tools that only read, as for the owl, and the guard keeps them inside the project
         chat_brief = next((cast_path(c, x["path"]) for x in c.get("also") or [] if str(x.get("path", "")).endswith("/writer_chat.md")), WRITER_BRIEF)   # editable on his page
-        import hashlib
         instructions = (read_text(chat_brief).strip() + "\n\n" + with_lessons(cid, brief(cid))
                         + "\n\n" + read_text(os.path.join(PAGES, "guide", "writing.md")).strip())
         system = WRITER_FRAME.format(date=eu_date(time.localtime()), lab=LABREL) + instructions
@@ -4649,6 +4661,9 @@ def adv_run(cid, tid, text, by, depth=None):
                 cand = (t.get("codex_sessions") or {}).get(family)
                 if cand and (t.get("codex_seen") or {}).get(family):
                     codex_resume = cand
+            if family == "claude":
+                claude_brief = writer_brief
+                t, renewed = claude_afresh(t, claude_brief)
             prompt, handoff = writer_prompt(t, text, family, resume=bool(codex_resume))
         if not why and family == "claude":
             cmd = ["claude", "-p", prompt_arg(prompt), "--output-format", "stream-json", "--verbose", "--tools", "Read,Grep,Glob", "--allowed-tools", "Read,Grep,Glob",
@@ -4658,6 +4673,13 @@ def adv_run(cid, tid, text, by, depth=None):
             extra, notes = arch_guard(t["session"], "reader", "reader")
             cmd += extra + ["--safe-mode"]
     else:
+        if cid not in FINDING_CHATS:
+            instructions = with_lessons(cid, brief(cid))
+            claude_brief = hashlib.sha256(instructions.encode()).hexdigest()
+            t, renewed = claude_afresh(t, claude_brief)
+            if renewed:
+                t = handoff_selection(t, len(t["chat"]) - 1)
+                prompt = adv_prompt(cid, t, text) + asked_depth
         if type(t.get("seen")) is int:
             prompt, handoff = advisor_history(cid, t, prompt, t["seen"] if t.get("started") else 0)
         cmd = ["claude", "-p", prompt_arg(prompt), "--output-format", "stream-json", "--verbose"]
@@ -4670,7 +4692,7 @@ def adv_run(cid, tid, text, by, depth=None):
                          "Do not change files, issue a ruling, launch work or claim the fix was applied.")
             cmd += ["--tools", "Read,Grep,Glob", "--allowed-tools", "Read,Grep,Glob", "--permission-mode", "dontAsk", "--safe-mode"]
         else:
-            frame = ADV_FRAME.format(name=c["name"], date=eu_date(time.localtime()), can=ADV_CAN.get(cid, "").format(lab=LABREL)) + with_lessons(cid, brief(cid))
+            frame = ADV_FRAME.format(name=c["name"], date=eu_date(time.localtime()), can=ADV_CAN.get(cid, "").format(lab=LABREL)) + instructions
             cmd += ["--permission-mode", "auto"]
         cmd += ["--append-system-prompt", frame]
         pick = (run["pick"] if "pick" in run else chat_pick.now(cid, key)) or {}
@@ -4741,6 +4763,7 @@ def adv_run(cid, tid, text, by, depth=None):
     share = {k: (v - was[k] if was.get(k) is not None and v >= was[k] else v) if v is not None else None for k, v in use.items()}
 
     codex_update = None
+    left = renewed and (err or stopped)   # a new session without an answer is left: the next message begins another from the same text
     def end(d):
         nonlocal err, codex_update
         th = adv_thread(d, tid)
@@ -4749,7 +4772,8 @@ def adv_run(cid, tid, text, by, depth=None):
             kept.update(error=True, text=err, trace=[])
         if th is not None:
             th["chat"].append(kept); th["updated"] = time.time()
-            if family == "claude" and not hand:
+            if family == "claude" and not hand and not left:
+                th["session"] = t["session"] if renewed else th["session"]
                 th["usage"] = {k: v if v is not None else was.get(k) for k, v in use.items()}
                 th["started"] = th.get("started") or not (err and not got["model"])   # a run that never began leaves no session to resume
             if cid == WRITER:
@@ -4785,6 +4809,8 @@ def adv_run(cid, tid, text, by, depth=None):
     n = adv_change(cid, end)
     if (cid == WRITER or type(t.get("seen")) is int) and family == "claude" and n and not (err or stopped):   # only an answer shows that the session holds what it was given; else it is given again
         chat_pick.put(key, seen=n if cid == WRITER else None)
+    if claude_brief and n and not left and not (err and not got["model"]) and claude_brief != t.get("claude_brief"):
+        chat_pick.put(key, claude_brief=claude_brief)
     if cid == WRITER and codex_update is not None:
         chat_pick.put(key, codex_sessions=codex_update[0], codex_seen=codex_update[1], writer_brief=writer_brief if codex_update[0] else None)
     if about and not (stopped or err):

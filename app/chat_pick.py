@@ -4,7 +4,7 @@ The settings page takes the providers and their reasons from here too, also for 
     choices(cid)             what the menu shows: the default, the providers (each with its models, or why it cannot be chosen), the efforts
     pick_problem(cid, pick)  None when the pick {family, model, effort} may run, else a sentence; an empty model or effort is the default
     settings(c, pick)        the settings a character runs on under a pick
-    mine(key)                what the Lab keeps of a chat out of the reach of agents: {pick, seen, codex_sessions, codex_seen, writer_brief}; key is "main" or "<id>/<thread>"
+    mine(key)                what the Lab keeps of a chat out of the reach of agents: {pick, seen, codex_sessions, codex_seen, writer_brief, claude_brief}; key is "main" or "<id>/<thread>"
     put(key, **more)         change it; None drops a value
     short(pick)              a pick without its empty names, as it is kept; None is the default
     now(cid, key)            the pick of a chat as its menu shows it and as its next run takes it, or None

@@ -1,4 +1,5 @@
-"""Offline tests for PV-5: Writer Codex session persistence, resume, isolation, and fallback.
+"""Offline tests for PV-5: Writer Codex session persistence, resume, isolation, and fallback; and for LT-10: an edited
+instruction reaches the Claude conversation of the Writer or an advisor.
 
     PYTHONPATH=tests python3 -W ignore::ResourceWarning -m unittest tests/test_writer_codex_resume.py
 
@@ -100,8 +101,10 @@ prompt = args[args.index("-p") + 1] if "-p" in args else ""
 with open({CALLS!r}, "a", encoding="utf-8") as f:
     f.write(json.dumps(dict(name="claude", args=args, prompt=prompt)) + "\\n")
 answer = ctrl.get("claude_answer", "Claude answer.")
+if ctrl.get("claude_silent"):
+    sys.exit(1)
 print(json.dumps(dict(type="system", subtype="init", model="claude-test")))
-print(json.dumps(dict(type="result", result=answer, modelUsage={{"claude-test": dict(inputTokens=100, outputTokens=20)}})))
+print(json.dumps(dict(type="result", is_error=bool(ctrl.get("claude_fails")), result=answer, total_cost_usd=ctrl.get("cost"), modelUsage={{"claude-test": dict(inputTokens=100, outputTokens=20)}})))
 """
 
 
@@ -268,6 +271,93 @@ class WriterCodexResumeTests(unittest.TestCase):
         _, cleared = self._send("Last question", codex_answer="Done", session_id="cleared")
         self.assertFalse(cleared[0]["is_resume"])
         self.assertNotIn("Use the marker KOLIBRI.", cleared[0]["prompt"])
+
+    def _edit(self, rel, text):
+        """The owner edits a file of the Lab; it is put back after the test."""
+        path = os.path.join(project.ROOT, rel)
+        if path not in self._kept:
+            self._kept[path] = open(path, encoding="utf-8").read() if os.path.exists(path) else None
+        cast.write_atomic(path, text)
+
+    @staticmethod
+    def _flag(call, name):
+        return call["args"][call["args"].index(name) + 1]
+
+    def test_changed_lessons_begin_a_new_claude_session_of_the_writer(self):
+        _, (first,) = self._send("Earlier question", claude_answer="Earlier answer", cost=1.0)
+        _, (same,) = self._send("Second question", claude_answer="Second answer", cost=1.5)
+        self.assertEqual(self._flag(same, "--resume"), self._flag(first, "--session-id"))
+        for rel, text in ((cast.registry()["writer"]["lessons"], "- Use the marker KOLIBRI.\n"), (os.path.join(project.LABREL, "pages", "guide", "writing.md"), "Write the marker KOLIBRI.\n")):
+            with self.subTest(rel=rel):
+                before = self._thread()["session"]
+                self._edit(rel, text)
+                m, (fresh,) = self._send("What changed?", claude_answer="Fresh answer", cost=0.5)
+                self.assertNotIn("--resume", fresh["args"])
+                self.assertEqual(self._flag(fresh, "--session-id"), self._thread()["session"])
+                self.assertNotEqual(before, self._thread()["session"])
+                self.assertIn("marker KOLIBRI", self._flag(fresh, "--append-system-prompt"))
+                for w in ("The whole conversation", "Earlier question", "Earlier answer", "Second answer", "What changed?"):
+                    self.assertIn(w, fresh["prompt"])
+                self.assertEqual(fresh["prompt"].count("MARKED PASSAGE"), 1)
+                self.assertRegex(m["handoff"], r"given (\d+) of \1 earlier messages as text")
+                self.assertEqual(cast.log_read("writer")[-1]["cost_usd"], 0.5, "the new session counts from nothing")
+                _, (resumed,) = self._send("One more", claude_answer="OK", cost=0.7)
+                self.assertEqual((self._flag(resumed, "--resume"), resumed["prompt"]), (self._flag(fresh, "--session-id"), "One more"))
+
+    def test_an_edit_made_while_the_writer_was_on_chatgpt_reaches_claude(self):
+        self._send("Q1 on Claude", claude_answer="A1 from Claude")
+        self._edit(cast.registry()["writer"]["lessons"], "- Use the marker KOLIBRI.\n")
+        self._pick("chatgpt")
+        self._send("Q2 on ChatGPT", codex_answer="A2 from ChatGPT", session_id="one")
+        self._pick("claude")
+        _, (back,) = self._send("Q3 on Claude", claude_answer="A3")
+        self.assertIn("--session-id", back["args"])
+        for w in ("A1 from Claude", "A2 from ChatGPT"):
+            self.assertIn(w, back["prompt"])
+
+    def test_a_new_claude_session_that_did_not_answer_is_not_resumed(self):
+        _, (first,) = self._send("Earlier question", claude_answer="Earlier answer")
+        self._edit(cast.registry()["writer"]["lessons"], "- Use the marker KOLIBRI.\n")
+        for how in (dict(claude_fails=True, claude_answer="overloaded"), dict(claude_silent=True)):
+            m, (failed,) = self._send("Try", **how)
+            self.assertTrue(m.get("error"))
+            self.assertEqual(self._thread()["session"], self._flag(first, "--session-id"))
+        _, (again,) = self._send("Once more", claude_answer="Done")
+        self.assertIn("Earlier answer", again["prompt"])
+        self.assertEqual(len({self._flag(c, "--session-id") for c in (first, failed, again)}), 3)
+        self.assertEqual(self._thread()["session"], self._flag(again, "--session-id"))
+
+    def test_changed_lessons_begin_a_new_claude_session_of_an_advisor(self):
+        for p in (server.adv_file("proof"), cast.log_path("proof")):
+            self._kept[p] = open(p, encoding="utf-8").read() if os.path.exists(p) else None
+        tid = server.adv_new("proof", "A thread", page="index.md", quote="MARKED PASSAGE")["id"]
+        self.addCleanup(server.ADV_RUNS.pop, tid, None)
+
+        def send(text):
+            n = len(calls())
+            self._ctrl(claude_answer="Answer to " + text)
+            self.assertTrue(server.adv_post("proof", "send", dict(thread=tid, text=text), session=True).get("ok"))
+            deadline = time.time() + 30
+            while server.adv_busy(tid):
+                self.assertLess(time.time(), deadline, "the turn timed out")
+                time.sleep(0.02)
+            call, = calls()[n:]
+            return call
+        first, second = send("one"), send("two")
+        self.assertEqual((self._flag(second, "--resume"), second["prompt"]), (self._flag(first, "--session-id"), "two"))
+        self._edit(cast.registry()["proof"]["lessons"], "- Use the marker KOLIBRI.\n")
+        fresh = send("three")
+        self.assertNotIn("--resume", fresh["args"])
+        self.assertIn("marker KOLIBRI", self._flag(fresh, "--append-system-prompt"))
+        for w in ("The owner of the project writes to you", "Answer to one", "Answer to two", "three"):
+            self.assertIn(w, fresh["prompt"])
+        self.assertEqual(fresh["prompt"].count("MARKED PASSAGE"), 1)
+        last = send("four")
+        self.assertEqual((self._flag(last, "--resume"), last["prompt"]), (self._flag(fresh, "--session-id"), "four"))
+        # a thread of before the fingerprint was kept goes on as it is
+        chat_pick.put("proof/" + tid, claude_brief=None)
+        self._edit(cast.registry()["proof"]["lessons"], "")
+        self.assertIn("--resume", send("five")["args"])
 
     def test_switch_to_claude_and_back_to_codex_resumes_with_only_unseen_turns(self):
         self._pick("chatgpt", model="gpt-x")
