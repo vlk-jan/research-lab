@@ -153,6 +153,10 @@ class OwnerSession(unittest.TestCase):
         free, still = server.rules.load()
         self.assertEqual((free["not_before"], free["note"], "usage_family" in free), (0, None, False))
         self.assertEqual((still["not_before"], still["usage_family"]), (later, "chatgpt"))
+        server.castlib.write_atomic(os.path.join(server.STATE, U.STATE_FILE), json.dumps({"claude": dict(until=later)}))   # the field of an older file
+        self.assertTrue(server.castlib.usage_paused("claude"))
+        self.assertEqual(json.loads(self.open(path, dict(family="claude"), owner=session)[2]), {"ok": True})
+        self.assertFalse(server.castlib.usage_paused("claude"))
 
     def test_only_authenticated_notation_replies_bypass_the_limit(self):
         web = server.notation_web

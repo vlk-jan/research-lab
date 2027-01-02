@@ -583,7 +583,8 @@ def usage_paused(family, now=None):
     except OSError:
         return False
     try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
             os.close(fd)
             return False
         with os.fdopen(fd, encoding="utf-8") as f:
@@ -600,8 +601,9 @@ def usage_paused(family, now=None):
         until = entry.get("until")
     number = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)  # noqa: E731
     made = entry.get("recorded_at")
-    # at most seven days from when it was recorded, as app/usage_resume.py reads it (MAX_COOLDOWN)
-    return number(until) and min(until, (min(made, now) if number(made) else now) + 7 * 86400) > now
+    made = min(made, st.st_mtime) if number(made) else st.st_mtime
+    # at most seven days from when it was recorded, as app/usage_resume.py reads it (_clean_map, MAX_COOLDOWN, CLOCK_SKEW)
+    return number(until) and made <= now + 3600 and min(until, made + 7 * 86400) > now
 
 
 def fallback_of(c, *, gemini_ok=False):

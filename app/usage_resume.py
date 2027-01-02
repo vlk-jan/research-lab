@@ -29,6 +29,7 @@ STATE_FILE = "usage_limits.json"
 LOCK_FILE = ".usage_limits.lock"
 DEFAULT_COOLDOWN = 900      # 15 minutes when no reset time is reported
 MAX_COOLDOWN = 7 * 86400    # 7 days upper bound against bogus far-future timestamps
+CLOCK_SKEW = 3600           # a pause recorded further ahead of the clock than this was recorded by a wrong clock
 MAX_RESUMES = 3             # max automatic holds per queued item before failing permanently
 MAX_WAITS = MAX_COOLDOWN // DEFAULT_COOLDOWN   # the same for holds without a reported reset whose attempt used nothing
 
@@ -215,7 +216,9 @@ def reported_reset(text, now=None):
     return None
 
 
-def _clean_map(raw, now=None):
+def _clean_map(raw, written, now=None):
+    """The entries of the state file that can be read. written: when the file was, which an entry without a usable
+    recorded_at counts from, so that its bound does not move with each reading."""
     now = time.time() if now is None else float(now)
     if not isinstance(raw, dict):
         return {}
@@ -223,14 +226,15 @@ def _clean_map(raw, now=None):
     for fam, entry in raw.items():
         if not isinstance(fam, str) or not FAMILY_RX.fullmatch(fam) or not isinstance(entry, dict):
             continue
-        reset_at = entry.get("reset_at")
+        reset_at = entry.get("until") if entry.get("reset_at") is None else entry["reset_at"]   # until: an older name, which tools/cast.py reads too
         if not _finite(reset_at) or not 0 < reset_at < 253402214400:  # Leave room for local time before year 10000.
             continue
         made = entry.get("recorded_at")
-        # from when it was recorded, so that a reset too far away still passes; never from a time to come
-        rec = dict(reset_at=min(float(reset_at), (min(made, now) if _finite(made) else now) + MAX_COOLDOWN))
-        if _finite(made):
-            rec["recorded_at"] = float(made)
+        made = float(min(made, written)) if _finite(made) else written
+        if made > now + CLOCK_SKEW:
+            made = 0.0   # over: clear_expired removes it
+        # from when it was recorded, so that a reset too far away still passes
+        rec = dict(reset_at=min(float(reset_at), made + MAX_COOLDOWN), recorded_at=made)
         reason = entry.get("reason")
         if isinstance(reason, str) and reason.strip():
             rec["reason"] = " ".join(reason.split())[:300]
@@ -248,14 +252,15 @@ def reported(state_dir, now=None):
     except OSError:
         return {}
     try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
             os.close(fd)
             return {}
         with os.fdopen(fd, encoding="utf-8") as f:
             raw = json.load(f)
     except (OSError, ValueError, RecursionError):
         return {}
-    return _clean_map(raw, now)
+    return _clean_map(raw, st.st_mtime, now)
 
 
 def _write(state_dir, data):

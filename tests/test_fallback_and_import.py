@@ -102,11 +102,36 @@ class UsageLimitFallbackTests(unittest.TestCase):
                              (dict(reset_at=now + 900 * 86400, recorded_at=now + 800 * 86400), True), (dict(reset_at=now + 900 * 86400), True)):
             with open(os.path.join(self.state_dir, usage_resume.STATE_FILE), "w", encoding="utf-8") as f:
                 json.dump({"claude": entry}, f)
+            os.utime(f.name, (now, now))
             self.assertEqual(cast.usage_paused("claude", now=now), lasts, entry)
             until = usage_resume.blocked_until(self.state_dir, "claude", now=now)
             self.assertEqual(until is not None, lasts, entry)
             self.assertLessEqual(usage_resume.reported(self.state_dir, now)["claude"]["reset_at"], now + week)
             self.assertEqual(usage_resume.clear_expired(self.state_dir, now=now), [] if lasts else ["claude"])
+
+    def test_a_pause_without_a_usable_record_time_ends_too(self):
+        now, day = time.time(), 86400
+        path = os.path.join(self.state_dir, usage_resume.STATE_FILE)
+        for entry in ({}, dict(recorded_at="today"), dict(recorded_at=now + 2 * day), dict(recorded_at=now + 800 * day)):
+            for field in ("reset_at", "until"):
+                with self.subTest(entry=entry, field=field):
+                    with open(path, "w", encoding="utf-8") as f:
+                        json.dump({"claude": dict(entry, **{field: now + 900 * day})}, f)
+                    for later, paused in ((0, True), (6 * day, True), (8 * day, False)):   # the file is never written again
+                        self.assertEqual(cast.usage_paused("claude", now=now + later), paused)
+                        self.assertEqual(usage_resume.blocked_until(self.state_dir, "claude", now=now + later) is not None, paused)
+        usage_resume.record(self.state_dir, "chatgpt", now + 60, now=now)   # a write for another provider does not start it anew
+        os.utime(path, (now + 5 * day,) * 2)
+        self.assertFalse(cast.usage_paused("claude", now=now + 8 * day))
+        self.assertIsNone(usage_resume.blocked_until(self.state_dir, "claude", now=now + 8 * day))
+
+    def test_a_pause_from_a_clock_set_back_since_is_dropped(self):
+        now = time.time()
+        usage_resume.record(self.state_dir, "claude", now + 401 * 86400, now=now + 400 * 86400)
+        os.utime(os.path.join(self.state_dir, usage_resume.STATE_FILE), (now + 400 * 86400,) * 2)
+        self.assertFalse(cast.usage_paused("claude", now=now))
+        self.assertIsNone(usage_resume.blocked_until(self.state_dir, "claude", now=now))
+        self.assertEqual(usage_resume.clear_expired(self.state_dir, now=now), ["claude"])
 
     def test_family_now_switches_to_healthy_fallback_when_primary_paused_and_returns_after_expiry(self):
         c = {"id": "herald", "family": "claude", "fallback": "chatgpt", "settings": {"model": "claude-opus-5-6"}}
