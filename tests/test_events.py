@@ -117,6 +117,21 @@ class EventsLogTests(unittest.TestCase):
             events.append(self.state, "big", payload="x" * 100)
         self.assertEqual(events.tail(self.state), [row])
 
+    def test_a_trim_during_a_read_does_not_fail_it(self):
+        row, real, trims = events.append(self.state, "tick", t=1), os.open, []
+
+        def opened(path, *a, **kw):
+            fd = real(path, *a, **kw)
+            if str(path).endswith(events.FILE) and not trims:   # another thread replaces the file between its open and the look at its links
+                trims.append(threading.Thread(target=events.append, args=(self.state, "tock")))
+                trims[0].start()
+                trims[0].join(0.3)   # done by now, unless it waits for the reader
+            return fd
+        with mock.patch.object(events, "MAX_LINES", 1), mock.patch.object(events, "KEEP_LINES", 1), mock.patch.object(os, "open", opened):
+            self.assertEqual(events.tail(self.state), [row])
+            trims[0].join(10)
+        self.assertEqual([e["kind"] for e in events.tail(self.state)], ["tock"])
+
     def test_symlink_refusal_append_and_tail(self):
         target = os.path.join(self.state, "victim.txt")
         with open(target, "w", encoding="utf-8") as f:

@@ -128,7 +128,8 @@ def tail(state_dir, *, since=None, kind=None, limit=100):
         return []
     path = os.path.join(state_dir, FILE)
     try:
-        fd = _open_regular_ro(path)
+        with LOCK:   # a trim that replaces the file during the look would leave it without a link
+            fd = _open_regular_ro(path)
     except FileNotFoundError:
         return []
     if isinstance(kind, str):

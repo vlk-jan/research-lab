@@ -145,12 +145,18 @@ def state_lock(path):
 def read_state(path, kind):
     """Only a missing file initializes empty state. A failed read must stop updates."""
     from agy_stream import unique_keys
-    try:
-        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
-    except FileNotFoundError:
-        return kind()
-    with os.fdopen(fd, "rb") as f:
+    for _ in range(10):
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+        except FileNotFoundError:
+            return kind()
         st = os.fstat(fd)
+        if st.st_nlink:
+            break
+        os.close(fd)   # no link left: write_atomic replaced it since the open, which is no damage, so the new one is opened
+    else:
+        raise ValueError("The state file was replaced at every look")
+    with os.fdopen(fd, "rb") as f:
         if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
             raise ValueError("Expected a regular state file with one link")
         try:

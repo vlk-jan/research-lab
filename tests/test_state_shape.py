@@ -167,5 +167,58 @@ class Shape(unittest.TestCase):
             server.f_when(v)
 
 
+class ReplacedWhileRead(unittest.TestCase):
+    """A reader without the lock opens a state file just as write_atomic replaces it: the file it holds has no link left."""
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory(dir=server.STATE); self.addCleanup(folder.cleanup)
+        self.path = os.path.join(folder.name, "s.json")
+        server.castlib.write_atomic(self.path, '{"n": 0}')
+
+    def replaced(self, times=1):
+        """os.open, where the first `times` opens of the state file are each followed by a replacement of it."""
+        real, left = os.open, [times]
+
+        def opened(path, *a, **kw):
+            fd = real(path, *a, **kw)
+            if path == self.path and left[0]:
+                left[0] -= 1
+                server.castlib.write_atomic(self.path, '{"new": {}}')
+            return fd
+        return mock.patch.object(os, "open", opened)
+
+    def test_the_new_file_is_read(self):
+        with self.replaced():
+            self.assertEqual(server.castlib.read_state(self.path, dict), {"new": {}})
+        with mock.patch.object(server.experiment, "FILE", self.path), self.replaced():   # {} would be no experiments at all
+            self.assertEqual(list(server.experiment.load()), ["new"])
+
+    def test_the_tries_are_bounded_and_links_stay_refused(self):
+        with self.replaced(1000), self.assertRaises(ValueError):
+            server.castlib.read_state(self.path, dict)
+        os.link(self.path, self.path + ".hard")
+        with self.assertRaises(ValueError):
+            server.castlib.read_state(self.path, dict)
+        os.symlink(self.path, self.path + ".soft")
+        with self.assertRaises(OSError):
+            server.castlib.read_state(self.path + ".soft", dict)
+        os.mkfifo(self.path + ".pipe")
+        with self.assertRaises(ValueError):
+            server.castlib.read_state(self.path + ".pipe", dict)
+
+    def test_reads_beside_a_busy_writer(self):
+        done = threading.Event()
+
+        def write():
+            while not done.is_set():
+                server.castlib.write_atomic(self.path, '{"n": 1}')
+        writer = threading.Thread(target=write); writer.start()
+        try:
+            end = time.time() + 0.5
+            while time.time() < end:
+                self.assertIn("n", server.castlib.read_state(self.path, dict))
+        finally:
+            done.set(); writer.join()
+
+
 if __name__ == "__main__":
     unittest.main()
