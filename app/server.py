@@ -9525,8 +9525,13 @@ def exp_header(name, out=None):
         dur = ""
     bits = [x for x in (E(date), (f'on {E(where)}' if where else ""), E(dur)) if x]   # the investigation is on the line above the title (xt_path)
     meta = '<div class="xt-meta">' + "".join(f"<span>{b}</span>" for b in bits) + "</div>"
+    summary = ""
+    if sline == "scored" and short_of(st["page"]):
+        answer = inv_answer(name, {})
+        if answer:
+            summary = '<div class="xt-answer"><strong>Answer</strong>' + agent_box(f'<p>{md_inline(answer)}</p>') + '</div>'
     head = (f'<section class="exp-head xt" data-exp="{E(name)}">{meta}<!--xt-prov--><div class="xt-row">{badge_h}</div>'
-            + "".join(act) + flags_up + back + judge_h + ask + (f'<div class="reviews">{"".join(cards_up)}</div>' if cards_up else "") + block + "</section>")
+            + summary + "".join(act) + flags_up + back + judge_h + ask + (f'<div class="reviews">{"".join(cards_up)}</div>' if cards_up else "") + block + "</section>")
     rec = "".join(f'<p class="exp-note {cls}">{h}</p>' for cls, h in record) + flags_rec
     return head, rec
 
@@ -11610,8 +11615,10 @@ def briefing_page(day=None):
     by = "Written by the Herald from the Chatelaine's list and the records." if not text.lstrip().startswith("*The Herald could not") else "A plain list made by the Lab."
     others = "".join(f'<a href="/briefing/{d}">{E(eu_date(d))}</a> ' for d in days if d != day)[:4000]
     body = (f'<h1>Briefing of {E(eu_date(day))}</h1><p class="muted small">{by} <a href="/">Home</a> · <a href="/open-items.md">Open items</a></p>'
+            + '<div class="brief-actions" hidden><button type="button" data-open="needs">Needs you</button>'
+              '<button type="button" data-open="work">Background work</button></div>'
             + mdsafe.markdown(text, ["tables"]) + (f'<p class="muted small">Earlier briefings: {others}</p>' if others else ""))
-    return shell("Briefing", "/briefing", f'<article class="prose">{body}</article>'), 200
+    return shell("Briefing", "/briefing", f'<article class="prose briefing">{body}</article>'), 200
 
 
 CHAT_BUSY = dict(briefing=False, log=False, check=False)

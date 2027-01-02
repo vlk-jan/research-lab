@@ -1893,7 +1893,13 @@ function render() {
   const {live, done} = workItems(), bad = live.concat(done).filter(w => /fail|timeout|cancel|error|waiting/.test(w.status)).length;
   // who needs you: the first one steps into the bar with a mark over the head
   const nall = needs(), nd = nall.filter(x => !x.old), n0 = nd[0] || nall[0], nb = $("need");
-  if (nb) nb.innerHTML = n0 ? `<button type="button" class="quest ${n0.level}${nd.length ? "" : " folded"}" data-need="0" title="${esc(nall.length > 1 ? plural(nall.length, "item") + " wait for you: open the list" : n0.why)}">${pic((CAST[n0.who] || CAST.herald).img, 44)}<i class="mark">!</i><span class="pp-t">${esc((CAST[n0.who] || CAST.herald).name)}<small>${esc((n0.why || "").slice(0, 44))}</small></span>${nd.length > 1 ? `<span class="more">+${nd.length - 1}</span>` : ""}</button>` : "";
+  const briefing = own(".briefing > .brief-actions");
+  if (briefing) {
+    briefing.hidden = false;
+    briefing.querySelector('[data-open="needs"]').textContent = "Needs you · " + nall.length;
+    briefing.querySelector('[data-open="work"]').textContent = "Background work · " + live.length;
+  }
+  if (nb) nb.innerHTML = n0 ? `<button type="button" class="quest ${n0.level}${nd.length ? "" : " folded"}" data-need="0" aria-label="Needs you · ${nall.length}" title="${esc(nall.length > 1 ? plural(nall.length, "item") + " wait for you: open the list" : n0.why)}">${pic((CAST[n0.who] || CAST.herald).img, 44)}<i class="mark">!</i><span class="need-label">${nall.length} to review</span><span class="pp-t">${esc((CAST[n0.who] || CAST.herald).name)}<small>${esc((n0.why || "").slice(0, 44))}</small></span>${nd.length > 1 ? `<span class="more">+${nd.length - 1}</span>` : ""}</button>` : "";
   if (n0) nb.querySelector(".quest").onclick = () => { if (nall.length > 1) { if (OPEN !== "needs") openDrawer("needs"); return; } if (n0.open.startsWith("page:")) { if (onSite(n0.open.slice(5))) location.href = n0.open.slice(5); return; } if (OPEN !== n0.open) openDrawer(n0.open); render(); };
   // who is working: one counter (a ring and a number of one width); its hover lists who, and when the next thing ends
   const ag = live.filter(w => w.kind === "agent" && CAST[w.who] && w.who !== "main" && /running|working|stopping/.test(w.status)), jobs = live.filter(w => w.kind === "job"), wk = $("working");
@@ -1904,7 +1910,8 @@ function render() {
   for (const x of (S.experiments || [])) if (x.ends && x.ends > now) ends.push([x.ends - now, "in about"]);   // an experiment, by the Clockwright's estimate or the length given at its launch
   ends.sort((x, y) => x[0] - y[0]);
   if (wk) { const n = ag.length + jobs.length;
-    wk.innerHTML = `<span class="chip"><i class="ring${n ? " on" : ""}"></i><b>${n}</b></span>`;
+    wk.setAttribute("aria-label", "Background work · " + n);
+    wk.innerHTML = `<span class="chip"><i class="ring${n ? " on" : ""}"></i><b>${n}</b><span class="work-label">running</span></span>`;
     wk.title = [n ? "Running: " + ag.map(w => CAST[w.who].name + ": " + (w.status === "stopping" ? "stopping " + w.name : w.note || w.name)).concat(jobs.length ? plural(jobs.length, "job") : []).join("; ") : "Nothing runs", ends.length ? `next ends ${ends[0][1]} ${span(ends[0][0])}` : ""].filter(Boolean).join(". "); }
   // news on the Herald, the state of the Archmage
   const read = store("nb-read"), unread = inbox().filter(m => m.importance !== "skip" && !read.includes(sayKey(m))).length;
@@ -1930,7 +1937,7 @@ function render() {
 }
 let LOAD_T = null;
 async function load(force, agent = pressed()) { try { if (force) { const r = await fetch("/api/refresh", {method: "POST", agent, body: "{}"}); if (!r.ok) alert((await r.json()).error); } const r = await fetch("/api/status"); S = await r.json(); render(); } catch (e) {} }
-all(".bar [data-open]").forEach(b => b.addEventListener("click", () => openDrawer(b.dataset.open)));
+all(".bar [data-open], .briefing > .brief-actions [data-open]").forEach(b => b.addEventListener("click", () => openDrawer(b.dataset.open)));
 async function signOut(onSuccess) {
   try {
     const r = await (await fetch("/api/logout", {method: "POST", headers: {"Content-Type": "application/json"}, body: "{}"})).json();

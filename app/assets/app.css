@@ -37,22 +37,22 @@
    on dark ground in every scheme, darker on the light page of the desk scheme (whose panel stays dark) */
 :root, :root[data-colors="desk"] .side { --q0: #6aa8f0; --q1: #ec9460; --q2: #5cc48c; --q3: #b691f2; --q4: #ea82b8; --q5: #45c4c4; --q6: #d6c050; --q7: #a3b0bd; }
 :root[data-colors="desk"] { --q0: #1f5fb4; --q1: #ad4f16; --q2: #1b7546; --q3: #6a43b8; --q4: #a8336f; --q5: #0f6f6d; --q6: #6f5d05; --q7: #4d5966; }
-* { box-sizing: border-box; } html { scroll-padding-top: calc(4.5 * var(--r)); overscroll-behavior-y: none; }
+* { box-sizing: border-box; } html { scroll-padding-top: var(--bar-height); overscroll-behavior-y: none; }
 body { margin: 0; background: var(--bg); color: var(--fg); font: 1rem/1.62 var(--body); }
 /* the size of text: the bar and the left panel are measured in --r, which is 1.1875 times the browser's size (19 px) at
    every width; the page itself in rem, which is 19 px on a narrow screen and 16 px from 700 px on */
-html { font-size: 118.75%; --r: 1rem; } @media (min-width: 700px) { html { font-size: 100%; --r: 1.1875rem; } }
+html { --bar-height: calc(4.6 * var(--r)); font-size: 118.75%; --r: 1rem; } @media (min-width: 700px) { html { font-size: 100%; --r: 1.1875rem; } }
 .bar { font-size: var(--r); }
 a { color: var(--link); text-decoration: none; } a:hover { text-decoration: underline; }
 :focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
-.bar { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: calc(1 * var(--r)); height: calc(4.6 * var(--r)); padding: 0 calc(1.25 * var(--r)); background: var(--bg); border-bottom: 1px solid var(--rule); }
+.bar { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: calc(1 * var(--r)); height: var(--bar-height); padding: 0 calc(1.25 * var(--r)); background: var(--bg); border-bottom: 1px solid var(--rule); }
 .brand { font: 600 calc(1.05 * var(--r)) var(--display); color: var(--fg); white-space: nowrap; } .brand span { color: var(--fg3); font-weight: 500; } .proj { font: 500 calc(.9 * var(--r)) var(--body); color: var(--fg2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: calc(16 * var(--r)); padding-left: calc(.7 * var(--r)); border-left: 1px solid var(--rule); }
 button { font: 500 .82rem var(--body); padding: .4rem .75rem; border: 1px solid var(--rule); border-radius: 7px; background: var(--panel); color: var(--fg); cursor: pointer; } button:hover { border-color: var(--fg3); }
 :where(.bar, .side) button { font-size: calc(.82 * var(--r)); padding: calc(.4 * var(--r)) calc(.75 * var(--r)); }
-.toc { position: sticky; top: calc(4.6 * var(--r)); align-self: start; padding: 2.4rem 0; font-size: .82rem; display: flex; flex-direction: column; gap: .3rem; }
+.toc { position: sticky; top: var(--bar-height); align-self: start; padding: 2.4rem 0; font-size: .82rem; display: flex; flex-direction: column; gap: .3rem; }
 .toc-h { font: 600 .72rem var(--body); letter-spacing: .06em; text-transform: uppercase; color: var(--fg3); margin-bottom: .2rem; } .toc a { color: var(--fg2); }
 /* "On this page": the entry of the section being read is marked as the reader scrolls (app.js) */
-.toc { max-height: calc(100vh - 4.6 * var(--r)); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; padding-left: .6rem; }
+.toc { max-height: calc(100vh - var(--bar-height)); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; padding-left: .6rem; }
 .toc a { border-left: 2px solid transparent; padding: .05rem 0 .05rem .55rem; margin-left: -.6rem; }
 .toc a.toc-cur { color: var(--fg); font-weight: 600; border-left-color: var(--link); text-decoration: none; }
 .toc a.toc-in { color: var(--fg); border-left-color: color-mix(in srgb, var(--link) 40%, transparent); } .toc a.toc-sub { padding-left: 1.2rem; }
@@ -413,7 +413,7 @@ body { --lp: var(--side); --rp: 0px; padding-left: var(--lp); padding-right: var
 .bar { margin-left: calc(-1 * var(--lp)); margin-right: calc(-1 * var(--rp)); }
 .frame { display: grid; grid-template-columns: minmax(0, 1fr) 13rem; gap: 2.5rem; max-width: 76rem; margin: 0 auto; padding: 0 1.875rem; }
 .main { padding: 2.2rem 0 5rem; min-width: 0; } .main.wide { grid-column: 1 / 3; }
-.drawer { position: fixed; top: calc(4.6 * var(--r)); right: 0; bottom: 0; width: var(--dw); max-width: 100vw; z-index: 4; background: var(--bg); border-left: 1px solid var(--rule); padding: 1.1rem 1.25rem 2rem; overflow-y: auto; }
+.drawer { position: fixed; top: var(--bar-height); right: 0; bottom: 0; width: var(--dw); max-width: 100vw; z-index: 4; background: var(--bg); border-left: 1px solid var(--rule); padding: 1.1rem 1.25rem 2rem; overflow-y: auto; }
 /* an open drawer pushes the page (the body keeps its width free, so the page stays centred in what is left); the list
    "On this page" is shown beside the text only where both fit (see the end of this section) */
 body.drawer-open { --rp: var(--dw); } body.chat-page { --rp: 0px; }
@@ -463,7 +463,7 @@ body.dw-narrow .dw-b kbd, body.dw-narrow .dw-b .w { display: none; }
 @media (max-width: 1100px) { .dw-b kbd { display: none; } } @media (max-width: 900px) { .dw-b .w { display: none; } } .owl-a .prose p:has(> .katex:only-child) { overflow-x: auto; }
 
 /* ---------------------------------------------------------------- the left panel */
-.side { position: fixed; top: calc(4.6 * var(--r)); left: 0; bottom: 0; width: var(--side); z-index: 3; background: var(--bg); color: var(--fg2); border-right: 1px solid var(--rule); font-size: calc(.84 * var(--r)); line-height: 1.35; }
+.side { position: fixed; top: var(--bar-height); left: 0; bottom: 0; width: var(--side); z-index: 3; background: var(--bg); color: var(--fg2); border-right: 1px solid var(--rule); font-size: calc(.84 * var(--r)); line-height: 1.35; }
 .side-full { height: 100%; overflow-y: auto; padding: calc(.85 * var(--r)) calc(.55 * var(--r)) calc(3 * var(--r)); display: flex; flex-direction: column; gap: calc(.1 * var(--r)); scrollbar-width: thin; }
 .side-full, .drawer, .owl-log, .arch-jobs, .adv-cols > #adv-list, .bar.fit-menu .bar-more { overscroll-behavior: contain; }
 .side a { color: inherit; } .side a:hover { text-decoration: none; }

@@ -8,6 +8,7 @@ It works in the Lab and with the helpers of test_judge_first.py.
 import os
 import re
 import sys
+import time
 import unittest
 from unittest import mock
 
@@ -41,6 +42,18 @@ class Combined(J.Base):
             box = body[body.index('id="approve-box"'):body.index('id="exp-approve"')]
             self.assertIn('<pre class="exp-cmd">', box[box.rindex("</details>"):])
         return body
+
+    def test_scored_answer_precedes_reviews_only_after_the_run(self):
+        with open(os.path.join(J.LAB, "pages", SHORT), "w", encoding="utf-8") as page:
+            page.write("# Test\n\n## The answer\n\nYes, A & B improved.\n")
+        self.assertNotIn('class="xt-answer"', self.page())
+        J.X.approve(J.NAME)
+        J.X.launch_record(J.NAME, J.X.status(J.NAME), where="ws-alpha", minutes=10)
+        J.X.end_record(J.NAME)
+        J.X.change(lambda d: d[J.NAME].update(scored=time.time()))
+        body = self.combined()
+        self.assertLess(body.index('class="xt-answer"'), body.index("Steps and reviews"))
+        self.assertIn("A &amp; B improved", body[:body.index("Steps and reviews")])
 
     def test_the_cost_is_shown_once_and_the_bars_are_not_shown_twice(self):
         body = self.page()

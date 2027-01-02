@@ -115,6 +115,12 @@ Owner-postponed work includes phone notifications and the external T3 bridge. In
 - **Housekeeping.** A test serves a project written by the first trial tip. Backup notes, and a doctor hint for a private folder whose project is gone.
 - **Verification.** 2,830 tests ran on macOS: 2,814 passed, 6 were skipped and ten Chromium tests failed. Those fail at random on this machine, also on an export of tip104, and each passed in at least one rerun. Live providers, Linux, the service unit and the cluster remain unverified.
 
+### Trial tip106
+
+- **Desktop appearance.** Compact navigation and portraits, named project colors, palette previews and separate light and dark choices. Adds Catppuccin, Nord, Dracula and Solarized.
+- **Research pages.** Scored experiments with a short answer show a summary above the reviews. Briefings link to current decisions and background work.
+- **Verification.** 115 focused tests passed and five browser checks were skipped. The appearance picker was checked in isolation. Full Chrome integration remains unverified.
+
 ### Next implementation batch
 
 1. **RCI rollout.** Verify launcher support on each submitting host. Implement the home-quota preflight against the host’s actual quota interface. Resource summaries are advisory. Enforce probe limits and promotion before enabling autonomous probes. Exercise interrupted submission and accounting on an approved small cluster trial. Decide how to handle changing Lab pages without excluding runnable inputs from snapshot verification.
