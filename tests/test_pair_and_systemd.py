@@ -275,9 +275,9 @@ class PairHttpTests(unittest.TestCase):
         self.assertIsNone(owner.restore())
         for secret, expected in zip(devices, (403, 200)):
             self.assertEqual(self.post("/api/owner/cookie", {}, owner_secret=secret)[0], expected)
-        with mock.patch.object(sys, "platform", "linux"):
-            owner.restore()
-        self.assertIsNone(owner.secret_digest(devices[1]))
+        with mock.patch.object(sys, "platform", "linux"), mock.patch.dict(server.SANDBOX_WORKED, ok=True):
+            self.assertIsNone(owner.restore())
+        self.assertIsNotNone(owner.secret_digest(devices[1]))
 
     def test_wrong_code_rejected_and_rate_limited(self):
         valid = pair.create_code(server.guard_home(), ttl_s=300)

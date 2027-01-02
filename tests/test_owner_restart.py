@@ -122,13 +122,18 @@ class Restart(unittest.TestCase):
         self.assertTrue(owner.restore())
         self.assertTrue(owner.refusal(h, "/api/commit"))
 
-    def test_disabled_on_linux_or_with_an_unprotected_directory(self):
-        with mock.patch.object(sys, "platform", "linux"), mock.patch.object(server, "guard_home", side_effect=AssertionError):
-            owner.restore()
-            h = self.sign_in()
-            self.assertIsNone(owner.refusal(h, "/api/commit"))
-            owner.restore()
-            self.assertTrue(owner.refusal(h, "/api/commit"))
+    def test_linux_keeps_sign_ins_only_where_the_sandbox_starts(self):
+        for works in (True, False):
+            with mock.patch.object(sys, "platform", "linux"), mock.patch.dict(server.SANDBOX_WORKED, ok=works), mock.patch.object(server, "sandbox_missing", return_value="bwrap is not installed here"):
+                self.assertEqual(owner.restore() is None, works)
+                h = self.sign_in()
+                self.assertIsNone(owner.refusal(h, "/api/commit"))
+                self.assertEqual(self.path.exists(), works)
+                owner.restore()
+                self.assertEqual(owner.refusal(h, "/api/commit") is None, works)
+            self.path.unlink(missing_ok=True)
+
+    def test_disabled_with_an_unprotected_directory(self):
         for setting in ({"excludedCommands": ["tool"]}, {"filesystem": {"allowWrite": [str(self.path.parent)]}}):
             with mock.patch.object(server, "settings_file", return_value={"sandbox": setting}):
                 self.assertTrue(owner.restore())

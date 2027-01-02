@@ -12,7 +12,8 @@
     fix_round(h, name, q)  the owner's click in that box: queues the round, once, or says why not; with the tick and a note the round may change the Bars, the cost or the machine
 
 The secret travels in the fragment, which no browser sends to a server or in a Referer, and it is never printed.
-One-time codes are kept in memory. A protected Mac keeps session digests for up to 30 days.
+One-time codes are kept in memory. Where the agents' sandbox protects the private folder (a Mac, or a Linux on which
+bwrap and socat work), session digests are kept there for up to 30 days.
 """
 import hashlib
 import hmac
@@ -57,13 +58,11 @@ def private_home():
 
 
 def restore():
-    """Called before serving. Only macOS with the enforced sandbox may restore browser sessions."""
+    """Called before serving. Only where the sandbox is enforced (server.sandbox_profile) may browser sessions be restored."""
     global SESSION_FILE
     import server
     SESSION_FILE = None
     SAVED.clear(); SESSIONS.clear(); CODES.clear()
-    if sys.platform != "darwin":
-        return
     try:
         user = server.castlib.USER_SETTINGS
         for path in (user, user.removesuffix(".json") + ".local.json", os.path.join(server.ROOT, ".claude", "settings.json"),
