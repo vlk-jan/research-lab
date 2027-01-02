@@ -407,6 +407,18 @@ with mock.patch.object(server.threading, 'Thread') as thread, mock.patch.object(
                 item, = rules.load()
                 self.assertEqual((item["status"], item["usage_waits"], item.get("usage_resumes")), ("waiting", count, None))
             self.assertEqual(usage_resume.attempt(item), "0-5")
+            review = rules.put("referee", "check", "a.md", "review it")
+            for usage, counted in ((dict(input_tokens=0, output_tokens=0), "usage_waits"), (dict(input_tokens=70, output_tokens=0), "usage_resumes")):
+                with open(out, "w", encoding="utf-8") as f:   # input alone is spend too
+                    f.write(json.dumps(dict(type="result", is_error=True, result="Rate limit exceeded", usage=usage)) + "\n")
+                for run, close in ((item, server.job_close), (review, lambda i, *a: server.rule_close(i, server.castlib.registry()["referee"], *a))):
+                    fresh = {k: v for k, v in run.items() if not k.startswith("usage_")}
+                    with self.subTest(usage=usage, who=run["who"]):
+                        rules.change(lambda items: (items.clear(), items.append(dict(fresh, status="running"))))
+                        close(fresh, out, False, None)
+                        held, = rules.load()
+                        self.assertEqual({k: held[k] for k in ("usage_waits", "usage_resumes") if k in held}, {counted: 1})
+            rules.change(lambda items: (items.clear(), items.append(item)))
             with open(out, "w", encoding="utf-8") as f:   # an attempt that had worked counts: each one costs again
                 f.write(json.dumps(dict(type="result", is_error=True, result="Rate limit exceeded", total_cost_usd=1)) + "\n")
             with mock.patch.object(server.budget, "record_job"):

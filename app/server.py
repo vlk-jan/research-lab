@@ -6499,7 +6499,7 @@ def job_close(item, out, timeout, err):
         if usage_resume.is_usage_limit(limit_text):
             family = rule_family(item)
             reset_at, dated = usage_pause(family, limit_text, now)
-            count, problem = usage_resume.next_hold(item, dated, got.get("tokens_out") or got.get("cost_usd"))
+            count, problem = usage_resume.next_hold(item, dated, any(got.get(k) for k in ("tokens_in", "tokens_out", "cost_usd")))
             if problem:
                 why = why.rstrip(".") + ". " + problem
             elif not item.get("no_retry"):
@@ -7059,7 +7059,7 @@ def rule_close(item, c, out, timeout, err):
         if usage_resume.is_usage_limit(limit_text):
             family = rule_family(item, c)
             reset_at, dated = usage_pause(family, limit_text, now)
-            count, problem = usage_resume.next_hold(item, dated, got.get("tokens_out") or got.get("cost_usd"))
+            count, problem = usage_resume.next_hold(item, dated, any(got.get(k) for k in ("tokens_in", "tokens_out", "cost_usd")))
             if problem:
                 why = why.rstrip(".") + ". " + problem
             elif not item.get("no_retry") and item.get("because") != experiment.RULE_PARTIAL:
