@@ -7168,13 +7168,18 @@ def rule_close(item, c, out, timeout, err):
                 why = why.rstrip(".") + ". " + problem
             elif not item.get("no_retry") and item.get("because") != experiment.RULE_PARTIAL:
                 note = f"paused on {family} usage limit; resumes at {eu_when(reset_at)}"
+                hold, to = dict(not_before=reset_at, usage_family=family), rule_family(item)   # asked after the pause: the family it would start on now
+                if to != family and not item.get("usage_fallback") and to == (castlib.registry().get(who) or {}).get("fallback"):
+                    import chat_pick   # once, and through the queue: rules_tick asks the budget, the places and the settings as for any run
+                    hold = dict(not_before=now, usage_fallback=True)
+                    note = f"{chat_pick.NAMES[family]} hit its usage limit; moved to the fallback, {chat_pick.NAMES[to]}"
                 if any(use.get(k) for k in ("tokens_in", "tokens_out", "cost_usd")):
                     try:   # a row per attempt, as for a job (budget.record_job); without rule_run, which would make it the review of the next attempt
                         castlib.log_put(castlib.record(run=f"rule-{rid}-{usage_resume.attempt(item)}", who=who, name=(c.get("label") or who).capitalize(), asked=item.get("request"), started=item.get("started"), ended=now,
                                                        status="failed", result=note, sent_by="rule", because=item.get("because"), **use))
                     except (OSError, ValueError) as e:
                         print(f"rules: usage not logged for {rid}: {e!r}", flush=True)
-                rules.change(lambda items: [i.update(status="waiting", not_before=reset_at, usage_family=family, started=None, ended=None, pid=None, note=note, error=None, **count) for i in items if i.get("id") == rid])
+                rules.change(lambda items: [i.update(status="waiting", started=None, ended=None, pid=None, note=note, error=None, **hold, **count) for i in items if i.get("id") == rid])
                 JOB_LIVE.pop(rid, None)
                 return
         else:

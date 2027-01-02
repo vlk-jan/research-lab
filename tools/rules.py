@@ -16,7 +16,8 @@ An entry: id, who, because (the name of the rule, shown beside the gold "§"), p
 about one), queued, not_before (it does not start earlier), limit_s (after that long it is stopped
 and recorded as "ran out of time"), status (waiting, running, done, failed, ran out of time), started, ended, pid,
 and optionally model and profile (of the guard), note (why it failed, in words), retry_of and retried (a run that ended
-without a ruling is started once more; the two entries name each other), launch (the time of the launch whose run a
+without a ruling is started once more; the two entries name each other), usage_fallback (a usage limit has moved it to
+the fallback family of its reviewer, which happens once), launch (the time of the launch whose run a
 scoring is for).
 """
 import json

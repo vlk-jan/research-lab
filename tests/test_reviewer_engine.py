@@ -326,9 +326,79 @@ open(path, "w").write('{"ruling":"not yet",' + text[1:])
             with self.subTest(ran=ran), mock.patch.object(server, "rule_close", closing):
                 before()
                 it, _ = self.run_rule("referee", answer())
-                self.assertEqual((it["status"], it["usage_family"], list(U.active(server.STATE))), ("waiting", ran, [ran]))
-                self.assertGreater(it["not_before"], time.time() + 3600)
+                self.assertEqual((it["status"], list(U.active(server.STATE))), ("waiting", [ran]))
                 self.assertEqual(it["run_family"], ran)   # in the queue too, for a server that takes the run up after a restart
+                if ran == "chatgpt":   # his own family: the run goes to the fallback at once (the next test)
+                    self.assertNotIn("usage_family", it)
+                else:
+                    self.assertEqual(it["usage_family"], ran)
+                    self.assertGreater(it["not_before"], time.time() + 3600)
+
+    def test_a_limit_starts_the_run_once_on_the_fallback(self):
+        U = server.usage_resume
+        clear = lambda: [os.path.exists(p) and os.remove(p) for p in (os.path.join(server.STATE, f) for f in (U.STATE_FILE, U.LOCK_FILE))]  # noqa: E731
+        clear(); self.addCleanup(clear)
+        os.environ["METACENTRUM_API_KEY"] = "k"
+        rules.change(lambda items: items.clear())
+        reg = json.load(open(cast.REGISTRY, encoding="utf-8"))
+        referee = next(c for c in reg["cast"] if c["id"] == "referee")
+
+        def setting(**kw):
+            referee.update(family="chatgpt", **kw)
+            cast.write_atomic(cast.REGISTRY, json.dumps(reg))
+        with open(os.path.join(BIN, "codex"), "a") as f:   # only ChatGPT is over its limit
+            f.write('if not any("metacentrum" in a for a in args) or os.environ.get("BOTH_LIMITED"):\n'
+                    '    print(json.dumps(dict(type="turn.failed", error=dict(message="You\'ve hit your usage limit. Try again in 2 hours."))))\n    sys.exit(1)\n')
+
+        def tick(**config):
+            """What the next look of the queue starts, run to its end."""
+            with mock.patch.object(server, "rule_follow") as follow, mock.patch.dict(server.RULE_LIVE, clear=True), \
+                    mock.patch.object(project, "config", return_value=dict(project.config(), **config)):
+                server.rules_tick()
+                for t in list(server.RULE_LIVE.values()):
+                    t.join(10)
+            for call in follow.call_args_list:
+                server.rule_follow(call.args[0])
+            return len(follow.call_args_list)
+        good = answer(ruling="may launch", blocking=[], report_file="", report="")
+        for fallback in (None, "claude"):   # no other family to go to: the run waits for its own, as a rule run never moves to Claude
+            with self.subTest(fallback=fallback):
+                setting(fallback=fallback)
+                it, _ = self.run_rule("referee", good)
+                self.assertEqual((it["status"], it["usage_family"], it["usage_resumes"]), ("waiting", "chatgpt", 1))
+                self.assertGreater(it["not_before"], time.time() + 3600)
+                clear(); rules.change(lambda items: items.clear())
+        setting(fallback="metacentrum")
+        it, _ = self.run_rule("referee", good)
+        self.assertEqual((it["status"], it["usage_resumes"]), ("waiting", 1))   # it counts as one of its holds
+        self.assertLessEqual(it["not_before"], time.time())
+        self.assertIn("MetaCentrum", it["note"])
+        with mock.patch.object(server.budget, "status", return_value=dict(reached=True, spent=2, limit=1)):
+            self.assertEqual(tick(daily_budget=1), 0)   # the daily budget holds it like any other run
+        self.assertEqual(tick(), 1)
+        done, = rules.load()
+        self.assertEqual((done["id"], done["status"], done["run_family"]), (it["id"], "done", "metacentrum"))
+        self.assertIsNone(done["note"])
+        # the fallback is over its limit too, and then the own family again: no second move, the run waits
+        clear(); rules.change(lambda items: items.clear())
+        with mock.patch.dict(os.environ, BOTH_LIMITED="1"):
+            it, _ = self.run_rule("referee", good)
+            self.assertEqual(tick(), 1)
+            it, = rules.load()
+            self.assertEqual((it["status"], it["usage_family"], it["usage_resumes"]), ("waiting", "metacentrum", 2))
+            self.assertGreater(it["not_before"], time.time() + 3600)
+            clear()
+            rules.change(lambda items: items[0].update(status="running", started=time.time()))
+            server.rule_follow(rules.load()[0])
+        it, = rules.load()
+        self.assertEqual((it["status"], it["usage_family"], it["usage_resumes"]), ("waiting", "chatgpt", 3))
+        self.assertGreater(it["not_before"], time.time() + 3600)
+        # the cap of the holds still ends it, also with a fallback that is free
+        clear()
+        rules.change(lambda items: (items[0].update(status="running", started=time.time()), items[0].pop("usage_fallback", None)))
+        with mock.patch.object(server, "work_tool"):
+            server.rule_follow(rules.load()[0])
+        self.assertEqual(rules.load()[0]["status"], "failed")
 
     def test_private_project_never_runs_codex(self):
         self.family("referee", "chatgpt")
