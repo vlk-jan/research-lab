@@ -421,7 +421,7 @@ body.drawer-open .frame { grid-template-columns: minmax(0, 1fr); } body.drawer-o
 /* a shown panel pushes a half or full chat narrower (a half chat takes half of what the panel leaves, so chat and page are equally wide; never below narrow) */
 body.dw-half { --dw: max(min(50vw, calc(24 * var(--r))), calc((100vw - var(--lp)) / 2)); } body.dw-full { --dw: calc(100vw - var(--lp)); }
 body.dw-full .drawer { box-shadow: none; border-left: 0; }
-.drawer > header { gap: .5rem; } .drawer > header h2 { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.drawer > header { gap: .5rem; } .drawer > header h2 { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .dw-b { display: flex; gap: .35rem; align-items: center; flex: none; } .dw-b a, .dw-b button { font-size: .78rem; padding: .25rem .55rem; } .dw-b a { color: var(--fg2); border: 1px solid var(--rule); border-radius: 7px; white-space: nowrap; line-height: normal; }
 .dw-b a:hover { text-decoration: none; border-color: var(--fg3); color: var(--fg); } .dw-b kbd { font: 500 .66rem var(--mono); color: var(--fg3); margin-left: .3rem; }
 /* in half and full the conversation keeps a readable line length */
@@ -579,7 +579,7 @@ li.oi { border: 1px solid var(--rule); border-radius: 9px; padding: .55rem .75re
 li.oi p { margin: .15rem 0; } .oi-h { display: flex; gap: .45rem; align-items: center; }
 .oi-where p { display: inline; } .oi-where span { margin-left: .5rem; }
 .oi-act { display: flex; flex-wrap: wrap; gap: .45rem; align-items: center; margin-top: .45rem; } .oi-act input { font: inherit; padding: .1rem .3rem; }
-.oi-sum { color: var(--fg2); } .brief-link { margin: .2rem 0 1rem; }
+.oi-sum { color: var(--fg2); } .brief-link { margin: .2rem 0 1rem; } .brief-link .m { display: inline-block; }
 /* the pages of the checks in rounds (/text, /proof, /look) */
 .check-page h2 { margin-top: 1.6rem; } .check-page .lead { margin-bottom: .3rem; }
 table.chk { border-collapse: collapse; width: 100%; font-size: .86rem; margin: .5rem 0; } table.chk th, table.chk td { border-bottom: 1px solid var(--rule); padding: .4rem .5rem; text-align: left; vertical-align: top; }
