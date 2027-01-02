@@ -7720,12 +7720,46 @@ def _probe_assessment(rd, tree=None):
     remaining = None if m.get("gpu_cap") else 1  # At most one GPU per probe even without a cluster cap.
     if _recent(m, h):
         if m.get("gpu_cap") and h.get("queue_complete") and h.get("gpus_in_use") is not None:
-            remaining = m["gpu_cap"] - h["gpus_in_use"]
+            remaining = m["gpu_cap"] - h["gpus_in_use"] - _open_probes(m, h).count(False)   # one that waits is taken to need its GPU
         for pool in h.get("pools", {}).values():
             for part, seconds in pool.get("limits", {}).items():
                 if seconds and part in m["probe_partitions"]:
                     limits[part] = min(seconds, limits.get(part, seconds))
     return bound.probe_problems(argv, script, partitions=m["probe_partitions"], partition_seconds=limits, gpu_remaining=remaining)
+
+
+PROBES_AT_ONCE = 3
+
+
+def _open_probes(m, h):
+    """Per probe the Lab launched on the cluster m that may still run, whether the last answer h shows a job of it running. Counted: a run
+    that has not ended, one whose job the queue still has, whatever the record says of its end, and one launched since that answer."""
+    out = []
+    for rec in experiment.load().values():
+        for run in [rec, *(rec.get("history") or [])]:
+            ln = run.get("launch") or {}
+            if not ln.get("probe") or not labjobs.named(ln, [m]):
+                continue
+            ids = {labjobs.base(j) for j in experiment.job_ids(ln)}
+            states = {j["state"] for j in h.get("jobs", []) if labjobs.base(j["id"]) in ids}
+            if states or not run.get("ended") or experiment.num(ln.get("t")) > (h.get("checked") or 0):
+                out.append("running" in states)
+    return out
+
+
+def probe_hold(rd, tree=None):
+    """Why a run declared a probe may not start now, or "": its own request, and the other probes of the cluster."""
+    issues = _probe_assessment(rd, tree)
+    if issues is None:
+        return "a probe needs rci submit as separate words, on a cluster with probe_partitions in lab.json"
+    if issues:
+        return " ".join(issues).rstrip(".")
+    m = next(m for m in machines_cfg() if labjobs.named(rd, [m]))
+    h = STATUS["hosts"].get(m["name"]) or {}
+    if not _recent(m, h) or not h.get("queue_complete"):
+        return f"the probes on {m['label']} cannot be counted without a recent, complete queue"
+    n = len(_open_probes(m, h))
+    return f"{n} probes on {m['label']} may still run, and at most {PROBES_AT_ONCE} may at once" if n >= PROBES_AT_ONCE else ""
 
 
 def _probe_launch_caps(rd):
@@ -7796,8 +7830,13 @@ def lab_launch(name, click=None, hand=None):
             return False
         where = (force.get("where") if released else None) or rd.get("where")
         unread = ""
-        if hand is None:   # a launch by hand is only recorded: nothing is submitted here
+        if hand is not None:   # only recorded: nothing is submitted here
+            if rd.get("probe"):   # its limits are checked where the Lab starts it
+                return False
+        else:
             why, unread = home_quota(where, st)
+            if rd.get("probe"):
+                why = why or probe_hold(dict(rd, where=where), (seal.CLICKS.get(on) or {}).get("tree") if how == "click" else None)
             launch_held(name, why or None, where)
             if why:   # the click is kept: the next look tries again
                 return False
@@ -7856,8 +7895,6 @@ def lab_launch(name, click=None, hand=None):
             if not log.closed:
                 log.close()
         EXP_PROCS[name], began = proc, time.time()
-        if unread:
-            news_add(where or "local", f"{name} was started, but {unread}.")
 
         def pid(d):
             d[name]["launch"].update(pid=proc.pid, pid_t=began)   # not the launch's t, which is taken before its record is made
@@ -7873,6 +7910,10 @@ def lab_launch(name, click=None, hand=None):
         rules.put("speed", experiment.RULE_RUNNING, st["page"], experiment.ask("speed", name))
         rules.put("resources", experiment.RULE_RUNNING, st["page"], experiment.ask("resources", name), delay=max(180, (minutes or 0) * 6))
     threading.Thread(target=lambda: exp_exited(name, proc.wait(), t0), daemon=True).start()
+    if unread:
+        news_add(where or "local", f"{name} was started, but {unread}.")
+    if rd.get("probe"):
+        news_add(where, f"The Lab started the probe {name}.")
     return True
 
 
@@ -9016,6 +9057,10 @@ def exp_header(name, out=None):
     if pending and st["command"] and (issue := bound.dependency_problem(st["command"], _batch_text(rd["argv"][0] if len(rd["argv"]) == 1 else rd["argv"]))):
         chain = f'<p class="exp-note warn">Warning! {E(issue)}</p>'
     caps_text = _caps_summary(_probe_launch_caps(rd)) if pending and (st["command"] or rd.get("script")) else ""
+    if pending and rd.get("probe"):
+        why = probe_hold(rd)
+        act.append(f'<p class="exp-note{" warn" if why else ""}">This run is declared a probe: it starts only within the limits of a probe, and it is not scored. '
+                   + (f"It may not start now: {E(why)}." if why else "It is within them now.") + "</p>")
     if pending:
         # the Judge's "not yet" and the approval are shown in their own boxes, with the badge: not repeated here
         miss = [m for m in experiment.missing(st)[0] if not m.startswith(("the open flag", "the owner has not approved", "the latest ruling of the Judge is \"not yet\""))]
@@ -9125,7 +9170,7 @@ def exp_header(name, out=None):
                 shown += f'<p class="small">Not covered by file checks: {E(", ".join(uncovered))}</p>'
         if pending and caps_text:
             shown += f'<p class="muted small">Slurm caps: {E(caps_text)}</p>'
-        if pending and (issues := _probe_assessment(rd)) is not None:
+        if pending and not rd.get("probe") and (issues := _probe_assessment(rd)) is not None:
             preview = " ".join(issues) if issues else "Within the configured limits for one probe. Approval is still required."
             shown += f'<p class="small"><b>Probe limits</b> {E(preview)}</p>'
         where = str(rd.get("where") or "local")
@@ -14187,6 +14232,8 @@ class H(BaseHTTPRequestHandler):
                     argv_b = rd.get("argv") if isinstance(rd, dict) and isinstance(rd.get("argv"), list) else []
                     if _rci_submit(argv_b) and (problem := bound.export_problem(argv_b[2:], _batch_text(argv_b))):
                         return self.send(json.dumps(dict(error=problem)), "application/json")
+                    if isinstance(rd, dict) and rd.get("probe") and not rd.get("done") and (why := probe_hold(rd)):
+                        return self.send(json.dumps(dict(error=f"This probe may not start now: {why}.")), "application/json")
                     err = remote_launch.approve(x.group(1), marks, rd, q.get("remote_folder", ""), remote_mark)
                     if not err:   # the command stored by `experiment.py ready`, never anything of this request, starts if nothing else is missing
                         import seal

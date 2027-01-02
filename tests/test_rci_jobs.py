@@ -826,6 +826,174 @@ echo 4711
         self.assertEqual(server.home_quota("rci", st), ("", ""))
         self.assertNotIn("#home", server.probe_cmd(server.machines_cfg()[0]))
 
+    def probe_cluster(self, **machine):
+        """quota_cluster() with probes allowed on its partition cpu, and a fake squeue; queue(*rows) makes its rows the last answer."""
+        self.quota_cluster()("10 100\n")
+        bin_dir = os.environ["PATH"].split(os.pathsep)[0]
+        rows = os.path.join(bin_dir, "rows")
+        _make_executable(bin_dir, "squeue", f"#!/bin/bash\ncat '{rows}'\n")
+        self.server.machines_cfg()[0].update(dict(probe_partitions=["cpu"]), **machine)
+        for name, directives in (("probe.batch", "-p cpu -t 10"), ("gpu.batch", "-p cpu -t 10 -G 1"), ("long.batch", "-p cpu -t 300")):
+            path = os.path.join(self.J.PROJECT, name)
+            with open(path, "w") as f:
+                f.write(f"#!/bin/bash\n#SBATCH {directives}\necho ok\n")
+            self.addCleanup(os.remove, path)
+
+        def queue(*jobs):
+            with open(rows, "w") as f:
+                f.write("".join(f"{i}|probe|{state}|0:00|10:00|cpu|1;gres/gpu:{gpus}|1|4G|n1\n" for i, state, gpus in jobs))
+            self.server.poll_once()
+        queue()
+        return queue
+
+    def offer_probe(self, script="probe.batch"):
+        J, X = self.J, self.X
+        X.make_ready(J.NAME, ["rci", "submit", script], where="rci", minutes=10, until_exit=True, probe=True)
+        J.judge("may launch")
+        X.settle(J.NAME)
+
+    def open_probes(self, *jobs, ended=None):
+        """Other pages whose last run is a probe on the cluster, with these job ids."""
+        launches = {f"other-{i}": dict(launch=dict(t=5, by="lab", where="Cluster", probe=True, job=job, jobs=[job]), ended=ended) for i, job in enumerate(jobs)}
+        self.X.change(lambda d: d.update(launches))
+        self.addCleanup(self.X.change, lambda d: [d.pop(k, None) for k in launches])
+
+    def test_a_probe_within_the_limits_starts_and_is_told(self):
+        J, X, server = self.J, self.X, self.server
+        self.probe_cluster()
+        self.offer_probe()
+        self.assertIn("declared a probe", server.exp_header(J.NAME)[0])
+        self.assertFalse(server.lab_launch(J.NAME))   # within every limit, and still not without the owner's click
+        self.assertEqual(self.call_approve(launch=None), (200, {"ok": True}))
+        self.wait_for_exit()
+        ln = X.load()[J.NAME]["launch"]
+        self.assertTrue(ln["probe"])
+        self.assertEqual(ln["job"], "4711")
+        self.assertTrue(any(f"started the probe {J.NAME}" in c.args[1] for c in server.news_add.call_args_list))
+        self.assertIn("It is a probe", server.exp_header(J.NAME)[1])
+
+    def test_a_probe_over_a_limit_never_starts(self):
+        J, X, server = self.J, self.X, self.server
+        self.probe_cluster()
+        self.offer_probe("long.batch")
+        self.assertIn("at most 240 minutes", server.exp_header(J.NAME)[0])
+        self.assertIn("at most 240 minutes", self.call_approve(launch=None)[1]["error"])
+        self.assertNotIn(J.NAME, self.seal.CLICKS)
+        self.assertIsNone(X.load()[J.NAME].get("launch"))
+        for argv, machine, want in ((["rci submit probe.batch"], {}, "separate words"), (["rci", "submit", "probe.batch"], dict(probe_partitions=[]), "probe_partitions"),
+                                    (["rci", "submit", "--array=0-100", "probe.batch"], {}, "100 tasks"), (["rci", "submit", "-G2", "probe.batch"], {}, "one GPU")):
+            with self.subTest(argv=argv, machine=machine), mock.patch.dict(server.machines_cfg()[0], machine):
+                self.assertIn(want, server.probe_hold(dict(argv=argv, where="rci", probe=True)))
+
+    def test_a_forced_probe_keeps_its_limits(self):
+        import owner
+        J, X, server = self.J, self.X, self.server
+        self.probe_cluster()
+        self.offer_probe("long.batch")
+        X.change(lambda d: d[J.NAME]["ready"].update(force=dict(reason="deadline", t=time.time())))
+        with mock.patch.object(server, "approve_refusal", return_value=None):
+            r = owner.force_allow(None, J.NAME, dict(cmd=X.force_mark(X.load()[J.NAME]["ready"])))
+        self.assertIn("at most 240 minutes", r["error"])
+        self.assertIsNone(X.load()[J.NAME].get("launch"))
+        self.assertFalse(server.lab_launch(J.NAME, hand=dict(job="9")))
+
+    def test_at_most_three_probes_run_at_once(self):
+        J, X, server = self.J, self.X, self.server
+        queue = self.probe_cluster()
+        self.offer_probe()
+        self.open_probes("1", "2", "3")
+        self.assertIn("3 probes", self.call_approve(launch=None)[1]["error"])
+        self.open_probes("1", "2", "3", ended=9)   # recorded as ended, by hand or by a later launch, while the queue still has one
+        self.assertEqual(server.probe_hold(X.load()[J.NAME]["ready"]), "")
+        queue(("1", "RUNNING", 0), ("2_[0-3]", "PENDING", 0), ("3", "RUNNING", 0))
+        self.assertIn("3 probes", server.probe_hold(X.load()[J.NAME]["ready"]))
+        X.change(lambda d: d["other-0"].update(launch=None, history=[dict(launch=d["other-0"]["launch"], ended=9)]))
+        self.assertIn("3 probes", server.probe_hold(X.load()[J.NAME]["ready"]))
+        queue(("2_[0-3]", "PENDING", 0), ("3", "RUNNING", 0))
+        self.assertEqual(server.probe_hold(X.load()[J.NAME]["ready"]), "")
+        server.STATUS["hosts"]["rci"]["checked"] -= 3 * server.POLL_S
+        self.assertIn("cannot be counted", server.probe_hold(X.load()[J.NAME]["ready"]))
+
+    def test_waiting_probes_count_against_the_gpu_cap(self):
+        queue = self.probe_cluster(gpu_cap=2)
+        gpu, cpu = (dict(argv=["rci", "submit", s], where="rci", probe=True) for s in ("gpu.batch", "probe.batch"))
+        queue(("50", "RUNNING", 1))
+        self.assertEqual(self.server.probe_hold(gpu), "")
+        self.open_probes("1")   # submitted, not running yet
+        self.assertIn("GPU cap", self.server.probe_hold(gpu))
+        self.assertEqual(self.server.probe_hold(cpu), "")
+        queue(("50", "PENDING", 1), ("1", "RUNNING", 1))   # running now: counted once
+        self.assertEqual(self.server.probe_hold(gpu), "")
+
+    def test_a_relaunched_probe_waits_for_a_free_place(self):
+        J, X, server = self.J, self.X, self.server
+        queue = self.probe_cluster()
+        self.offer_probe()
+        self.assertEqual(self.call_approve(launch=None), (200, {"ok": True}))
+        self.wait_for_exit()
+        server.exp_job_ended(f"{J.NAME}|{X.load()[J.NAME]['launch']['t']}|4711", {"completed": 1})
+        queue()
+        self.open_probes("1", "2", "3")
+        with mock.patch.object(sys, "argv", ["experiment.py", "relaunch", J.NAME, "--", "rci", "submit", "probe.batch"]), contextlib.redirect_stdout(io.StringIO()):
+            X.main()
+        self.assertTrue(X.load()[J.NAME]["ready"]["probe"])   # a probe stays one
+        self.assertFalse(server.lab_launch(J.NAME))
+        self.assertRegex(X.state_line(X.status(J.NAME)), "^held: 3 probes")
+        self.open_probes("1", "2", "3", ended=9)
+        self.assertTrue(server.lab_launch(J.NAME))
+        self.wait_for_exit()
+
+    def test_a_probe_is_not_scored_and_its_full_run_needs_a_new_ruling_and_click(self):
+        J, X, server = self.J, self.X, self.server
+
+        def tool(*args):
+            out = io.StringIO()
+            with mock.patch.object(sys, "argv", ["experiment.py", *args]), contextlib.redirect_stdout(out):
+                X.main()
+            return out.getvalue()
+        queue = self.probe_cluster()
+        with self.assertRaisesRegex(SystemExit, "not a probe"):
+            tool("promote", J.NAME, "--", "rci", "submit", "long.batch")
+        with self.assertRaisesRegex(SystemExit, "needs the command"):
+            tool("ready", J.NAME, "--probe", "--where", "rci")
+        tool("ready", J.NAME, "--probe", "--where", "rci", "--minutes", "10", "--", "rci", "submit", "probe.batch")
+        tool("ready", J.NAME, "--again")
+        self.assertTrue(X.load()[J.NAME]["ready"]["probe"])
+        J.judge("may launch")
+        X.settle(J.NAME)
+        with self.assertRaisesRegex(SystemExit, "only the Lab starts"):
+            tool("launch", J.NAME, "--job", "5")
+        self.assertEqual(self.call_approve(launch=None), (200, {"ok": True}))
+        self.wait_for_exit()
+        with self.assertRaisesRegex(SystemExit, "recorded as running"):
+            tool("promote", J.NAME, "--", "rci", "submit", "long.batch")
+        server.exp_job_ended(f"{J.NAME}|{X.load()[J.NAME]['launch']['t']}|4711", {"completed": 1})
+        queue()
+        st = X.status(J.NAME)
+        self.assertEqual(X.state_line(st), "ended: a probe, which is not scored")
+        self.assertIn("a probe", X.record_scoring(J.NAME))
+        self.assertTrue(X.partial_problem(X.load()[J.NAME], "end checked"))
+        self.assertEqual([i for i in X.rules.load() if i.get("because") == X.RULE_ENDED], [])
+        self.assertTrue([w for w in J.open_items() if w["name"] == f"Probe: {J.NAME}"])
+
+        said = tool("promote", J.NAME, "--where", "rci", "--minutes", "300", "--", "rci", "submit", "probe.batch")   # even the same command
+        self.assertIn("The probe ran", said)
+        self.assertFalse([w for w in J.open_items() if w["name"] == f"Probe: {J.NAME}"])
+        st = X.status(J.NAME)
+        self.assertNotIn("probe", st["ready"])
+        self.assertIsNone(st["judge"])   # the Judge ruled on the probe
+        self.assertIsNone(st["seen"])
+        self.assertFalse(server.lab_launch(J.NAME))
+        J.judge("may launch")
+        self.assertFalse(server.lab_launch(J.NAME))   # the owner clicked for the probe
+        X.settle(J.NAME)
+        self.assertEqual(self.call_approve(launch=None), (200, {"ok": True}))
+        self.wait_for_exit()
+        rec = X.load()[J.NAME]
+        self.assertFalse(rec["launch"].get("probe"))
+        self.assertTrue(rec["history"][0]["launch"]["probe"])
+        self.assertIn("a probe, not scored", X.say(X.status(J.NAME)))
+
     def wait_for_exit(self):
         for _ in range(200):
             if self.J.NAME not in self.server.EXP_PROCS:

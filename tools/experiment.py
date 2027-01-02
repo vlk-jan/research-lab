@@ -9,6 +9,8 @@ Used from the project root:
     python <Lab folder>/tools/experiment.py attempts <page folder>            further attempts may follow (a repair): the end of a run queues no scoring
     python <Lab folder>/tools/experiment.py complete <page folder>            the last attempt has run (or runs now): the page is scored after it
     python <Lab folder>/tools/experiment.py withdraw <page folder> "<reason>"   take a page that was declared ready out of the queue
+    python <Lab folder>/tools/experiment.py ready    <page folder> --probe [--where <machine>] [--minutes <expected length>] -- rci submit <options> <batch file>   a short trial run
+    python <Lab folder>/tools/experiment.py promote  <page folder> [--where <machine>] [--minutes <expected length>] -- <the command>   the full run after an ended probe
     python <Lab folder>/tools/experiment.py end      <page folder>
     python <Lab folder>/tools/experiment.py score    <page folder> [--partial "<reason>" (authenticated Archmage only)] [--surprise "<bar>: expected holds, failed" ...]
     python <Lab folder>/tools/experiment.py status   <page folder>
@@ -101,6 +103,12 @@ are declared, while a run the Lab started or its start command is still running 
 follows has not been seen to end, and for a run that was stopped or had a job that did not complete. For an ended run the owner can request partial scoring on its page.
 Only the Archmage in a running Lab turn may give `--partial "<reason>"` for missing results. Include "end checked" after verifying an owner stop or unknown job end.
 Every attempt stays in the record.
+
+`ready --probe` declares a short trial run on a cluster with `probe_partitions` in lab.json. It needs the Judge's ruling and
+the owner's click as any run. The Lab refuses or holds it, a forced one too, when it asks for more than 240 minutes, 100 tasks, one GPU at a time
+or another partition, when three probes may still run there, or when the GPUs in use and those of waiting probes reach `gpu_cap`. A probe
+is never scored; its end waits for the Archmage. `promote` declares the full run as `ready` does: the ruling and the approval of the
+probe do not count for it, and the probe stays in the record as an earlier attempt.
 
 A launch queues the Clockwright at once and the Vaultwarden a few minutes later; `score` queues the Judge and the
 Tracker. No reviewer and no rule stops a job.
@@ -558,7 +566,7 @@ NUMBER, TIME, ATOM = "num", "time", "atom"
 COST = {"where": str, "minutes": NUMBER, "request": {"*": [ATOM]}, "expected": NUMBER}
 NOTE = {"text": str, "t": NUMBER, "run": str, "_need": ("text",)}
 READY = {"t": NUMBER, "argv": [str], "where": str, "minutes": NUMBER, "until_exit": bool, "script": str, "family": str, "flags": [{"id": str, "how": str, "why": str, "_need": ("id",)}],
-         "reading": str, "request": [str], "relaunch": bool, "done": bool, "bars_hash": str, "setup_hash": str,
+         "reading": str, "request": [str], "relaunch": bool, "probe": bool, "done": bool, "bars_hash": str, "setup_hash": str,
          "force": {"reason": str, "t": NUMBER, "where": str, "job": str, "minutes": NUMBER}, "_need": ("t",)}
 APPROVAL = {"bars_hash": str, "setup_hash": str, "cost_hash": str, "t": NUMBER, "bars": str, "setup": str, "cost": COST, "cmd": str, "argv_mark": str,
             "files": {"*": str}, "judge_run": str, "seal": str, "cancelled_for": str, "cancelled_t": NUMBER}
@@ -566,7 +574,7 @@ RECORD = {"t": NUMBER, "command": str, "cwd": str, "machine": str, "host": str, 
           "diff_cut": bool, "diff_file": str, "script": str, "python": str, "packages": {"*": str}, "python_path": str, "packages_note": str,
           "approved_tree": str, "tree_unbound": str, "rci_snapshot": {"job": str, "prefix": str, "commit": str, "tree": str},
           "setup": str, "setup_from": str, "error": str}
-LAUNCH = {"bars_hash": str, "setup_hash": str, "cost_hash": str, "bars": str, "setup": str, "t": TIME, "where": str, "job": str, "minutes": NUMBER, "forced": str, "followed": bool,
+LAUNCH = {"bars_hash": str, "setup_hash": str, "cost_hash": str, "bars": str, "setup": str, "t": TIME, "where": str, "job": str, "minutes": NUMBER, "forced": str, "followed": bool, "probe": bool,
           "missing": [str], "judge": bool, "seen": {"t": NUMBER, "of": str, "own": bool, "lowered": [str], "_need": ("t", "of")}, "note": str, "by": str, "pid": int, "pid_t": NUMBER, "command": str,
           "record": RECORD, "judge_notes": [NOTE], "cost": COST, "exit": int, "exit_t": NUMBER, "scoring_queued": NUMBER, "force_asked": str,
           "until_exit": bool, "start_unknown": NUMBER, "start_over": NUMBER, "jobs": [str], "jobs_never": [str], "jobs_ended": {"*": {"*": int}},
@@ -748,6 +756,8 @@ def status(name, d=None):
     ruled = sorted((r for r in revs if r.get("ended") and r.get("ruling")), key=lambda r: num(r["ended"]))   # the latest is the one given last, whenever its run began
     wd = rec.get("withdrawn") or None
     cut_t = withdrawn_since(rec)   # rulings and approvals given before the last withdrawal no longer count
+    if rd and not rd.get("probe") and (rec.get("launch") or {}).get("probe"):   # a full run after a probe: what was ruled and approved was the probe
+        cut_t = max(cut_t, num(rec["launch"].get("t")))
     judge = next((r for r in reversed(ruled) if r["who"] == "referee" and r["ruling"] in BEFORE and r["ended"] > cut_t), None)
     judge_ok = bool(judge and judge["ruling"] == "may launch" and same(judge, now))
     judge_here = bool(judge and same(judge, now))   # the latest ruling was given on the text as it is now
@@ -843,7 +853,7 @@ def state_line(st):
             if not end:
                 return "running"
             return "running until " + (time.strftime("%H:%M", time.localtime(end)) if time.strftime("%Y-%m-%d", time.localtime(end)) == today() else day(end) + " " + time.strftime("%H:%M", time.localtime(end)))
-        reason = st.get("stopped") or snapshot_problem(ln)
+        reason = st.get("stopped") or snapshot_problem(ln) or ("a probe, which is not scored" if ln.get("probe") else "")
         return "ended: " + reason if reason else "ended, being scored"
     if not st["pending"]:
         return "being prepared"
@@ -1025,7 +1035,7 @@ def item_clear(name, note):
 def items_done(name, note):
     """Close everything that waited for a launch of this page."""
     item_clear(name, note)
-    for what in ("Request", "Attempt", "Approval cancelled", "Stuck", "Start unknown", "Dependency"):
+    for what in ("Request", "Attempt", "Probe", "Approval cancelled", "Stuck", "Start unknown", "Dependency"):
         item_close(item_name(name, what), note)
     for f in cards.all_flags():
         item_close(item_name(name, f"Flag {f['id']}"), note)
@@ -1386,7 +1396,7 @@ def attempt_outcome(h):
     if h.get("partial"):
         missing = incomplete(h["launch"])
         return "partial result: " + h["partial"] + (f" ({missing})" if missing else "")
-    return "scored" if h.get("scored") else "not scored"
+    return "scored" if h.get("scored") else "a probe, not scored" if h["launch"].get("probe") else "not scored"
 
 
 def partial_problem(rec, reason):
@@ -1395,6 +1405,8 @@ def partial_problem(rec, reason):
         return "give a partial scoring reason of 1 to 500 characters"
     if not ln.get("t") or not rec.get("ended") or rec.get("scored") or rec.get("withdrawn"):
         return "partial scoring needs an ended, unscored run"
+    if ln.get("probe"):
+        return "its last run was a probe, which is never scored"
     if (rec.get("attempts") or {}).get("open") or rec.get("pending") or (rec.get("ready") and not rec["ready"].get("done")):
         return "another attempt is open or a launch is pending"
     if ln.get("by") == "lab" and not ln.get("exit_t"):
@@ -1428,6 +1440,8 @@ def unsafe(rec):
     bad = sorted({s for st in [ln.get("job_states"), *(ln.get("jobs_ended") or {}).values()] for s in st or {} if s != "completed"})
     if (rec.get("attempts") or {}).get("open"):
         return "further attempts were declared possible, and the last one has not been named. The page is scored once, after the last attempt: `complete` names it"
+    if ln.get("probe"):
+        return "its last run was a probe, which is never scored: `promote` declares the full run"
     if rec.get("stopped") or ln.get("owner_stop"):
         return f"its run was stopped ({rec.get('stopped') or 'by the owner'})"
     if issue := snapshot_problem(ln):
@@ -1513,6 +1527,12 @@ def queue_scoring(name, code, t):
     whoever asks; t: the launch the caller saw end."""
     rec = load().get(name) or {}
     if not rec.get("launch") or rec.get("scored") or (rec.get("launch") or {}).get("scoring_queued"):
+        return None
+    if rec["launch"].get("probe"):
+        item_wait(item_name(name, "Probe"), "main", f"experiments/{name}/index.md", "a probe ended",
+                  f"For the Archmage: the probe {name} ended" + (f" with code {code}" if code not in (0, None) else "") + ". A probe is not scored, and what it shows is a pilot result. "
+                  f"Declare the full run with `python3 {LABREL}/tools/experiment.py promote {name} --where <machine> --minutes <expected length> -- <command>`; it needs a new ruling of the Judge and a new click of the owner. "
+                  f"Or take the page out with `withdraw`.")
         return None
     if (rec.get("attempts") or {}).get("open"):   # a repair that may need another attempt: nobody scores until the launcher says the last one ran
         attempt_wait(name, rec, code)
@@ -1648,7 +1668,7 @@ def lab_runs_reading():
     return bool(os.environ.get("LAB_CALLER") and os.environ.get("LAB_PORT")) or rules.server_alive()
 
 
-def make_ready(name, argv, where=None, minutes=None, until_exit=False, sync=False, relaunch=False):
+def make_ready(name, argv, where=None, minutes=None, until_exit=False, sync=False, relaunch=False, probe=False):
     """Store that the page is ready, with the start command if one is given, look for flags, and queue the Judge
     unless he has ruled "may launch" on this text. Returns the status afterwards."""
     st = status(name)
@@ -1657,7 +1677,7 @@ def make_ready(name, argv, where=None, minutes=None, until_exit=False, sync=Fals
     others = [f for f in cards.open_flags() if f["id"] not in {e["id"] for e in found if e["how"] == "code"} and f.get("recognize")]   # imported only, or not followed: read for too
     rd = dict(t=now, argv=list(argv) if argv else None, where=where, minutes=minutes, until_exit=bool(until_exit), script=script, family=family, flags=found,
               reading="pending" if others and script else ("no other open flag to look for" if script else "the Setup names no script that is a file of the project"),
-              request=note, relaunch=bool(relaunch), done=False, bars_hash=st["marks"]["bars_hash"], setup_hash=st["marks"]["setup_hash"])
+              request=note, relaunch=bool(relaunch), done=False, bars_hash=st["marks"]["bars_hash"], setup_hash=st["marks"]["setup_hash"], **(dict(probe=True) if probe else {}))
 
     def put(d):
         r = d.setdefault(name, {})
@@ -1825,7 +1845,8 @@ def launch_record(name, st, where=None, job=None, minutes=None, force=None, miss
         prov["approved_tree"] = approved_tree
     elif slurm_target(where or rd.get("where"), st["command"] if by == "lab" else command, st.get("cost")):
         prov["tree_unbound"] = "the launch was forced" if force else "the launch was made by hand" if by != "lab" else "the start command is not a direct rci submit"
-    note = "relaunch of the same page, with the same bars and setup" if rd.get("relaunch") and not rd.get("done") else \
+    probe = bool(rd.get("probe") and not rd.get("done"))
+    note = "probe" if probe else "relaunch of the same page, with the same bars and setup" if rd.get("relaunch") and not rd.get("done") else \
         f"repeat of {s['of']}, same bars and setup as approved on {day(s['t'])}" if s and not s["own"] else None
     minutes = minutes if minutes is not None else rd.get("minutes")
     where = where or rd.get("where")
@@ -1850,7 +1871,7 @@ def launch_record(name, st, where=None, job=None, minutes=None, force=None, miss
         unwithdraw(rec, now, "launched")
         rec.update(launch=dict(st["marks"], bars=st["bars_text"], setup=st["setup_text"], t=now, where=where, job=job, minutes=minutes, forced=force if force and miss else None, missing=list(miss) if force else [],
                                judge=bool(st["judge_ok"]), seen=s, note=note, by=by, pid=pid, command=st["command"] if by == "lab" else None, record=prov,
-                               judge_notes=st.get("judge_notes") or [], cost=st.get("cost"), until_exit=bool(rd.get("until_exit")), followed=there), ended=None, scored=None)   # until_exit: of this launch, not of a later `ready`
+                               judge_notes=st.get("judge_notes") or [], cost=st.get("cost"), until_exit=bool(rd.get("until_exit")), followed=there, **(dict(probe=True) if probe else {})), ended=None, scored=None)   # until_exit: of this launch, not of a later `ready`
         # Discard the previous grant under the record lock, including on an offline --force.
         try:
             os.unlink(remote_marker(name))
@@ -1945,7 +1966,7 @@ def say(st):
                                           else "this page is older than the reviews: no launch and no review was recorded for it"))
     rd = st["ready"]
     if rd:
-        out.append(f"  ready:         declared at {when(rd['t'])}" + (f"; start command: {st['command']}" if st["command"] else "; no start command, the run is started by hand")
+        out.append(f"  ready:         declared at {when(rd['t'])}" + (f"; start command: {st['command']}" if st["command"] else "; no start command, the run is started by hand") + ("; a probe" if rd.get("probe") else "")
                    + (f"; script {rd['script']}" if rd.get("script") else ""))
     if st["pending"] and isinstance(rd.get("force"), dict):
         out.append(f"  forced launch: asked for ({rd['force'].get('reason')}); it waits for the owner's press on the page, unless the Judge's ruling and the approval come first")
@@ -2085,7 +2106,7 @@ def main():
     if "--" in argv:
         k = argv.index("--"); argv, cmd = argv[:k], argv[k + 1:]
     ap = argparse.ArgumentParser(description="Record the state of an experiment, declare it ready with its start command, and keep the flags and cards of families of scripts. See the top of this file.")
-    ap.add_argument("verb", choices=["ready", "launch", "relaunch", "end", "score", "status", "approved", "estimate", "family", "needs", "flag", "flagscan", "attempts", "complete", "stuck", "settle", "withdraw"])
+    ap.add_argument("verb", choices=["ready", "launch", "relaunch", "end", "score", "status", "approved", "estimate", "family", "needs", "flag", "flagscan", "attempts", "complete", "stuck", "settle", "withdraw", "promote"])
     ap.add_argument("args", nargs="*", help="the folder name of the experiment under pages/experiments/; for `flag`, `needs` and `family` see the top of the file")
     ap.add_argument("--where", default=None, help="ready, launch: the machine")
     ap.add_argument("--job", default=None, help="launch: the job id or process id there")
@@ -2095,6 +2116,7 @@ def main():
     ap.add_argument("--until-exit", action="store_true", help="ready: the default now (the Lab records the end when the start command exits); kept for older instructions, and for --again on a page declared before the change")
     ap.add_argument("--detaches", action="store_true", help="ready, relaunch: the start command returns before the run is done and prints no job id; its end is recorded with `end`. Without this flag its exit is the end of the run")
     ap.add_argument("--attempts", action="store_true", help="ready, relaunch: a repair that may need further attempts under the same bars; nobody scores the page until `complete`")
+    ap.add_argument("--probe", action="store_true", help="ready: a short trial run on a cluster, which the Lab starts only within the limits of a probe; it is never scored (see `promote`)")
     ap.add_argument("--page", default=None, help="flag <id> notnow: the experiment page it is put off for")
     ap.add_argument("--partial", metavar="REASON", help="score: authenticated Archmage only. Owners use the experiment page.")
     ap.add_argument("--surprise", action="append", default=None, metavar="BAR: EXPECTED, OUTCOME",
@@ -2107,8 +2129,10 @@ def main():
     a = ap.parse_intermixed_args(argv)
     if a.partial is not None and a.verb != "score":
         ap.error("--partial is only for score")
+    if a.probe and a.verb != "ready":
+        ap.error("--probe is only for ready; a probe that is launched again stays one")
     tool = f"python3 {LABREL}/tools/experiment.py"
-    if a.verb in ("ready", "launch", "relaunch") and a.minutes is not None and not (0 < a.minutes and time.time() + a.minutes * 60 < 1e11):   # also nan and inf; checked before anything is written
+    if a.verb in ("ready", "launch", "relaunch", "promote") and a.minutes is not None and not (0 < a.minutes and time.time() + a.minutes * 60 < 1e11):   # also nan and inf; checked before anything is written
         sys.exit("--minutes needs a number of minutes above 0 (and an end that a clock can show). Nothing was recorded.")
     if a.verb == "flag":
         return flag_verb(a, ap, tool)
@@ -2216,6 +2240,16 @@ def main():
         sys.exit(f"Not ready: {name} was withdrawn at {when(rec['withdrawn'].get('t'))} ({rec['withdrawn'].get('reason')}). Answer nothing more; finish.")
     if a.verb in ("launch", "relaunch") and rec.get("withdrawn") and not (a.verb == "launch" and a.force):
         sys.exit(f"Not {a.verb}ed: {name} was withdrawn at {when(rec['withdrawn'].get('t'))} ({rec['withdrawn'].get('reason')}). Declare it ready again first:  {tool} ready {name} -- <command>")
+    if a.verb == "promote":   # an ordinary `ready`: after a probe the ruling and the approval start anew (status)
+        ln = rec.get("launch") or {}
+        if not ln.get("probe"):
+            sys.exit(f"Not promoted: the last run of {name} was not a probe. Declare a run with:  {tool} ready {name} -- <command>")
+        if not cmd:
+            sys.exit(f"Give the command of the full run:  {tool} promote {name} --where <machine> --minutes <expected length> -- <command>")
+        a.verb = "ready"
+        if rec.get("ended"):
+            print(f"The probe ran {(rec['ended'] - ln['t']) / 60:.0f} min" + (f" on {ln['where']}" if ln.get("where") else "") + ", with the time in the queue. What it showed stays a pilot result.")
+            item_close(item_name(name, "Probe"), "the full run is declared")
     if a.verb == "ready":
         if rec.get("withdrawn"):
             print(f"{name} was withdrawn at {when(rec['withdrawn'].get('t'))} ({rec['withdrawn'].get('reason')}); declaring it ready brings it back. "
@@ -2227,6 +2261,7 @@ def main():
             cmd = prev.get("argv")
             a.where = a.where or prev.get("where")
             a.minutes = a.minutes if a.minutes is not None else prev.get("minutes")
+            a.probe = a.probe or bool(prev.get("probe"))
             a.until_exit = a.until_exit or bool(prev.get("until_exit"))   # as stored: a page declared before the default changed keeps what it meant
         elif prev and not prev.get("done"):   # declared ready again: what is not given is kept, so that the cost does not change by an omission
             kept = []
@@ -2236,6 +2271,8 @@ def main():
                 a.minutes = prev["minutes"]; kept.append(f"{a.minutes:g} minutes")
             if kept:
                 print("Kept from the earlier `ready`: " + ", ".join(kept) + ". Give --where or --minutes to change them (a change of the cost cancels the owner's approval).")
+        if a.probe and not cmd:
+            sys.exit(f"A probe needs the command that the Lab starts:  {tool} ready {name} --probe -- rci submit <options> <batch file>")
         early = [m for m in missing(dict(st, judge=dict(ruling="may launch"), judge_ok=True, seen=True, pending=False))[0]]
         if early:
             sys.exit("Not ready: " + "; ".join(early) + ". Complete the page first; the Judge was not called.")
@@ -2243,11 +2280,11 @@ def main():
             sys.exit(f"Not ready: {name} is recorded as running since {when(rec['launch']['t'])}. Record its end first, or use `relaunch`.")
         if a.attempts:
             attempts_open(name)
-        st = make_ready(name, cmd, a.where, a.minutes, not a.detaches and (a.until_exit if a.again else True))
+        st = make_ready(name, cmd, a.where, a.minutes, not a.detaches and (a.until_exit if a.again else True), probe=a.probe)
         miss, need_owner = missing(st)
         if need_owner:
             item_raise(st)
-        print(f"{name} is declared ready." + (f" Stored start command: {st['command']}" if st["command"] else " No start command was given: start the run by hand with `launch` when everything is in place."))
+        print(f"{name} is declared ready" + (" as a probe." if a.probe else ".") + (f" Stored start command: {st['command']}" if st["command"] else " No start command was given: start the run by hand with `launch` when everything is in place."))
         for f in st["flags"]:
             if f["how"] in ("imports", "unknown"):
                 print(f"  flag {f['id']}: {f.get('why')}. It does not hold the launch; the reading check looks at it too.")
@@ -2265,6 +2302,8 @@ def main():
     if a.verb in ("launch", "relaunch"):
         if a.force is not None and not a.force.strip():
             sys.exit("--force needs the reason in words.")
+        if a.verb == "launch" and not a.force and st["pending"] and st["ready"].get("probe"):
+            sys.exit(f"Not launched: {name} waits as a probe, which only the Lab starts, within the limits of a probe, after the owner's click.")
         if a.verb == "relaunch":
             ln = rec.get("launch")
             if not ln:
@@ -2272,9 +2311,11 @@ def main():
             if not same(ln, st["marks"]):
                 sys.exit(f"Not relaunched: the Bars or the Setup of {name} changed since its launch. A changed page needs a new ruling of the Judge and a new click of the owner: use `ready {name} --again`.")
             if cmd or not (st["pending"] and st["ready"].get("relaunch")):   # declares the new run; the current one is ended only when the Lab launches this one
+                if ln.get("probe") and not cmd and not a.force:
+                    sys.exit(f"Not relaunched: a probe is launched again with its command:  {tool} relaunch {name} -- <command>")
                 if a.attempts:
                     attempts_open(name)
-                st = make_ready(name, cmd, ln.get("where"), a.minutes if a.minutes is not None else ln.get("minutes"), not a.detaches, sync=not cmd, relaunch=True)
+                st = make_ready(name, cmd, ln.get("where"), a.minutes if a.minutes is not None else ln.get("minutes"), not a.detaches, sync=not cmd, relaunch=True, probe=bool(ln.get("probe")))
                 if cmd or not a.force:   # --force without a command records the owner's override below, on the run just declared
                     miss, need_owner = missing(st)
                     if need_owner:   # asked here, where the run is declared: a refused `relaunch` after it writes nothing

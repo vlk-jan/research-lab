@@ -458,7 +458,7 @@ def probe_problems(argv, script_text, *, partitions, partition_seconds=None, gpu
             if gpu_remaining is None:
                 problems.append("Cannot check the GPU cap without a recent, complete queue and GPU count.")
             elif gpu_remaining < 1:
-                problems.append("Your running jobs already meet or exceed the configured GPU cap.")
+                problems.append("Your running jobs and waiting probes already meet or exceed the configured GPU cap.")
         if "h200" in value.lower() and "h200" not in part.lower():
             problems.append("H200 probes require an explicitly allowed H200 partition.")
     return problems
