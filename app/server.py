@@ -6350,7 +6350,7 @@ JOB_KEEP = 60        # the event files of this many ended jobs, turns and succes
 JOB_LIVE = {}        # id of a running job or rule run: {step, step_t, pos} read from its events
 JOB_STOP = {}        # id of a job or reviewer run: who stopped it ("the owner")
 REVIEW_PROCS = {}     # only a child launched by this server can be signalled by Stop
-REVIEW_END = threading.Lock()   # an accepted Stop must precede the decision to retry
+REVIEW_END = threading.Lock()   # an accepted Stop must precede the decision to retry; a pause and the hold of its run are one step for usage_unpause
 RULE_JOB_END = "a job he sent ended"
 
 
@@ -6467,8 +6467,9 @@ def usage_unpause(family):
                 i.pop("usage_family")
                 i.update(not_before=0, note=None)
     try:
-        rules.change(release)   # first: rules_tick starts none of them while the pause stands, and a failure leaves its button
-        usage_resume.clear(STATE, family)
+        with REVIEW_END:   # before the locks of the queue and of the pauses, as a run that closes takes them
+            rules.change(release)   # first: rules_tick starts none of them while the pause stands, and a failure leaves its button
+            usage_resume.clear(STATE, family)
     except (OSError, ValueError) as e:
         return f"The pause could not be removed: {e}"
 
@@ -6498,15 +6499,16 @@ def job_close(item, out, timeout, err):
         limit_text = limit_words(err, got.get("error"), read_text(out + ".err"))
         if usage_resume.is_usage_limit(limit_text):
             family = rule_family(item)
-            reset_at, dated = usage_pause(family, limit_text, now)
-            count, problem = usage_resume.next_hold(item, dated, any(got.get(k) for k in ("tokens_in", "tokens_out", "cost_usd")))
-            if problem:
-                why = why.rstrip(".") + ". " + problem
-            elif not item.get("no_retry"):
-                note = f"paused on {family} usage limit; resumes at {eu_when(reset_at)}"
-                rules.change(lambda items: [i.update(status="waiting", not_before=reset_at, usage_family=family, started=None, ended=None, pid=None, note=note, error=None, **count) for i in items if i.get("id") == jid])
-                JOB_LIVE.pop(jid, None)
-                return
+            with REVIEW_END:   # the pause and the hold in one step, as rule_close has it from rule_follow: usage_unpause waits for both
+                reset_at, dated = usage_pause(family, limit_text, now)
+                count, problem = usage_resume.next_hold(item, dated, any(got.get(k) for k in ("tokens_in", "tokens_out", "cost_usd")))
+                if problem:
+                    why = why.rstrip(".") + ". " + problem
+                elif not item.get("no_retry"):
+                    note = f"paused on {family} usage limit; resumes at {eu_when(reset_at)}"
+                    rules.change(lambda items: [i.update(status="waiting", not_before=reset_at, usage_family=family, started=None, ended=None, pid=None, note=note, error=None, **count) for i in items if i.get("id") == jid])
+                    JOB_LIVE.pop(jid, None)
+                    return
     report = (got.get("answer") or "").strip()
     wt_path = item.get("worktree")
     wt_meta = {}

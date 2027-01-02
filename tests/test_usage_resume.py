@@ -3,6 +3,7 @@
     PYTHONPATH=tests python3 -m unittest tests/test_usage_resume.py
 """
 import atexit
+import contextlib
 from datetime import datetime, timezone
 import json
 import os
@@ -10,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import warnings
@@ -438,6 +440,28 @@ with mock.patch.object(server.threading, 'Thread') as thread, mock.patch.object(
         self.assertEqual(server.usage_pause("claude", "Usage limit reached. Resets in 2 days", now), (now + 172800, True))
         self.assertEqual(server.usage_pause("claude", "Usage limit reached", now + 60), (now + 172800, False))
         self.assertIsNone(server.usage_pause("claude", "stream disconnected", now))
+
+    def test_a_pause_cleared_while_a_run_is_being_held_releases_the_run(self):
+        """The owner clears the pause between its record and the hold of the run that met it."""
+        record, clears = usage_resume.record, []
+
+        def cleared(*a, **kw):
+            record(*a, **kw)
+            clears.append(threading.Thread(target=server.usage_unpause, args=("claude",)))
+            clears[-1].start()
+            clears[-1].join(0.3)   # done by now, unless it waits for the hold
+        with tempfile.TemporaryDirectory(dir=project.STATE) as folder, mock.patch.object(server, "arch_wake"), mock.patch.object(usage_resume, "record", cleared):
+            out = os.path.join(folder, "run.jsonl")
+            for run, close in ((dict(id="j0000046", kind="job", who="worker", name="job"), server.job_close),
+                               (dict(id="0123456789ab", who="referee", request="review it"), lambda i, *a: server.rule_close(i, server.castlib.registry()["referee"], *a))):
+                with self.subTest(who=run["who"]):
+                    rules.change(lambda items: (items.clear(), items.append(dict(run, status="running"))))
+                    with server.REVIEW_END if run["who"] == "referee" else contextlib.nullcontext():   # as rule_follow holds it
+                        close(run, out, False, "Rate limit exceeded, resets in 2 days")
+                    clears[-1].join(10)
+                    self.assertFalse(clears[-1].is_alive())
+                    held, = rules.load()
+                    self.assertEqual((held["status"], held["not_before"], usage_resume.reported(server.STATE)), ("waiting", 0, {}))
 
     def test_a_chat_turn_that_hits_a_limit_pauses_its_provider(self):
         """The Archmage's and an advisor's turns (claude_follow), and the Writer's chat through Codex."""
