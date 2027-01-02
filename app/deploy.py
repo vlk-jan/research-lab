@@ -86,7 +86,6 @@ def systemd_unit(root, *, labrel="lab", env=None, port=None, name=None):
     lines = [
         "[Unit]",
         f"Description=Research Lab ({desc_name}) on 127.0.0.1",
-        "After=network.target",
         "# A start that is refused (port busy, another server holds the lock) is tried five times, then left stopped.",
         "StartLimitIntervalSec=300",
         "StartLimitBurst=5",
