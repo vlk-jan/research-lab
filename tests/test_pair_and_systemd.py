@@ -503,6 +503,10 @@ class SystemdUnitTests(unittest.TestCase):
 
 
 class DoctorServiceTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = os.path.realpath(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(mock.patch.dict(os.environ, XDG_STATE_HOME=self.tmp))
+
     def rows(self, clis=(), path="/nowhere"):
         got = {}
         with contextlib.redirect_stdout(io.StringIO()), mock.patch.object(lab.subprocess, "run", return_value=mock.Mock(returncode=0, stderr="")), \
@@ -518,11 +522,31 @@ class DoctorServiceTests(unittest.TestCase):
             os.chmod(os.path.join(tmp, name), 0o755)
         got = self.rows(("claude", "codex"), tmp)
         self.assertEqual({k: v[0] for k, v in got.items()},
-                         {"uv": True, "git": False, "ssh": False, "claude": True, "codex": False, "launcher": True, "guard folder": True})
+                         {"uv": True, "git": False, "ssh": False, "claude": True, "codex": False, "launcher": True, "guard folder": True, "state folder": True})
 
     def test_guard_folder_that_cannot_be_locked(self):
         with mock.patch.object(pair.fcntl, "flock", side_effect=OSError("no locks available")):
             self.assertEqual(self.rows()["guard folder"], (False, "no locks available"))
+
+    def test_guard_folder_that_pairing_refuses(self):
+        os.symlink(self.tmp, self.tmp + "-link")
+        self.addCleanup(os.remove, self.tmp + "-link")
+        with mock.patch.dict(os.environ, XDG_STATE_HOME=self.tmp + "-link"):
+            ok, note = self.rows()["guard folder"]
+        self.assertFalse(ok)
+        self.assertIn("Set XDG_STATE_HOME", note)
+
+    def test_state_folder_that_cannot_be_locked(self):
+        flock = fcntl.flock
+
+        def refuse(fd, how):   # the guard folder is locked itself, in the state folder a file, as serve.lock is
+            if stat.S_ISREG(os.fstat(fd if isinstance(fd, int) else fd.fileno()).st_mode):
+                raise OSError("no locks available")
+            return flock(fd, how)
+        with mock.patch.object(fcntl, "flock", side_effect=refuse):
+            got = self.rows()
+        self.assertTrue(got["guard folder"][0])
+        self.assertEqual(got["state folder"], (False, "no locks available"))
 
     def test_rci_is_found_in_the_local_bin(self):
         home = self.enterContext(tempfile.TemporaryDirectory())

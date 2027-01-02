@@ -25,6 +25,7 @@
 Where a Lab folder is asked for, it may be left out when the environment variable LAB_DIR names it.
 """
 import argparse
+import fcntl
 import hashlib
 import json
 import os
@@ -445,6 +446,7 @@ def rci_note(path):
 
 def doctor_service(row, clis):
     """What `lab serve` needs as a systemd --user service, looked up with the PATH `lab systemd` writes from this terminal."""
+    import owner
     import pair
     import server
     path = server.child_env()["PATH"]
@@ -460,11 +462,21 @@ def doctor_service(row, clis):
             why = str(e)[:200]
         row(not why, "launcher", why or "starts with this PATH alone, in the service's own Python (~/.cache/research-lab)")
     try:   # a lock too: on some network file systems it fails, and pairing then refuses every code
-        home = server.guard_home()
+        server.guard_home()   # makes it, as the server does
+        home = owner.private_home()
         with pair._locked(home), tempfile.TemporaryFile(dir=home):
             row(True, "guard folder", home + " can be written and locked")
+    except ValueError:
+        row(False, "guard folder", f"{server.guard_root()} is not your own, lies in the project, or has a link on its path, so every pairing code is refused. Set XDG_STATE_HOME to its real path outside the project, then run `lab systemd` again")
     except (OSError, SystemExit) as e:
         row(False, "guard folder", str(e)[:200])
+    try:   # where the server holds serve.lock: perhaps another file system than the guard folder's
+        at = server.STATE if os.path.isdir(server.STATE) else server.project.LAB
+        with tempfile.TemporaryFile(dir=at) as f:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        row(True, "state folder", at + " can be written and locked")
+    except OSError as e:
+        row(False, "state folder", str(e)[:200])
 
 
 def cmd_doctor(a):
