@@ -3,7 +3,10 @@ told once what it is, and goes on; after Write or Edit on a page of the Lab, bro
 hygiene problems are named at once. It only advises, so it fails open: whatever goes wrong, the run goes on or ends as
 before. The gates are the server's.
 
-    python3 app/stop_check.py <top of the project> <Lab folder from there> <the guard's notes file>
+    python3 app/stop_check.py <top of the project> <Lab folder from there> <the guard's notes file> [<the Hand's checkout>]
+
+A Hand with a checkout of its own writes its pages there: they are the ones checked, and a page or picture that only the
+project's own pages folder has (SHARED) counts as there, since the checkout starts without the uncommitted ones.
 
     missing(d, notes)    what the agent of this Stop or SubagentStop call still owes, as sentences
     review(cid, rid)     a reviewer: the ruling of this run, the note for the owner, the Librarian's notes
@@ -18,6 +21,7 @@ import stat
 import sys
 import urllib.parse
 
+SHARED = []   # the project's pages folder, when the run works in a checkout
 MAX_PAGE = 1024 * 1024   # 1 MB: skip large files so the PostToolUse hook stays fast
 SVG_LIMIT = 512 * 1024   # same limit as app/figembed.py
 LINK = re.compile(r"(!?)\[([^\]]*)\]\(([^)\s]+)(?:\s+[\"'][^\"']*[\"'])?\)")
@@ -92,6 +96,8 @@ def pages(since):
                if p.endswith(".md") and os.lstat(p).st_mtime >= since}
     if not changed:
         return []
+    if SHARED:   # the running Lab checks the project's pages
+        return [x for p in sorted(changed) for x in page_problems(os.path.join(project.PAGES, p))]
     d = ask.call("/api/pagecheck", dict(state=project.STATE), timeout=90, at=int(os.environ["LAB_PORT"]))   # `lab check`, run by the Lab
     return [ln for ln in d.get("out", "").splitlines() if (m := re.match(r"(?:BROKEN LINK in|MISSING PICTURE in|BROKEN FIGURE in|FAIL) (.+?):", ln)) and m[1] in changed]
 
@@ -136,6 +142,8 @@ def page_problems(path):
     rel = os.path.relpath(real, pages_dir).replace(os.sep, "/")
     folder = os.path.dirname(real)
     assets_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets")
+    tops = [pages_dir, *SHARED]
+    at = lambda top, p: os.path.join(top, os.path.relpath(p, pages_dir))  # noqa: E731
     clean = _strip_code(text)
     out = []
     for line in clean.splitlines():
@@ -145,19 +153,20 @@ def page_problems(path):
                 continue
             if dest.startswith("/"):
                 top = dest.split("/")[1]
-                if not bang and top != "assets" and not dest.lower().endswith(".md") and not os.path.exists(os.path.join(pages_dir, top)):
+                if not bang and top != "assets" and not dest.lower().endswith(".md") and not any(os.path.exists(os.path.join(t, top)) for t in tops):
                     continue   # app route (/cast, /machines, /paper/...)
                 target = os.path.normpath(os.path.join(pages_dir, urllib.parse.unquote(dest.lstrip("/"))))
             else:
                 target = os.path.normpath(os.path.join(folder, urllib.parse.unquote(dest)))
-            if not _link_exists(target, pages_dir, assets_dir):
+            found = next((t for t in tops if _link_exists(at(t, target), t, assets_dir)), None)
+            if found is None:
                 out.append(f"{'MISSING PICTURE' if bang else 'BROKEN LINK'} in {rel}: {dest}")
-            elif bang and dest.lower().endswith(".svg") and not dest.startswith("/assets/") and not _svg_embeddable(line, dest, target, folder):
+            elif bang and dest.lower().endswith(".svg") and not dest.startswith("/assets/") and not _svg_embeddable(line, dest, at(found, target), at(found, folder)):
                 out.append(f"BROKEN FIGURE in {rel}: {dest}: an SVG shown as a picture loses the Lab's colours or is not drawn; "
                            "put ![caption](fig/<name>.svg) on a line of its own, with the one-line SVG file in the page's folder")
     for m in re.finditer(r'^--8<--\s+"([^"]+)"\s*$', clean, re.M):
-        inc = os.path.normpath(os.path.join(pages_dir, m.group(1)))
-        if not _inside(inc, pages_dir) or not os.path.isfile(inc):
+        incs = [(os.path.normpath(os.path.join(t, m.group(1))), t) for t in tops]
+        if not any(_inside(inc, t) and os.path.isfile(inc) for inc, t in incs):
             out.append(f"BROKEN INCLUDE in {rel}: {m.group(1)}")
     if rel.startswith("library/") and rel != "library/index.md":
         if rel.count("/") > 1:
@@ -174,7 +183,7 @@ def page_problems(path):
         if lid not in {x["id"] for x in lines.load()["lines"]}:
             out.append(f"{rel}: no investigation of lines.json has the id {lid}, so the page is shown only at its own address")
     elif rel.startswith("experiments/") and rel.endswith("/short.md"):
-        if not os.path.isfile(os.path.join(folder, "index.md")):
+        if not any(os.path.isfile(os.path.join(at(t, folder), "index.md")) for t in tops):
             out.append(f"{rel}: a short page without a full record (index.md) beside it is shown as a page of its own")
     return list(dict.fromkeys(out))
 
@@ -183,6 +192,10 @@ def main():
     root, labrel, notes = sys.argv[1:4]
     os.environ["LAB_DIR"] = os.path.join(root, labrel)
     sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools"))
+    if len(sys.argv) > 4:   # before library.py takes the folder from there
+        import project
+        SHARED[:] = [os.path.realpath(project.PAGES)]
+        project.PAGES = os.path.join(sys.argv[4], labrel, "pages")
     d = json.load(sys.stdin)
     event = d.get("hook_event_name")
     if event == "PostToolUse":

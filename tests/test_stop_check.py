@@ -38,11 +38,11 @@ import server  # noqa: E402
 NOTE = dict(verdict="Let it finish.", effect="The result stands.", todo="Nothing.", level="fine")
 
 
-def hooks(profile):
+def hooks(profile, role="reader", **kw):
     """The hooks of a run under this profile, and its notes file."""
     before, server.castlib.USER_SETTINGS = server.castlib.USER_SETTINGS, os.path.join(TMP, "missing.json")
     try:
-        cmd, notes = server.arch_guard(str(uuid.uuid4()), profile, "reader")
+        cmd, notes = server.arch_guard(str(uuid.uuid4()), profile, role, **kw)
     finally:
         server.castlib.USER_SETTINGS = before
     with open(cmd[cmd.index("--settings") + 1], encoding="utf-8") as f:
@@ -256,6 +256,51 @@ class Stop(unittest.TestCase):
         self.addCleanup(os.remove, txt)
         self.assertIsNone(self.run_post(txt))
         self.assertIsNone(self.run_post(os.path.join(project.PAGES, "no-such-page.md")))
+
+    # ------------------------------------------------------------------ a Hand that works in a checkout of its own
+    def in_checkout(self):
+        """(the pages folder of a checkout, the commands of its two hooks)"""
+        checkout = os.path.realpath(self.enterContext(tempfile.TemporaryDirectory(dir=project.ROOT)))
+        pages = os.path.join(checkout, project.LABREL, "pages")
+        os.makedirs(pages)
+        with mock.patch.object(server, "sandbox_profile", return_value=dict(sandbox=dict(enabled=True, failIfUnavailable=True, filesystem=dict(disabled=False, denyWrite=[])))):
+            h, self.notes = hooks("open", "hand", checkout=checkout)
+        self.addCleanup(server.drop_notes, self.notes)
+        return pages, h["PostToolUse"][0]["hooks"][0]["command"], h["Stop"][0]["hooks"][0]["command"]
+
+    def write(self, text, *path):
+        os.makedirs(os.path.dirname(os.path.join(*path)), exist_ok=True)
+        with open(os.path.join(*path), "w", encoding="utf-8") as f:
+            f.write(text)
+        return os.path.join(*path)
+
+    def test_post_sees_a_page_written_in_a_checkout(self):
+        pages, post, _ = self.in_checkout()
+        svg = "<svg xmlns='http://www.w3.org/2000/svg'/>"
+        for folder, name in ((pages, "beside.md"), (project.PAGES, "post-shared.md"), (pages, "fig/here.svg"), (project.PAGES, "post-fig/there.svg")):   # what the checkout lacks may stand uncommitted in the project
+            self.addCleanup(os.remove, self.write(svg, folder, name)) if folder == project.PAGES else self.write(svg, folder, name)
+        page = self.write("[a](beside.md) [b](/post-shared.md)\n\n![x](fig/here.svg)\n\n![y](post-fig/there.svg)\n", pages, "new.md")
+        self.assertIsNone(self.run_post(page, command=post))
+        self.write("[gone](no-such-page.md) [out](../../../lab.json)\n", pages, "new.md")
+        for path in (page, os.path.relpath(page, project.ROOT)):
+            said = self.run_post(path, command=post, cwd=project.ROOT)
+            self.assertIn("BROKEN LINK in new.md: no-such-page.md", said)
+            self.assertIn("BROKEN LINK in new.md: ../../../lab.json", said)
+        self.assertIn("subfolder", self.run_post(self.write("# Note\n", pages, "library", "deep", "doe2025-x.md"), command=post))
+        self.assertIn("library/doe2025-x.md: no section", self.run_post(self.write("# Note\n", pages, "library", "doe2025-x.md"), command=post))
+        self.assertIsNone(self.run_post(page))   # a run without that checkout
+
+    def test_a_hand_that_changed_pages_in_a_checkout(self):
+        pages, _, stop = self.in_checkout()
+        for name, t in (("old.md", 1), ("new.md", None)):
+            path = self.write("[gone](no-such-page.md)\n", pages, name)
+            if t:
+                os.utime(path, (t, t))
+        reason = self.run_hook("hand", command=stop, env=dict(LAB_PORT="1"))   # the running Lab checks the project's pages only, so it is not asked
+        self.assertIn("BROKEN LINK in new.md: no-such-page.md", reason)
+        self.assertNotIn("old.md", reason)
+        self.write("fine\n", pages, "new.md")
+        self.assertIsNone(self.run_hook("hand", command=stop))
 
     def test_post_broken_check_fails_open(self):
         self.assertIsNone(self.run_post(stdin="no json"))

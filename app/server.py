@@ -3679,7 +3679,7 @@ def arch_guard(sid, profile="archmage", role=None, text="", *, checkout=None):
     if os.path.lexists(path):
         os.remove(path)
     hooks = dict(PreToolUse=[dict(matcher="*", hooks=[dict(hook, onFailure="block")])], SessionStart=[dict(hooks=[hook])])
-    end = " ".join(shlex.quote(x) for x in (stable_python(), "-I", os.path.join(APP, "app", "stop_check.py"), ROOT, LABREL, notes)) + " || exit 0"
+    end = " ".join(shlex.quote(x) for x in (stable_python(), "-I", os.path.join(APP, "app", "stop_check.py"), ROOT, LABREL, notes, *([checkout] if checkout else []))) + " || exit 0"
     if profile in ("archmage", "open", "steward") or profile.endswith("-check"):   # not a chat: an advisor or the Writer owes no ruling
         # advice only, so it fails open: "|| exit 0", since a hook that ends with 2 would hold the agent
         hooks["Stop"] = hooks["SubagentStop"] = [dict(hooks=[dict(type="command", command=end, timeout=120)])]
